@@ -38,6 +38,15 @@ export async function finish(h: Pick<EditorHandle, 'flush'> | null | undefined):
 }
 
 /**
+ * Runs `job` once the editor has finished what's under way, for anything that reads the content (export, a design's
+ * download): it then reads the content with the session's text in it.
+ */
+export async function afterFinish<T>(h: Pick<EditorHandle, 'flush'> | null | undefined, job: () => T | Promise<T>): Promise<T> {
+  await finish(h)
+  return job()
+}
+
+/**
  * Everything an editor holds, for a copy somewhere else (Save as): what's under way finished first, then the whole
  * content, a design's assets included (a new file has none of them yet).
  */

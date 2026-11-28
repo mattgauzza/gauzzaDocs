@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { finish, fullPayload } from '../src/renderer/src/shell/savePayload'
+import { afterFinish, finish, fullPayload } from '../src/renderer/src/shell/savePayload'
 import type { FilePayload } from '../src/shared/types'
 
 /** A handle whose flush puts what was under way into what getPayload and peekPayload give, after a moment. */
@@ -30,6 +30,20 @@ test("Save as's payload: what's under way goes in first, then the whole content"
   const q = (await fullPayload(t)) as unknown as { text: string }
   assert.deepEqual(t.log, ['flush', 'get'])
   assert.equal(q.text, 'saved + typed')
+})
+
+test("export and a design's download run once the session is in (App's exportAs goes through afterFinish for both)", async () => {
+  const h = handle('design', true)
+  // the design download path: main reads the design after this, so the session's text must already be in
+  const r = await afterFinish(h, async () => {
+    h.log.push('download')
+    return ((await h.peekPayload()) as unknown as { text: string }).text
+  })
+  assert.deepEqual(h.log, ['flush', 'download', 'peek'])
+  assert.equal(r, 'saved + typed')
+  // no handle (a sleeping tab) or no flush: the job still runs
+  assert.equal(await afterFinish(undefined, () => 1), 1)
+  assert.equal(await afterFinish({}, () => 2), 2)
 })
 
 test('finish waits for flush, does nothing for an editor without one, and a failing flush stops nothing', async () => {

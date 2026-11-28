@@ -27,7 +27,7 @@ import { Participants } from './shell/Participants'
 import { SelectionBubble } from './shell/SelectionBubble'
 import { Icon, KindIcon, Logo } from './shell/icons'
 import { designSizeItems } from './design/presets'
-import { finish, fullPayload, savePayload } from './shell/savePayload'
+import { afterFinish, finish, fullPayload, savePayload } from './shell/savePayload'
 import { MenuBar, MenuList } from './shell/Menus'
 import { type EditorAccess, type LoadedPlugins, fits, loadPlugins } from './shell/plugins'
 
@@ -882,15 +882,16 @@ export default function App() {
       say(`Could not print ${baseName(t.path)}: ${errorText(e)}`)
     }
   }
-  const exportAs = async (t: Tab, format: string) => {
-    if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png')
-    const hh = handles.current.get(t.id)
-    if (!hh) return
-    await finish(hh)
-    const payload = await (hh.peekPayload ?? hh.getPayload)()
-    const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
-    if (out) say(`Saved ${baseName(out)}`)
-  }
+  // what's under way (a design's text session) goes in before either path reads the content
+  const exportAs = (t: Tab, format: string) =>
+    afterFinish(handles.current.get(t.id), async () => {
+      if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png')
+      const hh = handles.current.get(t.id)
+      if (!hh) return
+      const payload = await (hh.peekPayload ?? hh.getPayload)()
+      const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
+      if (out) say(`Saved ${baseName(out)}`)
+    })
 
   /** A design's artboards as SVG or PNG files, with what the format can't hold and any layers left out. */
   const downloadDesign = async (t: Tab, format: 'svg' | 'png') => {
