@@ -3,7 +3,8 @@ import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
 import { pathToString, transformPath, translate } from './path'
-import { cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
+import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
+import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
@@ -473,10 +474,14 @@ function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | null | u
   return s
 }
 
-/** A rect's, ellipse's or path's border alignment when it draws one off center, else null (R18). */
+/**
+ * A rect's, ellipse's or closed path's border alignment when it draws one off center, else null (R18). An open path has
+ * no inside, so it draws centered whatever it says (one a file kept from before, or from a path that was closed).
+ */
 function offCenter(l: Layer): 'inside' | 'outside' | null {
   if (l.type !== 'rect' && l.type !== 'ellipse' && l.type !== 'path') return null
   if (l.strokeAlign !== 'inside' && l.strokeAlign !== 'outside') return null
+  if (l.type === 'path' && !closedPath(l.d)) return null
   return l.stroke && fin(l.strokeWidth, 1) > 0 ? l.strokeAlign : null
 }
 
@@ -759,7 +764,7 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     return all ? ` transform="${all}"` : ''
   }
   /** The shape's element with these paint attributes. */
-  const el = (attrs: string): string => {
+  const el = (attrs: string, pathData?: string): string => {
     switch (l.type) {
       case 'rect': {
         // one radius draws as a rect, as 1a drew it; corners that differ as a path through the same outline booleans use
@@ -770,7 +775,7 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
       case 'ellipse':
         return `<ellipse cx="${n(b.x + b.w / 2)}" cy="${n(b.y + b.h / 2)}" rx="${n(b.w / 2)}" ry="${n(b.h / 2)}"${t()}${attrs}/>`
       case 'path':
-        return `<path d="${esc(l.d)}"${t(l.x || l.y ? `translate(${n(fin(l.x, 0))} ${n(fin(l.y, 0))})` : '')}${attrs}/>`
+        return `<path d="${esc(pathData ?? l.d)}"${t(l.x || l.y ? `translate(${n(fin(l.x, 0))} ${n(fin(l.y, 0))})` : '')}${attrs}/>`
     }
     return ''
   }
@@ -792,16 +797,28 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     case 'rect':
     case 'ellipse':
       return el(fill + stroke)
-    case 'path':
-      return el(fill + stroke + (stroke && hasArrow(l) && l.stroke ? markerAttrs(ctx, key, solid(ctx, l.stroke).hex, l.arrow) : ''))
+    case 'path': {
+      if (!(stroke && hasArrow(l) && l.stroke)) return el(fill + stroke)
+      // an open path stops where its heads begin (arrows.ts); a closed one has no ends to cut
+      const ends = arrowEnds(l.arrow)
+      const cut = closedPath(l.d) ? null : trimPath(l.d, HEAD_LENGTH * fin(l.strokeWidth, 1), ends.start, ends.end)
+      return el(fill + stroke + markerAttrs(ctx, key, solid(ctx, l.stroke).hex, l.arrow, cut ?? undefined), cut?.shape)
+    }
     case 'line': {
       // a line runs corner to corner of its box; with no stroke it takes its fill as the stroke
       const ink = l.stroke ?? l.fill
       const s = paint ? strokeAttr(ctx, l, key, b, ink) : ''
-      const heads = s && ink && hasArrow(l) ? markerAttrs(ctx, key, solid(ctx, ink).hex, l.arrow) : ''
       const x = fin(l.x, 0)
       const y = fin(l.y, 0)
-      return `<line x1="${n(x)}" y1="${n(y)}" x2="${n(x + fin(l.width, 0))}" y2="${n(y + fin(l.height, 0))}"${t()}${s}${heads}/>`
+      let [x1, y1, x2, y2] = [x, y, x + fin(l.width, 0), y + fin(l.height, 0)]
+      let heads = ''
+      if (s && ink && hasArrow(l)) {
+        const ends = arrowEnds(l.arrow)
+        const cut = trimPoints([[x1, y1], [x2, y2]], HEAD_LENGTH * fin(l.strokeWidth, 1), ends.start, ends.end)
+        ;[[x1, y1], [x2, y2]] = cut.shape
+        heads = markerAttrs(ctx, key, solid(ctx, ink).hex, l.arrow, cut)
+      }
+      return `<line x1="${n(x1)}" y1="${n(y1)}" x2="${n(x2)}" y2="${n(y2)}"${t()}${s}${heads}/>`
     }
   }
   return ''
@@ -935,14 +952,19 @@ function endsIndex(ends: Ends): Map<string, Layer> {
   return ends.index
 }
 
-/** An arrowhead as m-<key>-<n>, pointing along the line at the end (or back along it at the start). */
-function marker(ctx: Ctx, key: string, hex: string, start: boolean): string {
+/**
+ * An arrowhead as m-<key>-<n>, pointing along the line at the end (or back along it at the start). Its tip is at the
+ * line's end, or, when `seated`, the line was cut short by the head's length (arrows.ts) and the head's base sits on
+ * the new end, so the head reaches back to where the line ended and the stroke never shows beside its point.
+ */
+function marker(ctx: Ctx, key: string, hex: string, start: boolean, seated: boolean): string {
   const id = nextId(ctx, 'm', key)
   ctx.paintings++ // painted once, at the one end of the line that uses it
   const d = start ? 'M10 0L0 5L10 10Z' : 'M0 0L10 5L0 10Z'
+  const refX = start === seated ? 10 : 0
   addDef(
     ctx,
-    `<marker id="${id}" viewBox="0 0 10 10" refX="${start ? 0 : 10}" refY="5" markerWidth="4" markerHeight="4" ` +
+    `<marker id="${id}" viewBox="0 0 10 10" refX="${refX}" refY="5" markerWidth="4" markerHeight="4" ` +
       `markerUnits="strokeWidth" orient="auto"><path d="${d}" fill="${hex}"/></marker>`
   )
   return id
@@ -950,14 +972,21 @@ function marker(ctx: Ctx, key: string, hex: string, start: boolean): string {
 
 /**
  * The marker attributes for an arrow setting (a connector's `end`, `both` or `none`; a line's or path's also `start`):
- * an arrowhead at the end, the start or both, in `ink`. The end's marker is made first.
+ * an arrowhead at the end, the start or both, in `ink`. The end's marker is made first. `seated` says which ends were
+ * cut short for their head (none: the head's tip is on the end).
  */
-function markerAttrs(ctx: Ctx, key: string, ink: string, arrow: unknown): string {
+function markerAttrs(ctx: Ctx, key: string, ink: string, arrow: unknown, seated = { start: false, end: false }): string {
   let out = ''
-  if (arrow === 'end' || arrow === 'both') out += ` marker-end="url(#${marker(ctx, key, ink, false)})"`
-  if (arrow === 'start' || arrow === 'both') out += ` marker-start="url(#${marker(ctx, key, ink, true)})"`
+  if (arrow === 'end' || arrow === 'both') out += ` marker-end="url(#${marker(ctx, key, ink, false, seated.end)})"`
+  if (arrow === 'start' || arrow === 'both') out += ` marker-start="url(#${marker(ctx, key, ink, true, seated.start)})"`
   return out
 }
+
+/** The ends of a line or path that carry a head, for an arrow setting. */
+const arrowEnds = (arrow: unknown): { start: boolean; end: boolean } => ({
+  start: arrow === 'start' || arrow === 'both',
+  end: arrow === 'end' || arrow === 'both'
+})
 
 /** Whether a line or path draws an arrowhead at either end. */
 const hasArrow = (l: Layer): l is Layer & { type: 'line' | 'path'; arrow: 'start' | 'end' | 'both' } =>
@@ -967,8 +996,11 @@ function connectorSvg(ctx: Ctx, l: Layer & { type: 'connector' }, key: string, p
   if (pts.length < 2) return ''
   const paint = l.stroke ?? BLACK
   const ink = solid(ctx, paint).hex
-  const markers = markerAttrs(ctx, key, ink, l.arrow)
-  const points = pts.map(p => `${n(p[0])},${n(p[1])}`).join(' ')
+  // the line stops where its heads begin, so its stroke never shows beside a point (the route is otherwise the same)
+  const ends = arrowEnds(l.arrow)
+  const trim = trimPoints(pts, HEAD_LENGTH * fin(l.strokeWidth, CONNECTOR_WIDTH), ends.start, ends.end)
+  const markers = markerAttrs(ctx, key, ink, l.arrow, trim)
+  const points = trim.shape.map(p => `${n(p[0])},${n(p[1])}`).join(' ')
   let out = `<polyline points="${points}" fill="none"${strokeAttr(ctx, l, key, boundsOf(pts), paint, CONNECTOR_WIDTH)}${markers}/>`
   const label = cleanText(String(l.label ?? '')).trim()
   if (label) {

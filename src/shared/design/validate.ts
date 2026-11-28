@@ -1,4 +1,5 @@
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
+import { closedPath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
 import type { Design, Layer, Override, Paint } from './types'
 
@@ -1024,6 +1025,11 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
         out.d = ''
       }
       if (out.shape !== undefined) shapeSpec(out, r)
+      // an open path has no inside or outside, so a border alignment on one is dropped, with a note (R15: read, repair)
+      if ((out.strokeAlign === 'inside' || out.strokeAlign === 'outside') && !closedPath(out.d as string)) {
+        r.note('an inside or outside border on an open path (it draws centered)')
+        delete out.strokeAlign
+      }
       break
     case 'text': {
       let runs = raw.runs

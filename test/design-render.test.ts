@@ -789,8 +789,9 @@ test("an arrow takes its stroke color, or a gradient's first stop", async () => 
 test('a path with both arrows has both on its path element, and the markers survive cleanSvg', async () => {
   const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0C50 0 50 100 100 100', fill: null, stroke: ink, strokeWidth: 3, arrow: 'both' } as Layer
   const svg = await drawn(p)
-  assert.match(svg, /<path d="M0 0C50 0 50 100 100 100"[^>]*marker-start="url\(#m-p1-\d\)"/)
-  assert.match(svg, /<path d="M0 0C50 0 50 100 100 100"[^>]*marker-end="url\(#m-p1-\d\)"/)
+  // the curve stops a head length (12) short at both ends
+  assert.match(svg, /<path d="M[^"]*C[^"]*"[^>]*marker-start="url\(#m-p1-\d\)"/)
+  assert.match(svg, /<path d="M[^"]*C[^"]*"[^>]*marker-end="url\(#m-p1-\d\)"/)
   const clean = cleanSvg(svg)
   assert.equal(clean.svg.split('<marker').length - 1, 2)
   assert.match(clean.svg, /marker-start="url\(#/)
@@ -799,7 +800,7 @@ test('a path with both arrows has both on its path element, and the markers surv
 })
 
 test('an arrow on a path with an inside border is drawn unclipped, so the clip never cuts it', async () => {
-  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 100', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'inside', arrow: 'end' } as Layer
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 0L100 100Z', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'inside', arrow: 'end' } as Layer
   const svg = await drawn(p)
   const clipped = Array.from(parse(svg).getElementsByTagName('path')).filter(e => e.getAttribute('clip-path'))
   assert.equal(clipped.length, 1)
@@ -855,9 +856,9 @@ test('a star takes its inner radius from ratio, and a ratio of 1 is a polygon of
 })
 
 test('an arrow on a path with an outside border is drawn unclipped too, and a marker-only path survives cleanSvg', async () => {
-  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 100', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'outside', arrow: 'both' } as Layer
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 0L100 100Z', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'outside', arrow: 'both' } as Layer
   const svg = await drawn(p)
-  const paths = Array.from(parse(svg).getElementsByTagName('path')).filter(e => e.getAttribute('d') === 'M0 0L100 100')
+  const paths = Array.from(parse(svg).getElementsByTagName('path')).filter(e => e.getAttribute('d') === 'M0 0L100 0L100 100Z')
   const clipped = paths.filter(e => e.getAttribute('clip-path'))
   assert.equal(clipped.length, 1)
   assert.equal(clipped[0].getAttribute('marker-end'), null)
@@ -872,4 +873,86 @@ test('an arrow on a path with an outside border is drawn unclipped too, and a ma
   const kept = Array.from(parse(clean.svg).getElementsByTagName('path')).filter(e => e.getAttribute('marker-end') && !e.getAttribute('stroke'))
   assert.equal(kept.length, 1)
   assert.equal(clean.svg.split('<marker').length - 1, 2)
+})
+
+// ---------- Task 12d2: sharp arrow tips ----------
+
+const refXOf = (svg: string, i: number): number => Number(parse(svg).getElementsByTagName('marker')[i].getAttribute('refX'))
+const fnum = (s: string | null): number => Number(s)
+/** The drawn path's data: the last path element (the markers' are in defs, before it). */
+const shapeD = (svg: string): string => {
+  const all = parse(svg).getElementsByTagName('path')
+  return all.item(all.length - 1)!.getAttribute('d')!
+}
+
+test('a horizontal 100 px line, stroke 4, with an end arrow stops at the head base, 16 px short of the tip', async () => {
+  const svg = await drawn(aline({ arrow: 'end', strokeWidth: 4, cap: 'round' }))
+  const line = parse(svg).getElementsByTagName('line')[0]
+  // the head is 4 stroke widths (16) long; its base (refX 0) sits on the line's new end, so its tip is at 100
+  assert.equal(fnum(line.getAttribute('x2')), 84)
+  assert.equal(fnum(line.getAttribute('x1')), 0)
+  assert.equal(refXOf(svg, 0), 0)
+  assert.equal(fnum(parse(svg).getElementsByTagName('marker')[0].getAttribute('markerWidth')) * 4, 16)
+})
+
+test('a start arrow cuts the start, and both cut both, with the heads seated on the cut ends', async () => {
+  const start = parse(await drawn(aline({ arrow: 'start', strokeWidth: 4 }))).getElementsByTagName('line')[0]
+  assert.deepEqual([fnum(start.getAttribute('x1')), fnum(start.getAttribute('x2'))], [16, 100])
+  const bothSvg = await drawn(aline({ arrow: 'both', strokeWidth: 4, cap: 'square' }))
+  const both = parse(bothSvg).getElementsByTagName('line')[0]
+  assert.deepEqual([fnum(both.getAttribute('x1')), fnum(both.getAttribute('x2'))], [16, 84])
+  // the start head points back along the line, so its base is its x of 10
+  assert.deepEqual([refXOf(bothSvg, 0), refXOf(bothSvg, 1)], [0, 10])
+})
+
+test('a line shorter than its heads is not cut, and its heads keep their tips on the ends', async () => {
+  const svg = await drawn(aline({ arrow: 'end', strokeWidth: 4, ...box(0, 0, 10, 0) }))
+  assert.equal(fnum(parse(svg).getElementsByTagName('line')[0].getAttribute('x2')), 10)
+  assert.equal(refXOf(svg, 0), 10)
+})
+
+test('a curved path stops a head length short along its end tangent', async () => {
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0C50 0 50 100 100 100', fill: null, stroke: ink, strokeWidth: 3, arrow: 'end' } as Layer
+  const svg = await drawn(p)
+  const segs = parsePath(shapeD(svg))
+  const end = segs[segs.length - 1].v
+  // the cut end is 12 (4 x 3) from the true end, and the curve still starts at 0,0
+  assert.deepEqual(segs[0].v, [0, 0])
+  assert.ok(Math.abs(Math.hypot(100 - end[4], 100 - end[5]) - 12) < 0.05, `${end}`)
+  // the end tangent of this curve is horizontal, so the cut point is (nearly) straight left of the end
+  assert.ok(100 - end[5] < 3 && end[4] < 90, `${end}`)
+})
+
+test('a path with an arc at its end becomes cubics, cut short', async () => {
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0A50 50 0 0 1 100 0', fill: null, stroke: ink, strokeWidth: 2, arrow: 'end' } as Layer
+  const svg = await drawn(p)
+  const segs = parsePath(shapeD(svg))
+  assert.ok(segs.every(s => s.c === 'M' || s.c === 'C'))
+  const last = segs[segs.length - 1].v
+  assert.ok(Math.hypot(100 - last[4], last[5]) > 6, `ends at ${last[4]},${last[5]}`)
+})
+
+test('a path of several subpaths is drawn whole', async () => {
+  const two = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L50 0M60 60L100 100', fill: null, stroke: ink, strokeWidth: 2, arrow: 'end' } as Layer
+  assert.match(await drawn(two), /<path d="M0 0L50 0M60 60L100 100"/)
+})
+
+test('a connector keeps its route, its first and last segments stopping at the head bases', async () => {
+  const a = rect('a', 'A', box(0, 0, 100, 100))
+  const b = rect('b', 'B', box(300, 200, 100, 100))
+  const conn = { ...base, ...box(0, 0, 0, 0), id: 'c', name: 'c', type: 'connector', from: { layer: 'a' }, to: { layer: 'b' }, route: 'orthogonal', arrow: 'both', strokeWidth: 4 } as Layer
+  const d = designOf(a, b, conn)
+  assert.deepEqual(connectorPath(d, d.artboards[0], conn), [[100, 50], [200, 50], [200, 250], [300, 250]])
+  const svg = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'export' })
+  // 16 off each end along its segment; the middle corners are untouched
+  assert.equal(parse(svg).getElementsByTagName('polyline')[0].getAttribute('points'), '116,50 200,50 200,250 284,250')
+})
+
+test('an open path draws a border alignment centered, as a path that was closed and then opened does', async () => {
+  const open = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 0L0 100L100 100', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'inside' } as Layer
+  const svg = await drawn(open)
+  assert.doesNotMatch(svg, /clipPath|clip-path/)
+  assert.doesNotMatch(svg, /stroke-width="8"/)
+  assert.equal(svg, await drawn({ ...open, strokeAlign: undefined } as Layer))
+  assert.match(await drawn({ ...open, d: 'M0 0L100 0L0 100Z' } as Layer), /clipPath/)
 })

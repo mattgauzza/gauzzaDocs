@@ -886,6 +886,19 @@ test('validateDesign keeps border alignment, caps and joins, and drops ones it d
   assert.ok(notes.some(n => /strokeAlign/.test(n)), notes.join('; '))
 })
 
+test('validateDesign drops an inside or outside border from an open path with a note, and keeps it on a closed one', () => {
+  const notes: string[] = []
+  const path = (id: string, d: string, strokeAlign: string): Record<string, unknown> => ({ ...rrect(id, id, { strokeAlign }), type: 'path', d })
+  const [open, shut, center] = validateDesign(
+    rawDesign([path('o', 'M0 0L50 0L50 50', 'inside'), path('s', 'M0 0L50 0L50 50Z', 'outside'), path('c', 'M0 0L50 0', 'center')]),
+    notes
+  ).artboards[0].layers
+  assert.equal(open.strokeAlign, undefined)
+  assert.equal(shut.strokeAlign, 'outside')
+  assert.equal(center.strokeAlign, 'center')
+  assert.equal(notes.filter(n => /open path/.test(n)).length, 1, notes.join('; '))
+})
+
 test('validateDesign keeps up to 8 shadows, repairs a spread written as text, and keeps the list over a lone shadow (R17)', () => {
   const read = (extra: Record<string, unknown>) => {
     const notes: string[] = []

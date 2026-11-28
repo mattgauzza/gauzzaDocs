@@ -58,8 +58,9 @@ edit, or a whole `apply` batch, is one undo step.
   (a list of up to 8 `{ x, y, blur, spread?, color, inner? }`, drawn in order with the first lowest, or "none"; `spread`
   in px grows a shadow or shrinks it when negative, `inner: true` draws it inside the layer; one plain drop shadow is
   stored as `shadow`, anything else as `shadows`), shadow (one shadow, the same as a list of one), blur, timing
-  `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and path: "center",
-  "inside" or "outside", where the border sits on the outline; text, lines and connectors draw it centered); radius
+  `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and closed path: "center",
+  "inside" or "outside", where the border sits on the outline; an open path takes only "center", and text, lines and
+  connectors draw it centered); radius
   (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
   stored as one radius, others as `radii`); d (path, SVG path data); arrow (line and path: "none", "start", "end" or
   "both", an arrowhead 4 stroke widths long in the stroke's color, at the start of the first subpath and the end of

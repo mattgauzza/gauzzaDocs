@@ -230,6 +230,20 @@ export function parsePath(d: string | null | undefined): Seg[] {
   return out
 }
 
+/** Whether every subpath of the path data closes, so it has an inside for a border to sit in (and no ends for an arrow). */
+export function closedPath(d: string): boolean {
+  // `open`: the subpath being read has drawn something and not closed yet
+  let open = false
+  let drawn = false
+  for (const s of parsePath(d)) {
+    if (s.c === 'M') {
+      if (open) return false
+    } else if (s.c === 'Z') open = false
+    else open = drawn = true
+  }
+  return drawn && !open
+}
+
 /**
  * How many vertices path data has where markers can sit: one per command it draws (each move, segment and close, a
  * zero-length arc included), read the way parsePath reads it and stopping at the same first error. Linear, and it

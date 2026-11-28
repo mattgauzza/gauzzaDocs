@@ -1,5 +1,5 @@
 import { boxOf, fin } from './geometry'
-import { type Seg, parsePath, transformPath, translate } from './path'
+import { type Seg, closedPath, parsePath, transformPath, translate } from './path'
 import type { Layer, ShapeSpec } from './types'
 import { MAX_SHAPE_COUNT } from './validate'
 
@@ -89,19 +89,7 @@ export const DEFAULT_STAR_RATIO = 0.382
 export const defaultShape = (kind: ShapeSpec['kind']): ShapeSpec =>
   kind === 'star' ? { kind, count: 5, ratio: DEFAULT_STAR_RATIO } : { kind, count: 3 }
 
-/** Whether every subpath of the path data closes, so it has an inside for a border to sit in (and no ends for an arrow). */
-export function closedPath(d: string): boolean {
-  // `open`: the subpath being read has drawn something and not closed yet
-  let open = false
-  let drawn = false
-  for (const s of parsePath(d)) {
-    if (s.c === 'M') {
-      if (open) return false
-    } else if (s.c === 'Z') open = false
-    else open = drawn = true
-  }
-  return drawn && !open
-}
+export { closedPath }
 
 const round2 = (v: number): number => Math.round(v * 100) / 100 + 0
 

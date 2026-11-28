@@ -173,7 +173,7 @@ Fill with a gradient by giving --fill (or --stroke) the paint as JSON. Offsets r
 degrees, 0 left to right and 90 top to bottom; "radial" takes no angle:
 \`gdocs design set post.gdesign --layer Background --fill '{"type":"linear","stops":[{"offset":0,"color":"#0b1f3a"},{"offset":1,"color":"#1a73e8"}],"angle":90}'\`.
 
-Borders sit centered on the outline unless you set strokeAlign to inside or outside (rects, ellipses and paths). Any
+Borders sit centered on the outline unless you set strokeAlign to inside or outside (rects, ellipses and closed paths). Any
 stroke takes cap (butt, round or square) and join (miter, round or bevel):
 \`gdocs design set post.gdesign --layer Card --props '{"strokeAlign":"inside","join":"round"}'\`.
 

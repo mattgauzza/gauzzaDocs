@@ -13,6 +13,8 @@ import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POIN
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
+const OPEN_BORDER = 'Only closed shapes can have an inside or outside border.'
+
 // The design ops' working parts: finding layers on an artboard, moving and resizing them (with what they hold), and
 // reading and writing their properties from what an agent or the editor sends.
 
@@ -564,6 +566,8 @@ export function styleKeysFor(type: string): string[] {
  * has it. Pasting decides this per layer, so the value rules live here and nowhere else.
  */
 export function styleTakes(l: Layer, key: string, value: unknown): boolean {
+  // an open path has no inside or outside for a border to sit on
+  if (key === 'strokeAlign') return !(l.type === 'path' && !closedPath(l.d) && value !== 'center')
   if (key !== 'arrow') return true
   if (l.type === 'connector') return value !== 'start'
   if (l.type === 'path' && closedPath(l.d)) return value === 'none'
@@ -705,6 +709,11 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       // each default is left out, so a layer set back to it reads as one that never changed (R18, R20)
       case 'strokeAlign': {
         const a = oneOf(key, v, STROKE_ALIGNS)
+        // an open path has no inside or outside; data given in the same call counts (a shape is always closed)
+        if (a !== 'center' && l.type === 'path') {
+          const d = typeof props.d === 'string' ? props.d : props.shape !== undefined ? null : l.d
+          if (d !== null && !closedPath(d)) throw new OpError(OPEN_BORDER)
+        }
         if (a === 'center') delete l.strokeAlign
         else l.strokeAlign = a
         break

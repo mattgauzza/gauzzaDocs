@@ -1366,6 +1366,28 @@ test('flip leaves connectors to follow their ends, refuses only connectors and p
   assert.equal(describeOps(['flip'], 'design'), 'Flipped layers')
 })
 
+test('an inside or outside border is refused on an open path, and allowed on a closed one', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'add', type: 'path', props: { name: 'Open', d: 'M0 0L100 0L100 100', stroke: '#000000', strokeWidth: 4 } },
+    { op: 'add', type: 'path', props: { name: 'Shut', d: 'M0 0L100 0L100 100Z', stroke: '#000000', strokeWidth: 4 } }
+  )
+  const refused = { message: 'Only closed shapes can have an inside or outside border.' }
+  for (const strokeAlign of ['inside', 'outside']) {
+    await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Open', props: { strokeAlign } }, services), refused)
+    assert.equal(byName((await run(f, services, { op: 'set', layer: 'Shut', props: { strokeAlign } })).file, 'Shut').strokeAlign, strokeAlign)
+  }
+  // center is always fine, and data given in the same call decides
+  await run(f, services, { op: 'set', layer: 'Open', props: { strokeAlign: 'center' } })
+  assert.equal(byName((await run(f, services, { op: 'set', layer: 'Open', props: { strokeAlign: 'inside', d: 'M0 0L50 0L50 50Z' } })).file, 'Open').strokeAlign, 'inside')
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Shut', props: { strokeAlign: 'inside', d: 'M0 0L50 0' } }, services), refused)
+  // a closed path with a border that is then opened keeps working: it draws centered
+  const inside = await run(f, services, { op: 'set', layer: 'Shut', props: { strokeAlign: 'inside' } })
+  const opened = await run(inside.file, services, { op: 'set', layer: 'Shut', props: { d: 'M0 0L100 0L100 100' } })
+  assert.equal((byName(opened.file, 'Shut') as { d: string }).d, 'M0 0L100 0L100 100')
+})
+
 test('border alignment on shapes, caps and joins on any stroke, and a gradient given as JSON text', async () => {
   const { file, services } = await fresh()
   const { file: f } = await run(
@@ -1420,6 +1442,20 @@ test('set shadows keeps a list, one plain drop shadow as shadow, none removes bo
   await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Card', props: { shadows: nine } }, services), { message: 'A layer can have at most 8 shadows.' })
   await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Card', props: { shadows: [{ spread: 'wide' }] } }, services), { message: 'shadow 1 spread must be a number' })
   await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Card', props: { shadows: { x: 1 } } }, services), /shadows must be a list/)
+})
+
+test('pasteStyle leaves an inside or outside border off an open path and gives it to a closed one', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'add', type: 'rect', props: { name: 'Src', stroke: '#000000', strokeWidth: 4, strokeAlign: 'inside' } },
+    { op: 'add', type: 'path', props: { name: 'Open', d: 'M0 0L100 0L100 100', stroke: '#ff0000', strokeWidth: 2 } },
+    { op: 'add', type: 'path', props: { name: 'Shut', d: 'M0 0L100 0L100 100Z', stroke: '#ff0000', strokeWidth: 2 } }
+  )
+  const r = await run(f, services, { op: 'pasteStyle', from: 'Src', layers: ['Open', 'Shut'] })
+  assert.equal(byName(r.file, 'Open').strokeAlign, undefined)
+  assert.equal(byName(r.file, 'Open').strokeWidth, 4, 'the rest of the style still goes')
+  assert.equal(byName(r.file, 'Shut').strokeAlign, 'inside')
 })
 
 test('pasteStyle gives each layer the look it can take, from a layer or from properties (R24)', async () => {
