@@ -321,7 +321,8 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
 
 /**
  * A font with another weight or style. A packed asset and a postscript name pick out one face, so another face lets go
- * of them (the op then packs or outlines the new face, as for any new text); the same face keeps them.
+ * of them; the op then takes a face of that family, weight and style the design already packs, or packs or outlines
+ * the new one, as for any new text (keepFonts). The same face keeps them.
  */
 function otherFace(f: FontRef, change: Partial<Pick<FontRef, 'weight' | 'style'>>): FontRef {
   const next = { ...f, ...change }
@@ -401,20 +402,27 @@ function radiiOf(v: unknown): [number, number, number, number] {
   return (r.length === 1 ? [r[0], r[0], r[0], r[0]] : r) as [number, number, number, number]
 }
 
+/** A coordinate a flip moved, to a millionth of a px, so flipping back lands on the very number it started from. */
+const flipRound = (v: number): number => Math.round(v * 1e6) / 1e6
+
 /**
  * Mirrors a layer in place in its parent's space (R23): its scaleX (axis x) or scaleY (axis y) and its rotation are
- * negated, and its box moves so its center lands at `2 * about - center` along that axis. A group's children move
- * with it (shift); its own negated scale mirrors them. Done twice with the same `about`, it gives the layer back.
+ * negated, and its box moves so its center lands at `2 * about - center` along that axis. A group's children (and a
+ * connector's points) move with it; its own negated scale mirrors them. Each moved coordinate is rounded to a
+ * millionth of a px, so flipping twice about the same line gives back the exact numbers, fractions included.
  */
 export function mirrored(l: Layer, axis: 'x' | 'y', about: number): void {
   const b = boxOf(l)
-  if (axis === 'x') {
-    shift(l, 2 * (about - (b.x + b.w / 2)), 0)
-    l.scaleX = 0 - fin(l.scaleX, 1)
-  } else {
-    shift(l, 0, 2 * (about - (b.y + b.h / 2)))
-    l.scaleY = 0 - fin(l.scaleY, 1)
-  }
+  const d = 2 * (about - (axis === 'x' ? b.x + b.w / 2 : b.y + b.h / 2))
+  walk([l], x => {
+    if (axis === 'x') x.x = flipRound(fin(x.x, 0) + d)
+    else x.y = flipRound(fin(x.y, 0) + d)
+    if (x.type === 'connector' && Array.isArray(x.points)) {
+      x.points = x.points.map(([px, py]) => (axis === 'x' ? [flipRound(px + d), py] : [px, flipRound(py + d)]) as [number, number])
+    }
+  })
+  if (axis === 'x') l.scaleX = 0 - fin(l.scaleX, 1)
+  else l.scaleY = 0 - fin(l.scaleY, 1)
   // 0 - r keeps an upright layer at 0 rather than -0
   l.rotation = 0 - fin(l.rotation, 0)
 }

@@ -111,18 +111,26 @@ const six = (c: string | null) => (c && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7)
 /** The picked color, keeping the old one's transparency (a color input has none). */
 const keepAlpha = (picked: string, old: string | null) => (old && old.length === 9 ? picked + old.slice(7) : picked)
 
-function PaintRow(p: { design: Design; label: string; paint: Paint | null | undefined; onPaint(v: string | null, live?: boolean): void }) {
-  const c = colorOf(p.design, p.paint)
-  const note = p.paint?.type === 'style' ? `Style ${p.paint.ref}` : p.paint?.type === 'linear' || p.paint?.type === 'radial' ? 'Gradient' : ''
+/** A paint's checkbox, color and style picker. `mixed`: layers whose paints differ, shown as an empty swatch. */
+function PaintRow(p: { design: Design; label: string; paint: Paint | null | undefined; mixed?: boolean; onPaint(v: string | null, live?: boolean): void }) {
+  const c = p.mixed ? null : colorOf(p.design, p.paint)
+  const note = p.mixed ? 'Mixed' : p.paint?.type === 'style' ? `Style ${p.paint.ref}` : p.paint?.type === 'linear' || p.paint?.type === 'radial' ? 'Gradient' : ''
   return (
     <>
     <div className="de-prop-row">
       <label className="de-check">
-        <input type="checkbox" checked={!!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
+        <input type="checkbox" checked={p.mixed || !!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
         {p.label}
       </label>
-      <input type="color" aria-label={`${p.label} color`} value={six(c)} disabled={!p.paint} onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)} />
-      <StylePick design={p.design} paint={p.paint} label={p.label} onPick={v => p.onPaint(v)} />
+      <input
+        type="color"
+        className={p.mixed ? 'de-mixed' : undefined}
+        aria-label={`${p.label} color`}
+        value={six(c)}
+        disabled={!p.mixed && !p.paint}
+        onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
+      />
+      <StylePick design={p.design} paint={p.mixed ? null : p.paint} label={p.label} onPick={v => p.onPaint(v)} />
       {note && p.paint?.type !== 'style' && <span className="muted de-note" title={note}>{note}</span>}
     </div>
     {p.paint?.type === 'style' && (
@@ -204,9 +212,11 @@ const ALIGN: [AlignEdge, string][] = [
 ]
 /** Layer types that draw a fill the panel can set on several at once. */
 const FILLED = new Set(['rect', 'ellipse', 'path', 'text'])
+/** Whether every value is the same (paints compared by what they hold; no paint and null count as the same). */
+const sameAll = (values: unknown[]): boolean => values.every(v => JSON.stringify(v ?? null) === JSON.stringify(values[0] ?? null))
 /** The value every layer shares, else null. */
 function same<T>(values: T[]): T | null {
-  return values.length && values.every(v => JSON.stringify(v) === JSON.stringify(values[0])) ? values[0] : null
+  return values.length && sameAll(values) ? values[0] : null
 }
 
 /** A text layer's first run, which the text fields show. */
@@ -284,7 +294,13 @@ function ManyProps({ design, layers, onSet }: { design: Design; layers: Layer[];
         <Num label="Opacity" suffix="%" value={opacity === null ? null : opacity * 100} onCommit={v => onSet(all, { opacity: Math.min(100, Math.max(0, v)) / 100 })} />
       </div>
       {filled.length > 0 && (
-        <PaintRow design={design} label="Fill" paint={same(filled.map(fill)) ?? fill(filled[0])} onPaint={(v, live) => onSet(filled.map(x => x.id), { fill: v }, live)} />
+        <PaintRow
+          design={design}
+          label="Fill"
+          paint={fill(filled[0])}
+          mixed={!sameAll(filled.map(fill))}
+          onPaint={(v, live) => onSet(filled.map(x => x.id), { fill: v }, live)}
+        />
       )}
     </section>
   )

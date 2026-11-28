@@ -74,7 +74,7 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
-- `flip { layers, axis: "x" | "y" }` -> `{ ids, note? }` mirrors layers in place about the middle of their boxes: x
+- `flip { layers, axis: "x" | "y" }` -> `{ ids, note? }` mirrors layers in place inside their drawn frame: x
   flips them horizontally, y vertically. Each one's scaleX (or scaleY) and rotation are negated and it moves to its
   mirrored place, so flipping again puts it back. A layer in a rotated group flips along the group's axes. Connectors
   follow their ends, so they're left out (noted); only connectors is refused. `read` flags a layer "flipped

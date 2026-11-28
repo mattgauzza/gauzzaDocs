@@ -424,13 +424,15 @@ export default function DesignEditor(props: EditorProps) {
   const alignTo = (edge: AlignEdge) => {
     const { board, layers } = tops()
     const ids = movable(layers)
-    if (ids.length) void userOps(board, [{ op: 'align', layers: ids, edge, to: layers.length > 1 ? 'selection' : 'artboard' }])
+    // to each other only when two or more of them can move
+    if (ids.length) void userOps(board, [{ op: 'align', layers: ids, edge, to: ids.length > 1 ? 'selection' : 'artboard' }])
   }
   /** Three or more selected layers spaced evenly across (x) or down (y). */
   const distribute = (axis: 'x' | 'y') => {
     const { board, layers } = tops()
     const ids = movable(layers)
-    if (ids.length) void userOps(board, [{ op: 'distribute', layers: ids, axis }])
+    if (ids.length < 3) return say('Pick three or more layers that aren\'t locked to space them evenly.')
+    void userOps(board, [{ op: 'distribute', layers: ids, axis }])
   }
   /** Every selected mask group stops clipping. */
   const unmask = () => {

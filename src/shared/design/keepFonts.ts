@@ -57,7 +57,9 @@ function changed(was: TextLayer, now: TextLayer): boolean {
 
 const has = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
-interface Face { asset?: string; font?: any }
+interface Face { asset?: string; postscript?: string; font?: any }
+/** A face by family, weight and style, whatever its postscript name. */
+const looseKey = (r: FontRef): string => `${String(r.family ?? '').toLowerCase()}|${r.weight}|${r.style}`
 
 /**
  * Packs, outlines or marks the fonts of the text layers `file` brought in or changed since `before` (see the top of this
@@ -90,7 +92,16 @@ export async function keepFonts(
   const packed = (r: TextRun): boolean => typeof r.font?.asset === 'string' && has(file.assets, r.font.asset)
   // faces already packed in this design, so one face is packed once
   const packedFaces = new Map<string, string>()
-  for (const l of all) for (const r of l.runs ?? []) if (r?.font && packed(r)) packedFaces.set(faceKey(r.font), r.font.asset!)
+  // and by family, weight and style alone, for a run that names no postscript face (a new weight or italic lets go of
+  // its old one): it takes the packed face's file and postscript name rather than looking for an installed one
+  const looseFaces = new Map<string, { asset: string; postscript?: string }>()
+  for (const l of all) {
+    for (const r of l.runs ?? []) {
+      if (!r?.font || !packed(r)) continue
+      packedFaces.set(faceKey(r.font), r.font.asset!)
+      if (!looseFaces.has(looseKey(r.font))) looseFaces.set(looseKey(r.font), { asset: r.font.asset!, postscript: r.font.postscript || undefined })
+    }
+  }
 
   const faces = new Map<string, Face>()
   const resolve = async (ref: FontRef): Promise<Face> => {
@@ -102,6 +113,12 @@ export async function keepFonts(
     const asset = packedFaces.get(key)
     if (asset) {
       face.asset = asset
+      return face
+    }
+    const loose = ref.postscript ? undefined : looseFaces.get(looseKey(ref))
+    if (loose) {
+      face.asset = loose.asset
+      face.postscript = loose.postscript
       return face
     }
     let bytes: Uint8Array | null = null
@@ -148,8 +165,8 @@ export async function keepFonts(
   // a run in a face this design already packed points to that file
   for (const l of work) {
     for (const r of l.runs) {
-      const asset = r?.font && !packed(r) ? faces.get(faceKey(r.font))?.asset : undefined
-      if (asset) r.font = { ...r.font, asset }
+      const face = r?.font && !packed(r) ? faces.get(faceKey(r.font)) : undefined
+      if (face?.asset) r.font = { ...r.font, asset: face.asset, ...(face.postscript ? { postscript: face.postscript } : {}) }
     }
   }
 

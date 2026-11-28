@@ -1256,6 +1256,56 @@ test('flip mirrors several layers about the middle of their bounds, and flipping
   await assert.rejects(applyDesignOp(file, { op: 'flip', layers: ['A'], axis: 'z' }, services), { message: 'axis must be x or y' })
 })
 
+test('flipping twice gives back fractional coordinates exactly', async () => {
+  const start = [plainRect('A', 944.5, 10.25, 100.3, 50), plainRect('B', 543.45, 20.1, 60.7, 30.05), plainRect('C', 323.45, 33.33, 12.34, 56.78, { rotation: 17.5 })]
+  const { file, services } = await withLayers(...structuredClone(start))
+  for (const axis of ['x', 'y'] as const) {
+    const once = await run(file, services, { op: 'flip', layers: ['A', 'B', 'C'], axis })
+    const twice = await run(once.file, services, { op: 'flip', layers: ['A', 'B', 'C'], axis })
+    assert.deepEqual(layers(twice.file), start, `axis ${axis}`)
+  }
+})
+
+test('several layers flip inside their drawn selection frame, which stays where it was (Ruling 15b)', async () => {
+  const { file, services } = await withLayers(plainRect('Bar', 100, 100, 200, 20, { rotation: 30 }), plainRect('Sq', 400, 90, 60, 60))
+  const frame = (f: DesignFile) => {
+    const pts = all(f).flatMap(l => corners(placeAll([l])[0]))
+    const xs = pts.map(p => p[0])
+    const ys = pts.map(p => p[1])
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+  }
+  for (const axis of ['x', 'y'] as const) {
+    const { file: f } = await run(file, services, { op: 'flip', layers: ['Bar', 'Sq'], axis })
+    frame(f).forEach((v, i) => assert.ok(Math.abs(v - frame(file)[i]) < 1e-6, `axis ${axis}: frame ${frame(f)} was ${frame(file)}`))
+  }
+})
+
+test('layers in different groups flip together on the artboard, and back', async () => {
+  const g = { ...plainRect('G', 200, 0, 100, 50), type: 'group', children: [plainRect('B', 200, 0, 100, 50)] } as Layer
+  const { file, services } = await withLayers(plainRect('A', 0, 0, 100, 50), g)
+  const once = await run(file, services, { op: 'flip', layers: ['A', 'B'], axis: 'x' })
+  const [a, grp] = layers(once.file) as [Layer, Layer & { type: 'group' }]
+  assert.deepEqual([a.x, grp.children[0].x, grp.x, a.scaleX, grp.children[0].scaleX, grp.scaleX], [200, 0, 0, -1, -1, 1])
+  const twice = await run(once.file, services, { op: 'flip', layers: ['A', 'B'], axis: 'x' })
+  assert.deepEqual(twice.file.design, file.design)
+})
+
+test('a new weight takes a face the design already packs, even with no font installed', async () => {
+  const { file, services } = await fresh()
+  const reg = new Uint8Array([1, 2, 3, 4])
+  const bold = new Uint8Array([5, 6, 7, 8])
+  const regName = assetName(reg, 'ttf')
+  const boldName = assetName(bold, 'ttf')
+  file.assets = { [regName]: reg, [boldName]: bold }
+  const text = (id: string, weight: number, postscript: string, asset: string): Layer =>
+    ({ ...plainRect(id, 0, id === 'T' ? 0 : 100, 200, 40), type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: id, size: 24, font: { family: 'Arial', weight, style: 'normal', postscript, asset } }] }) as Layer
+  file.design.artboards[0].layers = [text('T', 400, 'Arial-Regular', regName), text('U', 700, 'Arial-BoldMT', boldName)]
+  const r = await run(file, { ...services, fontBytes: async () => null } as any, { op: 'set', layer: 'T', props: { weight: 700 } })
+  const t = layers(r.file)[0] as Layer & { type: 'text' }
+  assert.deepEqual(t.runs[0].font, { family: 'Arial', weight: 700, style: 'normal', postscript: 'Arial-BoldMT', asset: boldName })
+  assert.equal(t.missingFont, undefined)
+})
+
 test('a rotated layer flips in place: rotation and scale negate and its drawn corners mirror across its center', async () => {
   const { file, services } = await withLayers(plainRect('R', 100, 100, 120, 40, { rotation: 30 }))
   const { file: f } = await run(file, services, { op: 'flip', layers: ['R'], axis: 'x' })
@@ -1289,7 +1339,10 @@ test('a layer in a rotated group flips along the group\'s axes, keeping its box'
   const { file: two } = await withLayers(structuredClone(group), plainRect('S', 300, 0, 100, 100))
   const both = await run(two, services, { op: 'flip', layers: ['G', 'S'], axis: 'x' })
   const [mg, ms] = layers(both.file) as [Layer & { type: 'group' }, Layer]
-  assert.deepEqual([mg.x, mg.children[0].x, ms.x], [200, 250, 0])
+  // about the middle of the drawn frame (Ruling 15b): the turned group reaches from 100 - 100 * sqrt 2 to S's right edge
+  const mid = (100 - 100 * Math.SQRT2 + 400) / 2
+  const r6 = (v: number) => Math.round(v * 1e6) / 1e6
+  assert.deepEqual([mg.x, mg.children[0].x, ms.x], [r6(2 * mid - 200), r6(2 * mid - 150), r6(2 * mid - 400)])
 })
 
 test('flip leaves connectors to follow their ends, refuses only connectors and pins a diagram node', async () => {

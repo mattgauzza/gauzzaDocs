@@ -108,6 +108,8 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-props .de-icons .tb { color: var(--text); }
 .de-props .de-icons .tb.on { color: var(--accent); }
 .de-grid > .de-grid-check { align-self: end; height: 28px; }
+/* several layers whose paints differ: an empty swatch beside "Mixed" */
+.de-props input[type='color'].de-mixed::-webkit-color-swatch { background: transparent !important; border: 1px dashed var(--muted); }
 
 /* the library: color styles, text styles and components */
 .de-lib-row { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; }

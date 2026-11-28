@@ -1,8 +1,8 @@
-import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf } from '../design/boolean'
+import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
-import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex, union } from '../design/geometry'
+import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
-import { apply, invert, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
+import { apply, invert, mul, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
@@ -54,7 +54,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 (refused while instances use it, listing up to 20 of their ids)
  *   align { layers, edge, to?: selection|artboard } -> { ids }      distribute { layers, axis: x|y } -> { ids }
  *   flip { layers, axis: x|y }                  -> { ids, note? }: mirrors the layers in place, in their parent's space,
- *                                                 about the middle of their boxes: x across (left to right), y down.
+ *                                                 inside their drawn frame: x across (left to right), y down.
  *                                                 Each one's scaleX (or scaleY) and rotation are negated and its box
  *                                                 moves to its mirrored place, so flipping twice gives it back.
  *                                                 Connectors are left to follow their ends (noted); only connectors
@@ -816,11 +816,12 @@ function distributeOp(d: Draft, op: AgentOp): unknown {
 }
 
 /**
- * Mirrors layers in place (R23), each in its parent's space, about the middle of their combined boxes. Layers that
- * share a parent (the usual case) take the middle of their boxes there; layers in different groups take the middle of
- * their boxes on the artboard, carried into each one's parent space, so a group that's turned flips its layer along its
- * own axes. A layer inside another one picked goes with it. Connectors are skipped with a note, since they follow the
- * layers they join; only connectors is refused.
+ * Mirrors layers in place (R23), each in its parent's space, inside their selection frame (Ruling 15b): the middle of
+ * where they draw, their combined bounds with their own rotation and scale. A frame mirrored about its own middle is
+ * itself, so the layers stay inside it and flipping again finds the same line. Layers that share a parent (the usual
+ * case) take that frame in its space; layers in different groups take it on the artboard, carried into each one's
+ * parent space, so a group that's turned flips its layer along its own axes. A layer inside another one picked goes
+ * with it. Connectors are skipped with a note, since they follow the layers they join; only connectors is refused.
  */
 function flipOp(d: Draft, op: AgentOp): unknown {
   const { board, layers } = selection(d, op)
@@ -832,13 +833,13 @@ function flipOp(d: Draft, op: AgentOp): unknown {
   const mid = (b: Box): Point => [b.x + b.w / 2, b.y + b.h / 2]
   let about: (l: Layer) => number
   if (parents.size === 1) {
-    const [cx, cy] = mid(flips.map(l => boxOf(l)).reduce(union))
+    const [cx, cy] = mid(boundsOfLayers(flips))
     about = () => (axis === 'x' ? cx : cy)
   } else {
-    // the boxes' corners on the artboard, and their middle carried back into each layer's parent space
+    // the boxes' corners as drawn on the artboard, and the middle of their bounds carried back into each parent's space
     const corners = flips.flatMap(l => {
       const b = boxOf(l)
-      const m = outerMatrix(board, l)
+      const m = mul(outerMatrix(board, l), ownMatrix(l))
       return ([[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]] as Point[]).map(([x, y]) => apply(m, x, y))
     })
     const [cx, cy] = mid(pointsBounds(corners))
