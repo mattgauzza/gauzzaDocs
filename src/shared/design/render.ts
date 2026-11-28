@@ -553,13 +553,21 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   let b = l.type === 'text' ? textExtent(ctx.opts.fonts, l, overrideText) : boxOf(l)
   if (l.type === 'group') {
     walk(l.children ?? [], d => {
-      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), offCenter(d) ? alignedReach(d) : fin(d.strokeWidth, 0))
+      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), strokeReach(d))
       // a child's own shadows and blur draw inside the group's filter too, so its region holds them
       b = union(b, transformedBounds(hasEffects(d) ? grow(own, effectReach(d)) : own, d))
     })
   }
-  // an aligned border reaches further than a centered one (its doubled stroke and miter tips: Ruling 16b)
-  return grow(b, offCenter(l) ? alignedReach(l) : fin(l.strokeWidth, 0))
+  return grow(b, strokeReach(l))
+}
+
+/**
+ * How far past its box a layer's stroke draws: an aligned border reaches further than a centered one (its doubled
+ * stroke and miter tips: Ruling 16b), and an arrowhead on a line or path is 4 stroke widths, as a connector's is (R21).
+ */
+function strokeReach(l: Layer): number {
+  const reach = offCenter(l) ? alignedReach(l) : fin(l.strokeWidth, 0)
+  return hasArrow(l) && (l.stroke || (l.type === 'line' && l.fill)) ? Math.max(reach, 4 * fin(l.strokeWidth, 1)) : reach
 }
 
 /**
@@ -772,21 +780,28 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
   if (align) {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     const clip = borderClip(ctx, l, key, align, pb)
-    return fill + el(` fill="none"${strokeAttr(ctx, l, key, pb, l.stroke, 1, 2)} clip-path="url(#${clip})"`)
+    const border = el(` fill="none"${strokeAttr(ctx, l, key, pb, l.stroke, 1, 2)} clip-path="url(#${clip})"`)
+    // the arrowheads reach past the outline, where the clip would cut them: they're drawn by a copy of the path with
+    // no paint of its own, outside the clip
+    const heads = hasArrow(l) && l.stroke ? el(` fill="none" stroke-width="${n(fin(l.strokeWidth, 1))}"${markerAttrs(ctx, key, solid(ctx, l.stroke).hex, (l as { arrow?: string }).arrow)}`) : ''
+    return fill + border + heads
   }
   const fill = paint ? paintAttr(ctx, l.fill, 'fill', key, pb) : ''
   const stroke = paint ? strokeAttr(ctx, l, key, pb, l.stroke) : ''
   switch (l.type) {
     case 'rect':
     case 'ellipse':
-    case 'path':
       return el(fill + stroke)
+    case 'path':
+      return el(fill + stroke + (stroke && hasArrow(l) && l.stroke ? markerAttrs(ctx, key, solid(ctx, l.stroke).hex, l.arrow) : ''))
     case 'line': {
       // a line runs corner to corner of its box; with no stroke it takes its fill as the stroke
-      const s = paint ? strokeAttr(ctx, l, key, b, l.stroke ?? l.fill) : ''
+      const ink = l.stroke ?? l.fill
+      const s = paint ? strokeAttr(ctx, l, key, b, ink) : ''
+      const heads = s && ink && hasArrow(l) ? markerAttrs(ctx, key, solid(ctx, ink).hex, l.arrow) : ''
       const x = fin(l.x, 0)
       const y = fin(l.y, 0)
-      return `<line x1="${n(x)}" y1="${n(y)}" x2="${n(x + fin(l.width, 0))}" y2="${n(y + fin(l.height, 0))}"${t()}${s}/>`
+      return `<line x1="${n(x)}" y1="${n(y)}" x2="${n(x + fin(l.width, 0))}" y2="${n(y + fin(l.height, 0))}"${t()}${s}${heads}/>`
     }
   }
   return ''
@@ -933,13 +948,26 @@ function marker(ctx: Ctx, key: string, hex: string, start: boolean): string {
   return id
 }
 
+/**
+ * The marker attributes for an arrow setting (a connector's `end`, `both` or `none`; a line's or path's also `start`):
+ * an arrowhead at the end, the start or both, in `ink`. The end's marker is made first.
+ */
+function markerAttrs(ctx: Ctx, key: string, ink: string, arrow: unknown): string {
+  let out = ''
+  if (arrow === 'end' || arrow === 'both') out += ` marker-end="url(#${marker(ctx, key, ink, false)})"`
+  if (arrow === 'start' || arrow === 'both') out += ` marker-start="url(#${marker(ctx, key, ink, true)})"`
+  return out
+}
+
+/** Whether a line or path draws an arrowhead at either end. */
+const hasArrow = (l: Layer): boolean =>
+  (l.type === 'line' || l.type === 'path') && (l.arrow === 'start' || l.arrow === 'end' || l.arrow === 'both')
+
 function connectorSvg(ctx: Ctx, l: Layer & { type: 'connector' }, key: string, pts: Point[]): string {
   if (pts.length < 2) return ''
   const paint = l.stroke ?? BLACK
   const ink = solid(ctx, paint).hex
-  let markers = ''
-  if (l.arrow === 'end' || l.arrow === 'both') markers += ` marker-end="url(#${marker(ctx, key, ink, false)})"`
-  if (l.arrow === 'both') markers += ` marker-start="url(#${marker(ctx, key, ink, true)})"`
+  const markers = markerAttrs(ctx, key, ink, l.arrow)
   const points = pts.map(p => `${n(p[0])},${n(p[1])}`).join(' ')
   let out = `<polyline points="${points}" fill="none"${strokeAttr(ctx, l, key, boundsOf(pts), paint, CONNECTOR_WIDTH)}${markers}/>`
   const label = cleanText(String(l.label ?? '')).trim()

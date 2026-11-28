@@ -31,9 +31,15 @@ interface Base {
    */
   shadows?: Shadow[]
 }
+/** A polygon's or star's maker: `count` sides or points, and a star's inner radius over its outer (R22). `d` is made from it. */
+export interface ShapeSpec { kind: 'polygon' | 'star'; count: number; ratio?: number }
+/** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
+export type Arrow = 'none' | 'start' | 'end' | 'both'
 export type Layer =
-  | (Base & { type: 'rect' | 'ellipse' | 'line' })
-  | (Base & { type: 'path'; d: string }) // path data in the layer box's coordinates
+  | (Base & { type: 'rect' | 'ellipse' })
+  | (Base & { type: 'line'; arrow?: Arrow })
+  // path data in the layer box's coordinates; `shape` is what made it, while it's still just that (R22)
+  | (Base & { type: 'path'; d: string; arrow?: Arrow; shape?: ShapeSpec })
   | (Base & {
       type: 'text'; runs: TextRun[]; mode: 'box' | 'point'; align: 'left' | 'center' | 'right' | 'justify'
       valign: 'top' | 'middle' | 'bottom'; outlines?: boolean; glyphs?: string; missingFont?: boolean

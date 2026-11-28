@@ -51,8 +51,9 @@ edit, or a whole `apply` batch, is one undo step.
   a side), for the app to turn into a PNG (`gdocs design export --format png` does that). With `plan: true` nothing is
   drawn: `{ artboards: [{ id, name, width, height }] }` gives every artboard (or the one named) at its export size.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
-- `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, text, image, group, instance,
-  connector. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
+- `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,
+  group, instance, connector. A polygon or star is a path made from a `shape` (it takes `shape` and no `d`): 3 sides
+  or 5 points to begin with, in a 100 x 100 box unless props give another. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
   locked, fill, stroke, strokeWidth, dash, cap ("butt", "round" or "square"), join ("miter", "round" or "bevel"), shadows
   (a list of up to 8 `{ x, y, blur, spread?, color, inner? }`, drawn in order with the first lowest, or "none"; `spread`
   in px grows a shadow or shrinks it when negative, `inner: true` draws it inside the layer; one plain drop shadow is
@@ -60,9 +61,15 @@ edit, or a whole `apply` batch, is one undo step.
   `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and path: "center",
   "inside" or "outside", where the border sits on the outline; text, lines and connectors draw it centered); radius
   (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
-  stored as one radius, others as `radii`); d (path, SVG path data); text, runs, font, size, weight, italic, color,
+  stored as one radius, others as `radii`); d (path, SVG path data); arrow (line and path: "none", "start", "end" or
+  "both", an arrowhead 4 stroke widths long in the stroke's color, at the start of the first subpath and the end of
+  the last); shape (path: `{ kind?: "polygon" | "star", count?: 3 to 100, ratio?: 0.01 to 1 }`, the sides or points
+  and a star's inner radius over its outer, 0.382 to begin with. It's merged over the path's old shape and `d` is made
+  again to fill the box, the first point at the top middle; a path with no shape needs a `kind`, and "none" takes the
+  shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
+  new width or height scales `d` and keeps the shape; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
   align, valign, mode (box or point), letterSpacing, lineHeight, outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
-  component, overrides (instance); from, to, label, route, arrow, points (connector)
+  component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only
 - `delete { layer, allArtboards? }` -> `{ ids }` (connectors left joining nothing go too)
@@ -89,7 +96,7 @@ edit, or a whole `apply` batch, is one undo step.
   follow their ends, so they're left out (noted); only connectors is refused. `read` flags a layer "flipped
   horizontally" or "flipped vertically"
 - `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
-  `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, opacity, blend, shadows, blur, radius, and
+  `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow, opacity, blend, shadows, blur, radius, and
   for text font, size, weight, italic, letterSpacing and lineHeight (a text's color is its fill). From a layer,
   letterSpacing is always copied (0 when it sets none) but lineHeight only when its text sets one, so text without
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that

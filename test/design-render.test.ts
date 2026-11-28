@@ -5,7 +5,8 @@ import { DOMParser } from '@xmldom/xmldom'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
 import { connectorPath, designToSvg, layerToSvg } from '../src/shared/design/render'
-import { cornerRadii } from '../src/shared/design/shapes'
+import { cornerRadii, shapePath } from '../src/shared/design/shapes'
+import { parsePath, pathBounds } from '../src/shared/design/path'
 import { cleanSvg } from '../src/shared/design/svgClean'
 import { cleanText, layoutText, num, textReport } from '../src/shared/design/text'
 import type { Component, Design, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
@@ -744,4 +745,111 @@ test("a shadow's offset and spread grow the filter region so nothing is cut off"
   const gx = Number(/ x="(-?[\d.]+)"/.exec(gf)![1])
   const gw = Number(/ width="([\d.]+)"/.exec(gf)![1])
   assert.ok(gx + gw >= 140, `the group's region reaches the child's shadow: ${gx} + ${gw}`)
+})
+
+// ---------- Task 12d: arrowheads on lines and paths (R21) ----------
+
+const ink = { type: 'color' as const, color: '#112233' }
+const aline = (extra: Record<string, unknown> = {}): Layer =>
+  ({ ...base, ...box(0, 0, 100, 0), id: 'ln', name: 'L', type: 'line', stroke: ink, strokeWidth: 2, ...extra }) as Layer
+const markerPaths = (svg: string): string[] => Array.from(parse(svg).getElementsByTagName('marker')).map(m => m.getElementsByTagName('path')[0].getAttribute('d')!)
+
+test('a line with an end arrow draws one end marker, the connector triangle', async () => {
+  const svg = await drawn(aline({ arrow: 'end' }))
+  assert.equal(svg.split('marker-end="url(#').length - 1, 1)
+  assert.equal(svg.split('marker-start').length - 1, 0)
+  assert.deepEqual(markerPaths(svg), ['M0 0L10 5L0 10Z'])
+  assert.match(svg, /<marker id="m-ln-1" /)
+  assert.match(svg, /<line [^>]*marker-end="url\(#m-ln-1\)"/)
+})
+
+test('a start arrow points back along the line, and both draws both', async () => {
+  const start = await drawn(aline({ arrow: 'start' }))
+  assert.match(start, /marker-start="url\(#/)
+  assert.doesNotMatch(start, /marker-end/)
+  assert.deepEqual(markerPaths(start), ['M10 0L0 5L10 10Z'])
+  const both = await drawn(aline({ arrow: 'both' }))
+  assert.match(both, /marker-end="url\(#/)
+  assert.match(both, /marker-start="url\(#/)
+  assert.equal(markerPaths(both).length, 2)
+})
+
+test('no arrow, or none, or no stroke, draws no marker', async () => {
+  assert.doesNotMatch(await drawn(aline()), /marker/)
+  assert.doesNotMatch(await drawn(aline({ arrow: 'none' })), /marker/)
+  assert.doesNotMatch(await drawn(aline({ arrow: 'end', stroke: null, fill: null })), /marker/)
+})
+
+test("an arrow takes its stroke color, or a gradient's first stop", async () => {
+  assert.match(await drawn(aline({ arrow: 'end' })), /<marker [^>]*><path d="[^"]*" fill="#112233"\/>/)
+  const grad = { type: 'linear' as const, stops: [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }] }
+  assert.match(await drawn(aline({ arrow: 'end', stroke: grad })), /<marker [^>]*><path d="[^"]*" fill="#ff0000"\/>/)
+})
+
+test('a path with both arrows has both on its path element, and the markers survive cleanSvg', async () => {
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0C50 0 50 100 100 100', fill: null, stroke: ink, strokeWidth: 3, arrow: 'both' } as Layer
+  const svg = await drawn(p)
+  assert.match(svg, /<path d="M0 0C50 0 50 100 100 100"[^>]*marker-start="url\(#m-p1-\d\)"/)
+  assert.match(svg, /<path d="M0 0C50 0 50 100 100 100"[^>]*marker-end="url\(#m-p1-\d\)"/)
+  const clean = cleanSvg(svg)
+  assert.equal(clean.svg.split('<marker').length - 1, 2)
+  assert.match(clean.svg, /marker-start="url\(#/)
+  assert.match(clean.svg, /marker-end="url\(#/)
+  assert.deepEqual(clean.removed, [])
+})
+
+test('an arrow on a path with an inside border is drawn unclipped, so the clip never cuts it', async () => {
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 100', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'inside', arrow: 'end' } as Layer
+  const svg = await drawn(p)
+  const clipped = Array.from(parse(svg).getElementsByTagName('path')).filter(e => e.getAttribute('clip-path'))
+  assert.equal(clipped.length, 1)
+  assert.equal(clipped[0].getAttribute('marker-end'), null)
+  assert.match(svg, /<path [^>]*marker-end="url\(#/)
+})
+
+test("ids of arrow markers take the drawing's prefix", async () => {
+  const d = designOf(aline({ arrow: 'end' }))
+  const svg = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'export', idPrefix: 'x1-' } as never)
+  assert.match(svg, /<marker id="x1-m-ln-1"/)
+  assert.match(svg, /marker-end="url\(#x1-m-ln-1\)"/)
+})
+
+test('a blurred line with an end arrow has a filter region reaching 8 px past its end', async () => {
+  const svg = await drawn(aline({ arrow: 'end', blur: 1 }))
+  const f = parse(svg).getElementsByTagName('filter')[0]
+  const right = Number(f.getAttribute('x')) + Number(f.getAttribute('width'))
+  // the line ends at 100; arrowheads are 4 stroke widths (8), the blur reaches 3 more
+  assert.ok(right >= 111, `region right edge ${right}`)
+  const plain = parse(await drawn(aline({ blur: 1 }))).getElementsByTagName('filter')[0]
+  assert.ok(Number(plain.getAttribute('x')) + Number(plain.getAttribute('width')) < 111)
+})
+
+// ---------- Task 12d: polygon and star paths (R22) ----------
+
+const verts = (d: string): [number, number][] => parsePath(d).filter(s => s.c !== 'Z').map(s => [s.v[0], s.v[1]] as [number, number])
+
+test('shapePath makes a triangle that fills its box, first point at the top middle', () => {
+  assert.equal(shapePath({ kind: 'polygon', count: 3 }, 100, 100), 'M50 0L100 100L0 100Z')
+})
+
+test('a four sided polygon touches all four sides', () => {
+  const b = pathBounds(parsePath(shapePath({ kind: 'polygon', count: 4 }, 100, 100)))!
+  assert.deepEqual([b.x, b.y, b.w, b.h], [0, 0, 100, 100])
+})
+
+test('a 7 point star in 120x80 keeps every vertex within the box and touches all four sides', () => {
+  const d = shapePath({ kind: 'star', count: 7 }, 120, 80)
+  const v = verts(d)
+  assert.equal(v.length, 14)
+  for (const [x, y] of v) assert.ok(x >= 0 && x <= 120 && y >= 0 && y <= 80, `${x},${y}`)
+  const b = pathBounds(parsePath(d))!
+  assert.deepEqual([b.x, b.y, b.w, b.h].map(n => Math.round(n * 100) / 100), [0, 0, 120, 80])
+})
+
+test('a star takes its inner radius from ratio, and a ratio of 1 is a polygon of twice the points', () => {
+  const d = shapePath({ kind: 'star', count: 5, ratio: 0.5 }, 100, 100)
+  assert.equal(verts(d).length, 10)
+  assert.notEqual(d, shapePath({ kind: 'star', count: 5 }, 100, 100))
+  // coordinates are rounded to 0.01
+  for (const [x, y] of verts(d)) assert.equal(Math.round(x * 100) / 100, x), assert.equal(Math.round(y * 100) / 100, y)
 })

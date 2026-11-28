@@ -832,7 +832,11 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // several shadows on every kind of layer, each shadow inner or not and with a spread (Task 12c, R17)
   ...['rect', 'ellipse', 'line', 'path', 'text', 'image', 'paint', 'group', 'instance', 'connector', 'svg'].map((kind): [string, string] => [kind, 'shadows']),
   ['shadow', 'inner'],
-  ['shadow', 'spread']
+  ['shadow', 'spread'],
+  // arrowheads on lines and paths, and a polygon's or star's shape (Task 12d, R21, R22)
+  ['line', 'arrow'],
+  ['path', 'arrow'],
+  ['path', 'shape']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -919,4 +923,50 @@ test('a save refuses a layer with more than 8 shadows in reading\'s words', asyn
   const back = await readDesignZip(await designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [eight] }] }, assets: {} }))
   assert.equal(back.notes, undefined)
   assert.deepEqual(back.design.artboards[0].layers[0].shadows, eight.shadows)
+})
+
+test('validateDesign keeps arrows on lines and paths, and drops an unknown one with a note', () => {
+  const lineOf = (extra: Record<string, unknown>) => ({ ...base, id: 'l1', name: 'L', type: 'line', stroke: { type: 'color', color: '#000000' }, ...extra })
+  const read = (l: any) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([l]), notes).artboards[0].layers[0] as any, notes }
+  }
+  for (const arrow of ['none', 'start', 'end', 'both']) {
+    const r = read(lineOf({ arrow }))
+    assert.equal(r.l.arrow, arrow)
+    assert.deepEqual(r.notes, [])
+  }
+  assert.equal(read({ ...rrect('p1'), type: 'path', d: 'M0 0L1 1', arrow: 'start' }).l.arrow, 'start')
+  const bad = read(lineOf({ arrow: 'middle' }))
+  assert.equal(bad.l.arrow, undefined)
+  assert.ok(bad.notes.some(n => /arrow/.test(n)), bad.notes.join('; '))
+})
+
+test('validateDesign keeps a polygon or star shape, drops an unknown kind with a note and holds the count to 3 to 100', () => {
+  const pathOf = (shape: unknown) => ({ ...base, id: 'p1', name: 'P', type: 'path', d: 'M50 0L100 100L0 100Z', width: 100, height: 100, shape })
+  const read = (shape: unknown) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([pathOf(shape)]), notes).artboards[0].layers[0] as any, notes }
+  }
+  const good = read({ kind: 'star', count: 7, ratio: 0.5 })
+  assert.deepEqual(good.l.shape, { kind: 'star', count: 7, ratio: 0.5 })
+  assert.deepEqual(good.notes, [])
+  assert.deepEqual(read({ kind: 'polygon', count: 3 }).l.shape, { kind: 'polygon', count: 3 })
+  const hex = read({ kind: 'hexagon', count: 6 })
+  assert.equal(hex.l.shape, undefined)
+  assert.equal(hex.l.d, 'M50 0L100 100L0 100Z')
+  assert.ok(hex.notes.some(n => /shape/.test(n)), hex.notes.join('; '))
+  assert.equal(read({ kind: 'polygon', count: 500 }).l.shape.count, 100)
+  assert.equal(read({ kind: 'polygon', count: 1 }).l.shape.count, 3)
+  assert.equal(read({ kind: 'polygon', count: 4.6 }).l.shape.count, 5)
+  assert.equal(read({ kind: 'star', count: 5, ratio: 9 }).l.shape.ratio, 1)
+  assert.equal(read({ kind: 'star', count: 5, ratio: 0 }).l.shape.ratio, 0.01)
+  assert.equal(read('big').l.shape, undefined)
+  assert.equal(read({ kind: 'polygon', count: 'x' }).l.shape.count, 3)
+})
+
+test('a shape on a layer that is not a path is kept as an unknown field, never read as a shape', () => {
+  const notes: string[] = []
+  const l = validateDesign(rawDesign([{ ...rrect('r1'), shape: { kind: 'hexagon' } }]), notes).artboards[0].layers[0] as any
+  assert.deepEqual(l.shape, { kind: 'hexagon' })
 })

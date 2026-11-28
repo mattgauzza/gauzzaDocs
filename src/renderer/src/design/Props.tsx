@@ -5,7 +5,8 @@ import { walk } from '../../../shared/design/model'
 import { parsePath } from '../../../shared/design/path'
 import { shadowsOf } from '../../../shared/design/effects'
 import type { BlendMode, Design, Layer, Override, Paint, Shadow } from '../../../shared/design/types'
-import { MAX_SHADOWS } from '../../../shared/design/validate'
+import { DEFAULT_STAR_RATIO } from '../../../shared/design/shapes'
+import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
@@ -506,6 +507,7 @@ function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layer
 const ALIGNS: [string, string][] = [['center', 'Center'], ['inside', 'Inside'], ['outside', 'Outside']]
 const CAPS: [string, string][] = [['butt', 'Flat'], ['round', 'Round'], ['square', 'Square']]
 const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bevel', 'Bevel']]
+const ARROWS: [string, string][] = [['none', 'None'], ['start', 'Start'], ['end', 'End'], ['both', 'Both']]
 
 /** A labelled select of a few values, each shown by its own words. */
 function Choice(p: { label: string; title: string; value: string; options: [string, string][]; onPick(v: string): void }) {
@@ -617,6 +619,9 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
               <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
             )}
             {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
+            {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
+              <Choice label="Arrows" title="An arrowhead at the start, the end or both" value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
+            )}
           </div>
           {l.type === 'rect' && (
             <>
@@ -638,6 +643,26 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
               )}
             </>
           )}
+        </section>
+      )}
+      {l.type === 'path' && l.shape && (
+        <section>
+          <h4>{l.shape.kind === 'star' ? 'Star' : 'Polygon'}</h4>
+          <div className="de-grid">
+            <Num
+              label={l.shape.kind === 'star' ? 'Points' : 'Sides'}
+              value={l.shape.count}
+              onCommit={v => set({ shape: { count: Math.min(MAX_SHAPE_COUNT, Math.max(3, Math.round(v))) } })}
+            />
+            {l.shape.kind === 'star' && (
+              <Num
+                label="Inner radius"
+                suffix="%"
+                value={Math.round(fin(l.shape.ratio, DEFAULT_STAR_RATIO) * 1000) / 10}
+                onCommit={v => set({ shape: { ratio: Math.min(100, Math.max(1, v)) / 100 } })}
+              />
+            )}
+          </div>
         </section>
       )}
       {text && (

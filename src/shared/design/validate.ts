@@ -445,8 +445,9 @@ const KNOWN: Record<string, Set<string>> = {
   component: keys('id name root'),
   // radii: per-corner radius (R16), a key 0.2.0 doesn't check, so an older build keeps it as it is
   // strokeAlign: border alignment (R18), on the shapes that have an inside, also new to 0.2.0
-  rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(BASE_KEYS),
-  path: keys(`${BASE_KEYS} d strokeAlign`),
+  // arrow on lines and paths, and a path's shape (R21, R22): more keys 0.2.0 keeps as unknown, so it opens these files
+  rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(`${BASE_KEYS} arrow`),
+  path: keys(`${BASE_KEYS} d strokeAlign arrow shape`),
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont`),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
   group: keys(`${BASE_KEYS} children clip`),
@@ -913,6 +914,35 @@ function radii(out: Obj, r: Reader): void {
   }
 }
 
+export const ARROWS = ['none', 'start', 'end', 'both'] as const
+export const SHAPE_KINDS = ['polygon', 'star'] as const
+export const MAX_SHAPE_COUNT = 100
+
+/**
+ * A path's shape (R22): `kind` polygon or star, `count` a whole number from 3 to 100 and a star's `ratio` from 0.01 to 1.
+ * The count and ratio are held to those; a shape that isn't one (another kind, or not an object) is dropped, and the
+ * path keeps its data and draws as it did. Anything else inside it is left out.
+ */
+function shapeSpec(out: Obj, r: Reader): void {
+  const s = out.shape
+  const kind = isObj(s) ? s.kind : undefined
+  if (!isObj(s) || typeof kind !== 'string' || !(SHAPE_KINDS as readonly string[]).includes(kind)) {
+    r.note('a shape that was not a polygon or star (dropped)')
+    delete out.shape
+    return
+  }
+  const fallback = kind === 'star' ? 5 : 3
+  const count = r.number(s.count, 'shape count')
+  if (count === undefined) r.note(`a shape count that was not a number (set to ${fallback})`)
+  const spec: Obj = { kind, count: count === undefined ? fallback : clamp(Math.round(count), 3, MAX_SHAPE_COUNT) }
+  if (kind === 'star' && s.ratio !== undefined) {
+    const ratio = r.number(s.ratio, 'shape ratio')
+    if (ratio === undefined) r.note('a shape ratio that was not a number (dropped)')
+    else spec.ratio = clamp(ratio, 0.01, 1)
+  }
+  out.shape = spec
+}
+
 /** A layer, checked and repaired; null when it can't be kept (it's dropped, with a note). */
 function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | null {
   if (!isObj(raw)) damaged('a layer is not an object')
@@ -967,12 +997,14 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
     if (t) out.timing = t
     else delete out.timing
   }
+  if (type === 'line' || type === 'path') r.optOneOf(out, 'arrow', ARROWS)
   switch (type) {
     case 'path':
       if (typeof raw.d !== 'string') {
         r.note('path data that was not text (the path draws nothing)')
         out.d = ''
       }
+      if (out.shape !== undefined) shapeSpec(out, r)
       break
     case 'text': {
       let runs = raw.runs

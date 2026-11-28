@@ -773,6 +773,8 @@ export default function DesignEditor(props: EditorProps) {
       Insert: [
         { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
         { label: 'Ellipse', shortcut: 'O', run: () => live.current.setTool('ellipse') },
+        { label: 'Polygon', shortcut: 'Y', run: () => live.current.setTool('polygon') },
+        { label: 'Star', shortcut: 'S', run: () => live.current.setTool('star') },
         { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
         { label: 'Pen', shortcut: 'P', run: () => live.current.setTool('pen') },
         { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },

@@ -4,12 +4,13 @@ import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, l
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
 import { apply, invert, mul, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
+import { DEFAULT_STAR_RATIO, shapePath } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import type { FontSource } from '../design/fonts'
-import type { Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, Layer, Override, Paint, TextRun } from '../design/types'
+import type { Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, Layer, Override, Paint, ShapeSpec, TextRun } from '../design/types'
 import {
   LIMIT, MAX_LAYERS, MAX_SVG_MARKUP, type Past, SVG_LAYERS_FULL, layerCount, limitsOf, pastLimit, pastZipLimit, svgMarkupIn, svgMarkupOf
 } from '../design/validate'
@@ -34,7 +35,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 and keeps the view box. png: drawn as the editor draws it, sized to
  *                                                 the PNG's pixels (width or the artboard's, times scale 1 or 2).
  *                                                 plan: { artboards: [{ id, name, width, height }] }, nothing drawn
- *   add { type, props?, parent?, index? }       -> { ids }
+ *   add { type, props?, parent?, index? }       -> { ids }   (type polygon or star adds a path with a shape)
  *   set { layer, props, part?, allArtboards? }  -> { ids }   (`part` writes an instance's override for that inner layer)
  *   delete { layer, allArtboards? }             -> { ids }
  *   move { layer, to: front|back|forward|backward|{ parent, index? }, allArtboards? } -> { ids }
@@ -437,9 +438,11 @@ function layerLine(d: Draft, l: Layer): string {
   return flags.length ? `${line}  ${flags.join(', ')}` : line
 }
 
-const TYPES = ['rect', 'ellipse', 'line', 'path', 'text', 'image', 'group', 'instance', 'connector'] as const
+// polygon and star are shorthand for a path with a shape (R22); they're never a layer's type
+const TYPES = ['rect', 'ellipse', 'line', 'path', 'polygon', 'star', 'text', 'image', 'group', 'instance', 'connector'] as const
 const TYPE_NAMES: Record<string, string> = {
-  rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', path: 'Path', text: 'Text', image: 'Image', group: 'Group', connector: 'Connector'
+  rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', path: 'Path', polygon: 'Polygon', star: 'Star', text: 'Text', image: 'Image',
+  group: 'Group', connector: 'Connector'
 }
 
 function addOp(d: Draft, op: AgentOp): unknown {
@@ -447,7 +450,9 @@ function addOp(d: Draft, op: AgentOp): unknown {
   const type = op.type
   if (type === 'svg') throw new OpError('Add SVG with the svg op, which cleans it first')
   if (typeof type !== 'string' || !(TYPES as readonly string[]).includes(type)) throw new OpError(`type must be one of ${list([...TYPES]).replace(/ and /, ' or ')}`)
-  const props = propsOf(op, type)
+  const shaped = type === 'polygon' || type === 'star'
+  const props = propsOf(op, shaped ? 'path' : type)
+  if (shaped && props.d !== undefined) throw new OpError(`A ${type} is made from shape, not d`)
   const base = {
     id: newId(d.taken), name: '', visible: true, locked: false, opacity: 1, blend: 'normal' as BlendMode, x: 0, y: 0, width: 100,
     height: 100, rotation: 0, scaleX: 1, scaleY: 1
@@ -468,6 +473,12 @@ function addOp(d: Draft, op: AgentOp): unknown {
       if (typeof props.d !== 'string' || !props.d.trim()) throw new OpError('A path needs d (SVG path data in its box)')
       const pb = pathBox(props.d)
       layer = { ...base, type: 'path', d: props.d.trim(), width: pb.w, height: pb.h, fill: black }
+      break
+    }
+    case 'polygon':
+    case 'star': {
+      const shape: ShapeSpec = type === 'star' ? { kind: 'star', count: 5, ratio: DEFAULT_STAR_RATIO } : { kind: 'polygon', count: 3 }
+      layer = { ...base, type: 'path', d: shapePath(shape, base.width, base.height), shape, fill: grey }
       break
     }
     case 'text':
@@ -507,7 +518,8 @@ function addOp(d: Draft, op: AgentOp): unknown {
     }
   }
   layer!.name = nextName(board, name)
-  writeProps(d, board, layer!, props)
+  // a polygon or star's data is made at the size it ends up, whether or not the props name a shape
+  writeProps(d, board, layer!, shaped && props.shape === undefined ? { ...props, shape: {} } : props)
   insert(board, layer!, op.parent, op.index)
   refit(board, new Set([layer!.id]))
   d.changes.push({ verb: 'added', names: [layer!.name] })
@@ -900,7 +912,8 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   // each layer with the keys its type takes, in STYLE_KEYS order whatever order the style came in (a font before its
   // weight); a layer that takes none of them is left out
   const writes = others
-    .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style).map(k => [k, style[k]])) }))
+    // a connector has no start arrow, so a line's leaves its own as it was
+    .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style && !(k === 'arrow' && l.type === 'connector' && style[k] === 'start')).map(k => [k, style[k]])) }))
     .filter(w => Object.keys(w.props).length)
   if (!writes.length) throw new OpError('None of these layers take that style.')
   for (const w of writes) writeProps(d, board, w.l, w.props)

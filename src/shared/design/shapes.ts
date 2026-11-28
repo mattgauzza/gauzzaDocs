@@ -1,6 +1,6 @@
 import { boxOf, fin } from './geometry'
 import { type Seg, parsePath, transformPath, translate } from './path'
-import type { Layer } from './types'
+import type { Layer, ShapeSpec } from './types'
 
 // Shape geometry shared by the renderer, booleans and ops, so what's drawn, what's combined and what's clipped agree.
 
@@ -79,4 +79,32 @@ export function shapeSegs(l: Layer): Seg[] | null {
     }
   }
   return null
+}
+
+/** A star's inner radius over its outer when `ratio` is left out: the pentagram's. */
+export const DEFAULT_STAR_RATIO = 0.382
+
+const round2 = (v: number): number => Math.round(v * 100) / 100 + 0
+
+/**
+ * The path data of a polygon or star in a w x h box (R22): `count` sides, or points with an inner ring at `ratio` of
+ * the outer radius. The first point is at the top middle and the rest go clockwise; the shape is stretched so its points
+ * touch all four sides (a triangle in 100x100 is (50,0), (100,100), (0,100)). Coordinates are rounded to 0.01.
+ */
+export function shapePath(s: ShapeSpec, w: number, h: number): string {
+  const count = Math.min(100, Math.max(3, Math.round(fin(s.count, 3))))
+  const ratio = Math.min(1, Math.max(0.01, fin(s.ratio, DEFAULT_STAR_RATIO)))
+  const total = s.kind === 'star' ? count * 2 : count
+  const pts: [number, number][] = []
+  for (let i = 0; i < total; i++) {
+    const r = s.kind === 'star' && i % 2 ? ratio : 1
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / total
+    pts.push([r * Math.cos(a), r * Math.sin(a)])
+  }
+  const xs = pts.map(p => p[0])
+  const ys = pts.map(p => p[1])
+  const [x0, y0] = [Math.min(...xs), Math.min(...ys)]
+  const [bw, bh] = [Math.max(...xs) - x0, Math.max(...ys) - y0]
+  const at = (v: number, lo: number, span: number, size: number): number => round2(span > 0 ? ((v - lo) / span) * size : size / 2)
+  return pts.map(([x, y], i) => `${i ? 'L' : 'M'}${at(x, x0, bw, w)} ${at(y, y0, bh, h)}`).join('') + 'Z'
 }

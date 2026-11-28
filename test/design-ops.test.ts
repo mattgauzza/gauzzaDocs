@@ -413,7 +413,7 @@ test('svg imports cleaned SVG as a group with new ids and gives SVG back', async
 
 test('add and set check their properties and keep ids unique', async () => {
   const { file, services } = await fresh()
-  await assert.rejects(applyDesignOp(file, { op: 'add', type: 'star' }, services), /type must be one of/)
+  await assert.rejects(applyDesignOp(file, { op: 'add', type: 'hexagon' }, services), /type must be one of/)
   await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { colour: 'red' } }, services), /Unknown property "colour"/)
   await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { x: 'left' } }, services), /x must be a number/)
   await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { fill: 'reddish' } }, services), /fill must be/)
@@ -1536,4 +1536,133 @@ test('pasted text always takes letter spacing, and a paste no layer can take is 
   assert.deepEqual(some.result.ids, [byName(f, 'R').id])
   assert.equal(some.summary, 'pasted a style onto R')
   await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: ['G'], style: { fill: '#ff0000' } }, services), { message: 'None of these layers take that style.' })
+})
+
+// ---------- Task 12d: arrowheads on lines and paths, polygon and star (R21, R22) ----------
+
+const verticesOf = (l: Layer): [number, number][] => ((l as any).d as string).match(/[ML][-\d.]+ [-\d.]+/g)!.map(s => s.slice(1).split(' ').map(Number) as [number, number])
+
+test('arrow takes start, end, both or none on a line and a path, and a connector has no start', async () => {
+  const { file, services } = await withLayers(
+    { ...plainRect('Ln', 0, 0, 100, 0), type: 'line', stroke: { type: 'color', color: '#000000' } } as Layer,
+    { ...plainRect('Pa', 0, 0, 10, 10), type: 'path', d: 'M0 0L10 10' } as Layer,
+    plainRect('Box', 0, 0, 10, 10),
+    { ...plainRect('Co', 0, 0, 0, 0), type: 'connector', from: { layer: 'Box' }, to: { layer: 'Box' }, route: 'straight', arrow: 'end' } as Layer
+  )
+  const set1 = await run(file, services, { op: 'set', layer: 'Ln', props: { arrow: 'start' } })
+  const set = await run(set1.file, services, { op: 'set', layer: 'Pa', props: { arrow: 'start' } })
+  assert.deepEqual([byName(set.file, 'Ln'), byName(set.file, 'Pa')].map(l => (l as any).arrow), ['start', 'start'])
+  // none is the default, so it's left out
+  const none = await run(set.file, services, { op: 'set', layer: 'Ln', props: { arrow: 'none' } })
+  assert.equal('arrow' in byName(none.file, 'Ln'), false)
+  const both = await run(file, services, { op: 'set', layer: 'Co', props: { arrow: 'both' } })
+  assert.equal((byName(both.file, 'Co') as any).arrow, 'both')
+  await assert.rejects(applyDesignOp(file, { op: 'set', layer: 'Co', props: { arrow: 'start' } }, services), { message: 'arrow must be end, both or none' })
+  await assert.rejects(applyDesignOp(file, { op: 'set', layer: 'Ln', props: { arrow: 'up' } }, services), { message: 'arrow must be start, end, both or none' })
+  await assert.rejects(applyDesignOp(file, { op: 'set', layer: 'Box', props: { arrow: 'end' } }, services), { message: /Unknown property "arrow" for a rect layer/ })
+})
+
+test('add polygon makes a named path with a shape and its data', async () => {
+  const { file, services } = await fresh()
+  const a = await run(file, services, { op: 'add', type: 'polygon' })
+  const p = byName(a.file, 'Polygon 1') as any
+  assert.equal(p.type, 'path')
+  assert.deepEqual(p.shape, { kind: 'polygon', count: 3 })
+  assert.equal(p.d, 'M50 0L100 100L0 100Z')
+  assert.deepEqual([p.width, p.height], [100, 100])
+  assert.deepEqual(p.fill, { type: 'color', color: '#d9d9d9' })
+  const b = await run(a.file, services, { op: 'add', type: 'polygon' })
+  assert.ok(all(b.file).some(l => l.name === 'Polygon 2'), all(b.file).map(l => l.name).join(', '))
+  assert.equal(a.summary, 'added Polygon 1')
+})
+
+test('add star makes 10 vertices with the first at the top middle, and takes its box and shape from props', async () => {
+  const { file, services } = await fresh()
+  const a = await run(file, services, { op: 'add', type: 'star', props: { width: 200, height: 200 } })
+  const s = byName(a.file, 'Star 1') as any
+  assert.equal(s.shape.kind, 'star')
+  assert.equal(s.shape.count, 5)
+  assert.equal(s.shape.ratio, 0.382)
+  const v = verticesOf(s)
+  assert.equal(v.length, 10)
+  assert.deepEqual(v[0], [100, 0])
+  assert.deepEqual([s.width, s.height], [200, 200])
+  const seven = await run(file, services, { op: 'add', type: 'star', props: { shape: { count: 7, ratio: 0.5 } } })
+  assert.deepEqual((byName(seven.file, 'Star 1') as any).shape, { kind: 'star', count: 7, ratio: 0.5 })
+  assert.equal(verticesOf(byName(seven.file, 'Star 1')).length, 14)
+  // a polygon or star takes its data from its shape
+  await assert.rejects(applyDesignOp(file, { op: 'add', type: 'star', props: { d: 'M0 0L1 1' } }, services), { message: 'A star is made from shape, not d' })
+})
+
+test('set shape keeps the kind, remakes the data, and a resize scales it and keeps the shape', async () => {
+  const { file, services } = await fresh()
+  const a = await run(file, services, { op: 'add', type: 'star' })
+  const six = await run(a.file, services, { op: 'set', layer: 'Star 1', props: { shape: { count: 6 } } })
+  const s6 = byName(six.file, 'Star 1') as any
+  assert.equal(s6.shape.kind, 'star')
+  assert.equal(s6.shape.count, 6)
+  assert.equal(s6.shape.ratio, 0.382)
+  assert.equal(verticesOf(s6).length, 12)
+  const wide = await run(six.file, services, { op: 'set', layer: 'Star 1', props: { width: 400 } })
+  const w = byName(wide.file, 'Star 1') as any
+  assert.deepEqual(w.shape, s6.shape)
+  assert.deepEqual([w.width, w.height], [400, 100])
+  const xs = verticesOf(w).map(p => p[0])
+  assert.equal(Math.max(...xs), 400)
+  assert.equal(Math.min(...xs), 0)
+  // a size and a shape together make the data at the new size
+  const both = await run(a.file, services, { op: 'set', layer: 'Star 1', props: { width: 200, height: 50, shape: { ratio: 0.2 } } })
+  const bs = byName(both.file, 'Star 1') as any
+  assert.equal(bs.d, (await import('../src/shared/design/shapes')).shapePath(bs.shape, 200, 50))
+})
+
+test('set d drops the shape, and set shape on a plain path needs a kind', async () => {
+  const { file, services } = await fresh()
+  const a = await run(file, services, { op: 'add', type: 'polygon' })
+  const edited = await run(a.file, services, { op: 'set', layer: 'Polygon 1', props: { d: 'M0 0L10 0L5 10Z' } })
+  const p = byName(edited.file, 'Polygon 1') as any
+  assert.equal('shape' in p, false)
+  assert.equal(p.d, 'M0 0L10 0L5 10Z')
+  await assert.rejects(applyDesignOp(edited.file, { op: 'set', layer: 'Polygon 1', props: { shape: { count: 4 } } }, services), { message: 'shape needs a kind: polygon or star' })
+  const remade = await run(edited.file, services, { op: 'set', layer: 'Polygon 1', props: { shape: { kind: 'polygon', count: 4 } } })
+  assert.equal(verticesOf(byName(remade.file, 'Polygon 1')).length, 4)
+  await assert.rejects(applyDesignOp(a.file, { op: 'set', layer: 'Polygon 1', props: { d: 'M0 0L1 1', shape: { count: 4 } } }, services), { message: 'Give d or shape, not both' })
+  const gone = await run(a.file, services, { op: 'set', layer: 'Polygon 1', props: { shape: 'none' } })
+  assert.equal('shape' in byName(gone.file, 'Polygon 1'), false)
+  assert.equal((byName(gone.file, 'Polygon 1') as any).d, 'M50 0L100 100L0 100Z')
+})
+
+test('a shape count and ratio are checked', async () => {
+  const { file, services } = await fresh()
+  const a = await run(file, services, { op: 'add', type: 'polygon' })
+  const bad = (shape: unknown, message: string) => assert.rejects(applyDesignOp(a.file, { op: 'set', layer: 'Polygon 1', props: { shape } }, services), { message })
+  await bad({ count: 2 }, 'shape count must be a whole number from 3 to 100')
+  await bad({ count: 101 }, 'shape count must be a whole number from 3 to 100')
+  await bad({ count: 4.5 }, 'shape count must be a whole number from 3 to 100')
+  await bad({ ratio: 0 }, 'shape ratio must be from 0.01 to 1')
+  await bad({ ratio: 1.5 }, 'shape ratio must be from 0.01 to 1')
+  await bad({ kind: 'hexagon' }, 'shape kind must be polygon or star')
+  await bad('big', 'shape must be an object like { "count": 6 }')
+  const ok = await run(a.file, services, { op: 'set', layer: 'Polygon 1', props: { shape: { count: '8' } } })
+  assert.equal((byName(ok.file, 'Polygon 1') as any).shape.count, 8)
+})
+
+test('pasting a line\'s style gives another line its arrow, and a rect none', async () => {
+  const { file, services } = await withLayers(
+    { ...plainRect('Src', 0, 0, 100, 0), type: 'line', stroke: { type: 'color', color: '#000000' }, arrow: 'end' } as Layer,
+    { ...plainRect('Dst', 0, 20, 100, 0), type: 'line', stroke: { type: 'color', color: '#ff0000' } } as Layer,
+    plainRect('Box', 0, 40, 10, 10)
+  )
+  assert.equal(styleProps(file.design, layers(file)[0], { resolve: false }).arrow, 'end')
+  const out = await run(file, services, { op: 'pasteStyle', from: 'Src', layers: ['Dst', 'Box'] })
+  assert.equal((byName(out.file, 'Dst') as any).arrow, 'end')
+  assert.equal('arrow' in byName(out.file, 'Box'), false)
+  // a start arrow doesn't reach a connector, which has none
+  const co = { ...plainRect('Co', 0, 0, 0, 0), type: 'connector', from: { layer: 'Box' }, to: { layer: 'Box' }, route: 'straight', arrow: 'end' } as Layer
+  const f2 = { ...file, design: structuredClone(file.design) }
+  f2.design.artboards[0].layers.push(co)
+  const start = await run(f2, services, { op: 'set', layer: 'Src', props: { arrow: 'start' } })
+  const pasted = await run(start.file, services, { op: 'pasteStyle', from: 'Src', layers: ['Co', 'Dst'] })
+  assert.equal((byName(pasted.file, 'Co') as any).arrow, 'end')
+  assert.equal((byName(pasted.file, 'Dst') as any).arrow, 'start')
 })

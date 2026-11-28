@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin } from '../../../shared/design/geometry'
-import { pathToString, transformPath } from '../../../shared/design/path'
+import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
+import { shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
 import { applyDesignOp } from '../../../shared/ops/design'
@@ -141,6 +142,10 @@ function outline(shape: { type: string; props: Record<string, unknown> }, m: Mat
       const t = (i / 48) * 2 * Math.PI
       return map([x + w / 2 + (w / 2) * Math.cos(t), y + h / 2 + (h / 2) * Math.sin(t)])
     })
+  }
+  if (shape.type === 'polygon' || shape.type === 'star') {
+    const own = { kind: shape.type, count: shape.type === 'star' ? 5 : 3 } as const
+    return parsePath(shapePath(own, w, h)).filter(sg => sg.c !== 'Z').map(sg => map([x + sg.v[0], y + sg.v[1]]))
   }
   return [map([x, y]), map([x + w, y]), map([x + w, y + h]), map([x, y + h])]
 }
@@ -604,8 +609,8 @@ export function Canvas(p: Props) {
     )
   }
 
-  /** Drawing a rectangle, ellipse or line: the outline follows the drag, and release adds it as one layer. */
-  const startDraw = (e: React.PointerEvent, board: string, kind: 'rect' | 'ellipse' | 'line') => {
+  /** Drawing a rectangle, ellipse, polygon, star or line: the outline follows the drag, and release adds it as one layer. */
+  const startDraw = (e: React.PointerEvent, board: string, kind: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line') => {
     const b = boardOf(board)
     if (!b) return
     e.preventDefault()
@@ -1205,7 +1210,7 @@ export function Canvas(p: Props) {
     const board = over ?? P.sel.board
     const b = boardOf(board)
     if (!b) return
-    if (P.tool === 'rect' || P.tool === 'ellipse' || P.tool === 'line') return startDraw(e, board, P.tool)
+    if (P.tool === 'rect' || P.tool === 'ellipse' || P.tool === 'polygon' || P.tool === 'star' || P.tool === 'line') return startDraw(e, board, P.tool)
     if (P.tool === 'connector') return startConnect(e, board)
     if (P.tool === 'eyedropper') return eyedrop(e, board)
     if (P.tool === 'text') return startText(e, board)

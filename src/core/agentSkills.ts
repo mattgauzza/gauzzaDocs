@@ -177,6 +177,12 @@ Borders sit centered on the outline unless you set strokeAlign to inside or outs
 stroke takes cap (butt, round or square) and join (miter, round or bevel):
 \`gdocs design set post.gdesign --layer Card --props '{"strokeAlign":"inside","join":"round"}'\`.
 
+Lines and paths take an arrowhead at the start, the end or both, with arrow set to start, end, both or none:
+\`gdocs design add post.gdesign --type line --name Pointer --x 100 --y 100 --w 300 --h 0 --props '{"stroke":"#000000","strokeWidth":4,"arrow":"end"}'\`.
+Add a polygon or star with \`add --type polygon\` or \`add --type star\`. They start with 3 sides or 5 points, and shape
+changes them: \`gdocs design set post.gdesign --layer Star --props '{"shape":{"count":7,"ratio":0.5}}'\` (count is the
+sides or points, 3 to 100; ratio is a star's inner radius over its outer, 0.01 to 1). Setting d on one makes it a plain path.
+
 A layer takes up to 8 shadows, drawn in order with the first lowest. spread grows a shadow (negative shrinks it) and
 inner draws it inside the layer:
 \`gdocs design set post.gdesign --layer Card --props '{"shadows":[{"y":4,"blur":8,"color":"#00000040"},{"inner":true,"y":1,"blur":2,"color":"#ffffff80"}]}'\`.

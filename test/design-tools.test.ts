@@ -149,14 +149,49 @@ test('the artboard in view covers the middle of the viewport, else shows the mos
 
 test('the keys and labels', () => {
   assert.equal(TOOL_KEYS.r, 'rect')
-  const keys: Record<string, Tool> = { v: 'select', o: 'ellipse', l: 'line', p: 'pen', t: 'text', x: 'connector', i: 'eyedropper', h: 'hand' }
+  const keys: Record<string, Tool> = { v: 'select', o: 'ellipse', l: 'line', p: 'pen', t: 'text', x: 'connector', i: 'eyedropper', h: 'hand', y: 'polygon', s: 'star' }
   for (const [k, t] of Object.entries(keys)) assert.equal(TOOL_KEYS[k], t)
   assert.equal(TOOL_LABELS.rect, 'Rectangle (R)')
   assert.equal(TOOL_LABELS.image, 'Picture (Ctrl+Shift+K)')
-  assert.equal(Object.keys(TOOL_LABELS).length, 10)
+  assert.equal(Object.keys(TOOL_LABELS).length, 12)
 })
 
 test('only the select tool shows resize and rotate handles and takes a press on an artboard label', () => {
   assert.equal(handlesFor('select'), true)
   for (const t of TOOLS.filter(t => t !== 'select')) assert.equal(handlesFor(t), false, t)
+})
+
+// ---------- Task 12d: polygon and star tools ----------
+
+test('Y picks the polygon tool and S the star tool, and they are in the strip with labels', () => {
+  assert.equal(TOOL_KEYS.y, 'polygon')
+  assert.equal(TOOL_KEYS.s, 'star')
+  assert.equal(TOOL_LABELS.polygon, 'Polygon (Y)')
+  assert.equal(TOOL_LABELS.star, 'Star (S)')
+  assert.ok(TOOLS.includes('polygon' as Tool) && TOOLS.includes('star' as Tool))
+  assert.equal(handlesFor('polygon'), false)
+  assert.equal(handlesFor('star'), false)
+})
+
+test('a star drag draws the box between its corners as a star add, and a click draws 100 x 100', () => {
+  const s = shapeFromDrag('star', [10, 10], [110, 60], none, same)
+  assert.equal(s.type, 'star')
+  assert.deepEqual(box(s), [10, 10, 100, 50])
+  assert.equal(s.props.fill, '#d9d9d9')
+  const p = shapeFromDrag('polygon', [200, 100], [200, 100], none, same)
+  assert.equal(p.type, 'polygon')
+  assert.deepEqual(box(p), [150, 50, 100, 100])
+  // Shift makes it square, Alt draws from the center
+  assert.deepEqual(box(shapeFromDrag('polygon', [0, 0], [100, 40], { shift: true, alt: false }, same)), [0, 0, 100, 100])
+  assert.deepEqual(box(shapeFromDrag('star', [50, 50], [70, 60], { shift: false, alt: true }, same)), [30, 40, 40, 20])
+})
+
+test('the add op takes a drawn polygon or star', async () => {
+  const file = { design: newDesign('instagram'), assets: {} }
+  const s = shapeFromDrag('star', [10, 10], [110, 60], none, same)
+  const out = await applyDesignOp(file, { op: 'add', type: s.type, props: s.props }, {})
+  const l = out.file!.design.artboards[0].layers[0] as Layer & { shape?: unknown }
+  assert.equal(l.type, 'path')
+  assert.equal(l.name, 'Star 1')
+  assert.deepEqual([l.x, l.y, l.width, l.height], [10, 10, 100, 50])
 })

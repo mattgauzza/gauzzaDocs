@@ -1,13 +1,15 @@
 import { TOOLS, TOOL_LABELS, type Tool } from './tools'
 
 /** Tools that do something now (every one in the strip). */
-export const READY: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'line', 'pen', 'text', 'image', 'connector', 'eyedropper']
+export const READY: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'polygon', 'star', 'line', 'pen', 'text', 'image', 'connector', 'eyedropper']
 
 const ICONS: Record<Tool, React.ReactNode> = {
   select: <path d="M6 3l12 8-5.2 1.2L16 19l-2.4 1-3-6.6L7 17.5z" fill="currentColor" stroke="none" />,
   hand: <path d="M8 13V6.5a1.5 1.5 0 013 0V11m0-5.5v-1a1.5 1.5 0 013 0V11m0-5a1.5 1.5 0 013 0v8a6 6 0 01-6 6h-.5a6 6 0 01-5-2.7L4 14.5a1.4 1.4 0 012.2-1.6L8 15" />,
   rect: <rect x="4" y="6" width="16" height="12" rx="1" />,
   ellipse: <ellipse cx="12" cy="12" rx="8" ry="6" />,
+  polygon: <path d="M12 4l7.5 5.5-2.9 9H7.4l-2.9-9z" />,
+  star: <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" />,
   line: <path d="M5 19L19 5" />,
   pen: <path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z M14 6.5l3.5 3.5" />,
   text: <path d="M6 6h12M12 6v13M9 19h6" />,

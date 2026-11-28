@@ -1,14 +1,15 @@
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
+import { DEFAULT_STAR_RATIO, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
 import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
 import type {
-  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, TextLayer, TextRun, Timing
+  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextRun, Timing
 } from '../design/types'
 import { shadowsOf, storeShadows } from '../design/effects'
-import { CAPS, JOINS, MAX_DASH, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
+import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
@@ -214,8 +215,8 @@ export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', '
 const BY_TYPE: Record<string, string[]> = {
   rect: ['radius', 'strokeAlign'],
   ellipse: ['strokeAlign'],
-  line: [],
-  path: ['d', 'strokeAlign'],
+  line: ['arrow'],
+  path: ['d', 'strokeAlign', 'arrow', 'shape'],
   text: TEXT_PROPS,
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
@@ -543,11 +544,11 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
  * before the weight and italic that pick its face.
  */
 export const STYLE_KEYS: string[] = [
-  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'opacity', 'blend', 'shadows', 'blur', 'radius',
+  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'opacity', 'blend', 'shadows', 'blur', 'radius',
   'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight'
 ]
 /** The keys that paint a fill or stroke, which only layers that draw one take. */
-const PAINT_STYLE = new Set(['fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join'])
+const PAINT_STYLE = new Set(['fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow'])
 /** Layers that draw a fill or stroke of their own: a group, picture, instance or svg layer would keep one it never draws. */
 const PAINTED = new Set(['rect', 'ellipse', 'line', 'path', 'text', 'connector'])
 
@@ -585,6 +586,7 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
   if (keys.has('strokeAlign')) out.strokeAlign = l.strokeAlign ?? 'center'
   if (keys.has('cap')) out.cap = l.cap ?? 'butt'
   if (keys.has('join')) out.join = l.join ?? 'miter'
+  if (keys.has('arrow')) out.arrow = (l as { arrow?: string }).arrow ?? 'none'
   out.opacity = fin(l.opacity, 1)
   out.blend = l.blend || 'normal'
   out.shadows = shadowsOf(l).map(s => ({ ...s }))
@@ -733,7 +735,10 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       }
       case 'd':
         if (typeof v !== 'string' || !parsePath(v).length) throw new OpError('d must be SVG path data')
+        if (props.shape !== undefined) throw new OpError('Give d or shape, not both')
         L.d = v.trim()
+        // data that's been edited is no longer what a shape makes (R22)
+        if (l.type === 'path') delete l.shape
         break
       case 'text':
         if (l.type === 'text') l.runs = [{ ...(l.runs[0] ?? { font: DEFAULT_FONT, size: 24 }), text: text('text', v) }]
@@ -814,8 +819,16 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         L.route = oneOf('route', v, ['straight', 'orthogonal'] as const)
         break
       case 'arrow':
-        L.arrow = oneOf('arrow', v, ['end', 'both', 'none'] as const)
+        if (l.type === 'connector') L.arrow = oneOf('arrow', v, ['end', 'both', 'none'] as const)
+        else {
+          // a line's or path's default is none, so none is left out (R21)
+          const a = oneOf('arrow', v, ['start', 'end', 'both', 'none'] as const)
+          if (a === 'none') delete L.arrow
+          else L.arrow = a
+        }
         break
+      case 'shape':
+        break // after the loop, once a new size is in
       case 'points':
         if (v === null || v === 'none') delete L.points
         else if (Array.isArray(v)) {
@@ -837,9 +850,42 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
     if (h !== undefined && Math.abs(h - fh) < 0.01) [l.height, h] = [Math.min(MAX_SIZE, h), undefined]
   }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
+  if (props.shape !== undefined) writeShape(l, props.shape)
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
+}
+
+/**
+ * Sets a path's shape (R22): the given fields merged over the path's old shape, then its data made again at its size.
+ * `none` (or null) takes the shape away and keeps the data. A path with no shape needs a kind to start one.
+ */
+function writeShape(l: Layer, v: unknown): void {
+  if (l.type !== 'path') throw new OpError('Only a path has a shape')
+  if (v === null || v === 'none') {
+    delete l.shape
+    return
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('shape must be an object like { "count": 6 }')
+  const given = v as Record<string, unknown>
+  const kind = given.kind === undefined ? l.shape?.kind : oneOf('shape kind', given.kind, SHAPE_KINDS)
+  if (!kind) throw new OpError('shape needs a kind: polygon or star')
+  let count = l.shape?.count ?? (kind === 'star' ? 5 : 3)
+  if (given.count !== undefined) {
+    const c = typeof given.count === 'string' && given.count.trim() !== '' ? Number(given.count) : given.count
+    if (typeof c !== 'number' || !Number.isInteger(c) || c < 3 || c > MAX_SHAPE_COUNT) throw new OpError(`shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`)
+    count = c
+  }
+  // a ratio is checked whatever the kind, but only a star keeps one
+  let ratio = l.shape?.ratio ?? DEFAULT_STAR_RATIO
+  if (given.ratio !== undefined) {
+    const r = typeof given.ratio === 'string' && given.ratio.trim() !== '' ? Number(given.ratio) : given.ratio
+    if (typeof r !== 'number' || !(r >= 0.01 && r <= 1)) throw new OpError('shape ratio must be from 0.01 to 1')
+    ratio = r
+  }
+  const spec: ShapeSpec = kind === 'star' ? { kind, count, ratio } : { kind, count }
+  l.shape = spec
+  l.d = shapePath(spec, fin(l.width, 0), fin(l.height, 0))
 }
 
 /**

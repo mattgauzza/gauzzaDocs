@@ -3,20 +3,22 @@ import { type Matrix, type Placed, apply, invert } from './selection'
 
 // The design editor's drawing tools: their keys and labels, and the shape a drag draws. Pure.
 
-export type Tool = 'select' | 'rect' | 'ellipse' | 'line' | 'pen' | 'text' | 'image' | 'connector' | 'eyedropper' | 'hand'
+export type Tool = 'select' | 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'pen' | 'text' | 'image' | 'connector' | 'eyedropper' | 'hand'
 
 /** The tools in the order the strip shows them. */
-export const TOOLS: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'line', 'pen', 'text', 'image', 'connector', 'eyedropper']
+export const TOOLS: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'polygon', 'star', 'line', 'pen', 'text', 'image', 'connector', 'eyedropper']
 
 /** One key picks a tool, while focus isn't in a field. The picture tool is Ctrl+Shift+K. */
 export const TOOL_KEYS: Record<string, Tool> = {
-  v: 'select', r: 'rect', o: 'ellipse', l: 'line', p: 'pen', t: 'text', x: 'connector', i: 'eyedropper', h: 'hand'
+  v: 'select', r: 'rect', o: 'ellipse', y: 'polygon', s: 'star', l: 'line', p: 'pen', t: 'text', x: 'connector', i: 'eyedropper', h: 'hand'
 }
 
 export const TOOL_LABELS: Record<Tool, string> = {
   select: 'Move (V)',
   rect: 'Rectangle (R)',
   ellipse: 'Ellipse (O)',
+  polygon: 'Polygon (Y)',
+  star: 'Star (S)',
   line: 'Line (L)',
   pen: 'Pen (P)',
   text: 'Text (T)',
@@ -42,13 +44,13 @@ const r2 = (v: number): number => Math.round(v * 100) / 100 + 0
 /**
  * The shape a drag draws, as the type and props an `add` op takes. `from` and `to` are artboard points; `toParent` maps
  * them into the space the shape is added to (the inverse of the entered group's `outer`, or the identity), and the box
- * is worked out there, since that is where x, y, width and height are read. Shift keeps a rectangle or ellipse square
+ * is worked out there, since that is where x, y, width and height are read. Shift keeps a rectangle, ellipse, polygon or star square
  * and turns a line to the nearest 45 degrees. Alt draws from the center (a line out from its start both ways). A click
  * with no drag (`to` the same as `from`) makes a 100 x 100 shape centered on it, or a line 100 long to the right. A line
  * runs corner to corner of its box, so one drawn up and to the right is the down and right box, flipped.
  */
 export function shapeFromDrag(
-  tool: 'rect' | 'ellipse' | 'line',
+  tool: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line',
   from: Point,
   to: Point,
   mods: { shift: boolean; alt: boolean },
