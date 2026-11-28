@@ -4,10 +4,10 @@ import type { TextLayer, TextRun } from './types'
 
 // Text layout for designs, measured with the font files themselves (fontkit), so line breaks are the same in the
 // editor, `gdocs look`, thumbnails and every export. Positions are in artboard coordinates: `x` is where a line or
-// span starts, a line's `y` is its baseline.
+// span starts, a line's `y` is its baseline, `top` where the line starts and `height` how much of the text it takes.
 
 export interface TextSpan { text: string; run: number; x: number; width: number }
-export interface TextLine { x: number; y: number; width: number; spans: TextSpan[] }
+export interface TextLine { x: number; y: number; top: number; height: number; width: number; spans: TextSpan[] }
 export interface TextLayout { lines: TextLine[]; height: number; overflow: boolean }
 
 const EPS = 1e-6
@@ -32,7 +32,7 @@ export function num(v: number, digits = 2): string {
 
 let segmenter: Intl.Segmenter | null = null
 /** User-perceived characters, so a letter and its combining marks break together. */
-function graphemes(s: string): string[] {
+export function graphemes(s: string): string[] {
   if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return Array.from(s)
   segmenter ??= new Intl.Segmenter('en', { granularity: 'grapheme' })
   return Array.from(segmenter.segment(s), x => x.segment)
@@ -78,6 +78,31 @@ function shape(fonts: FontSource, run: TextRun, text: string): Shaped {
 const scaleOf = (font: any, run: TextRun): number => sizeOf(run) / (font?.unitsPerEm || 1000)
 
 const advance = (g: any, p: any): number => p?.xAdvance ?? g?.advanceWidth ?? 0
+
+/** How wide `text` in `run` is, shaped as layout and drawing shape it. */
+export const textWidth = (fonts: FontSource, run: TextRun, text: string): number => shape(fonts, run, text).width
+
+/**
+ * Where each glyph of `text` in `run` is drawn, shaped as layout and drawing shape it: the UTF-16 offset of its first
+ * character and its pen x from the start of the text (the same sums glyphPath draws at), ending with the text's length
+ * at its width. null when the glyphs don't account for the text one character after another.
+ */
+export function glyphStarts(fonts: FontSource, run: TextRun, text: string): { at: number; x: number }[] | null {
+  const { glyphs, positions, k, spacing, width } = shape(fonts, run, text)
+  const out: { at: number; x: number }[] = []
+  let at = 0
+  let pen = 0
+  for (let i = 0; i < glyphs.length; i++) {
+    const codes = glyphs[i]?.codePoints
+    if (!Array.isArray(codes) || !codes.length) return null
+    out.push({ at, x: pen })
+    for (const c of codes) at += typeof c === 'number' && c > 0xffff ? 2 : 1
+    pen += advance(glyphs[i], positions[i]) * k + spacing
+  }
+  if (at !== text.length) return null
+  out.push({ at, x: width })
+  return out
+}
 
 function ascentOf(fonts: FontSource, run: TextRun): number {
   const font = fonts.get(run.font).font
@@ -247,12 +272,14 @@ export function layoutText(layer: TextLayer, fonts: FontSource, overrideText?: s
     }
     const x0 = layer.align === 'center' ? box.x + (box.w - width) / 2 : layer.align === 'right' ? box.x + box.w - width : box.x
     for (const s of spans) s.x += x0
-    lines.push({ x: x0, y: 0, width, spans })
+    lines.push({ x: x0, y: 0, top: 0, height: 0, width, spans })
   }
 
   const height = metrics.reduce((a, m) => a + m.lh, 0)
   let top = layer.valign === 'middle' ? box.y + (box.h - height) / 2 : layer.valign === 'bottom' ? box.y + box.h - height : box.y
   lines.forEach((l, i) => {
+    l.top = top
+    l.height = metrics[i].lh
     l.y = top + metrics[i].ascent
     top += metrics[i].lh
   })

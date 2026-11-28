@@ -389,7 +389,7 @@ export default function DesignEditor(props: EditorProps) {
     return out
   }
   // ---------- tools ----------
-  /** Picks a tool. The picture tool opens the file picker instead, and text and pen wait for their own work. */
+  /** Picks a tool. The picture tool opens the file picker instead, and the pen waits for its own work. */
   const setTool = (t: Tool) => {
     if (t === 'image') return pictureInput.current?.click()
     if (!READY.includes(t)) return
@@ -622,6 +622,7 @@ export default function DesignEditor(props: EditorProps) {
       { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
       { label: 'Ellipse', shortcut: 'O', run: () => live.current.setTool('ellipse') },
       { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
+      { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },
       { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
       { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
     ],

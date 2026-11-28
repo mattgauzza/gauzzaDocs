@@ -1,7 +1,7 @@
 import { TOOLS, TOOL_LABELS, type Tool } from './tools'
 
-/** Tools that do something now. The others (text and pen) show in the strip and wait for their own work. */
-export const READY: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'line', 'image', 'connector', 'eyedropper']
+/** Tools that do something now. The other (the pen) shows in the strip and waits for its own work. */
+export const READY: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'line', 'text', 'image', 'connector', 'eyedropper']
 
 const ICONS: Record<Tool, React.ReactNode> = {
   select: <path d="M6 3l12 8-5.2 1.2L16 19l-2.4 1-3-6.6L7 17.5z" fill="currentColor" stroke="none" />,

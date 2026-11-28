@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, fin } from '../../../shared/design/geometry'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
-import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
+import { cleanText } from '../../../shared/design/text'
+import type { Artboard, Design, DesignFile, Layer, Paint, TextRun } from '../../../shared/design/types'
 import { applyDesignOp } from '../../../shared/ops/design'
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
@@ -11,6 +12,7 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
+import { type CaretStop, caretStops, moveStop, nearestStop, plainText, spliceRuns, stopFor } from './textEdit'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
@@ -132,6 +134,36 @@ function outline(shape: { type: string; props: Record<string, unknown> }, m: Mat
 interface Preview { board: string; design: Design; n: number }
 
 /**
+ * A text editing session: the layer it edits and the runs it holds now. A new layer has no id until its first preview
+ * names one, and is added (by `fresh`, the add op's props and the group it goes into) only when the session ends with
+ * text in it.
+ */
+interface Edit {
+  board: string
+  /** its preview's number */
+  n: number
+  id: string | null
+  fresh: { props: Record<string, unknown>; parent: string | null } | null
+  /** the runs it started from, and the runs now */
+  start: TextRun[]
+  runs: TextRun[]
+  /** the plain text the textarea held at its last input */
+  text: string
+  /** where the caret goes first: a point on the artboard, all of the text, or the start */
+  place: Point | 'all' | null
+  /** the line the caret shows on when its index ends one line and starts the next, and the x Up and Down keep going for */
+  line: number | null
+  goal: number | null
+  /** a new layer's preview: one add worked out at a time, the newest text last */
+  busy: boolean
+  queued: boolean
+  done: boolean
+}
+
+/** A text session's selection, as the textarea holds it. */
+interface Caret { s: number; e: number; back: boolean }
+
+/**
  * The design editor's canvas: every artboard side by side, each drawn by designToSvg (raster), with the selection,
  * handles and agent flashes drawn over it. Click selects (Shift adds), dragging moves, the eight handles resize (Shift
  * keeps the shape), dragging empty canvas draws a marquee, a double-click enters a group, and Space-drag or the middle
@@ -162,6 +194,13 @@ export function Canvas(p: Props) {
   const [space, setSpace] = useState(false)
   const spaceRef = useRef(false)
   const [panning, setPanning] = useState(false)
+  /** The text editing session under way, its hidden textarea, and the selection it holds. */
+  const editRef = useRef<Edit | null>(null)
+  const [, bump] = useState(0)
+  const ta = useRef<HTMLTextAreaElement>(null)
+  const [caret, setCaret] = useState<Caret | null>(null)
+  /** Set by a press that places the caret, so the mousedown after it keeps focus in the textarea. */
+  const keepFocus = useRef(false)
 
   const design = preview?.design ?? p.file.design
   /** Each artboard's layers by id, where they're drawn (following a drag). */
@@ -174,6 +213,15 @@ export function Canvas(p: Props) {
     () => (preview ? designToSvg(preview.design, preview.board, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster' }) : ''),
     [preview]
   )
+  const placedRef = useRef(placedBy)
+  placedRef.current = placedBy
+  /** The layer a text session edits, as drawn now (its preview's), and where the caret can stand in it. */
+  const edit = editRef.current
+  const editing = edit?.id ? placedBy.get(edit.board)?.get(edit.id) : undefined
+  const editLayer = editing?.layer.type === 'text' ? editing.layer : null
+  const stops = useMemo(() => (editLayer ? caretStops(editLayer, p.fonts) : []), [editLayer, p.fonts])
+  const stopsRef = useRef(stops)
+  stopsRef.current = stops
 
   /** Placed layers on the design as committed (what a new drag starts from). */
   const committed = (board: string): Map<string, Placed> => {
@@ -281,9 +329,20 @@ export function Canvas(p: Props) {
       setSpace(on)
     }
     const down = (e: KeyboardEvent) => {
-      if (e.key !== ' ' || elsewhere(e)) return
+      if (elsewhere(e) || e.target === ta.current) return
+      if (e.key === 'Enter' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) return enter(e)
+      if (e.key !== ' ') return
       e.preventDefault()
       if (!e.repeat) set(true)
+    }
+    // Enter on one selected text layer edits it, all of its text selected
+    const enter = (e: KeyboardEvent) => {
+      const P = pr.current
+      if (P.tool !== 'select' || editRef.current || P.sel.ids.length !== 1) return
+      const q = committed(P.sel.board).get(P.sel.ids[0])
+      if (q?.layer.type !== 'text' || q.locked) return
+      e.preventDefault()
+      startEdit(P.sel.board, { id: q.layer.id }, 'all')
     }
     const up = (e: KeyboardEvent) => e.key === ' ' && set(false)
     const blur = () => set(false)
@@ -611,10 +670,310 @@ export function Canvas(p: Props) {
     void P.onOps(P.sel.board, ops)
   }
 
+  // ---------- editing text: a hidden textarea holds the plain text, the canvas previews it and draws its caret ----------
+  /** The layer a session edits, as drawn now. */
+  const editPlaced = (s: Edit): Placed | undefined => (s.id ? placedRef.current.get(s.board)?.get(s.id) : undefined)
+  /** A point on the artboard in a placed layer's box coordinates, and back. */
+  const toBox = (q: Placed, pt: Point): Point | null => {
+    const inv = invert(q.matrix)
+    if (!inv) return null
+    const [x, y] = apply(inv, pt)
+    return [x - q.box.x, y - q.box.y]
+  }
+  const fromBox = (q: Placed, [x, y]: Point): Point => apply(q.matrix, [q.box.x + x, q.box.y + y])
+  const freshOp = (s: Edit): AgentOp => ({
+    op: 'add', type: 'text', props: { ...s.fresh!.props, text: s.text }, ...(s.fresh!.parent ? { parent: s.fresh!.parent } : {})
+  })
+  /** The selection as the textarea holds it now. */
+  const syncCaret = () => {
+    const t = ta.current
+    if (!t || !editRef.current) return
+    const next: Caret = { s: t.selectionStart, e: t.selectionEnd, back: t.selectionDirection === 'backward' }
+    setCaret(c => (c && c.s === next.s && c.e === next.e && c.back === next.back ? c : next))
+  }
+  /** Shows the session's text: a set of its runs on the layer, or a new layer's add op, worked out as the op does it. */
+  const previewEdit = (s: Edit) => {
+    if (!s.fresh) {
+      const id = s.id!
+      const runs = s.runs
+      return showPreview(s.n, s.board, () => edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]])))
+    }
+    if (s.busy) return void (s.queued = true)
+    s.busy = true
+    void applyDesignOp(pr.current.file, { ...freshOp(s), artboard: s.board }, { fonts: pr.current.fonts })
+      .then(
+        r => {
+          const d = r.file?.design
+          if (!d || s.done) return
+          s.id = idsOf(r.result)[0] ?? s.id
+          showPreview(s.n, s.board, () => d)
+        },
+        () => {}
+      )
+      .finally(() => {
+        s.busy = false
+        if (s.queued && !s.done) {
+          s.queued = false
+          previewEdit(s)
+        }
+      })
+  }
+  /**
+   * Starts editing an existing text layer (`id`) or a new one (`fresh`), ending any session under way first. `place` is
+   * where the caret goes: a point on the artboard, all of the text, or the start.
+   */
+  const startEdit = (board: string, target: { id: string } | { fresh: NonNullable<Edit['fresh']> }, place: Edit['place']) => {
+    endEdit()
+    let start: TextRun[] = []
+    let id: string | null = null
+    if ('id' in target) {
+      const placed = committed(board)
+      const q = placed.get(target.id)
+      if (!q || q.layer.type !== 'text' || q.locked) return
+      start = q.layer.runs
+      id = q.layer.id
+      pr.current.onSelect({ board, ids: [id], scope: parentOf(placed, id) })
+    } else {
+      // a new layer: nothing else stays selected while it's typed
+      const sel = pr.current.sel
+      pr.current.onSelect({ board, ids: [], scope: sel.board === board ? sel.scope : null })
+    }
+    const s: Edit = {
+      board, n: ++drags.current, id, fresh: 'fresh' in target ? target.fresh : null, start, runs: start, text: plainText(start),
+      place, line: null, goal: null, busy: false, queued: false, done: false
+    }
+    editRef.current = s
+    setCaret(null)
+    bump(v => v + 1)
+    // a new layer shows (empty, with its caret) straight away
+    if (s.fresh) previewEdit(s)
+  }
+  /**
+   * Ends the session under way: one op when anything changed (a set of the runs, or the add of a new layer that has text),
+   * nothing otherwise. Its preview stays until the op is in, so the text never blinks back.
+   */
+  const endEdit = () => {
+    const s = editRef.current
+    if (!s) return
+    editRef.current = null
+    s.done = true
+    setCaret(null)
+    bump(v => v + 1)
+    const P = pr.current
+    if (pending.current?.n === s.n) drawPending()
+    if (s.fresh) {
+      if (P.tool === 'text') P.onTool('select')
+      if (!s.text.trim()) return dropPreview(s.n)
+      const parent = s.fresh.parent
+      void P.onOps(s.board, [freshOp(s)])
+        .then(r => {
+          const ids = idsOf(r)
+          if (ids.length) pr.current.onSelect({ board: s.board, ids, scope: parent })
+        })
+        .finally(() => dropPreview(s.n))
+      return
+    }
+    if (!s.id || JSON.stringify(s.runs) === JSON.stringify(s.start)) return dropPreview(s.n)
+    void P.onOps(s.board, [{ op: 'set', layer: s.id, props: { runs: s.runs } }]).finally(() => dropPreview(s.n))
+  }
+  // A new session: the textarea gets the text and focus, and the caret goes where it was asked for.
+  const editN = edit?.n ?? 0
+  useLayoutEffect(() => {
+    const s = editRef.current
+    const t = ta.current
+    if (!s || !t) return
+    t.value = s.text
+    t.focus({ preventScroll: true })
+    const q = editPlaced(s)
+    if (s.place === 'all') t.setSelectionRange(0, s.text.length)
+    else if (s.place && q && q.layer.type === 'text') {
+      const at = toBox(q, s.place)
+      const stop = at ? nearestStop(caretStops(q.layer, pr.current.fonts), at) : null
+      s.line = stop?.line ?? null
+      t.setSelectionRange(stop?.index ?? 0, stop?.index ?? 0)
+    } else t.setSelectionRange(0, 0)
+    syncCaret()
+  }, [editN])
+  // Switching tools or tabs ends the session; so does the canvas going away (dropping it, with nothing to apply it to).
+  useEffect(() => endEdit(), [p.tool, p.active])
+  useEffect(() => () => void (editRef.current = null), [])
+  // The design changed under a session (an agent's op): its preview is worked out again on what's there now.
+  useEffect(() => {
+    const s = editRef.current
+    if (s && (s.fresh || s.runs !== s.start)) previewEdit(s)
+  }, [p.file])
+  useEffect(() => {
+    if (!editN) return
+    const on = () => syncCaret()
+    document.addEventListener('selectionchange', on)
+    return () => document.removeEventListener('selectionchange', on)
+  }, [editN])
+
+  /** Each change to the textarea: the runs take it (a splice where it changed), and the preview shows it. */
+  const onTextInput = (ev: React.FormEvent<HTMLTextAreaElement>) => {
+    const s = editRef.current
+    const t = ta.current
+    if (!s || !t) return
+    // what a design can't hold (control characters) goes, as the op would drop it (not while an IME is composing)
+    if (!(ev.nativeEvent as InputEvent).isComposing && cleanText(t.value) !== t.value) {
+      const at = t.selectionEnd - (t.value.slice(0, t.selectionEnd).length - cleanText(t.value.slice(0, t.selectionEnd)).length)
+      t.value = cleanText(t.value)
+      t.setSelectionRange(at, at)
+    }
+    const prev = s.text
+    const next = t.value
+    if (next !== prev) {
+      // the change ends at the caret: the longest common end after it, then the longest common start before that
+      const end = t.selectionEnd
+      let tail = 0
+      const most = Math.min(prev.length, Math.max(0, next.length - end))
+      while (tail < most && prev[prev.length - 1 - tail] === next[next.length - 1 - tail]) tail++
+      let head = 0
+      const most2 = Math.min(prev.length, next.length) - tail
+      while (head < most2 && prev[head] === next[head]) head++
+      if (!s.fresh) s.runs = spliceRuns(s.runs, head, prev.length - tail, next.slice(head, next.length - tail))
+      s.text = next
+      previewEdit(s)
+    }
+    s.line = null
+    s.goal = null
+    syncCaret()
+  }
+  const onTextKey = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const s = editRef.current
+    const t = ta.current
+    if (!s || !t || ev.nativeEvent.isComposing) return
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      endEdit()
+      pr.current.scroller.current?.focus({ preventScroll: true })
+      return
+    }
+    if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      const all = stopsRef.current
+      if (!all.length) return
+      ev.preventDefault()
+      const back = t.selectionDirection === 'backward'
+      const focus = back ? t.selectionStart : t.selectionEnd
+      const anchor = back ? t.selectionEnd : t.selectionStart
+      const from = stopFor(all, focus, s.line)
+      const to = moveStop(all, focus, ev.key === 'ArrowUp' ? 'up' : 'down', { line: s.line, x: s.goal })
+      s.goal = s.goal ?? from.x
+      s.line = to.line
+      if (ev.shiftKey) t.setSelectionRange(Math.min(anchor, to.index), Math.max(anchor, to.index), to.index < anchor ? 'backward' : 'forward')
+      else t.setSelectionRange(to.index, to.index)
+      syncCaret()
+      return
+    }
+    if (!['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) {
+      s.line = null
+      s.goal = null
+    }
+  }
+  const onTextBlur = () => {
+    const s = editRef.current
+    // focus going elsewhere in the window ends the session; the window losing focus (another app) doesn't
+    window.setTimeout(() => {
+      if (editRef.current === s && document.activeElement !== ta.current && document.hasFocus()) endEdit()
+    }, 0)
+  }
+  /** A press inside the layer being edited places the caret (Shift extends the selection), and a drag selects. */
+  const pressInEdit = (e: React.PointerEvent, board: string): boolean => {
+    const s = editRef.current
+    const t = ta.current
+    const q = s ? editPlaced(s) : undefined
+    if (!s || !t || !q || board !== s.board || q.layer.type !== 'text') return false
+    const at = toBox(q, toBoard(board, e.clientX, e.clientY))
+    const reach = REACH / pr.current.zoom
+    if (!at || at[0] < -reach || at[1] < -reach || at[0] > q.box.w + reach || at[1] > q.box.h + reach) return false
+    keepFocus.current = true
+    e.preventDefault()
+    t.focus({ preventScroll: true })
+    const pick = (cx: number, cy: number): CaretStop | null => {
+      const b = toBox(q, toBoard(board, cx, cy))
+      return b ? nearestStop(stopsRef.current, b) : null
+    }
+    const first = pick(e.clientX, e.clientY)
+    if (!first) return true
+    const back = t.selectionDirection === 'backward'
+    const anchor = e.shiftKey ? (back ? t.selectionEnd : t.selectionStart) : first.index
+    const select = (to: CaretStop) => {
+      s.line = to.line
+      s.goal = null
+      t.setSelectionRange(Math.min(anchor, to.index), Math.max(anchor, to.index), to.index < anchor ? 'backward' : 'forward')
+      syncCaret()
+    }
+    select(first)
+    track(ev => {
+      const to = pick(ev.clientX, ev.clientY)
+      if (to) select(to)
+    }, () => {}, () => {})
+    return true
+  }
+  /** The text tool: a press on a text layer edits it; elsewhere a click starts point text and a drag a text box. */
+  const startText = (e: React.PointerEvent, board: string) => {
+    const b = boardOf(board)
+    if (!b) return
+    e.preventDefault()
+    const P = pr.current
+    const scope = board === P.sel.board ? P.sel.scope : null
+    const raw = toBoard(board, e.clientX, e.clientY)
+    const hit = boardAt(e.clientX, e.clientY) ? hitTest(b, raw, { scope, tolerance: REACH / P.zoom }) : null
+    if (hit?.type === 'text' && !committed(board).get(hit.id)?.locked) {
+      // the mousedown after this press mustn't take focus from the text
+      keepFocus.current = true
+      return startEdit(board, { id: hit.id }, raw)
+    }
+    const { parent, matrix: m, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
+    let shape: { type: string; props: Record<string, unknown> } | null = null
+    track(
+      ev => {
+        if (!shape && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
+        shape = shapeFromDrag('rect', raw, toBoard(board, ev.clientX, ev.clientY), { shift: false, alt: false }, toParent)
+        setDraft({ board, pts: outline(shape, m), closed: true })
+      },
+      () => {
+        const at = toParent(raw)
+        const r2 = (v: number) => Math.round(v * 100) / 100 + 0
+        const props: Record<string, unknown> = shape && Number(shape.props.width) > 0
+          ? { x: shape.props.x, y: shape.props.y, width: shape.props.width, height: shape.props.height, mode: 'box' }
+          : { x: r2(at[0]), y: r2(at[1]), mode: 'point' }
+        startEdit(board, { fresh: { props, parent } }, null)
+      },
+      () => {}
+    )
+  }
+  /** A double-click in the text being edited selects the word under it (a run of letters, or of spaces). */
+  const selectWord = () => {
+    const s = editRef.current
+    const t = ta.current
+    if (!s || !t) return
+    const text = t.value
+    const i = t.selectionStart
+    const kind = (c: string | undefined) => (c === undefined || c === '\n' ? 0 : c === ' ' ? 1 : 2)
+    const k = kind(text[i]) || kind(text[i - 1])
+    if (!k) return
+    let a = i
+    let z = i
+    while (a > 0 && kind(text[a - 1]) === k) a--
+    while (z < text.length && kind(text[z]) === k) z++
+    t.setSelectionRange(a, z)
+    syncCaret()
+  }
+
   const onPointerDown = (e: React.PointerEvent) => {
     const P = pr.current
     if (e.button === 1 || (e.button === 0 && (spaceRef.current || P.tool === 'hand'))) return pan(e)
     if (e.button !== 0) return
+    if (editRef.current) {
+      if (pressInEdit(e, boardAt(e.clientX, e.clientY) ?? '')) return
+      // a press anywhere else ends the session, then does what it does (ending a new layer's just ends it: the tool
+      // goes back to select)
+      const fresh = !!editRef.current.fresh
+      endEdit()
+      if (fresh) return
+    }
     P.scroller.current?.focus({ preventScroll: true })
     const over = boardAt(e.clientX, e.clientY)
     const board = over ?? P.sel.board
@@ -623,7 +982,8 @@ export function Canvas(p: Props) {
     if (P.tool === 'rect' || P.tool === 'ellipse' || P.tool === 'line') return startDraw(e, board, P.tool)
     if (P.tool === 'connector') return startConnect(e, board)
     if (P.tool === 'eyedropper') return eyedrop(e, board)
-    // (text and pen draw nothing yet)
+    if (P.tool === 'text') return startText(e, board)
+    // (the pen draws nothing yet)
     if (P.tool !== 'select') return
     const same = board === P.sel.board
     const scope = same ? P.sel.scope : null
@@ -652,9 +1012,11 @@ export function Canvas(p: Props) {
     startMarquee(e, board, null, [], before)
   }
 
-  // A double-click on a group enters it, selecting the layer inside under the pointer.
+  // A double-click on a group enters it, selecting the layer inside under the pointer. On a text layer it edits it, the
+  // caret under the pointer; in the text being edited it selects a word.
   const onDoubleClick = (e: React.MouseEvent) => {
     const P = pr.current
+    if (editRef.current) return selectWord()
     if (P.tool !== 'select') return
     const over = boardAt(e.clientX, e.clientY)
     const b = over ? boardOf(over) : undefined
@@ -663,9 +1025,39 @@ export function Canvas(p: Props) {
     const pt = toBoard(over, e.clientX, e.clientY)
     const reach = REACH / P.zoom
     const hit = hitTest(b, pt, { scope, tolerance: reach })
+    if (hit?.type === 'text') return startEdit(over, { id: hit.id }, pt)
     if (hit?.type !== 'group') return
     const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach })
     P.onSelect({ board: over, ids: inner && inner.id !== hit.id ? [inner.id] : [], scope: hit.id })
+  }
+
+  /** The selection of the text being edited, or its caret, on the artboard (screen pixels). */
+  const textMarks = (q: Placed, c: Caret) => {
+    const at = (x: number, y: number) => fromBox(q, [x, y])
+    if (c.s === c.e) {
+      if (!stops.length) return null
+      const s = stopFor(stops, c.s, edit?.line)
+      const [p0, p1] = [at(s.x, s.y), at(s.x, s.y + s.height)]
+      // keyed by where it is, so it starts each blink showing
+      return <line key={`c${c.s}:${s.line}`} className="de-caret" x1={p0[0] * z} y1={p0[1] * z} x2={p1[0] * z} y2={p1[1] * z} />
+    }
+    const out: React.ReactNode[] = []
+    const lines = new Set(stops.map(s => s.line))
+    for (const line of lines) {
+      const on = stops.filter(s => s.line === line && s.index >= c.s && s.index <= c.e)
+      if (on.length < 2) continue
+      const [x0, x1] = [Math.min(...on.map(s => s.x)), Math.max(...on.map(s => s.x))]
+      const { y, height } = on[0]
+      out.push(<polygon key={line} className="de-text-sel" points={pts([at(x0, y), at(x1, y), at(x1, y + height), at(x0, y + height)], z)} />)
+    }
+    return out
+  }
+  /** Where the hidden textarea sits: at the caret, so the IME's window and the emoji panel open beside it. */
+  const inputAt = (q: Placed | undefined): React.CSSProperties => {
+    if (!q || !caret || !stops.length) return { left: 0, top: 0 }
+    const s = stopFor(stops, caret.back ? caret.s : caret.e, edit?.line)
+    const [x, y] = fromBox(q, [s.x, s.y])
+    return { left: x * z, top: y * z, height: Math.max(1, s.height * z), fontSize: Math.max(1, s.height * z * 0.8) }
   }
 
   const cls = `de-row tool-${p.tool}${space ? ' panning-ready' : ''}${panning ? ' panning' : ''}`
@@ -675,7 +1067,11 @@ export function Canvas(p: Props) {
       ref={rowRef}
       style={{ padding: p.pad, gap: p.gap, visibility: p.ready ? undefined : 'hidden' }}
       onPointerDown={onPointerDown}
-      onMouseDown={e => e.button === 1 && e.preventDefault()}
+      onMouseDown={e => {
+        // the middle button doesn't autoscroll, and a press placing the caret keeps focus in the text
+        if (e.button === 1 || keepFocus.current) e.preventDefault()
+        keepFocus.current = false
+      }}
       onDoubleClick={onDoubleClick}
     >
       {p.boards.map(({ a, svg, error }) => {
@@ -683,7 +1079,7 @@ export function Canvas(p: Props) {
         const h = a.height * z
         const placed = placedBy.get(a.id)
         const chosen = p.sel.board === a.id ? p.sel.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
-        const one = handlesFor(p.tool) && chosen.length === 1 && !chosen[0].locked && chosen[0].layer.type !== 'connector' ? chosen[0] : null
+        const one = !edit && handlesFor(p.tool) && chosen.length === 1 && !chosen[0].locked && chosen[0].layer.type !== 'connector' ? chosen[0] : null
         const scope = p.sel.board === a.id && p.sel.scope ? placed?.get(p.sel.scope) : undefined
         const flashed = p.flash ? p.flash.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
         const handles = one ? handlePoints(one) : null
@@ -750,6 +1146,8 @@ export function Canvas(p: Props) {
                     <line className="de-draft" x1={link.from[0] * z} y1={link.from[1] * z} x2={link.to[0] * z} y2={link.to[1] * z} />
                   </>
                 )}
+                {edit?.board === a.id && editing && <polygon className="de-sel" points={pts(corners(editing), z)} />}
+                {edit?.board === a.id && editing && caret && textMarks(editing, caret)}
                 {one &&
                   handles &&
                   HANDLES.map(k => (
@@ -772,6 +1170,22 @@ export function Canvas(p: Props) {
                   </g>
                 )}
               </svg>
+              {edit?.board === a.id && (
+                <textarea
+                  ref={ta}
+                  className="de-text-input"
+                  style={inputAt(editing)}
+                  aria-label="Text"
+                  spellCheck={false}
+                  autoComplete="off"
+                  onInput={onTextInput}
+                  onKeyDown={onTextKey}
+                  onKeyUp={syncCaret}
+                  onSelect={syncCaret}
+                  onBlur={onTextBlur}
+                  onCompositionEnd={syncCaret}
+                />
+              )}
             </div>
           </figure>
         )

@@ -108,6 +108,16 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-tool-off:hover:not(:disabled) { background: transparent; }
 .de-row.tool-rect, .de-row.tool-ellipse, .de-row.tool-line, .de-row.tool-connector, .de-row.tool-eyedropper { cursor: crosshair; }
 .de-row.tool-hand { cursor: grab; }
+.de-row.tool-text { cursor: text; }
 .de-row.tool-hand.panning { cursor: grabbing; }
 /* the outline of what a tool is drawing */
 .de-draft { fill: rgba(26, 115, 232, .12); stroke: #1a73e8; stroke-width: 1.5; stroke-dasharray: 4 3; }
+
+/* editing text on the canvas: the caret and selection drawn over the artboard, and the hidden textarea that holds the text */
+.de-caret { stroke: #1a73e8; stroke-width: 1.5; animation: de-blink 1.06s steps(1) infinite; }
+@keyframes de-blink { 50% { opacity: 0; } }
+.de-text-sel { fill: rgba(26, 115, 232, .28); stroke: none; }
+.de-text-input {
+  position: absolute; width: 1px; min-height: 1px; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden;
+  white-space: pre; user-select: text; opacity: 0; pointer-events: none; color: transparent; background: transparent; caret-color: transparent; line-height: 1;
+}
