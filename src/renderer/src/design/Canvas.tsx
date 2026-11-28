@@ -21,7 +21,7 @@ import { partAt } from './parts'
 import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
-import { type Gap, type Guide, type Targets, dragGuides, gapLabel, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
+import { type Gap, type Guide, type Targets, dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
 import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
@@ -503,7 +503,8 @@ export function Canvas(p: Props) {
     // what the moving layers catch on, and where they sit as a whole (as drawn) when the drag starts
     const b = boardOf(board)
     const targets = b ? targetsOf(b, new Set(movers.map(m => m.layer.id))) : null
-    const held = boundsOf(movers.flatMap(m => corners(m)))
+    const heldPts = movers.map(m => corners(m))
+    const held = boundsOf(heldPts.flat())
     track(
       ev => {
         if (!deltas && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
@@ -520,8 +521,8 @@ export function Canvas(p: Props) {
         // in each layer's own parent space, so a layer inside a turned group follows the pointer
         const ds = movers.map(m => deltaIn(m.outer, start, now).map(fine ? v => Math.round(v * 100) / 100 : Math.round) as Point)
         deltas = ds
-        // spacing labels (R26): from where the selection ends up to the layers around it, Ctrl or not
-        const list = targets ? spacingGaps({ ...held, x: held.x + now[0] - start[0], y: held.y + now[1] - start[1] }, targets.boxes) : []
+        // spacing labels (R26): measured from where the layers are really drawn (after rounding), Ctrl or not
+        const list = targets ? spacingGaps(movedBounds(movers.map((m, i) => ({ pts: heldPts[i], outer: m.outer, d: ds[i] }))), targets.boxes) : []
         setGaps(list.length ? { board, list } : null)
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)))
       },
@@ -1576,7 +1577,6 @@ export function Canvas(p: Props) {
                     // a measure line with a tick at each end, and its label on a backing; sizes are screen pixels
                     const [x1, y1, x2, y2] = g.axis === 'x' ? [g.from * z, g.at * z, g.to * z, g.at * z] : [g.at * z, g.from * z, g.at * z, g.to * z]
                     const text = gapLabel(g.px)
-                    const tw = text.length * 6.4 + 8
                     const t = 3
                     return (
                       <g key={`gap${i}`} className="de-gap">
@@ -1586,7 +1586,6 @@ export function Canvas(p: Props) {
                         ) : (
                           <path d={`M${x1 - t} ${y1}H${x1 + t}M${x2 - t} ${y2}H${x2 + t}`} />
                         )}
-                        <rect x={(x1 + x2) / 2 - tw / 2} y={(y1 + y2) / 2 - 8} width={tw} height={16} rx={3} />
                         <text x={(x1 + x2) / 2} y={(y1 + y2) / 2} textAnchor="middle" dominantBaseline="central">
                           {text}
                         </text>

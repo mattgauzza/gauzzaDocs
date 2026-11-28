@@ -110,6 +110,24 @@ export function dragGuides(pt: Point, axes: { x: boolean; y: boolean }, span: Bo
 /** A measured gap: `axis: 'x'` runs along x from `from` to `to` at y = `at` (the middle of where the two overlap in y). */
 export interface Gap { axis: 'x' | 'y'; from: number; to: number; at: number; px: number }
 
+/** A gap under this would read "0 px", so it isn't shown. */
+const MIN_GAP = 0.005
+
+/**
+ * Where a moving selection is drawn once each part has moved by `d` in its own parent space (what a move really applies,
+ * after rounding): every part's drawn corners shift by `d` through the linear part of its `outer` matrix, so a layer in a
+ * turned group moves along the group's axes. Spacing labels are measured from this box, so they agree with the drawing.
+ */
+export function movedBounds(parts: { pts: Point[]; outer: [number, number, number, number, number, number]; d: Point }[]): Box {
+  return boundsOf(
+    parts.flatMap(({ pts, outer: m, d }) => {
+      const dx = m[0] * d[0] + m[2] * d[1]
+      const dy = m[1] * d[0] + m[3] * d[1]
+      return pts.map((p): Point => [p[0] + dx, p[1] + dy])
+    })
+  )
+}
+
 /** The overlap of [a0, a1] and [b0, b1] as [start, end], or null when they share no length. */
 function overlap(a0: number, a1: number, b0: number, b1: number): [number, number] | null {
   const lo = Math.max(a0, b0)
@@ -127,10 +145,10 @@ export function spacingGaps(moving: Box, others: Box[]): Gap[] {
     const oy = overlap(moving.y, moving.y + moving.h, o.y, o.y + o.h)
     const ox = overlap(moving.x, moving.x + moving.w, o.x, o.x + o.w)
     const tries: [number, Gap | null][] = [
-      [0, oy && o.x - (moving.x + moving.w) > SAME ? { axis: 'x', from: moving.x + moving.w, to: o.x, at: (oy[0] + oy[1]) / 2, px: o.x - (moving.x + moving.w) } : null],
-      [1, oy && moving.x - (o.x + o.w) > SAME ? { axis: 'x', from: o.x + o.w, to: moving.x, at: (oy[0] + oy[1]) / 2, px: moving.x - (o.x + o.w) } : null],
-      [2, ox && o.y - (moving.y + moving.h) > SAME ? { axis: 'y', from: moving.y + moving.h, to: o.y, at: (ox[0] + ox[1]) / 2, px: o.y - (moving.y + moving.h) } : null],
-      [3, ox && moving.y - (o.y + o.h) > SAME ? { axis: 'y', from: o.y + o.h, to: moving.y, at: (ox[0] + ox[1]) / 2, px: moving.y - (o.y + o.h) } : null]
+      [0, oy && o.x - (moving.x + moving.w) >= MIN_GAP ? { axis: 'x', from: moving.x + moving.w, to: o.x, at: (oy[0] + oy[1]) / 2, px: o.x - (moving.x + moving.w) } : null],
+      [1, oy && moving.x - (o.x + o.w) >= MIN_GAP ? { axis: 'x', from: o.x + o.w, to: moving.x, at: (oy[0] + oy[1]) / 2, px: moving.x - (o.x + o.w) } : null],
+      [2, ox && o.y - (moving.y + moving.h) >= MIN_GAP ? { axis: 'y', from: moving.y + moving.h, to: o.y, at: (ox[0] + ox[1]) / 2, px: o.y - (moving.y + moving.h) } : null],
+      [3, ox && moving.y - (o.y + o.h) >= MIN_GAP ? { axis: 'y', from: o.y + o.h, to: moving.y, at: (ox[0] + ox[1]) / 2, px: moving.y - (o.y + o.h) } : null]
     ]
     for (const [side, g] of tries) if (g && (!best[side] || g.px < best[side]!.px)) best[side] = g
   }

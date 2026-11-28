@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Artboard, Layer } from '../src/shared/design/types'
-import { dragGuides, gapLabel, snapBox, snapPoint, snapTargets, spacingGaps } from '../src/renderer/src/design/snap'
+import { dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from '../src/renderer/src/design/snap'
 
 // Snapping to the artboard and to other layers: pure, in artboard coordinates.
 
@@ -175,5 +175,28 @@ test('gapLabel rounds to 0.01 and drops trailing zeros', () => {
   assert.equal(gapLabel(24), '24 px')
   assert.equal(gapLabel(12.345), '12.35 px')
   assert.equal(gapLabel(12.5), '12.5 px')
-  assert.equal(gapLabel(0.004), '0 px')
+})
+
+test('a gap that would read 0 px is not shown', () => {
+  assert.deepEqual(spacingGaps(mv, [{ x: 200.004, y: 0, w: 10, h: 10 }]), [])
+  assert.equal(spacingGaps(mv, [{ x: 200.02, y: 0, w: 10, h: 10 }]).length, 1)
+})
+
+test('a nearer box listed second replaces the farther one', () => {
+  const g = spacingGaps(mv, [{ x: 230, y: 20, w: 10, h: 10 }, { x: 210, y: 20, w: 10, h: 10 }])
+  assert.deepEqual(g, [{ axis: 'x', from: 200, to: 210, at: 25, px: 10 }])
+})
+
+test('movedBounds shifts each part by the delta that was applied, so the gap matches the drawing', () => {
+  const part = { pts: [[100, 0], [200, 0], [200, 100], [100, 100]] as [number, number][], outer: [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number], d: [24, 0] as [number, number] }
+  // the pointer moved 24.37 but the layer moved a whole 24: the gap is measured from where it was drawn
+  const m = movedBounds([part])
+  assert.deepEqual(m, { x: 124, y: 0, w: 100, h: 100 })
+  assert.equal(spacingGaps(m, [{ x: 300, y: 0, w: 10, h: 10 }])[0].px, 76)
+  // through a group turned 90 degrees, a move of 10 along its own x is a move of 10 down the board
+  const turned = movedBounds([{ ...part, outer: [0, 1, -1, 0, 0, 0], d: [10, 0] }])
+  assert.deepEqual(turned, { x: 100, y: 10, w: 100, h: 100 })
+  // two parts: the box covers both
+  const two = movedBounds([part, { pts: [[0, 0], [10, 0], [10, 10], [0, 10]], outer: part.outer, d: [0, 5] }])
+  assert.deepEqual(two, { x: 0, y: 0, w: 224, h: 100 })
 })
