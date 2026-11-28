@@ -480,9 +480,16 @@ function offCenter(l: Layer): 'inside' | 'outside' | null {
 }
 
 /**
+ * How far past its outline an aligned border can draw (Ruling 16b): its stroke is twice its width, so half of that, plus
+ * a miter join's tip, which SVG's miter limit of 4 lets reach 4 times the doubled stroke's half width. 4w for miter joins
+ * (the default), 2w for round and bevel.
+ */
+const alignedReach = (l: Layer): number => (l.join === 'round' || l.join === 'bevel' ? 2 : 4) * fin(l.strokeWidth, 1)
+
+/**
  * The clip an aligned border is drawn through, as c-<key>-<n> in defs, in the space of `b` (the element's own: a path
  * is drawn translated to its box, so its clip is too). Inside clips to the shape. Outside is one even-odd path, the box
- * grown by twice the stroke width and then the shape, so a ring's hole and a path's own overlaps count as outside.
+ * grown by the border's reach (alignedReach, so miter tips aren't cut) and then the shape, so a ring's hole and a path's own overlaps count as outside.
  */
 function borderClip(ctx: Ctx, l: Layer, key: string, align: 'inside' | 'outside', b: Box): string {
   let segs = shapeSegs(l) ?? []
@@ -490,7 +497,7 @@ function borderClip(ctx: Ctx, l: Layer, key: string, align: 'inside' | 'outside'
   let d = pathToString(segs)
   let rule = ''
   if (align === 'outside') {
-    const g = grow(b, 2 * fin(l.strokeWidth, 1))
+    const g = grow(b, alignedReach(l))
     d = `M${n(g.x)} ${n(g.y)}H${n(g.x + g.w)}V${n(g.y + g.h)}H${n(g.x)}Z` + d
     rule = ' clip-rule="evenodd"'
   }
@@ -545,10 +552,11 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   let b = l.type === 'text' ? textExtent(ctx.opts.fonts, l, overrideText) : boxOf(l)
   if (l.type === 'group') {
     walk(l.children ?? [], d => {
-      b = union(b, transformedBounds(d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), fin(d.strokeWidth, 0)), d))
+      b = union(b, transformedBounds(d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), offCenter(d) ? alignedReach(d) : fin(d.strokeWidth, 0)), d))
     })
   }
-  return grow(b, fin(l.strokeWidth, 0))
+  // an aligned border reaches further than a centered one (its doubled stroke and miter tips: Ruling 16b)
+  return grow(b, offCenter(l) ? alignedReach(l) : fin(l.strokeWidth, 0))
 }
 
 /**

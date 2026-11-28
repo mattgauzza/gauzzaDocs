@@ -6,7 +6,7 @@ import { parsePath } from '../../../shared/design/path'
 import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/design/types'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
-import { addStop, moveStop, paintAs, removeStop, setAngle, setStopColor } from './gradient'
+import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
@@ -115,23 +115,23 @@ const six = (c: string | null) => (c && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7)
 /** The picked color, keeping the old one's transparency (a color input has none). */
 const keepAlpha = (picked: string, old: string | null) => (old && old.length === 9 ? picked + old.slice(7) : picked)
 
-/**
- * How a paint change joins the undo history: true for a change that joins the same kind of change a moment before (a
- * color picker dragged), or a gesture's own name, so every change one gesture makes (a stop dragged) is one step.
- */
-type Live = boolean | string
-type OnPaint = (v: Paint | string | null, live?: Live) => void
+/** Sets a paint as one undo step; `live` changes to the same thing a moment apart (a color picker dragged) share one. */
+type OnPaint = (v: Paint | string | null, live?: boolean) => void
+/** Shows a paint on the canvas without applying it (a stop being dragged), or stops showing it (null). */
+type OnPreview = (v: Paint | null) => void
 type Gradient = Extract<Paint, { stops: unknown }>
 const PAINT_TYPES: ['color' | 'linear' | 'radial', string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
-/** A name for each gesture, so two drags are two steps. */
-let gestures = 0
 
 /**
  * A paint's checkbox, type (color, linear or radial), color and style picker, and for a gradient its stops. `mixed`:
  * layers whose paints differ, shown as an empty swatch. `optional` false (text color) has no checkbox. `name` is what
- * screen readers call it, when not its label.
+ * screen readers call it, when not its label. `target` names the layers it sets, so another selection starts the
+ * gradient editor afresh (a drag under way is cancelled).
  */
-function PaintRow(p: { design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean; onPaint: OnPaint }) {
+function PaintRow(p: {
+  design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean
+  target?: string; onPaint: OnPaint; onPreview?: OnPreview
+}) {
   const c = p.mixed ? null : colorOf(p.design, p.paint)
   const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial') ? (p.paint as Gradient) : null
   const name = p.name ?? p.label
@@ -182,7 +182,7 @@ function PaintRow(p: { design: Design; label: string; name?: string; paint: Pain
         {`Style: ${p.paint.ref}`}
       </span>
     )}
-    {gradient && <GradientEdit paint={gradient} name={name} onPaint={p.onPaint} />}
+    {gradient && <GradientEdit key={p.target} paint={gradient} name={name} onPaint={p.onPaint} onPreview={p.onPreview ?? (() => {})} />}
     </>
   )
 }
@@ -193,49 +193,66 @@ const stopCss = (g: Gradient): string =>
 
 /**
  * A gradient's stops on a bar. A click on the bar adds a stop there in the color the gradient has there; a stop is
- * picked by a click and moved by a drag (previewed as it goes, and one undo step in all; Escape or a lost pointer puts
- * it back); the picked stop takes a color and can be removed while three or more are left. Linear has an angle.
+ * picked by a click and moved by a drag. A drag only previews (the bar here, the canvas through `onPreview`) and sets
+ * the paint once, on release, so it's one undo step; Escape, a lost pointer or window, the panel closing, another
+ * selection or the paint changing under it (an agent's change) cancel it, and nothing is set. The picked stop takes a
+ * color and can be removed while three or more are left. Linear has an angle.
  */
-function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint }) {
+function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint; onPreview: OnPreview }) {
   const [picked, setPicked] = useState(0)
+  /** The gradient as the drag under way shows it. */
+  const [dragged, setDragged] = useState<Paint | null>(null)
   const bar = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ start: Gradient; index: number; key: string; frame: number; at: number | null } | null>(null)
-  const index = Math.min(picked, p.paint.stops.length - 1)
-  const stop = p.paint.stops[index]
+  const drag = useRef<{ stops: StopDrag; from: string; frame: number; at: number | null } | null>(null)
+  const shown = (dragged ?? p.paint) as Gradient
+  const index = Math.min(picked, shown.stops.length - 1)
+  const stop = shown.stops[index]
   const at = (clientX: number): number => {
     const r = bar.current?.getBoundingClientRect()
     return r && r.width > 0 ? Math.min(1, Math.max(0, (clientX - r.left) / r.width)) : 0
   }
-  /** The dragged stop where the pointer is, sent under the drag's own name (so the whole drag is one step). */
-  const send = (d: NonNullable<typeof drag.current>) => {
+  /** The dragged stop where the pointer is, shown and previewed. */
+  const show = (d: NonNullable<typeof drag.current>) => {
     d.frame = 0
     if (d.at === null) return
-    const moved = moveStop(d.start, d.index, d.at)
-    setPicked(moved.index)
-    p.onPaint(moved.paint, d.key)
+    const paint = d.stops.move(d.at)
+    setPicked(d.stops.index)
+    setDragged(paint)
+    p.onPreview(paint)
   }
-  /** The drag ends where the pointer let go, or (cancelled) back where it began, within the same step. */
+  /** Ends the drag: released, its paint is set once (the canvas keeps the preview until it's in); cancelled, nothing is. */
   const end = (cancel: boolean) => {
     const d = drag.current
     if (!d) return
     drag.current = null
     if (d.frame) cancelAnimationFrame(d.frame)
-    if (!cancel) send(d)
-    else if (d.at !== null) {
-      setPicked(d.index)
-      p.onPaint(d.start, d.key)
-    }
+    if (!cancel && d.at !== null) d.stops.move(d.at)
+    if (cancel) d.stops.cancel()
+    const final = d.stops.release()
+    setPicked(d.stops.index)
+    setDragged(null)
+    if (final) p.onPaint(final)
+    else p.onPreview(null)
   }
+  const endRef = useRef(end)
+  endRef.current = end
   useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && drag.current && (e.stopPropagation(), end(true))
-    const blur = () => end(true)
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && drag.current && (e.stopPropagation(), endRef.current(true))
+    const blur = () => endRef.current(true)
     window.addEventListener('keydown', key, true)
     window.addEventListener('blur', blur)
     return () => {
       window.removeEventListener('keydown', key, true)
       window.removeEventListener('blur', blur)
+      // the panel closing (or another selection) mid-drag cancels it
+      endRef.current(true)
     }
-  })
+  }, [])
+  // the paint changed under the drag (an agent's change, an undo): the drag stops rather than overwrite it
+  const paintNow = JSON.stringify(p.paint)
+  useEffect(() => {
+    if (drag.current && drag.current.from !== paintNow) end(true)
+  }, [paintNow])
   return (
     <div className="de-grad">
       <div
@@ -245,14 +262,14 @@ function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint }) {
         aria-label={`${p.name} gradient stops`}
         title="Click to add a stop; drag a stop to move it"
         onPointerDown={e => {
-          if (e.button !== 0 || e.target !== e.currentTarget) return
+          if (e.button !== 0 || e.target !== e.currentTarget || drag.current) return
           const added = addStop(p.paint, at(e.clientX))
           setPicked(added.index)
           p.onPaint(added.paint)
         }}
       >
-        <div className="de-grad-fill" style={{ background: stopCss(p.paint) }} />
-        {p.paint.stops.map((s, i) => (
+        <div className="de-grad-fill" style={{ background: stopCss(shown) }} />
+        {shown.stops.map((s, i) => (
           <button
             key={i}
             type="button"
@@ -265,13 +282,13 @@ function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint }) {
               e.stopPropagation()
               e.currentTarget.setPointerCapture(e.pointerId)
               setPicked(i)
-              drag.current = { start: p.paint, index: i, key: `stop:${++gestures}`, frame: 0, at: null }
+              drag.current = { stops: stopDrag(p.paint, i), from: paintNow, frame: 0, at: null }
             }}
             onPointerMove={e => {
               const d = drag.current
               if (!d) return
               d.at = at(e.clientX)
-              if (!d.frame) d.frame = requestAnimationFrame(() => drag.current === d && send(d))
+              if (!d.frame) d.frame = requestAnimationFrame(() => drag.current === d && show(d))
             }}
             onPointerUp={() => end(false)}
             onPointerCancel={() => end(true)}
@@ -327,11 +344,13 @@ function overrideWords(o: Override): string {
 interface Props {
   design: Design
   layers: Layer[]
+  /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
+  onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
   /**
-   * Writes props onto layers as one undo step; `live` changes to the same thing within a second share one, and changes
-   * sent under one gesture's name (a stop dragged) share one however long the gesture takes.
+   * Shows props on layers on the canvas without applying them, while a gesture in the panel is under way (a gradient
+   * stop dragged); null stops showing them. The gesture ends with one onSet, or (cancelled) with null and nothing set.
    */
-  onSet(ids: string[], props: Record<string, unknown>, live?: Live): void
+  onPreview?(ids: string[], props: Record<string, unknown> | null): void
   /** Combines the selected shapes into one (a boolean). */
   onCombine?(op: BooleanOp): void
   /** Writes one part's override on an instance as one undo step (`live` changes to the same thing share one). */
@@ -430,8 +449,8 @@ export function Props(p: Props) {
             </div>
           </section>
         )}
-        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} />}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
+        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
         {p.layers.length > 0 && p.onAlign && (
           <section>
             <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
@@ -456,7 +475,7 @@ export function Props(p: Props) {
 }
 
 /** Two or more layers: their opacity and fill, each set on all of them as one undo step. */
-function ManyProps({ design, layers, onSet }: { design: Design; layers: Layer[]; onSet: Props['onSet'] }) {
+function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layers: Layer[]; onSet: Props['onSet']; onPreview: Props['onPreview'] }) {
   const filled = layers.filter(x => FILLED.has(x.type))
   const fill = (x: Layer) => (x.type === 'text' ? (x.runs?.[0]?.color ?? x.fill) : x.fill)
   const all = layers.map(x => x.id)
@@ -473,7 +492,9 @@ function ManyProps({ design, layers, onSet }: { design: Design; layers: Layer[];
           label="Fill"
           paint={fill(filled[0])}
           mixed={!sameAll(filled.map(fill))}
+          target={filled.map(x => x.id).join(",")}
           onPaint={(v, live) => onSet(filled.map(x => x.id), { fill: v }, live)}
+          onPreview={v => onPreview?.(filled.map(x => x.id), v === null ? null : { fill: v })}
         />
       )}
     </section>
@@ -517,8 +538,10 @@ function closedPath(d: string): boolean {
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
-function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { design: Design; layer: Layer; onSet: Props['onSet']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
-  const set = (props: Record<string, unknown>, live?: Live) => onSet([l.id], props, live)
+function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; layer: Layer; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
+  const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
+  /** Previews one paint prop on this layer (null: stop). */
+  const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })
   const radii: number[] = Array.isArray(l.radii) && l.radii.length === 4 ? l.radii : Array(4).fill(fin(l.radius, 0))
   const [corners, setCorners] = useState(() => Array.isArray(l.radii))
   const weight = fin(run0(l)?.font?.weight, 400)
@@ -577,8 +600,8 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { de
       {SHAPES.has(l.type) && (
         <section>
           <h4>Fill and stroke</h4>
-          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} />}
-          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} />
+          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} onPreview={preview("fill")} />}
+          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview("stroke")} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
             <label className="de-num" title="Dash: the lengths of each dash and gap, like 4 2">
@@ -591,7 +614,7 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { de
             {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
               <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
             )}
-            <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />
+            {(l.type === "rect" || l.type === "path") && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
           </div>
           {l.type === 'rect' && (
             <>
@@ -632,7 +655,7 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { de
             </select>
           </label>
           {/* the first run's color (or the layer's fill), set on every run */}
-          <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} />
+          <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview("color")} />
           <div className="de-grid">
             <Num label="Size" value={fin(run?.size, 24)} onCommit={v => set({ size: v })} />
             <label className="de-num" title="Weight">

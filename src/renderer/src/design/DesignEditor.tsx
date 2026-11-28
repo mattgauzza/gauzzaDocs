@@ -14,7 +14,7 @@ import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../sh
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
-import { Canvas, type Drawn, type Sel } from './Canvas'
+import { Canvas, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Library } from './Library'
 import { type AlignEdge, Props } from './Props'
@@ -22,7 +22,7 @@ import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
 import { TextSessions, runsIn } from './textSession'
-import { serial, trimUndo } from './undo'
+import { type LastChange, joinsStep, serial, trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { type Placed, deltaIn, placeAll } from './selection'
 import './design.css'
@@ -39,8 +39,6 @@ import './design.css'
 
 /** Zoom levels, as a share of the design's own pixels. */
 const ZOOMS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4]
-/** Changes of one kind (a run of arrow nudges, a color being picked) closer together than this are one undo step. */
-const MERGE_MS = 1000
 /** The picture types the picker offers. */
 const PICTURE_FILES = 'image/png,image/jpeg,image/gif,image/webp'
 /** How much of a picture file its header needs, to know its size. */
@@ -135,7 +133,12 @@ export default function DesignEditor(props: EditorProps) {
   const past = useRef<Step[]>([])
   const future = useRef<Step[]>([])
   /** The last change that a following one of the same kind may join (see MERGE_MS). */
-  const lastMerge = useRef<{ key: string; at: number } | null>(null)
+  const lastMerge = useRef<LastChange | null>(null)
+  /**
+   * What the panel shows while a gesture in it is under way (a gradient stop dragged): the canvas draws the design with
+   * these props set, through the op's own code, and nothing is applied until the gesture ends.
+   */
+  const [panelEdit, setPanelEdit] = useState<PanelEdit | null>(null)
   /** What the file on disk holds: a save sends only the other assets. */
   const saves = useRef(new DesignSaves(loaded?.file.assets ?? {}))
   /** The thumbnail saves carry: drawn anew when the file's doesn't show the design saved. */
@@ -232,8 +235,7 @@ export default function DesignEditor(props: EditorProps) {
     const now = Date.now()
     const last = lastMerge.current
     const top = past.current.at(-1)
-    // a gesture's changes (a gradient stop dragged) join however long it's held still
-    if (merge && top && last?.key === merge && (merge.startsWith('gesture:') || now - last.at < MERGE_MS)) top.label = label
+    if (top && joinsStep(last, merge, now, true)) top.label = label
     else {
       past.current.push({ file: fileRef.current, label })
       past.current = trimUndo(past.current)
@@ -959,20 +961,21 @@ export default function DesignEditor(props: EditorProps) {
               onOps={userOps}
               texts={texts}
               onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
+              panelEdit={panelEdit}
             />
           )}
         </div>
         <Props
           design={file.design}
           layers={picked}
-          onSet={(ids, p, liveChange) =>
-            board &&
-            void userOps(
-              board.id,
-              ids.map(id => ({ op: 'set', layer: id, props: p })),
-              typeof liveChange === 'string' ? `gesture:${liveChange}:${ids.join(',')}` : liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined
-            )
-          }
+          onSet={(ids, p, liveChange) => {
+            // a panel preview stays until its op is in, so the layer never shows its old paint for a frame
+            const shown = panelEdit
+            const done = () => setPanelEdit(cur => (cur === shown ? null : cur))
+            if (!board) return done()
+            void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined).finally(done)
+          }}
+          onPreview={(ids, p) => setPanelEdit(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
           onCombine={op => void combine(op)}
           onFlip={flip}
           onAlign={alignTo}

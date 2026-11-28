@@ -600,9 +600,12 @@ test('an outside border clips to an even-odd ring of its reach and the shape, an
   const svg = await drawn(sq({ strokeAlign: 'outside' }))
   assert.match(svg, /clip-rule="evenodd"/)
   const d = clipD(svg)
-  // the box grown by twice the stroke width, then the shape
-  assert.match(d, /^M-20 -20/)
+  // the box grown by the border's reach (4 widths for miter joins, Ruling 16b), then the shape
+  assert.match(d, /^M-40 -40/)
   assert.equal((d.match(/M/g) ?? []).length, 2)
+  // round and bevel joins have no tips past 2 widths
+  assert.match(clipD(await drawn(sq({ strokeAlign: 'outside', join: 'round' }))), /^M-20 -20/)
+  assert.match(clipD(await drawn(sq({ strokeAlign: 'outside', join: 'bevel' }))), /^M-20 -20/)
   for (const s of [svg, await drawn(sq({ strokeAlign: 'inside' }))]) {
     const clean = cleanSvg(s)
     assert.deepEqual(clean.removed, [])
@@ -626,11 +629,27 @@ test('aligned borders on ellipses and paths, and ids that take the drawing prefi
   // the stroke is drawn where the path is (translated), and its clip is in that same space
   const stroked = Array.from(parse(ps).getElementsByTagName('path')).find(x => x.getAttribute('stroke-width') === '20')!
   assert.equal(stroked.getAttribute('transform'), 'translate(50 50)')
-  assert.match(clipD(ps), /^M-20 -20/)
+  assert.match(clipD(ps), /^M-40 -40/)
   const d = designOf(sq({ strokeAlign: 'inside' }))
   const pre = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'export', idPrefix: 'i0a1b2c-' })
   assert.match(pre, /<clipPath id="i0a1b2c-c-r-1"/)
   assert.match(pre, /clip-path="url\(#i0a1b2c-c-r-1\)"/)
+})
+
+test("an outside border's clip and filter region both hold a sharp corner's miter tip (Ruling 16b)", async () => {
+  // a triangle 100 wide and 100 high: at the apex (50, 0) the doubled 20 px stroke's miter reaches 10 / sin(atan(0.5))
+  // = 22.36 px up (its miter ratio, 2.24, is under SVG's limit of 4, so the tip is drawn)
+  const tipY = -10 / Math.sin(Math.atan(0.5))
+  const tri = (extra: Partial<Layer> = {}): Layer =>
+    ({ ...sq({ strokeAlign: 'outside' }), type: 'path', d: 'M50 0L100 100L0 100Z', ...extra }) as Layer
+  const top = (d: string): number => Number(/^M(-?[\d.]+) (-?[\d.]+)/.exec(d)![2])
+  assert.ok(top(clipD(await drawn(tri()))) < tipY, 'the clip box reaches past the tip')
+  const doc = parse(await drawn(tri({ blur: 1 })))
+  const filter = doc.getElementsByTagName('filter')[0]
+  assert.ok(Number(filter.getAttribute('y')) < tipY, `the filter region (y ${filter.getAttribute('y')}) reaches past the tip`)
+  // the apex's x is inside the filter region too
+  const fx = Number(filter.getAttribute('x'))
+  assert.ok(fx < 50 && fx + Number(filter.getAttribute('width')) > 50)
 })
 
 test('a border with no stroke, or on a line, draws centered', async () => {

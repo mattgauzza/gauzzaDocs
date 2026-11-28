@@ -59,7 +59,12 @@ interface Props {
   texts: TextSessions
   /** A double-click on an instance: its panel focuses this part's text field (null: the first text part). */
   onPart?(instance: string, part: string | null): void
+  /** A gesture in the properties panel under way: drawn as a preview, as a drag here is. */
+  panelEdit?: PanelEdit | null
 }
+
+/** Props the panel is previewing on layers of one artboard (a gradient stop dragged), before any op is applied. */
+export interface PanelEdit { board: string; edits: Map<string, Record<string, unknown>> }
 
 /** Screen pixels around the pointer that still count as on a layer (thin lines). */
 const REACH = 4
@@ -217,7 +222,16 @@ export function Canvas(p: Props) {
   /** Set by a press that places the caret, so the mousedown after it keeps focus in the textarea. */
   const keepFocus = useRef(false)
 
-  const design = preview?.design ?? p.file.design
+  // the panel's preview, worked out on the design as it is now (an agent's change under it shows too); a drag here wins
+  const panelDesign = useMemo(
+    () => (p.panelEdit ? edited(p.file, p.fonts, p.panelEdit.board, p.panelEdit.edits) : null),
+    [p.panelEdit, p.file, p.fonts]
+  )
+  const shown = useMemo<Preview | null>(
+    () => preview ?? (panelDesign && p.panelEdit ? { board: p.panelEdit.board, design: panelDesign, n: -1 } : null),
+    [preview, panelDesign]
+  )
+  const design = shown?.design ?? p.file.design
   /** Each artboard's layers by id, where they're drawn (following a drag). */
   const placedBy = useMemo(() => {
     const m = new Map<string, Map<string, Placed>>()
@@ -225,8 +239,8 @@ export function Canvas(p: Props) {
     return m
   }, [design])
   const previewSvg = useMemo(
-    () => (preview ? designToSvg(preview.design, preview.board, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster' }) : ''),
-    [preview]
+    () => (shown ? designToSvg(shown.design, shown.board, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster' }) : ''),
+    [shown]
   )
   const placedRef = useRef(placedBy)
   placedRef.current = placedBy
@@ -1360,7 +1374,7 @@ export function Canvas(p: Props) {
                   className={`de-board${a.background ? '' : ' clear'}`}
                   data-artboard={a.id}
                   // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
-                  dangerouslySetInnerHTML={{ __html: preview?.board === a.id ? previewSvg : svg }}
+                  dangerouslySetInnerHTML={{ __html: shown?.board === a.id ? previewSvg : svg }}
                 />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>

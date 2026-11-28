@@ -298,7 +298,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
       try {
         parsed = JSON.parse(s)
       } catch {
-        throw bad()
+        throw new OpError(`${key}: that JSON doesn't parse.`)
       }
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed)
     }

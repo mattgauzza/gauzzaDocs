@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Paint } from '../src/shared/design/types'
-import { addStop, moveStop, paintAs, removeStop, setAngle, setStopColor } from '../src/renderer/src/design/gradient'
+import { addStop, moveStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from '../src/renderer/src/design/gradient'
 
 // The panel's gradient editing: pure paint changes, each sent as one set.
 
@@ -71,4 +71,28 @@ test('removeStop is null below two stops; setStopColor and setAngle', () => {
   // a radial gradient has no angle
   const radial: Paint = { type: 'radial', stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff' }] }
   assert.deepEqual(setAngle(radial, 30), radial)
+})
+
+test('a stop drag previews every move and gives one paint to set on release, and none when cancelled', () => {
+  const start = lin([[0, '#000000'], [0.5, '#ffffff']])
+  const d = stopDrag(start, 0)
+  assert.deepEqual(d.move(0.2), lin([[0.2, '#000000'], [0.5, '#ffffff']]))
+  // passing its neighbour, it changes places, and the drag follows it
+  assert.deepEqual(d.move(0.7), lin([[0.5, '#ffffff'], [0.7, '#000000']]))
+  assert.equal(d.index, 1)
+  assert.deepEqual(d.release(), lin([[0.5, '#ffffff'], [0.7, '#000000']]))
+  // the paint it started from is never changed
+  assert.deepEqual(start, lin([[0, '#000000'], [0.5, '#ffffff']]))
+  // cancelled: nothing to set, and a release after it sets nothing either
+  const c = stopDrag(start, 1)
+  c.move(0.9)
+  c.cancel()
+  assert.equal(c.release(), null)
+  assert.equal(c.index, 1)
+  // a press with no move, or a drag back to where it began, sets nothing (no undo step)
+  assert.equal(stopDrag(start, 0).release(), null)
+  const back = stopDrag(start, 0)
+  back.move(0.3)
+  back.move(0)
+  assert.equal(back.release(), null)
 })

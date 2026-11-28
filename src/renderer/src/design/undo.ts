@@ -38,6 +38,19 @@ export function trimUndo<T extends { file: DesignFile }>(steps: T[], most = 100,
   return keep >= steps.length ? steps : steps.slice(steps.length - keep)
 }
 
+/** Changes of one kind (a run of arrow nudges, a color being picked) closer together than this are one undo step. */
+export const MERGE_MS = 1000
+/** The last change a following one of the same kind may join: its merge key and when it was made. */
+export interface LastChange { key: string; at: number }
+
+/**
+ * Whether a change joins the undo step before it rather than making its own: only when it has a merge key, there's a
+ * step before, and the last change (which an undo or redo clears) had the same key less than MERGE_MS ago.
+ */
+export function joinsStep(last: LastChange | null, merge: string | undefined, now: number, hasStep: boolean): boolean {
+  return !!merge && hasStep && last?.key === merge && now - last.at < MERGE_MS
+}
+
 /**
  * A queue that runs jobs one at a time, in the order given: each starts once the one before has settled. The design
  * editor's ops, undo and redo all go through one, so an undo always comes after the commits asked for before it.

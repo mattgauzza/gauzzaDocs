@@ -12,7 +12,7 @@ after(() => {
   for (const dir of [work, home]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
-const { designWeight, trimUndo } = await import('../src/renderer/src/design/undo')
+const { MERGE_MS, designWeight, joinsStep, trimUndo } = await import('../src/renderer/src/design/undo')
 const { designThumbnail, designThumbCache } = await import('../src/core/files')
 const { designZipBytes } = await import('../src/core/formats/design')
 const { newDesign } = await import('../src/shared/design/model')
@@ -62,4 +62,20 @@ test('designThumbnail: a stale design shows its cached thumbnail until the file 
   const t = new Date(Date.now() + 5000)
   fs.utimesSync(file, t, t)
   assert.equal(await designThumbnail(file), null)
+})
+
+test('joinsStep: a change joins the step before only for the same kind of change a moment later', () => {
+  const at = 10_000
+  const last = { key: 'props:a:fill', at }
+  // the same key within the window joins; each joined change starts the window again (commit stores its time)
+  assert.equal(joinsStep(last, 'props:a:fill', at + MERGE_MS - 1, true), true)
+  // held past the window, it's a new step
+  assert.equal(joinsStep(last, 'props:a:fill', at + MERGE_MS, true), false)
+  // a new key, or a change that doesn't merge, never joins
+  assert.equal(joinsStep(last, 'props:a:stroke', at + 1, true), false)
+  assert.equal(joinsStep(last, undefined, at + 1, true), false)
+  // an undo between two changes clears the last change (undoNow sets it to null), so they're two steps
+  assert.equal(joinsStep(null, 'props:a:fill', at + 1, true), false)
+  // nothing to join when there's no step before
+  assert.equal(joinsStep(last, 'props:a:fill', at + 1, false), false)
 })

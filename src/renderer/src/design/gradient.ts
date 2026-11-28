@@ -102,6 +102,43 @@ export function setStopColor(p: Paint, i: number, color: string): Paint {
   return withStops(p, p.stops.map((s, j) => (j === i ? { ...s, color } : s)))
 }
 
+/**
+ * One stop being dragged. Each `move` gives the gradient to preview (the stop at that offset, the stops kept in order;
+ * `index` follows where it went). `release` gives the one paint to set, or null when there's nothing to set: never
+ * moved, moved back to where it began, or cancelled. `start` is never changed.
+ */
+export interface StopDrag {
+  index: number
+  move(offset: number): Paint
+  cancel(): void
+  release(): Paint | null
+}
+
+export function stopDrag(start: Paint, index: number): StopDrag {
+  let now: Paint = start
+  let over = false
+  const d: StopDrag = {
+    index,
+    move(offset) {
+      if (over) return now
+      const moved = moveStop(start, index, offset)
+      now = moved.paint
+      d.index = moved.index
+      return now
+    },
+    cancel() {
+      over = true
+      now = start
+      d.index = index
+    },
+    release() {
+      over = true
+      return JSON.stringify(now) === JSON.stringify(start) ? null : now
+    }
+  }
+  return d
+}
+
 /** A linear gradient at another angle, in degrees from 0 up to 360. Other paints come back as they were. */
 export function setAngle(p: Paint, deg: number): Paint {
   if (p.type !== 'linear' || !Number.isFinite(deg)) return p

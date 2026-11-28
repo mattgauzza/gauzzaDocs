@@ -1387,5 +1387,6 @@ test('border alignment on shapes, caps and joins on any stroke, and a gradient g
   assert.equal(byName(capped.file, 'T').join, 'round')
   const radial = await run(f, services, { op: 'set', layer: 'Box', props: { fill: '{"type":"radial","stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}]}' } })
   assert.deepEqual(byName(radial.file, 'Box').fill, { type: 'radial', stops: [{ offset: 0, color: '#ffffff' }, { offset: 1, color: '#000000' }] })
-  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { fill: '{"type":"radial"' } }, services), /fill must be/)
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { fill: '{"type":"radial"' } }, services), { message: "fill: that JSON doesn't parse." })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { stroke: '{nope' } }, services), { message: "stroke: that JSON doesn't parse." })
 })
