@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   HISTORY_DIR,
+  STORE_DIRS,
   volumeReachable,
   indexPath,
   bakPath,
@@ -18,7 +19,6 @@ import {
 
 const DAY = 24 * 60 * 60 * 1000
 const FILES_DIR = path.join(HISTORY_DIR, 'files')
-const OBJECTS_DIR = path.join(HISTORY_DIR, 'objects')
 const KEEP_ALL_MS = 30 * DAY
 const KEEP_DAILY_MS = 365 * DAY
 const PROTECT_MS = 7 * DAY
@@ -207,10 +207,11 @@ function thinLog(text: string, now: number): string {
   return kept.length ? kept.map(e => e.line).join('\n') + '\n' : ''
 }
 
+/** Every stored file in the objects folder and the parts folder (a split version's parts), each with its hash. */
 const objectFiles = (): { hash: string; file: string; size: number; mtime: number }[] => {
   const out: { hash: string; file: string; size: number; mtime: number }[] = []
-  for (const d of readdir(OBJECTS_DIR)) {
-    const dir = path.join(OBJECTS_DIR, d)
+  for (const root of STORE_DIRS) for (const d of readdir(root)) {
+    const dir = path.join(root, d)
     for (const n of readdir(dir)) {
       if (!/^[0-9a-f]{64}$/.test(n)) continue
       try {
@@ -292,12 +293,10 @@ export async function cleanupHistory(now: number, capBytes: number): Promise<Cle
   })
 
   // Plan: how hard each file is thinned, so the biggest files go first when over the cap.
+  // One hash can have a file in each folder (an object and a part): sizes add up, and each file counts on its own.
+  const files = objectFiles()
   const sizes = new Map<string, number>()
-  const recent = new Set<string>()
-  for (const o of objectFiles()) {
-    sizes.set(o.hash, o.size)
-    if (Date.now() - o.mtime < FRESH_MS) recent.add(o.hash)
-  }
+  for (const o of files) sizes.set(o.hash, (sizes.get(o.hash) ?? 0) + o.size)
   const plan = new Map<string, { mode: Mode; drop: number }>([...first.json.keys()].map(k => [k, { mode: 'normal', drop: 0 }]))
   const planned = (key: string) => {
     const idx = first.json.get(key)!
@@ -314,7 +313,7 @@ export async function cleanupHistory(now: number, capBytes: number): Promise<Cle
     }
     for (const idx of first.bakOnly.values()) for (const v of idx.versions) for (const o of objectsOf(v)) all.add(o)
     let total = 0
-    for (const [h, s] of sizes) if (all.has(h) || recent.has(h)) total += s
+    for (const o of files) if (all.has(o.hash) || Date.now() - o.mtime < FRESH_MS) total += o.size
     return { total, refs }
   }
   if (!blocked && usage().total > capBytes) {
@@ -430,7 +429,7 @@ export async function cleanupHistory(now: number, capBytes: number): Promise<Cle
     }
   }
   freedBytes += sweep(FILES_DIR, now)
-  for (const d of readdir(OBJECTS_DIR)) freedBytes += sweep(path.join(OBJECTS_DIR, d), now)
+  for (const root of STORE_DIRS) for (const d of readdir(root)) freedBytes += sweep(path.join(root, d), now)
 
   const total = objectFiles().reduce((a, o) => a + o.size, 0)
   return total > capBytes ? { removedVersions, freedBytes, overCapBytes: total - capBytes } : { removedVersions, freedBytes }

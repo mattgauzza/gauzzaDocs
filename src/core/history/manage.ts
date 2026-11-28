@@ -75,26 +75,29 @@ export async function nameVersion(file: string, n: number, name: string, by: str
  * just been reused by a writer that has not written its index yet: they are kept and returned, for a retry.
  */
 function deleteUnused(hashes: Iterable<string>, used: Set<string>): string[] {
-  const left: string[] = []
+  const left = new Set<string>()
   for (const hash of hashes) {
     if (!isHash(hash) || used.has(hash)) continue // never build a path from anything but a hash
-    const obj = objectPath(hash)
-    try {
-      if (Date.now() - fs.statSync(obj).mtimeMs < FORGET_FRESH_MS) {
-        left.push(hash)
-        continue
+    for (const part of [false, true]) {
+      // an object, or a split version's part: the counts don't say which folder, so both go when unused
+      const obj = objectPath(hash, part)
+      try {
+        if (Date.now() - fs.statSync(obj).mtimeMs < FORGET_FRESH_MS) {
+          left.add(hash)
+          continue
+        }
+        fs.rmSync(obj, { force: true })
+      } catch {
+        continue // missing already, or held: cleanup removes it later
       }
-      fs.rmSync(obj, { force: true })
-    } catch {
-      continue // missing already, or held: cleanup removes it later
-    }
-    try {
-      fs.rmdirSync(path.dirname(obj)) // only when empty
-    } catch {
-      /* not empty */
+      try {
+        fs.rmdirSync(path.dirname(obj)) // only when empty
+      } catch {
+        /* not empty */
+      }
     }
   }
-  return left
+  return [...left]
 }
 
 /**

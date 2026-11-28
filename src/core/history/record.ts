@@ -135,10 +135,11 @@ function defaultSummary(authors: Author[], extra?: { baseline?: boolean }) {
 }
 
 /**
- * The object each file's latest record in this process stored, and when that record created it, its stamp (inode
+ * The object each file's latest record in this process stored (and in which folder: a split version's thin part is
+ * in the parts folder), and when that record created it, its stamp (inode
  * and mtime). A record made by another process is not known here: its object is left for cleanup.
  */
-const lastStored = new Map<string, { hash: string; created: boolean; stamp?: ObjectStamp }>()
+const lastStored = new Map<string, { hash: string; part: boolean; created: boolean; stamp?: ObjectStamp }>()
 
 /**
  * After a fold replaced the latest version's object (its main object: the thin part of a split one, whose cuts are
@@ -152,13 +153,19 @@ const lastStored = new Map<string, { hash: string; created: boolean; stamp?: Obj
  * The object is moved aside before it is judged, so nobody can start reusing it in between: a reuse that finds it
  * gone stores its own copy. Best effort: anything uncertain keeps the object, and cleanup's 24 hour rule covers it.
  */
-async function dropReplaced(key: string, idx: HistoryIndex, replaced: string, seen: { hash: string; created: boolean; stamp?: ObjectStamp } | undefined) {
+async function dropReplaced(
+  key: string,
+  idx: HistoryIndex,
+  replaced: { hash: string; part: boolean },
+  seen: { hash: string; part: boolean; created: boolean; stamp?: ObjectStamp } | undefined,
+) {
   try {
-    if (!isHash(replaced) || seen?.hash !== replaced || !seen.created || !seen.stamp) return // no stamp: inodes cannot be trusted here
-    if (idx.versions.some(v => objectsOf(v).includes(replaced))) return // a version of this file still uses it (same content, or a part of one)
+    const { hash, part } = replaced
+    if (!isHash(hash) || seen?.hash !== hash || seen.part !== part || !seen.created || !seen.stamp) return // no stamp: inodes cannot be trusted here
+    if (idx.versions.some(v => objectsOf(v).includes(hash))) return // a version of this file still uses it (same content, or a part of one)
     await writeAtomic(bakPath(key), fs.readFileSync(indexPath(key))) // the .bak must not point at it either
-    const obj = objectPath(replaced)
-    const aside = asidePath(replaced)
+    const obj = objectPath(hash, part)
+    const aside = asidePath(hash, part)
     fs.renameSync(obj, aside) // gone or held: leave it
     let st: fs.BigIntStats | null = null
     try {
@@ -178,7 +185,7 @@ async function dropReplaced(key: string, idx: HistoryIndex, replaced: string, se
     // Reused by another history since: theirs now. Back where it was; if a fresh copy is already there, that copy is
     // the one in use from now on, so its creator's stamp is broken before this one goes (putBack). If it cannot be
     // put back right now, the aside copy stays for recoverDroppedObjects (worker start, cleanup): never deleted.
-    await putBack(aside, replaced)
+    await putBack(aside, hash, part)
   } catch {
     /* an object moved aside and not put back is recovered later (recoverDroppedObjects) */
   }
@@ -223,7 +230,7 @@ export async function recordVersion(
     sameAuthors(latest.authors, ctx.authors) &&
     now - latest.firstAt <= FOLD_MS
   let version: HistoryVersion
-  let replaced: string | null = null
+  let replaced: { hash: string; part: boolean } | null = null
   if (canFold && latest) {
     replaced = mainObject(latest)
     Object.assign(latest, { at: now, hash, size: stat.size, mtime: stat.mtime, summary: ctx.summary ?? latest.summary })
