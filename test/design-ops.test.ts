@@ -1382,10 +1382,16 @@ test('an inside or outside border is refused on an open path, and allowed on a c
   await run(f, services, { op: 'set', layer: 'Open', props: { strokeAlign: 'center' } })
   assert.equal(byName((await run(f, services, { op: 'set', layer: 'Open', props: { strokeAlign: 'inside', d: 'M0 0L50 0L50 50Z' } })).file, 'Open').strokeAlign, 'inside')
   await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Shut', props: { strokeAlign: 'inside', d: 'M0 0L50 0' } }, services), refused)
-  // a closed path with a border that is then opened keeps working: it draws centered
+  // shape none keeps the data, so an open path is still open
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Open', props: { strokeAlign: 'inside', shape: 'none' } }, services), refused)
+  // a closed path with a border that is then opened loses the border, so the saved file needs no repair on reading
   const inside = await run(f, services, { op: 'set', layer: 'Shut', props: { strokeAlign: 'inside' } })
   const opened = await run(inside.file, services, { op: 'set', layer: 'Shut', props: { d: 'M0 0L100 0L100 100' } })
   assert.equal((byName(opened.file, 'Shut') as { d: string }).d, 'M0 0L100 0L100 100')
+  assert.equal(byName(opened.file, 'Shut').strokeAlign, undefined)
+  // a set that leaves a closed path closed keeps it
+  const moved = await run(inside.file, services, { op: 'set', layer: 'Shut', props: { x: 5 } })
+  assert.equal(byName(moved.file, 'Shut').strokeAlign, 'inside')
 })
 
 test('border alignment on shapes, caps and joins on any stroke, and a gradient given as JSON text', async () => {

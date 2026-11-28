@@ -7,6 +7,7 @@ import { newDesign, walk } from '../src/shared/design/model'
 import { connectorPath, designToSvg, layerToSvg } from '../src/shared/design/render'
 import { cornerRadii, shapePath } from '../src/shared/design/shapes'
 import { parsePath, pathBounds } from '../src/shared/design/path'
+import { trimPath, trimPoints } from '../src/shared/design/arrows'
 import { cleanSvg } from '../src/shared/design/svgClean'
 import { cleanText, layoutText, num, textReport } from '../src/shared/design/text'
 import type { Component, Design, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
@@ -934,7 +935,46 @@ test('a path with an arc at its end becomes cubics, cut short', async () => {
 
 test('a path of several subpaths is drawn whole', async () => {
   const two = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L50 0M60 60L100 100', fill: null, stroke: ink, strokeWidth: 2, arrow: 'end' } as Layer
-  assert.match(await drawn(two), /<path d="M0 0L50 0M60 60L100 100"/)
+  const svg = await drawn(two)
+  assert.match(svg, /<path d="M0 0L50 0M60 60L100 100"/)
+  assert.equal(refXOf(svg, 0), 10, 'its head keeps its tip on the end')
+})
+
+test('an open path with an arrow and a stored border alignment is trimmed and drawn centered', async () => {
+  const p = { ...base, ...box(0, 0, 100, 0), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 0', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'inside', arrow: 'end' } as Layer
+  const svg = await drawn(p)
+  assert.doesNotMatch(svg, /clip-path|stroke-width="8"/)
+  assert.equal(shapeD(svg), 'M0 0L84 0')
+  assert.equal(refXOf(svg, 0), 0)
+})
+
+test('trimming: both ends of a short line, walking back over short segments, and a curve that loops', () => {
+  // the start is checked against what the end left
+  assert.deepEqual(trimPath('M0 0L30 0', 12, true, true), { shape: 'M12 0L18 0', start: true, end: true })
+  // a short last segment is used up and the rest comes from the one before
+  assert.deepEqual(trimPath('M0 0L100 0L108 0', 12, false, true), { shape: 'M0 0L96 0', start: false, end: true })
+  assert.deepEqual(trimPoints([[0, 0], [100, 0], [100, 10]], 12, false, true).shape, [[0, 0], [98, 0]])
+  assert.deepEqual(trimPoints([[0, 0], [100, 0], [100, 10]], 12, true, false).shape, [[12, 0], [100, 0], [100, 10]])
+  // no longer than the head: left alone
+  assert.equal(trimPath('M0 0L10 0', 12, false, true), null)
+  assert.deepEqual(trimPoints([[0, 0], [10, 0]], 12, false, true), { shape: [[0, 0], [10, 0]], start: false, end: false })
+  // the loop survives: the cut is the point nearest the end that is 12 away, not one on the far side of the loop
+  const d = 'M0 0C233 100 0 -100 100 0'
+  const maxX = (s: string): number => {
+    const v = parsePath(s)
+    const [p0, c] = [v[0].v, v[1].v]
+    let m = -Infinity
+    for (let i = 0; i <= 400; i++) {
+      const u = i / 400
+      const k = [(1 - u) ** 3, 3 * u * (1 - u) ** 2, 3 * u * u * (1 - u), u ** 3]
+      m = Math.max(m, k[0] * p0[0] + k[1] * c[0] + k[2] * c[2] + k[3] * c[4])
+    }
+    return m
+  }
+  const cutLoop = trimPath(d, 12, false, true)!
+  assert.ok(maxX(cutLoop.shape) > maxX(d) - 1, `${cutLoop.shape}`)
+  const e = parsePath(cutLoop.shape)[1].v
+  assert.ok(Math.abs(Math.hypot(100 - e[4], e[5]) - 12) < 0.05, `${e}`)
 })
 
 test('a connector keeps its route, its first and last segments stopping at the head bases', async () => {

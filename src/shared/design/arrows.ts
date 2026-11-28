@@ -1,5 +1,7 @@
 // Sharp arrow tips: a stroke drawn all the way to an arrowhead's point shows on either side of it, so the drawn line
 // stops one head length short, at the head's base, and the head (whose base sits on that point) reaches the true end.
+// Lengths are straight-line distances from the end (a head is a straight triangle), walked back across segments until
+// the head length is used up, so a short last segment on a longer line still gets a sharp tip.
 
 import { arcToCubics, parsePath, pathToString, type Seg } from './path'
 
@@ -14,24 +16,32 @@ export interface Trim<T> { shape: T; start: boolean; end: boolean }
 const dist = (a: Pt, b: Pt): number => Math.hypot(a[0] - b[0], a[1] - b[1])
 const lerp = (a: Pt, b: Pt, u: number): Pt => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
 
+/** A polyline with `t` taken off its end, walking back over whole segments; null when it is no longer than `t`. */
+function trimPointsEnd(pts: Pt[], t: number): Pt[] | null {
+  let left = t
+  for (let i = pts.length - 1; i > 0; i--) {
+    const len = dist(pts[i - 1], pts[i])
+    if (len > left) return [...pts.slice(0, i), lerp(pts[i], pts[i - 1], left / len)]
+    left -= len
+  }
+  return null
+}
+
 /**
- * A polyline (a line is two points) with `t` taken off the start and/or the end along its first and last segments.
- * An end whose segment isn't longer than `t` (two ends, on one segment: than twice `t`) is left as it is, so the line
- * never collapses; the head just draws over it.
+ * A polyline (a line is two points) with `t` taken off the start and/or the end. An end that would leave nothing of the
+ * line is left as it is, so it never collapses; the head just draws over it. The end is cut first, then the start from
+ * what is left.
  */
 export function trimPoints(pts: Pt[], t: number, start: boolean, end: boolean): Trim<Pt[]> {
-  const out = pts.map(p => [...p] as Pt)
-  const done = { shape: out, start: false, end: false }
+  const done = { shape: pts.map(p => [...p] as Pt), start: false, end: false }
   if (pts.length < 2 || !(t > 0)) return done
-  const last = out.length - 1
-  const room = (a: Pt, b: Pt): boolean => dist(a, b) > (start && end && out.length === 2 ? 2 * t : t)
-  if (start && room(pts[0], pts[1])) {
-    out[0] = lerp(pts[0], pts[1], t / dist(pts[0], pts[1]))
-    done.start = true
+  if (end) {
+    const cut = trimPointsEnd(done.shape, t)
+    if (cut) [done.shape, done.end] = [cut, true]
   }
-  if (end && room(pts[last - 1], pts[last])) {
-    out[last] = lerp(pts[last], pts[last - 1], t / dist(pts[last - 1], pts[last]))
-    done.end = true
+  if (start) {
+    const cut = trimPointsEnd([...done.shape].reverse(), t)
+    if (cut) [done.shape, done.start] = [cut.reverse(), true]
   }
   return done
 }
@@ -47,80 +57,91 @@ function splitCubic(p: Pt[], u: number): [Pt[], Pt[]] {
   return [[p[0], a, d, f], [f, e, c, p[3]]]
 }
 
-/** The parameter where a cubic's point is `t` from its start (fromStart) or its end, by bisection. */
-function cut(p: Pt[], t: number, fromStart: boolean): number {
-  let lo = 0
-  let hi = 1
-  for (let i = 0; i < 40; i++) {
-    const mid = (lo + hi) / 2
-    const [l] = splitCubic(p, mid)
-    const d = fromStart ? dist(p[0], l[3]) : dist(p[3], l[3])
-    // the point moves away from the start as u grows, and toward the end
-    if (fromStart ? d < t : d > t) lo = mid
-    else hi = mid
+/**
+ * The parameter of the point on a cubic that is `t` from its end, the one nearest the end: u steps down from 1 to the
+ * first point at least `t` away, and only that interval is bisected (a curve that loops back can be `t` from its end
+ * more than once). Null when no point of the curve is that far.
+ */
+function cut(p: Pt[], t: number): number | null {
+  const STEPS = 64
+  for (let k = STEPS - 1; k >= 0; k--) {
+    const u = k / STEPS
+    if (dist(p[3], splitCubic(p, u)[0][3]) < t) continue
+    let lo = u // at least t away
+    let hi = (k + 1) / STEPS // closer than t
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2
+      if (dist(p[3], splitCubic(p, mid)[0][3]) >= t) lo = mid
+      else hi = mid
+    }
+    return (lo + hi) / 2
   }
-  return (lo + hi) / 2
+  return null
 }
 
 const num = (x: number): number => Math.round(x * 1000) / 1000
 
+/** A piece of a path as a cubic's 4 points; `src` is the segment it came from while it is untouched. */
+interface Edge { p: Pt[]; line: boolean; src: Seg | null }
+
+/** Takes `t` off the end of the pieces, walking back over whole pieces; false (nothing changed) when they are no longer than that. */
+function trimEdgesEnd(edges: Edge[], t: number): Edge[] | null {
+  let left = t
+  for (let i = edges.length - 1; i >= 0; i--) {
+    const e = edges[i]
+    const chord = dist(e.p[0], e.p[3])
+    const u = chord > left ? cut(e.p, left) : null
+    if (u !== null) return [...edges.slice(0, i), { p: splitCubic(e.p, u)[0], line: e.line, src: null }]
+    left -= chord
+  }
+  return null
+}
+
+const reversed = (edges: Edge[]): Edge[] => edges.map(e => ({ ...e, p: [...e.p].reverse() })).reverse()
+
 /**
  * Path data with `t` taken off the start and/or the end, for a path that is a single open subpath (one M, no Z): the
- * final curve or line is cut where it is `t` from its end, and the head carries on along the tangent there. Anything
- * else (closed, several subpaths, a segment shorter than `t`) comes back as it was: null.
+ * end is cut where the curve is `t` from its end (walking back over whole segments), and the head carries on along the
+ * tangent there. Arcs become cubics. Anything else (closed, several subpaths, nothing longer than `t`) is null.
  */
 export function trimPath(d: string, t: number, start: boolean, end: boolean): Trim<string> | null {
   const segs = parsePath(d)
   if (segs.length < 2 || segs[0].c !== 'M' || !(t > 0)) return null
   if (segs.some((s, i) => (s.c === 'M' && i > 0) || s.c === 'Z')) return null
-  const out: Seg[] = segs.map(s => ({ c: s.c, v: [...s.v] }))
-  // arcs at the ends become cubics, so one routine cuts them all
-  const cubic = (i: number): Pt[] | null => {
-    const prev = out[i - 1]
-    const s = out[i]
-    const from: Pt = [prev.v[prev.v.length - 2], prev.v[prev.v.length - 1]]
+  let edges: Edge[] = []
+  let at: Pt = [segs[0].v[0], segs[0].v[1]]
+  for (const s of segs.slice(1)) {
     const to: Pt = [s.v[s.v.length - 2], s.v[s.v.length - 1]]
-    if (s.c === 'L') return [from, lerp(from, to, 1 / 3), lerp(from, to, 2 / 3), to]
-    if (s.c === 'C') return [from, [s.v[0], s.v[1]], [s.v[2], s.v[3]], to]
-    if (s.c === 'Q') {
+    if (s.c === 'L') edges.push({ p: [at, lerp(at, to, 1 / 3), lerp(at, to, 2 / 3), to], line: true, src: s })
+    else if (s.c === 'C') edges.push({ p: [at, [s.v[0], s.v[1]], [s.v[2], s.v[3]], to], line: false, src: s })
+    else if (s.c === 'Q') {
       const c: Pt = [s.v[0], s.v[1]]
-      return [from, lerp(from, c, 2 / 3), lerp(to, c, 2 / 3), to]
+      edges.push({ p: [at, lerp(at, c, 2 / 3), lerp(to, c, 2 / 3), to], line: false, src: s })
+    } else {
+      const [rx, ry, rot, large, sweep, x, y] = s.v
+      for (const v of arcToCubics(at[0], at[1], rx, ry, rot, !!large, !!sweep, x, y)) {
+        edges.push({ p: [at, [v[0], v[1]], [v[2], v[3]], [v[4], v[5]]], line: false, src: null })
+        at = [v[4], v[5]]
+      }
     }
-    return null
-  }
-  const asCubics = (i: number): void => {
-    const s = out[i]
-    if (s.c !== 'A') return
-    const prev = out[i - 1]
-    const [rx, ry, rot, large, sweep, x, y] = s.v
-    const cs = arcToCubics(prev.v[prev.v.length - 2], prev.v[prev.v.length - 1], rx, ry, rot, !!large, !!sweep, x, y)
-    out.splice(i, 1, ...cs.map(v => ({ c: 'C' as const, v })))
+    at = to
   }
   const done = { shape: '', start: false, end: false }
   if (end) {
-    asCubics(out.length - 1)
-    const i = out.length - 1
-    const p = cubic(i)
-    if (p && dist(p[0], p[3]) > (start && i === 1 ? 2 * t : t)) {
-      const [l] = splitCubic(p, cut(p, t, false))
-      out[i] = out[i].c === 'L'
-        ? { c: 'L', v: [num(l[3][0]), num(l[3][1])] }
-        : { c: 'C', v: [l[1][0], l[1][1], l[2][0], l[2][1], l[3][0], l[3][1]].map(num) }
-      done.end = true
-    }
+    const cutEnd = trimEdgesEnd(edges, t)
+    if (cutEnd) [edges, done.end] = [cutEnd, true]
   }
   if (start) {
-    asCubics(1)
-    const p = cubic(1)
-    if (p && dist(p[0], p[3]) > (end && out.length === 2 ? 2 * t : t)) {
-      const [, r] = splitCubic(p, cut(p, t, true))
-      const to = out[1].v.slice(-2)
-      out[0] = { c: 'M', v: [num(r[0][0]), num(r[0][1])] }
-      if (out[1].c !== 'L') out[1] = { c: 'C', v: [r[1][0], r[1][1], r[2][0], r[2][1], to[0], to[1]].map(num) }
-      done.start = true
-    }
+    const cutStart = trimEdgesEnd(reversed(edges), t)
+    if (cutStart) [edges, done.start] = [reversed(cutStart), true]
   }
   if (!done.start && !done.end) return null
+  const out: Seg[] = [{ c: 'M', v: [num(edges[0].p[0][0]), num(edges[0].p[0][1])] }]
+  for (const e of edges) {
+    if (e.src) out.push(e.src)
+    else if (e.line) out.push({ c: 'L', v: [num(e.p[3][0]), num(e.p[3][1])] })
+    else out.push({ c: 'C', v: [e.p[1], e.p[2], e.p[3]].flatMap(q => [num(q[0]), num(q[1])]) })
+  }
   done.shape = pathToString(out)
   return done
 }

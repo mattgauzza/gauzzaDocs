@@ -13,10 +13,10 @@ import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POIN
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
-const OPEN_BORDER = 'Only closed shapes can have an inside or outside border.'
-
 // The design ops' working parts: finding layers on an artboard, moving and resizing them (with what they hold), and
 // reading and writing their properties from what an agent or the editor sends.
+
+const OPEN_BORDER = 'Only closed shapes can have an inside or outside border.'
 
 /** The design an op works on (a copy), its assets, and what the op was given to measure text with. */
 export interface DesignDoc {
@@ -711,7 +711,8 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         const a = oneOf(key, v, STROKE_ALIGNS)
         // an open path has no inside or outside; data given in the same call counts (a shape is always closed)
         if (a !== 'center' && l.type === 'path') {
-          const d = typeof props.d === 'string' ? props.d : props.shape !== undefined ? null : l.d
+          const shaped = props.shape !== undefined && props.shape !== null && props.shape !== 'none'
+          const d = typeof props.d === 'string' ? props.d : shaped ? null : l.d
           if (d !== null && !closedPath(d)) throw new OpError(OPEN_BORDER)
         }
         if (a === 'center') delete l.strokeAlign
@@ -872,6 +873,8 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
   if (props.shape !== undefined) writeShape(l, props.shape)
+  // a path left open has no inside or outside, and reading would drop the border alignment: it goes now (R15)
+  if (l.type === 'path' && l.strokeAlign && !closedPath(l.d)) delete l.strokeAlign
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
