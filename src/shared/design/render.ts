@@ -1,8 +1,8 @@
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
-import { pathToString } from './path'
-import { cornerRadii, rectSegs, uniform } from './shapes'
+import { pathToString, transformPath, translate } from './path'
+import { cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
@@ -458,12 +458,46 @@ function gradient(ctx: Ctx, p: Extract<Paint, { stops: unknown }>, key: string, 
   return id
 }
 
-function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | null | undefined, width = 1): string {
+/**
+ * A stroke's attributes: its paint, width (times `times`: an aligned border draws at twice its width), dash, and caps
+ * and joins when they're set and not SVG's defaults (R20). Empty when nothing strokes.
+ */
+function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | null | undefined, width = 1, times = 1): string {
   const w = fin(l.strokeWidth, width)
   if (!p || w <= 0) return ''
-  let s = paintAttr(ctx, p, 'stroke', key, b) + ` stroke-width="${n(w)}"`
+  let s = paintAttr(ctx, p, 'stroke', key, b) + ` stroke-width="${n(w * times)}"`
   if (Array.isArray(l.dash) && l.dash.length) s += ` stroke-dasharray="${l.dash.map(d => n(Math.max(0, fin(d, 0)))).join(' ')}"`
+  if (l.cap === 'round' || l.cap === 'square') s += ` stroke-linecap="${l.cap}"`
+  if (l.join === 'round' || l.join === 'bevel') s += ` stroke-linejoin="${l.join}"`
   return s
+}
+
+/** A rect's, ellipse's or path's border alignment when it draws one off center, else null (R18). */
+function offCenter(l: Layer): 'inside' | 'outside' | null {
+  if (l.type !== 'rect' && l.type !== 'ellipse' && l.type !== 'path') return null
+  if (l.strokeAlign !== 'inside' && l.strokeAlign !== 'outside') return null
+  return l.stroke && fin(l.strokeWidth, 1) > 0 ? l.strokeAlign : null
+}
+
+/**
+ * The clip an aligned border is drawn through, as c-<key>-<n> in defs, in the space of `b` (the element's own: a path
+ * is drawn translated to its box, so its clip is too). Inside clips to the shape. Outside is one even-odd path, the box
+ * grown by twice the stroke width and then the shape, so a ring's hole and a path's own overlaps count as outside.
+ */
+function borderClip(ctx: Ctx, l: Layer, key: string, align: 'inside' | 'outside', b: Box): string {
+  let segs = shapeSegs(l) ?? []
+  if (l.type === 'path' && (fin(l.x, 0) || fin(l.y, 0))) segs = transformPath(segs, translate(-fin(l.x, 0), -fin(l.y, 0)))
+  let d = pathToString(segs)
+  let rule = ''
+  if (align === 'outside') {
+    const g = grow(b, 2 * fin(l.strokeWidth, 1))
+    d = `M${n(g.x)} ${n(g.y)}H${n(g.x + g.w)}V${n(g.y + g.h)}H${n(g.x)}Z` + d
+    rule = ' clip-rule="evenodd"'
+  }
+  const id = nextId(ctx, 'c', key)
+  addDef(ctx, `<clipPath id="${id}"><path d="${d}"${rule}/></clipPath>`)
+  ctx.paintings++ // painted once, for the one stroke that uses it
+  return id
 }
 
 /** Rotation about the box center, then scale about the box center. */
@@ -676,21 +710,41 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
   const b = boxOf(l)
   // a path is drawn translated to its box, and a user-space gradient lives in the path's own space: offset it back
   const pb = l.type === 'path' ? { ...b, x: b.x - fin(l.x, 0), y: b.y - fin(l.y, 0) } : b
-  const fill = paint ? paintAttr(ctx, l.fill, 'fill', key, pb) : ''
-  const stroke = paint ? strokeAttr(ctx, l, key, pb, l.stroke) : ''
   const t = (inner = ''): string => {
     const all = [tf, inner].filter(Boolean).join(' ')
     return all ? ` transform="${all}"` : ''
   }
-  switch (l.type) {
-    case 'rect': {
-      // one radius draws as a rect, as 1a drew it; corners that differ as a path through the same outline booleans use
-      const r = cornerRadii(l)
-      if (!uniform(r)) return `<path d="${pathToString(rectSegs(l))}"${t()}${fill}${stroke}/>`
-      return `<rect ${boxAttrs(b)}${r[0] > 0 ? ` rx="${n(r[0])}" ry="${n(r[0])}"` : ''}${t()}${fill}${stroke}/>`
+  /** The shape's element with these paint attributes. */
+  const el = (attrs: string): string => {
+    switch (l.type) {
+      case 'rect': {
+        // one radius draws as a rect, as 1a drew it; corners that differ as a path through the same outline booleans use
+        const r = cornerRadii(l)
+        if (!uniform(r)) return `<path d="${pathToString(rectSegs(l))}"${t()}${attrs}/>`
+        return `<rect ${boxAttrs(b)}${r[0] > 0 ? ` rx="${n(r[0])}" ry="${n(r[0])}"` : ''}${t()}${attrs}/>`
+      }
+      case 'ellipse':
+        return `<ellipse cx="${n(b.x + b.w / 2)}" cy="${n(b.y + b.h / 2)}" rx="${n(b.w / 2)}" ry="${n(b.h / 2)}"${t()}${attrs}/>`
+      case 'path':
+        return `<path d="${esc(l.d)}"${t(l.x || l.y ? `translate(${n(fin(l.x, 0))} ${n(fin(l.y, 0))})` : '')}${attrs}/>`
     }
+    return ''
+  }
+  // an inside or outside border: the fill on its own, then the stroke at twice its width through a clip, so half of it
+  // shows on the side asked for (R18). Clip paths, never masks, so a PDF keeps it vector.
+  const align = paint ? offCenter(l) : null
+  if (align) {
+    const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
+    const clip = borderClip(ctx, l, key, align, pb)
+    return fill + el(` fill="none"${strokeAttr(ctx, l, key, pb, l.stroke, 1, 2)} clip-path="url(#${clip})"`)
+  }
+  const fill = paint ? paintAttr(ctx, l.fill, 'fill', key, pb) : ''
+  const stroke = paint ? strokeAttr(ctx, l, key, pb, l.stroke) : ''
+  switch (l.type) {
+    case 'rect':
     case 'ellipse':
-      return `<ellipse cx="${n(b.x + b.w / 2)}" cy="${n(b.y + b.h / 2)}" rx="${n(b.w / 2)}" ry="${n(b.h / 2)}"${t()}${fill}${stroke}/>`
+    case 'path':
+      return el(fill + stroke)
     case 'line': {
       // a line runs corner to corner of its box; with no stroke it takes its fill as the stroke
       const s = paint ? strokeAttr(ctx, l, key, b, l.stroke ?? l.fill) : ''
@@ -698,8 +752,6 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
       const y = fin(l.y, 0)
       return `<line x1="${n(x)}" y1="${n(y)}" x2="${n(x + fin(l.width, 0))}" y2="${n(y + fin(l.height, 0))}"${t()}${s}/>`
     }
-    case 'path':
-      return `<path d="${esc(l.d)}"${t(l.x || l.y ? `translate(${n(fin(l.x, 0))} ${n(fin(l.y, 0))})` : '')}${fill}${stroke}/>`
   }
   return ''
 }

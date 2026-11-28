@@ -306,3 +306,31 @@ test('history names the ops in plain words', () => {
   assert.equal(describeOps(['mask'], 'design'), 'Masked layers')
   assert.equal(describeOps(['unmask'], 'design'), 'Released a mask')
 })
+
+test('borders never change a boolean, and the result takes the bottom layer\'s stroke look (R19)', async () => {
+  const { file, services } = await fresh()
+  const stroked = { stroke: '#0000ff', strokeWidth: 10, strokeAlign: 'outside', cap: 'round', join: 'bevel', dash: [4, 2] }
+  const r = await run(
+    file, services,
+    { op: 'add', type: 'rect', props: { name: 'R', x: 0, y: 0, width: 100, height: 100, fill: '#ff0000', ...stroked } },
+    { op: 'add', type: 'ellipse', props: { name: 'C', x: 60, y: 10, width: 80, height: 80, fill: '#00ff00', stroke: '#000000', strokeWidth: 30, cap: 'square' } },
+    { op: 'boolean', layers: ['R', 'C'], operation: 'union' }
+  )
+  const l = byId(r.file, r.result.id)
+  // the same box as without borders
+  assert.ok(Math.abs(l.width - 140) < 0.01 && Math.abs(l.height - 100) < 0.01, `${l.width}x${l.height}`)
+  assert.ok(Math.abs(l.x) < 0.01 && Math.abs(l.y) < 0.01, `${l.x},${l.y}`)
+  assert.deepEqual(
+    [l.stroke, l.strokeWidth, l.strokeAlign, l.cap, l.join, l.dash],
+    [{ type: 'color', color: '#0000ff' }, 10, 'outside', 'round', 'bevel', [4, 2]]
+  )
+  // a bottom layer without them leaves them out
+  const plain = await run(
+    file, services,
+    { op: 'add', type: 'rect', props: { name: 'R', x: 0, y: 0, width: 100, height: 100 } },
+    { op: 'add', type: 'ellipse', props: { name: 'C', x: 60, y: 10, width: 80, height: 80, strokeAlign: 'inside', cap: 'round' } },
+    { op: 'boolean', layers: ['R', 'C'], operation: 'union' }
+  )
+  const p = byId(plain.file, plain.result.id)
+  assert.deepEqual([p.strokeAlign, p.cap, p.join], [undefined, undefined, undefined])
+})

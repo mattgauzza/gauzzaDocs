@@ -739,6 +739,10 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   }
   if (bottom.strokeWidth !== undefined) layer.strokeWidth = bottom.strokeWidth
   if (Array.isArray(bottom.dash)) layer.dash = [...bottom.dash]
+  // the bottom layer's whole stroke look goes with its stroke: borders never change what's combined (R19)
+  if (bottom.strokeAlign !== undefined) layer.strokeAlign = bottom.strokeAlign
+  if (bottom.cap !== undefined) layer.cap = bottom.cap
+  if (bottom.join !== undefined) layer.join = bottom.join
   const at = locate(board, bottom.id)
   at.list.splice(at.index, 1, layer)
   const gone = new Set([bottom.id])

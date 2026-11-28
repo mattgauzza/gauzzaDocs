@@ -4,7 +4,7 @@ import type { FontSource } from './fonts'
 import { boxOf, fin } from './geometry'
 import { IDENTITY, type Matrix, type Seg, mul, parsePath, pathToString, transformPath, translate, withoutArcs } from './path'
 import { storedGlyphs } from './render'
-import { rectSegs } from './shapes'
+import { shapeSegs } from './shapes'
 import { textOutlines, textRuns } from './text'
 import type { Artboard, Design, Layer } from './types'
 
@@ -119,12 +119,6 @@ export function outerMatrix(board: Artboard, l: Layer): Matrix {
   return find(board.layers, IDENTITY) ?? IDENTITY
 }
 
-function ellipseSegs(l: Layer): Seg[] {
-  const { x, y, w, h } = boxOf(l)
-  const [rx, ry, cy] = [w / 2, h / 2, y + h / 2]
-  return [{ c: 'M', v: [x, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x + w, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x, cy] }, { c: 'Z', v: [] }]
-}
-
 /**
  * A layer's filled area as absolute artboard path data, with its own and its groups' rotation and scale baked in:
  * a rect (each corner rounded by its own radius, as cornerRadii gives them), an ellipse, a path (nonzero) or text (its
@@ -136,14 +130,10 @@ export function outlineOf(_design: Design, board: Artboard, l: Layer, fonts: Fon
   let at: Matrix = IDENTITY
   switch (l.type) {
     case 'rect':
-      segs = rectSegs(l)
-      break
     case 'ellipse':
-      segs = ellipseSegs(l)
-      break
     case 'path':
-      segs = parsePath(l.d)
-      at = translate(fin(l.x, 0), fin(l.y, 0))
+      // in the box's coordinates (a path's data moved to its box), as the border's clip takes it (R18)
+      segs = shapeSegs(l) ?? []
       break
     case 'text': {
       // both kinds of outline are in the box's own coordinates

@@ -647,6 +647,18 @@ function pathLayer(ctx: Ctx, name: string, geo: Baked, s: Style, fill: Paint | n
   return { ...base(ctx, name, geo.box, s), type: 'path', d: geo.d, fill }
 }
 
+/**
+ * A stroke's line caps and joins onto the layer (R20); SVG's defaults (butt, miter) write nothing. SVG 2's miter-clip
+ * and arcs joins have no match here, so they're drawn as miter and noted.
+ */
+function capsAndJoins(layer: Layer, s: Style, name: string, ctx: Ctx): void {
+  const cap = (s['stroke-linecap'] ?? 'butt').trim()
+  const join = (s['stroke-linejoin'] ?? 'miter').trim()
+  if (cap === 'round' || cap === 'square') layer.cap = cap
+  if (join === 'round' || join === 'bevel') layer.join = join
+  else if (join === 'miter-clip' || join === 'arcs') ctx.kept.push(`${name}: its ${join} line joins are drawn as miter joins`)
+}
+
 /** A shape as a path layer, null when it draws nothing, or the reason it has to stay SVG. */
 function shapeLayer(el: Element, m: Matrix, s: Style, ctx: Ctx, as?: string): Layer | null | string {
   const raw = shapeSegs(el, ctx)
@@ -688,9 +700,7 @@ function shapeLayer(el: Element, m: Matrix, s: Style, ctx: Ctx, as?: string): La
       }
     }
     if (!conformal(m)) ctx.kept.push(`${name}: its stroke width is approximated (it was scaled unevenly)`)
-    const cap = s['stroke-linecap'] ?? 'butt'
-    const join = s['stroke-linejoin'] ?? 'miter'
-    if (cap !== 'butt' || join !== 'miter') ctx.kept.push(`${name}: its line caps and joins are drawn plain (${cap}, ${join})`)
+    capsAndJoins(layer, s, name, ctx)
   }
   return charge(ctx, layer)
 }
@@ -820,6 +830,7 @@ function textLayer(el: Element, m: Matrix, s: Style, ctx: Ctx, name: string): La
   if (stroke.paint && sw > 0) {
     layer.stroke = stroke.paint
     layer.strokeWidth = r6(sw)
+    capsAndJoins(layer, s, name, ctx)
   }
   return charge(ctx, layer)
 }

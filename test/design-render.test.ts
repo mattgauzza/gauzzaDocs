@@ -558,3 +558,90 @@ test('a uniform radius draws rx and ry; per-corner radii draw a path that surviv
     }
   }
 })
+
+// ---------- border alignment, caps and joins (R18, R20) ----------
+
+const sq = (extra: Partial<Layer> = {}): Layer =>
+  rect('r', 'R', { ...box(0, 0, 100, 100), stroke: { type: 'color', color: '#000000' }, strokeWidth: 10, ...extra })
+async function drawn(l: Layer, mode: 'raster' | 'export' = 'export'): Promise<string> {
+  const d = designOf(l)
+  return designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode })
+}
+const clipD = (svg: string): string => parse(svg).getElementsByTagName('clipPath')[0].getElementsByTagName('path')[0].getAttribute('d')!
+
+test('a centered border draws exactly as before border alignment', async () => {
+  const d = designOf(sq())
+  const out = layerToSvg(d, d.artboards[0].layers[0], { fonts: await fontsOf(d), assets: {}, mode: 'export' })
+  assert.equal(
+    out,
+    '<g id="l-r" data-name="R" inkscape:label="R" inkscape:groupmode="layer"><rect x="0" y="0" width="100" height="100" fill="#ff0000" stroke="#000000" stroke-width="10"/></g>'
+  )
+  assert.equal(await drawn(sq({ strokeAlign: 'center' })), await drawn(sq()))
+})
+
+test('an inside border is the stroke at twice its width clipped to the shape', async () => {
+  for (const mode of ['raster', 'export'] as const) {
+    const svg = await drawn(sq({ strokeAlign: 'inside' }), mode)
+    assert.equal(svg.split('<clipPath').length - 1, 1, mode)
+    assert.match(svg, /stroke-width="20"/)
+    assert.match(svg, /clip-path="url\(#/)
+    assert.doesNotMatch(svg, /clip-rule/)
+    // the fill is drawn on its own, without the stroke
+    assert.match(svg, /<rect [^>]*fill="#ff0000"\/>/)
+    const doc = parse(svg)
+    const clip = doc.getElementsByTagName('clipPath')[0]
+    const stroked = Array.from(doc.getElementsByTagName('*')).find(e => e.getAttribute('stroke-width') === '20')!
+    assert.equal(stroked.getAttribute('clip-path'), `url(#${clip.getAttribute('id')})`)
+    assert.equal(stroked.getAttribute('fill'), 'none')
+  }
+})
+
+test('an outside border clips to an even-odd ring of its reach and the shape, and both survive cleanSvg', async () => {
+  const svg = await drawn(sq({ strokeAlign: 'outside' }))
+  assert.match(svg, /clip-rule="evenodd"/)
+  const d = clipD(svg)
+  // the box grown by twice the stroke width, then the shape
+  assert.match(d, /^M-20 -20/)
+  assert.equal((d.match(/M/g) ?? []).length, 2)
+  for (const s of [svg, await drawn(sq({ strokeAlign: 'inside' }))]) {
+    const clean = cleanSvg(s)
+    assert.deepEqual(clean.removed, [])
+    assert.match(clean.svg, /<clipPath/)
+    assert.match(clean.svg, /clip-path="url\(#/)
+  }
+  assert.match(cleanSvg(svg).svg, /clip-rule="evenodd"/)
+})
+
+test('an outside border on a rect with one rounded corner clips to that corner', async () => {
+  const d = clipD(await drawn(sq({ strokeAlign: 'outside', radii: [20, 0, 0, 0] })))
+  // the shape's part starts where the top left curve ends and closes with that curve
+  assert.match(d, /M20 0/)
+  assert.match(d, /A20 20 0 0 1 20 0/)
+})
+
+test('aligned borders on ellipses and paths, and ids that take the drawing prefix', async () => {
+  assert.match(await drawn({ ...sq({ strokeAlign: 'inside' }), type: 'ellipse' } as Layer), /<clipPath/)
+  const p = { ...sq({ strokeAlign: 'outside' }), x: 50, y: 50, type: 'path', d: 'M0 0L100 0L100 100Z' } as Layer
+  const ps = await drawn(p)
+  // the stroke is drawn where the path is (translated), and its clip is in that same space
+  const stroked = Array.from(parse(ps).getElementsByTagName('path')).find(x => x.getAttribute('stroke-width') === '20')!
+  assert.equal(stroked.getAttribute('transform'), 'translate(50 50)')
+  assert.match(clipD(ps), /^M-20 -20/)
+  const d = designOf(sq({ strokeAlign: 'inside' }))
+  const pre = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'export', idPrefix: 'i0a1b2c-' })
+  assert.match(pre, /<clipPath id="i0a1b2c-c-r-1"/)
+  assert.match(pre, /clip-path="url\(#i0a1b2c-c-r-1\)"/)
+})
+
+test('a border with no stroke, or on a line, draws centered', async () => {
+  assert.doesNotMatch(await drawn(sq({ strokeAlign: 'inside', stroke: null })), /clipPath/)
+  assert.doesNotMatch(await drawn({ ...sq({ strokeAlign: 'inside' }), type: 'line' } as Layer), /clipPath/)
+})
+
+test('caps and joins are written when set and not the default', async () => {
+  assert.match(await drawn({ ...sq({ cap: 'round' }), type: 'line' } as Layer), /stroke-linecap="round"/)
+  assert.match(await drawn(sq({ join: 'bevel' })), /stroke-linejoin="bevel"/)
+  assert.doesNotMatch(await drawn(sq({ cap: 'butt', join: 'miter' })), /stroke-linecap|stroke-linejoin/)
+  // an aligned border keeps them on its stroke
+  assert.match(await drawn(sq({ strokeAlign: 'inside', join: 'round' })), /stroke-width="20"[^>]*stroke-linejoin="round"/)
+})

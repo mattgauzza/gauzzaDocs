@@ -18,6 +18,11 @@ interface Base {
   fill?: Paint | null; stroke?: Paint | null; strokeWidth?: number; dash?: number[]; radius?: number
   /** a rect's corners when they differ: top left, top right, bottom right, bottom left; wins over radius (R16) */
   radii?: [number, number, number, number]
+  /** where a rect's, ellipse's or path's border sits on its outline; left out is center (R18) */
+  strokeAlign?: 'center' | 'inside' | 'outside'
+  /** line caps and joins on any stroke; left out are SVG's defaults, butt and miter (R20) */
+  cap?: 'butt' | 'round' | 'square'
+  join?: 'miter' | 'round' | 'bevel'
   shadow?: Shadow; blur?: number; timing?: Timing
 }
 export type Layer =

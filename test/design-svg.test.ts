@@ -1973,3 +1973,18 @@ test('long path data, svg layers and gradients of one length never share a hash 
   underASecond('5,000 gradients of one length', () => (out = designToSvg(g, g.artboards[0].id, { fonts, assets: {}, mode: 'export' })), 2000)
   assert.equal(out.split('<linearGradient').length - 1, 5000)
 })
+
+test('a stroked shape keeps its line caps and joins (R20)', () => {
+  const { group, kept } = importSvg(svgOf('<path d="M0 0L10 10" stroke="#000" stroke-linecap="round" stroke-linejoin="bevel"/>'), 'C')
+  const p = kids(group)[0]
+  assert.deepEqual([p.cap, p.join], ['round', 'bevel'])
+  assert.ok(!kept.some(n => /caps|joins/.test(n)), kept.join('; '))
+  // the defaults write nothing, and neither does a shape without a stroke
+  const plain = kids(importSvg(svgOf('<path d="M0 0L10 10" stroke="#000" stroke-linecap="butt" stroke-linejoin="miter"/>'), 'P').group)[0]
+  assert.deepEqual([plain.cap, plain.join], [undefined, undefined])
+  const bare = kids(importSvg(svgOf('<rect width="10" height="10" stroke-linejoin="round"/>'), 'B').group)[0]
+  assert.equal(bare.join, undefined)
+  // set in a style sheet too, and drawn again on export
+  const styled = kids(importSvg(svgOf('<rect width="10" height="10" fill="none" style="stroke:#f00;stroke-linejoin:round;stroke-linecap:square"/>'), 'S').group)[0]
+  assert.deepEqual([styled.cap, styled.join], ['square', 'round'])
+})

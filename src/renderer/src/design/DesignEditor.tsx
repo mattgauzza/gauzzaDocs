@@ -232,7 +232,8 @@ export default function DesignEditor(props: EditorProps) {
     const now = Date.now()
     const last = lastMerge.current
     const top = past.current.at(-1)
-    if (merge && top && last?.key === merge && now - last.at < MERGE_MS) top.label = label
+    // a gesture's changes (a gradient stop dragged) join however long it's held still
+    if (merge && top && last?.key === merge && (merge.startsWith('gesture:') || now - last.at < MERGE_MS)) top.label = label
     else {
       past.current.push({ file: fileRef.current, label })
       past.current = trimUndo(past.current)
@@ -965,7 +966,12 @@ export default function DesignEditor(props: EditorProps) {
           design={file.design}
           layers={picked}
           onSet={(ids, p, liveChange) =>
-            board && void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined)
+            board &&
+            void userOps(
+              board.id,
+              ids.map(id => ({ op: 'set', layer: id, props: p })),
+              typeof liveChange === 'string' ? `gesture:${liveChange}:${ids.join(',')}` : liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined
+            )
           }
           onCombine={op => void combine(op)}
           onFlip={flip}

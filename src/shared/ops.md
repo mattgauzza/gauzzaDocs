@@ -38,7 +38,10 @@ Every op takes `artboard`: an id or a name only one artboard has (default: the f
 `layers`, a list or names separated by commas): an id, a Group/Child path or a name only one layer on the artboard has.
 A name that matches nothing fails and lists the artboard's layers. Coordinates are px from the artboard's top left.
 Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint object (`{ type: "color", color }`, or
-`{ type: "linear" | "radial", stops: [{ offset, color }], angle? }`). Each edit, or a whole `apply` batch, is one undo step.
+`{ type: "linear" | "radial", stops: [{ offset, color }], angle? }`; offsets 0 to 1, at least two stops, `angle` in
+degrees with 0 left to right and 90 top to bottom). A paint object can also be given as JSON text, so `--fill
+'{"type":"linear","stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}]}'` works on a command line. Each
+edit, or a whole `apply` batch, is one undo step.
 - `read { format?: "text", allArtboards? }` -> `{ artboard, artboards, layers, styles, components }` with one line per
   layer (`id  name  type  x,y wxh  "text"  flags`, indented by depth), or `{ content }` as plain lines with format "text"
 - `info` -> `{ artboards, layers }`
@@ -50,8 +53,10 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, text, image, group, instance,
   connector. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
-  locked, fill, stroke, strokeWidth, dash, shadow `{ x, y, blur, color }`, blur, timing `{ start?, end? }`. Then by type:
-  radius (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
+  locked, fill, stroke, strokeWidth, dash, cap ("butt", "round" or "square"), join ("miter", "round" or "bevel"), shadow
+  `{ x, y, blur, color }`, blur, timing `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and path: "center",
+  "inside" or "outside", where the border sits on the outline; text, lines and connectors draw it centered); radius
+  (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
   stored as one radius, others as `radii`); d (path, SVG path data); text, runs, font, size, weight, italic, color,
   align, valign, mode (box or point), letterSpacing, lineHeight, outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
   component, overrides (instance); from, to, label, route, arrow, points (connector)
@@ -63,7 +68,8 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
 - `group { layers, name? }` -> `{ id }`, `ungroup { layer }` -> `{ ids, note? }`
 - `boolean { layers, operation: "union" | "subtract" | "intersect" | "exclude", name? }` -> `{ id }`: two or more
   rects, ellipses, paths or text (rotated, scaled or in groups) become one path where the bottom one was, with its
-  name (or `name`), fill, stroke, opacity and blend; the others are deleted. They're worked bottom to top: subtract
+  name (or `name`), fill, stroke (with its width, dash, alignment, caps and joins), opacity and blend; the others are
+  deleted. Borders never change the shape a boolean makes. They're worked bottom to top: subtract
   takes every layer above away from the bottom one. A result with nothing left is refused
 - `mask { layers, name? }` -> `{ id }` groups layers (as `group` does) so the bottom one masks the rest (`clip`);
   `unmask { layer }` -> `{ id }` stops a group masking

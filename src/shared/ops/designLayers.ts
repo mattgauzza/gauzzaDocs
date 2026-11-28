@@ -7,7 +7,7 @@ import { cleanText, layoutText } from '../design/text'
 import type {
   Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, TextLayer, TextRun, Timing
 } from '../design/types'
-import { MAX_DASH, MAX_NAME, MAX_POINTS, MAX_STOPS, TOO_LONG } from '../design/validate'
+import { CAPS, JOINS, MAX_DASH, MAX_NAME, MAX_POINTS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
@@ -207,14 +207,14 @@ const BLENDS: BlendMode[] = [
 ]
 const COMMON = [
   'name', 'x', 'y', 'width', 'height', 'rotation', 'scaleX', 'scaleY', 'opacity', 'blend', 'visible', 'locked', 'fill',
-  'stroke', 'strokeWidth', 'dash', 'shadow', 'blur', 'timing'
+  'stroke', 'strokeWidth', 'dash', 'cap', 'join', 'shadow', 'blur', 'timing'
 ]
 export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', 'color', 'align', 'valign', 'mode', 'letterSpacing', 'lineHeight', 'outlines']
 const BY_TYPE: Record<string, string[]> = {
-  rect: ['radius'],
-  ellipse: [],
+  rect: ['radius', 'strokeAlign'],
+  ellipse: ['strokeAlign'],
   line: [],
-  path: ['d'],
+  path: ['d', 'strokeAlign'],
   text: TEXT_PROPS,
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
@@ -292,6 +292,16 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
     if (/^style:/i.test(s)) return styleRef(doc, s.slice(6).trim(), key)
     const c = hexColor(s)
     if (c) return { type: 'color', color: c }
+    // a paint written as JSON text, so --fill '{"type":"linear","stops":[...]}' works from a command line
+    if (s.startsWith('{')) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(s)
+      } catch {
+        throw bad()
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed)
+    }
     throw bad()
   }
   if (!v || typeof v !== 'object') throw bad()
@@ -585,6 +595,25 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         // a run's own color draws over the layer's fill, so a new fill on text takes their place
         if (key === 'fill') runs(r => delete r.color)
         break
+      // each default is left out, so a layer set back to it reads as one that never changed (R18, R20)
+      case 'strokeAlign': {
+        const a = oneOf(key, v, STROKE_ALIGNS)
+        if (a === 'center') delete l.strokeAlign
+        else l.strokeAlign = a
+        break
+      }
+      case 'cap': {
+        const c = oneOf(key, v, CAPS)
+        if (c === 'butt') delete l.cap
+        else l.cap = c
+        break
+      }
+      case 'join': {
+        const j = oneOf(key, v, JOINS)
+        if (j === 'miter') delete l.join
+        else l.join = j
+        break
+      }
       case 'dash': {
         if (v === null || v === 'none' || (Array.isArray(v) && !v.length)) {
           delete l.dash

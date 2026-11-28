@@ -1,5 +1,5 @@
 import { boxOf, fin } from './geometry'
-import type { Seg } from './path'
+import { type Seg, parsePath, transformPath, translate } from './path'
 import type { Layer } from './types'
 
 // Shape geometry shared by the renderer, booleans and ops, so what's drawn, what's combined and what's clipped agree.
@@ -51,4 +51,32 @@ export function rectSegs(l: Layer): Seg[] {
   arc(tl, x + tl, y)
   segs.push({ c: 'Z', v: [] })
   return segs
+}
+
+/** An ellipse's outline in its box's coordinates: two half arcs from its left end, clockwise. */
+export function ellipseSegs(l: Layer): Seg[] {
+  const { x, y, w, h } = boxOf(l)
+  const [rx, ry, cy] = [w / 2, h / 2, y + h / 2]
+  return [{ c: 'M', v: [x, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x + w, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x, cy] }, { c: 'Z', v: [] }]
+}
+
+/**
+ * A rect's, ellipse's or path's own outline in its box's coordinates (the artboard's for a top-level layer), before its
+ * rotation and scale: a path's data moved to where its box is. Null for any other type. Booleans (outlineOf) and the
+ * border's clip (R18) both use it, so what's combined and what's clipped agree with what's drawn.
+ */
+export function shapeSegs(l: Layer): Seg[] | null {
+  switch (l.type) {
+    case 'rect':
+      return rectSegs(l)
+    case 'ellipse':
+      return ellipseSegs(l)
+    case 'path': {
+      const x = fin(l.x, 0)
+      const y = fin(l.y, 0)
+      const segs = parsePath(l.d)
+      return x || y ? transformPath(segs, translate(x, y)) : segs
+    }
+  }
+  return null
 }

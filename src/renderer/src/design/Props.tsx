@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
+import { parsePath } from '../../../shared/design/path'
 import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/design/types'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
+import { addStop, moveStop, paintAs, removeStop, setAngle, setStopColor } from './gradient'
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
@@ -107,38 +109,207 @@ function colorOf(design: Design, paint: Paint | null | undefined): string | null
   if (paint.type === 'style') return design.styles?.colors?.find(c => c.name === paint.ref)?.color ?? null
   return paint.stops?.[0]?.color ?? null
 }
+/** What text with no color of its own draws in. */
+const BLACK: Paint = { type: 'color', color: '#000000' }
 const six = (c: string | null) => (c && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7) : '#000000')
 /** The picked color, keeping the old one's transparency (a color input has none). */
 const keepAlpha = (picked: string, old: string | null) => (old && old.length === 9 ? picked + old.slice(7) : picked)
 
-/** A paint's checkbox, color and style picker. `mixed`: layers whose paints differ, shown as an empty swatch. */
-function PaintRow(p: { design: Design; label: string; paint: Paint | null | undefined; mixed?: boolean; onPaint(v: string | null, live?: boolean): void }) {
+/**
+ * How a paint change joins the undo history: true for a change that joins the same kind of change a moment before (a
+ * color picker dragged), or a gesture's own name, so every change one gesture makes (a stop dragged) is one step.
+ */
+type Live = boolean | string
+type OnPaint = (v: Paint | string | null, live?: Live) => void
+type Gradient = Extract<Paint, { stops: unknown }>
+const PAINT_TYPES: ['color' | 'linear' | 'radial', string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
+/** A name for each gesture, so two drags are two steps. */
+let gestures = 0
+
+/**
+ * A paint's checkbox, type (color, linear or radial), color and style picker, and for a gradient its stops. `mixed`:
+ * layers whose paints differ, shown as an empty swatch. `optional` false (text color) has no checkbox. `name` is what
+ * screen readers call it, when not its label.
+ */
+function PaintRow(p: { design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean; onPaint: OnPaint }) {
   const c = p.mixed ? null : colorOf(p.design, p.paint)
-  const note = p.mixed ? 'Mixed' : p.paint?.type === 'style' ? `Style ${p.paint.ref}` : p.paint?.type === 'linear' || p.paint?.type === 'radial' ? 'Gradient' : ''
+  const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial') ? (p.paint as Gradient) : null
+  const name = p.name ?? p.label
+  const note = p.mixed ? 'Mixed' : ''
+  const styleColor = (ref: string) => p.design.styles?.colors?.find(x => x.name === ref)?.color ?? null
   return (
     <>
     <div className="de-prop-row">
-      <label className="de-check">
-        <input type="checkbox" checked={p.mixed || !!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
-        {p.label}
-      </label>
-      <input
-        type="color"
-        className={p.mixed ? 'de-mixed' : undefined}
-        aria-label={`${p.label} color`}
-        value={six(c)}
+      {p.optional === false ? (
+        <span className="de-label de-paint-label">{p.label}</span>
+      ) : (
+        <label className="de-check">
+          <input type="checkbox" checked={p.mixed || !!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
+          {p.label}
+        </label>
+      )}
+      <select
+        className="de-paint-type"
+        aria-label={`${name} type`}
+        value={p.mixed ? '' : (gradient?.type ?? 'color')}
         disabled={!p.mixed && !p.paint}
-        onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
-      />
-      <StylePick design={p.design} paint={p.mixed ? null : p.paint} label={p.label} onPick={v => p.onPaint(v)} />
-      {note && p.paint?.type !== 'style' && <span className="muted de-note" title={note}>{note}</span>}
+        onChange={e => e.target.value && p.onPaint(paintAs(p.paint ?? null, e.target.value as 'color' | 'linear' | 'radial', six(c), styleColor))}
+      >
+        {p.mixed && <option value="">Mixed</option>}
+        {PAINT_TYPES.map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+      {!gradient && (
+        <>
+          <input
+            type="color"
+            className={p.mixed ? 'de-mixed' : undefined}
+            aria-label={`${name} color`}
+            value={six(c)}
+            disabled={!p.mixed && !p.paint}
+            onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
+          />
+          <StylePick design={p.design} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
+        </>
+      )}
+      {note && <span className="muted de-note" title={note}>{note}</span>}
     </div>
-    {p.paint?.type === 'style' && (
+    {p.paint?.type === 'style' && !p.mixed && (
       <span className="muted de-note de-style-note" title="Picking a plain color here takes this layer off the style">
         {`Style: ${p.paint.ref}`}
       </span>
     )}
+    {gradient && <GradientEdit paint={gradient} name={name} onPaint={p.onPaint} />}
     </>
+  )
+}
+
+/** A stop's place on the bar as CSS. */
+const stopCss = (g: Gradient): string =>
+  `linear-gradient(to right, ${[...g.stops].sort((a, b) => a.offset - b.offset).map(s => `${s.color} ${Math.round(s.offset * 1000) / 10}%`).join(', ')})`
+
+/**
+ * A gradient's stops on a bar. A click on the bar adds a stop there in the color the gradient has there; a stop is
+ * picked by a click and moved by a drag (previewed as it goes, and one undo step in all; Escape or a lost pointer puts
+ * it back); the picked stop takes a color and can be removed while three or more are left. Linear has an angle.
+ */
+function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint }) {
+  const [picked, setPicked] = useState(0)
+  const bar = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ start: Gradient; index: number; key: string; frame: number; at: number | null } | null>(null)
+  const index = Math.min(picked, p.paint.stops.length - 1)
+  const stop = p.paint.stops[index]
+  const at = (clientX: number): number => {
+    const r = bar.current?.getBoundingClientRect()
+    return r && r.width > 0 ? Math.min(1, Math.max(0, (clientX - r.left) / r.width)) : 0
+  }
+  /** The dragged stop where the pointer is, sent under the drag's own name (so the whole drag is one step). */
+  const send = (d: NonNullable<typeof drag.current>) => {
+    d.frame = 0
+    if (d.at === null) return
+    const moved = moveStop(d.start, d.index, d.at)
+    setPicked(moved.index)
+    p.onPaint(moved.paint, d.key)
+  }
+  /** The drag ends where the pointer let go, or (cancelled) back where it began, within the same step. */
+  const end = (cancel: boolean) => {
+    const d = drag.current
+    if (!d) return
+    drag.current = null
+    if (d.frame) cancelAnimationFrame(d.frame)
+    if (!cancel) send(d)
+    else if (d.at !== null) {
+      setPicked(d.index)
+      p.onPaint(d.start, d.key)
+    }
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && drag.current && (e.stopPropagation(), end(true))
+    const blur = () => end(true)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('blur', blur)
+    }
+  })
+  return (
+    <div className="de-grad">
+      <div
+        ref={bar}
+        className="de-grad-bar"
+        role="group"
+        aria-label={`${p.name} gradient stops`}
+        title="Click to add a stop; drag a stop to move it"
+        onPointerDown={e => {
+          if (e.button !== 0 || e.target !== e.currentTarget) return
+          const added = addStop(p.paint, at(e.clientX))
+          setPicked(added.index)
+          p.onPaint(added.paint)
+        }}
+      >
+        <div className="de-grad-fill" style={{ background: stopCss(p.paint) }} />
+        {p.paint.stops.map((s, i) => (
+          <button
+            key={i}
+            type="button"
+            className={`de-grad-stop${i === index ? ' on' : ''}`}
+            style={{ left: `${Math.min(1, Math.max(0, s.offset)) * 100}%`, background: s.color }}
+            aria-label={`Stop ${i + 1} at ${Math.round(s.offset * 100)}%`}
+            aria-pressed={i === index}
+            onPointerDown={e => {
+              if (e.button !== 0) return
+              e.stopPropagation()
+              e.currentTarget.setPointerCapture(e.pointerId)
+              setPicked(i)
+              drag.current = { start: p.paint, index: i, key: `stop:${++gestures}`, frame: 0, at: null }
+            }}
+            onPointerMove={e => {
+              const d = drag.current
+              if (!d) return
+              d.at = at(e.clientX)
+              if (!d.frame) d.frame = requestAnimationFrame(() => drag.current === d && send(d))
+            }}
+            onPointerUp={() => end(false)}
+            onPointerCancel={() => end(true)}
+            onLostPointerCapture={() => end(true)}
+          />
+        ))}
+      </div>
+      {stop && (
+        <div className="de-prop-row">
+          <span className="de-label">{`Stop ${index + 1}`}</span>
+          <input
+            type="color"
+            aria-label={`${p.name} stop ${index + 1} color`}
+            value={six(stop.color)}
+            onChange={e => p.onPaint(setStopColor(p.paint, index, keepAlpha(e.target.value, stop.color)), true)}
+          />
+          <button
+            type="button"
+            className="btn sm"
+            disabled={p.paint.stops.length <= 2}
+            title={p.paint.stops.length <= 2 ? 'A gradient needs two stops' : 'Remove this stop'}
+            onClick={() => {
+              const next = removeStop(p.paint, index)
+              if (!next) return
+              setPicked(Math.max(0, index - 1))
+              p.onPaint(next)
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      )}
+      {p.paint.type === 'linear' && (
+        <div className="de-grid">
+          <Num label="Angle" suffix="deg" value={fin(p.paint.angle, 0)} onCommit={v => p.onPaint(setAngle(p.paint, v))} />
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -156,8 +327,11 @@ function overrideWords(o: Override): string {
 interface Props {
   design: Design
   layers: Layer[]
-  /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
-  onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
+  /**
+   * Writes props onto layers as one undo step; `live` changes to the same thing within a second share one, and changes
+   * sent under one gesture's name (a stop dragged) share one however long the gesture takes.
+   */
+  onSet(ids: string[], props: Record<string, unknown>, live?: Live): void
   /** Combines the selected shapes into one (a boolean). */
   onCombine?(op: BooleanOp): void
   /** Writes one part's override on an instance as one undo step (`live` changes to the same thing share one). */
@@ -306,11 +480,45 @@ function ManyProps({ design, layers, onSet }: { design: Design; layers: Layer[];
   )
 }
 
+const ALIGNS: [string, string][] = [['center', 'Center'], ['inside', 'Inside'], ['outside', 'Outside']]
+const CAPS: [string, string][] = [['butt', 'Flat'], ['round', 'Round'], ['square', 'Square']]
+const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bevel', 'Bevel']]
+
+/** A labelled select of a few values, each shown by its own words. */
+function Choice(p: { label: string; title: string; value: string; options: [string, string][]; onPick(v: string): void }) {
+  return (
+    <label className="de-num" title={p.title}>
+      <span>{p.label}</span>
+      <select aria-label={p.label} value={p.value} onChange={e => p.onPick(e.target.value)}>
+        {p.options.map(([v, words]) => (
+          <option key={v} value={v}>
+            {words}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+/** Whether every subpath of the path data closes, so it has an inside for a border to sit in. */
+function closedPath(d: string): boolean {
+  // `open`: the subpath being read has drawn something and not closed yet
+  let open = false
+  let drawn = false
+  for (const s of parsePath(d)) {
+    if (s.c === 'M') {
+      if (open) return false
+    } else if (s.c === 'Z') open = false
+    else open = drawn = true
+  }
+  return drawn && !open
+}
+
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
 function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { design: Design; layer: Layer; onSet: Props['onSet']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
-  const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
+  const set = (props: Record<string, unknown>, live?: Live) => onSet([l.id], props, live)
   const radii: number[] = Array.isArray(l.radii) && l.radii.length === 4 ? l.radii : Array(4).fill(fin(l.radius, 0))
   const [corners, setCorners] = useState(() => Array.isArray(l.radii))
   const weight = fin(run0(l)?.font?.weight, 400)
@@ -377,6 +585,13 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { de
               <span>Dash</span>
               <Field label="Dash" value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
             </label>
+            {(l.type === 'rect' || l.type === 'ellipse' || (l.type === 'path' && closedPath(l.d))) && (
+              <Choice label="Align" title="Where the stroke sits on the outline" value={l.strokeAlign ?? 'center'} options={ALIGNS} onPick={v => set({ strokeAlign: v })} />
+            )}
+            {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
+              <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
+            )}
+            <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />
           </div>
           {l.type === 'rect' && (
             <>
@@ -416,18 +631,10 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { de
               ))}
             </select>
           </label>
+          {/* the first run's color (or the layer's fill), set on every run */}
+          <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} />
           <div className="de-grid">
             <Num label="Size" value={fin(run?.size, 24)} onCommit={v => set({ size: v })} />
-            <div className="de-prop-row">
-              <span className="de-label">Color</span>
-              <input
-                type="color"
-                aria-label="Text color"
-                value={six(colorOf(design, run?.color ?? l.fill))}
-                onChange={e => set({ color: keepAlpha(e.target.value, colorOf(design, run?.color ?? l.fill)) }, true)}
-              />
-              <StylePick design={design} paint={run?.color ?? l.fill} label="Text color" onPick={v => set({ color: v })} />
-            </div>
             <label className="de-num" title="Weight">
               <span>Weight</span>
               <select aria-label="Weight" value={String(weight)} onChange={e => set({ weight: Number(e.target.value) })}>

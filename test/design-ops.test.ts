@@ -1363,3 +1363,29 @@ test('flip leaves connectors to follow their ends, refuses only connectors and p
   })
   assert.equal(describeOps(['flip'], 'design'), 'Flipped layers')
 })
+
+test('border alignment on shapes, caps and joins on any stroke, and a gradient given as JSON text', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box', stroke: '#000000', strokeWidth: 4 } },
+    { op: 'add', type: 'text', props: { name: 'T', text: 'Hi' } },
+    { op: 'add', type: 'line', props: { name: 'L' } }
+  )
+  const set = await run(f, services, { op: 'set', layer: 'Box', props: { strokeAlign: 'inside', join: 'bevel' } })
+  assert.deepEqual([byName(set.file, 'Box').strokeAlign, byName(set.file, 'Box').join], ['inside', 'bevel'])
+  // the default is left out
+  const back = await run(set.file, services, { op: 'set', layer: 'Box', props: { strokeAlign: 'center', join: 'miter' } })
+  assert.deepEqual([byName(back.file, 'Box').strokeAlign, byName(back.file, 'Box').join], [undefined, undefined])
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'T', props: { strokeAlign: 'inside' } }, services), (e: Error) =>
+    /^Unknown property "strokeAlign" for a text layer\. It takes: /.test(e.message) && e.message.includes('cap') && e.message.includes('join') && !e.message.includes('strokeAlign,'))
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { strokeAlign: 'middle' } }, services), { message: 'strokeAlign must be center, inside or outside' })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'L', props: { cap: 'pointy' } }, services), { message: 'cap must be butt, round or square' })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'L', props: { join: 'sharp' } }, services), { message: 'join must be miter, round or bevel' })
+  const capped = await run(f, services, { op: 'set', layer: 'L', props: { cap: 'round' } }, { op: 'set', layer: 'T', props: { join: 'round' } })
+  assert.equal(byName(capped.file, 'L').cap, 'round')
+  assert.equal(byName(capped.file, 'T').join, 'round')
+  const radial = await run(f, services, { op: 'set', layer: 'Box', props: { fill: '{"type":"radial","stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}]}' } })
+  assert.deepEqual(byName(radial.file, 'Box').fill, { type: 'radial', stops: [{ offset: 0, color: '#ffffff' }, { offset: 1, color: '#000000' }] })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { fill: '{"type":"radial"' } }, services), /fill must be/)
+})

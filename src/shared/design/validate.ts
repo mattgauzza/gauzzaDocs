@@ -426,7 +426,8 @@ export function svgMarkupOf(design: Design): number {
 const MAX_NOTES = 200
 
 const keys = (s: string): Set<string> => new Set(s.split(' '))
-const BASE_KEYS = 'id name type visible locked opacity blend x y width height rotation scaleX scaleY fill stroke strokeWidth dash radius shadow blur timing'
+// cap and join (R20) are keys 0.2.0 doesn't check, on every kind that strokes, so an older build keeps them as they are
+const BASE_KEYS = 'id name type visible locked opacity blend x y width height rotation scaleX scaleY fill stroke strokeWidth dash radius shadow blur timing cap join'
 /**
  * The fields this release checks, by kind of object: each is checked for its type (and bounded) wherever an object of
  * that kind is read. A field the kind doesn't list, including one another kind uses (a color paint's `stops`, a text
@@ -437,8 +438,9 @@ const KNOWN: Record<string, Set<string>> = {
   artboard: keys('id name width height background layers animation diagrams'),
   component: keys('id name root'),
   // radii: per-corner radius (R16), a key 0.2.0 doesn't check, so an older build keeps it as it is
-  rect: keys(`${BASE_KEYS} radii`), ellipse: keys(BASE_KEYS), line: keys(BASE_KEYS),
-  path: keys(`${BASE_KEYS} d`),
+  // strokeAlign: border alignment (R18), on the shapes that have an inside, also new to 0.2.0
+  rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(BASE_KEYS),
+  path: keys(`${BASE_KEYS} d strokeAlign`),
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont`),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
   group: keys(`${BASE_KEYS} children clip`),
@@ -857,6 +859,10 @@ function shadow(v: unknown, r: Reader): Obj | undefined {
 
 // ---------- layers ----------
 
+export const STROKE_ALIGNS = ['center', 'inside', 'outside'] as const
+export const CAPS = ['butt', 'round', 'square'] as const
+export const JOINS = ['miter', 'round', 'bevel'] as const
+
 /** A rect's corner radii: four numbers, each held to what a radius takes; anything else is dropped (radius stays). */
 function radii(out: Obj, r: Reader): void {
   const v = out.radii
@@ -895,6 +901,9 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
   r.optNum(out, 'strokeWidth', 0, MAX_SIZE)
   r.optNum(out, 'radius', 0, MAX_SIZE)
   if (type === 'rect' && out.radii !== undefined) radii(out, r)
+  if (type === 'rect' || type === 'ellipse' || type === 'path') r.optOneOf(out, 'strokeAlign', STROKE_ALIGNS)
+  r.optOneOf(out, 'cap', CAPS)
+  r.optOneOf(out, 'join', JOINS)
   r.optNum(out, 'blur', 0, MAX_SIZE)
   if (out.dash !== undefined) {
     const d = out.dash

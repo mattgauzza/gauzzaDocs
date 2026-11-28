@@ -825,7 +825,11 @@ test('a save refuses what reading would repair or refuse, in reading\'s own word
 /** 0.2.0's KNOWN key lists, by kind of object (git show 326d851:src/shared/design/validate.ts). */
 const KNOWN_020 = (JSON.parse(fs.readFileSync('test/fixtures/known-0.2.0.json', 'utf8')) as { known: Record<string, string[]> }).known
 /** Each key a task of Amendment 1 adds, with the kind of object it's on. Each later task adds its own. */
-const NEW_KEYS: [kind: string, key: string][] = [['rect', 'radii']]
+const NEW_KEYS: [kind: string, key: string][] = [
+  ['rect', 'radii'],
+  // border alignment, caps and joins (Task 12b)
+  ...(['rect', 'ellipse', 'line', 'path'] as const).flatMap(kind => (['strokeAlign', 'cap', 'join'] as const).map((key): [string, string] => [kind, key]))
+]
 
 test('new keys are ones 0.2.0 keeps', () => {
   for (const [kind, key] of NEW_KEYS) {
@@ -860,4 +864,16 @@ test('a 1a design with a uniform radius reads back exactly as it was', () => {
   const notes: string[] = []
   assert.deepEqual(JSON.parse(JSON.stringify(validateDesign(JSON.parse(JSON.stringify(d)), notes))), d)
   assert.deepEqual(notes, [])
+})
+
+test('validateDesign keeps border alignment, caps and joins, and drops ones it does not know with a note', () => {
+  const notes: string[] = []
+  const [r, e] = validateDesign(
+    rawDesign([rrect('r1', 'R', { strokeAlign: 'outside', cap: 'roundish', join: 'bevel' }), { ...rrect('e1', 'E', { strokeAlign: 'middle', cap: 'square' }), type: 'ellipse' }]),
+    notes
+  ).artboards[0].layers
+  assert.deepEqual([r.strokeAlign, r.cap, r.join], ['outside', undefined, 'bevel'])
+  assert.deepEqual([e.strokeAlign, e.cap], [undefined, 'square'])
+  assert.ok(notes.some(n => /cap/.test(n)), notes.join('; '))
+  assert.ok(notes.some(n => /strokeAlign/.test(n)), notes.join('; '))
 })
