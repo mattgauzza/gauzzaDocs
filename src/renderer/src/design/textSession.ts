@@ -167,6 +167,15 @@ export class TextSessions {
     return done
   }
 
+  /**
+   * Forgets the runs of ends whose op isn't in yet: an undo or redo is coming after those ops, so a session started
+   * again on such a layer must start from the design as the undo or redo will leave it, not from the ended session.
+   * (Until the op is in, the design is as it was before that session, which is what undoing it gives.)
+   */
+  forget(): void {
+    this.pending.clear()
+  }
+
   /** Ends the session under way and waits for every session's op still on its way. A second flush does nothing. */
   async flush(): Promise<void> {
     await this.end()

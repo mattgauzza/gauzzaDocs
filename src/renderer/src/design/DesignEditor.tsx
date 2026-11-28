@@ -236,10 +236,12 @@ export default function DesignEditor(props: EditorProps) {
   /** Undo and redo end a text session first and go in the queue behind its commit, so they undo or redo whole steps. */
   const undo = () => {
     void texts.end()
+    texts.forget()
     void enqueue(undoNow)
   }
   const redo = () => {
     void texts.end()
+    texts.forget()
     void enqueue(redoNow)
   }
   const undoNow = () => {

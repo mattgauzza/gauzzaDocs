@@ -27,7 +27,7 @@ import { Participants } from './shell/Participants'
 import { SelectionBubble } from './shell/SelectionBubble'
 import { Icon, KindIcon, Logo } from './shell/icons'
 import { designSizeItems } from './design/presets'
-import { savePayload } from './shell/savePayload'
+import { finish, fullPayload, savePayload } from './shell/savePayload'
 import { MenuBar, MenuList } from './shell/Menus'
 import { type EditorAccess, type LoadedPlugins, fits, loadPlugins } from './shell/plugins'
 
@@ -155,6 +155,8 @@ export default function App() {
   // Version history takes the comments' place beside the file (File > Version history, Ctrl+Alt+Shift+H).
   const [historyOpen, setHistoryOpen] = useState(false)
   const showHistory = (on: boolean) => {
+    // the panel compares and restores the file as it is: what's under way goes in first (a design's text session)
+    if (on) void finish(handles.current.get(activeRef.current))
     setHistoryOpen(on)
     if (on) setCommentsOpen(false)
   }
@@ -424,7 +426,7 @@ export default function App() {
       if ((changeSeq.current.get(id) || 0) === loadedAt.current.get(id)) return
     }
     // what the person has under way goes in first (a design's text session), so an explicit save holds it
-    if (opts.explicit) await handles.current.get(id)?.flush?.().catch(() => {})
+    if (opts.explicit) await finish(handles.current.get(id))
     const t = tabsRef.current.find(x => x.id === id)
     const h = handles.current.get(id)
     if (!t || !h || !t.payload || t.large) return
@@ -534,9 +536,8 @@ export default function App() {
     const to = await api.saveAsDialog(t.path)
     if (!to) return
     const h = handles.current.get(t.id)!
-    let payload = await h.getPayload()
-    // A design's save sends only its new assets, the rest coming from its own file: a new file needs all of them.
-    if (payload.kind === 'design' && payload.partial && h.peekPayload) payload = await h.peekPayload()
+    // what's under way first (a design's text session), then all of it: a design's assets too, as a new file has none
+    const payload = await fullPayload(h)
     if (kindOf(to) !== t.kind) return say('Pick a format of the same kind (use File → Download to convert)')
     await api.save(to, payload, ctxOf(t, tabAuthors.current.get(t.id))) // the tab's authors, when it was changed since its last save
     // Reopen as the new file so its editor follows the new format (e.g. .md vs .html).
@@ -572,7 +573,7 @@ export default function App() {
   }
   /** Closes a tab, asking first when it has unsaved changes (after the editor finishes what's under way, see flush). */
   const close = async (id: number): Promise<boolean> => {
-    await handles.current.get(id)?.flush?.().catch(() => {})
+    await finish(handles.current.get(id))
     return new Promise(resolve => {
       const t = tabsRef.current.find(x => x.id === id)
       if (!t) return resolve(true)
@@ -605,7 +606,7 @@ export default function App() {
   }, [])
   useEffect(() => window.gd.on('confirm-quit', async () => {
     // every editor finishes what's under way first, so a tab with only that unsaved still asks
-    for (const t of tabsRef.current) await handles.current.get(t.id)?.flush?.().catch(() => {})
+    for (const t of tabsRef.current) await finish(handles.current.get(t.id))
     for (const t of tabsRef.current.filter(x => x.dirty)) if (!(await close(t.id))) return
     api.quit()
   }), [])
@@ -672,6 +673,7 @@ export default function App() {
     let taken: { authors: Map<string, Author>; ops: string[] } | undefined
     try {
       while (inFlight.current.has(id)) await inFlight.current.get(id) // a save already on its way finishes first
+      await finish(handles.current.get(id)) // and what the person has under way goes in, kept with the unsaved edits
       const t = tabsRef.current.find(x => x.id === id)
       if (!t) throw new Error('That file is no longer open')
       const h = handles.current.get(id)
@@ -871,6 +873,7 @@ export default function App() {
   const print = async (t: Tab) => {
     const hh = handles.current.get(t.id)
     if (t.kind === 'pdf') return api.reveal(t.path)
+    await finish(hh)
     try {
       const html = (await hh?.getPrintHtml?.()) ?? `<pre style="font: 10pt Consolas, monospace; white-space: pre-wrap">${(hh?.getText?.() || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)}</pre>`
       say('Preparing to print...')
@@ -883,6 +886,7 @@ export default function App() {
     if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png')
     const hh = handles.current.get(t.id)
     if (!hh) return
+    await finish(hh)
     const payload = await (hh.peekPayload ?? hh.getPayload)()
     const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
     if (out) say(`Saved ${baseName(out)}`)
@@ -946,7 +950,11 @@ export default function App() {
     if (!cur) return []
     const extra = h?.menus?.() || {}
     const ed = (name: MenuName) => extra[name] || []
-    const cmd = (id: string) => () => h?.command?.(id)
+    // an editor finishes what's under way (a design's text session) before a shared command acts on it
+    const cmd = (id: string) => async () => {
+      if (h?.flush) await finish(h)
+      h?.command?.(id)
+    }
     const exportsFor: Record<Kind, [string, string][]> = {
       doc: [['Word (.docx)', 'docx'], ['PDF (.pdf)', 'pdf'], ['Markdown (.md)', 'md'], ['Web page (.html)', 'html']],
       sheet: [['Excel (.xlsx)', 'xlsx'], ['Comma separated (.csv)', 'csv'], ['Tab separated (.tsv)', 'tsv'], ['PDF (.pdf)', 'pdf']],

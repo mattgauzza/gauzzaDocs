@@ -52,6 +52,7 @@ function editor(delay = 20) {
     },
     undo(): Promise<void> {
       void ed.texts.end()
+      ed.texts.forget()
       return ed.enqueue(() => {
         const step = ed.past.pop()
         if (step) ed.file = step.file
@@ -105,6 +106,21 @@ test('a session then undo: the undo waits for the session commit and undoes it a
   assert.equal(ed.text(), 'Hello world')
   assert.equal(ed.past.length, 0)
   assert.equal(ed.applied.length, 1)
+})
+
+test('undo, then the layer edited again before the undo runs: the new session starts from the undone text', async () => {
+  const ed = editor(30)
+  ed.texts.start(ed.board, { id: 't1' })
+  typeAtEnd(ed, '!')
+  const undone = ed.undo() // the session's op isn't in yet, and the undo waits behind it
+  const again = ed.texts.start(ed.board, { id: 't1' })!
+  assert.equal(again.text, 'Hello world', 'not the text the undo is taking away')
+  typeAtEnd(ed, '?')
+  await undone
+  await ed.texts.flush()
+  await ed.enqueue(() => {})
+  assert.deepEqual(ed.log, ['commit person', 'undo', 'commit person'])
+  assert.equal(ed.text(), 'Hello world?', 'the undone "!" stays undone')
 })
 
 test('flush during a session commits once, and a second flush does nothing', async () => {
