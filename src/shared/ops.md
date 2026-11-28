@@ -128,8 +128,10 @@ edit, or a whole `apply` batch, is one undo step.
   step. The artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
 - `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
   (a rename moves every layer that uses the style to the new name)
-- `svg { svg, name?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning it
-  (`removed` says what went); `svg { get: layer | true }` -> `{ svg }`
+- `svg { svg, name?, asOne?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning
+  it (`removed` says what went). A clip path that covers everything it clips is dropped. `asOne: true` places all of it
+  as one SVG layer the size of its view box instead, for SVG too big to turn into layers ("This SVG is too large to
+  convert."); it keeps the import limits of 5 MB and 50,000 elements. `svg { get: layer | true }` -> `{ svg }`
 - `diagram { name?, spec | text }` -> `{ id, nodes, links, containers, note? }` lays a diagram out for you. `text` has one
   item per line: `node <id>: <label> [in <box>]`, `box <id>: <label> [in <box>]`, `<from> -> <to> [: <label>]`,
   `diagram <name>` and `direction right|down|left|up`. `spec` is `{ name, direction?, spacing?, nodes: [{ id, label,

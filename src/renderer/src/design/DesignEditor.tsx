@@ -5,7 +5,7 @@ import { fin } from '../../../shared/design/geometry'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { designPrintHtml } from '../../../shared/design/print'
 import { type Downgrade, designToSvg } from '../../../shared/design/render'
-import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, imageInfo } from '../../../shared/design/svgClean'
+import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
@@ -18,6 +18,7 @@ import { stepZoom } from '../shell/zoom'
 import { Canvas, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Library } from './Library'
+import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
@@ -189,6 +190,7 @@ export default function DesignEditor(props: EditorProps) {
   const [tool, setToolState] = useState<Tool>('select')
   const toolRef = useRef<Tool>('select')
   const pictureInput = useRef<HTMLInputElement>(null)
+  const svgInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
   const msgTimer = useRef(0)
   const say = (m: string) => {
@@ -654,6 +656,38 @@ export default function DesignEditor(props: EditorProps) {
       say((e as Error)?.message || String(e))
     }
   }
+  /**
+   * File > Import SVG: the picked file's layers (the svg op cleans it first), centered on the artboard in view and
+   * selected. When it's too big to turn into layers the person is asked whether to place it as one layer instead.
+   */
+  const importSvgFile = async (f: File) => {
+    if (f.size > MAX_SVG_BYTES) return say(SVG_TOO_LARGE)
+    const b = boardInSight()
+    if (!b) return
+    try {
+      const svg = await f.text()
+      const name = stem(f.name) || 'SVG'
+      const size = svgSize(svg) ?? { w: 300, h: 150 }
+      const props = { svg, name, x: r2((b.width - size.w) / 2), y: r2((b.height - size.h) / 2), artboard: b.id }
+      const place = (asOne: boolean) => enqueue(() => applyOp({ op: 'svg', ...props, ...(asOne ? { asOne: true } : {}) }, s => s))
+      let r
+      try {
+        r = await place(false)
+      } catch (e) {
+        if (!/too large to convert/.test((e as Error)?.message ?? '')) throw e
+        const yes = await askUser('This SVG is too big to turn into layers. Place it as one layer instead?', 'Place as one layer')
+        if (!yes) return
+        r = await place(true)
+      }
+      const ids = idsIn(r.result)
+      if (ids.length) select({ board: b.id, ids, scope: null })
+      say(importMessage(name, r.result as { removed?: string[]; kept?: string[] }))
+    } catch (e) {
+      say((e as Error)?.message || String(e))
+    }
+  }
+  /** Asks in the shell's dialog; without one (nothing to ask with) the answer is no. */
+  const askUser = (text: string, yes: string): Promise<boolean> => propsRef.current.ask?.('Import SVG', text, yes) ?? Promise.resolve(false)
   /** Selects what a comment points at, and shows it. */
   const showAnchor = (a: CommentAnchor) => {
     const boards = fileRef.current.design.artboards
@@ -852,11 +886,12 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
-  const menus = (): Partial<Record<'Edit' | 'View' | 'Insert' | 'Object', MenuItem[]>> => {
+  const menus = (): Partial<Record<'File' | 'Edit' | 'View' | 'Insert' | 'Object', MenuItem[]>> => {
     // a menu keeps focus where it was, so a text session is still going: Edit, Insert and Object end it first
     const ending = (items: MenuItem[]): MenuItem[] =>
       items.map(i => (i.run ? { ...i, run: () => (void live.current.texts.end(), i.run!()) } : i))
     const m = {
+      File: [{ label: 'Import SVG...', run: () => live.current.pickSvg() }],
       Edit: [
         { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
         { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
@@ -907,14 +942,15 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
       ]
     }
-    return { ...m, Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
+    return { ...m, File: ending(m.File), Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
   }
+  const pickSvg = () => svgInput.current?.click()
   const live = useRef({
-    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath
   })
   live.current = {
-    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath
   }
 
@@ -1040,6 +1076,17 @@ export default function DesignEditor(props: EditorProps) {
             const f = e.target.files?.[0]
             e.target.value = ''
             if (f) void placePicture(f)
+          }}
+        />
+        <input
+          ref={svgInput}
+          type="file"
+          accept=".svg,image/svg+xml"
+          hidden
+          onChange={e => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (f) void importSvgFile(f)
           }}
         />
       </div>

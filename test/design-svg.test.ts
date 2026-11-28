@@ -13,6 +13,8 @@ import { sharedAssetName } from '../src/shared/design/sha256'
 import { PRESENTATION, STYLE_ONLY, cleanSvg } from '../src/shared/design/svgClean'
 import { inlineCaches, inlineSvg } from '../src/shared/design/svgFragment'
 import { importSvg, layerAsSvg } from '../src/shared/design/svgImport'
+import { applyDesignOp } from '../src/shared/ops/design'
+import { importMessage, svgSize } from '../src/renderer/src/design/svgFile'
 import { type GlyphCosts, layoutText, outlineEstimate, textPaths } from '../src/shared/design/text'
 import type { Component, Design, Layer, TextLayer } from '../src/shared/design/types'
 
@@ -1987,4 +1989,88 @@ test('a stroked shape keeps its line caps and joins (R20)', () => {
   // set in a style sheet too, and drawn again on export
   const styled = kids(importSvg(svgOf('<rect width="10" height="10" fill="none" style="stroke:#f00;stroke-linejoin:round;stroke-linecap:square"/>'), 'S').group)[0]
   assert.deepEqual([styled.cap, styled.join], ['square', 'round'])
+})
+
+// ---------- File > Import SVG: clips that cover their content, big SVGs as one layer, text decoration ----------
+
+test('a clip path that covers all it clips is dropped, so a page-sized clip leaves plain paths', () => {
+  const page = '<defs><clipPath id="page"><path d="M0 0h100v100H0z"/></clipPath></defs>'
+  const paths = '<path d="M10 10h20v20z" fill="#f00"/><path d="M40 40h20v20z" fill="#0f0"/><path d="M70 70h20v20z" fill="#00f"/>'
+  // on a group around three paths
+  const grouped = importSvg(svgOf(`${page}<g id="art" clip-path="url(#page)">${paths}</g>`, 'viewBox="0 0 100 100"'), 'G').group
+  const art = kids(grouped)[0]
+  assert.equal(art.type, 'group')
+  if (art.type !== 'group') return
+  assert.equal(art.clip, undefined)
+  assert.deepEqual(art.children.map(l => l.type), ['path', 'path', 'path'])
+  // on each path
+  const each = importSvg(svgOf(`${page}<path clip-path="url(#page)" d="M10 10h20v20z"/><path clip-path="url(#page)" d="M40 40h20v20z"/>`, 'viewBox="0 0 100 100"'), 'E').group
+  assert.deepEqual(kids(each).map(l => l.type), ['path', 'path'])
+  assert.ok(!JSON.stringify(each).includes('"clip":true'))
+})
+
+test('a clip path smaller than its content still clips, and so does a round one that only shares its bounds', () => {
+  const small = importSvg(svgOf('<defs><clipPath id="c"><rect width="50" height="50"/></clipPath></defs><g clip-path="url(#c)"><path d="M10 10h80v80z" fill="#f00"/></g>', 'viewBox="0 0 100 100"'), 'S').group
+  const g = kids(small)[0]
+  assert.ok(g.type === 'group' && g.clip === true && g.children.length === 2)
+  const round = importSvg(svgOf('<defs><clipPath id="c"><circle cx="50" cy="50" r="50"/></clipPath></defs><rect clip-path="url(#c)" width="100" height="100"/>', 'viewBox="0 0 100 100"'), 'R').group
+  assert.equal(JSON.stringify(round).includes('"clip":true'), true)
+  // a stroke reaching past the clip is clipped
+  const stroked = importSvg(svgOf('<defs><clipPath id="c"><rect width="100" height="100"/></clipPath></defs><path clip-path="url(#c)" d="M0 50H100" stroke="#000" stroke-width="20"/>', 'viewBox="0 0 100 100"'), 'T').group
+  assert.equal(JSON.stringify(stroked).includes('"clip":true'), true)
+})
+
+test('svg with asOne places one cleaned svg layer sized to the view box', async () => {
+  const hostile = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><script>alert(1)</script><defs><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs><rect width="120" height="80" filter="url(#f)"/><circle cx="5" cy="5" r="5"/></svg>'
+  const file0 = { design: newDesign('logo'), assets: {} }
+  const services = { fonts: await fontsOf(file0.design), layout: undefined }
+  const r = await applyDesignOp(file0, { op: 'svg', svg: hostile, name: 'Logo', asOne: true, x: 10, y: 20 }, services)
+  const layers = r.file!.design.artboards[0].layers
+  assert.equal(layers.length, 1)
+  const l = layers[0]
+  assert.equal(l.type, 'svg')
+  assert.equal(l.name, 'Logo')
+  assert.deepEqual([l.x, l.y, l.width, l.height], [10, 20, 120, 80])
+  assert.ok(l.type === 'svg' && !l.svg.includes('<script') && l.svg.includes('<circle'))
+  assert.equal((r.result as { id: string }).id, l.id)
+  assert.ok(Array.isArray((r.result as { removed: string[] }).removed))
+  // the same SVG without asOne becomes layers
+  const many = await applyDesignOp(file0, { op: 'svg', svg: hostile, name: 'Logo' }, services)
+  assert.equal(many.file!.design.artboards[0].layers[0].type, 'group')
+})
+
+test('svg with asOne is refused past the import limits, and asOne must be true or false', async () => {
+  const file0 = { design: newDesign('logo'), assets: {} }
+  const many = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">${R(50_001, RECT)}</svg>`
+  await assert.rejects(() => applyDesignOp(file0, { op: 'svg', svg: many, asOne: true }, {}), /50,000/)
+  await assert.rejects(() => applyDesignOp(file0, { op: 'svg', svg: svgOf(RECT), asOne: 'yes' as unknown as boolean }, {}), /asOne/)
+})
+
+test('the menu works out a picked SVG file\'s size, and says what the import did', () => {
+  const o = (attrs: string) => svgSize(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" ${attrs}><rect/></svg>`)
+  assert.deepEqual(o('width="200" height="100px"'), { w: 200, h: 100 })
+  assert.deepEqual(o('viewBox="0 0 48 24"'), { w: 48, h: 24 })
+  assert.deepEqual(o("viewBox='0,0,48,24' width='96'"), { w: 96, h: 48 })
+  assert.deepEqual(o('width="50%" height="50%" viewBox="0 0 10 10"'), { w: 10, h: 10 })
+  assert.equal(o('width="10mm"'), null)
+  assert.equal(svgSize('<html/>'), null)
+  assert.equal(importMessage('Logo', { removed: [], kept: [] }), 'Imported Logo.')
+  assert.equal(importMessage('Logo', { removed: ['a script'], kept: ['Mark: kept as an SVG layer because it uses a filter', 'b'] }),
+    'Imported Logo. Cleaning removed a script. Mark: kept as an SVG layer because it uses a filter (and 1 more).')
+})
+
+test('text-decoration underline and line-through become run flags', () => {
+  const t = (attrs: string, inner = 'Hi') => kids(importSvg(svgOf(`<text x="0" y="20" font-size="16" ${attrs}>${inner}</text>`), 'T').group)[0] as TextLayer
+  assert.equal(t('text-decoration="underline"').runs[0].underline, true)
+  assert.equal(t('style="text-decoration: line-through"').runs[0].strike, true)
+  const both = t('text-decoration="underline line-through"').runs[0]
+  assert.deepEqual([both.underline, both.strike], [true, true])
+  const plain = t('').runs[0]
+  assert.deepEqual([plain.underline, plain.strike], [undefined, undefined])
+  assert.equal(t('text-decoration="none"').runs[0].underline, undefined)
+  // a tspan's own decoration is its run's; the text's own reaches every run
+  const runs = t('', 'a<tspan text-decoration="underline">b</tspan>c').runs
+  assert.deepEqual(runs.map(r => r.underline), [undefined, true, undefined])
+  const all = t('text-decoration="line-through"', 'a<tspan>b</tspan>').runs
+  assert.deepEqual(all.map(r => r.strike), [true, true])
 })

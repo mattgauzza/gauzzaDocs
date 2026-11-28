@@ -524,6 +524,8 @@ function convert(el: Element, ctm: Matrix, inh: Style, ctx: Ctx, depth: number, 
     if (!shape) return svgLayer(el, ctm, inh, s, 'its clip path holds something other than shapes', ctx, as.name)
     const inner = convert(el, ctm, inh, ctx, depth, { ...as, noClip: true })
     if (!inner) return null
+    // a page-sized clip changes nothing a person can see, so it isn't made a layer
+    if (clipCovers(shape, inner)) return inner
     shape.name = `${inner.name} clip`
     if (inner.type === 'group' && !inner.clip) {
       inner.clip = true
@@ -548,6 +550,49 @@ function convert(el: Element, ctm: Matrix, inh: Style, ctx: Ctx, depth: number, 
   }
   const out = shapeLayer(el, m, s, ctx, as.name)
   return typeof out === 'string' ? svgLayer(el, ctm, inh, s, out, ctx, as.name) : out
+}
+
+/**
+ * True when a clip path takes nothing away from what it clips: it's a plain upright rectangle (a round clip shares its
+ * bounds with what it cuts the corners of) whose bounds contain the content's, with room for the widest line drawn.
+ */
+function clipCovers(clip: Layer & { type: 'path' }, content: Layer): boolean {
+  // (a rectangle's path data is short: this spares reading a big outline for each shape it clips)
+  if (clip.d.length > 300) return false
+  let reach = 0
+  walkLayers([content], l => {
+    if (l.stroke && l.strokeWidth) reach = Math.max(reach, l.strokeWidth)
+  })
+  const c = boxOf(clip)
+  const b = boxOf(content)
+  const eps = 1e-3
+  return (
+    b.x - reach >= c.x - eps && b.y - reach >= c.y - eps && b.x + b.w + reach <= c.x + c.w + eps && b.y + b.h + reach <= c.y + c.h + eps &&
+    isUprightRect(clip.d)
+  )
+}
+function walkLayers(ls: Layer[], fn: (l: Layer) => void): void {
+  for (const l of ls) {
+    fn(l)
+    if (l.type === 'group') walkLayers(l.children, fn)
+  }
+}
+/** Path data that draws one rectangle with its sides along the axes. */
+function isUprightRect(d: string): boolean {
+  const pts: number[][] = []
+  for (const s of parsePath(d)) {
+    if (s.c === 'M' && pts.length) return false
+    if (s.c === 'M' || s.c === 'L') pts.push(s.v)
+    else if (s.c !== 'Z') return false
+  }
+  const first = pts[0]
+  if (pts.length === 5 && first && pts[4][0] === first[0] && pts[4][1] === first[1]) pts.pop()
+  if (pts.length !== 4) return false
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
+  return pts.every((p, i) => {
+    const q = pts[(i + 1) % 4]
+    return near(p[0], q[0]) !== near(p[1], q[1])
+  })
 }
 
 function groupLayer(el: Element, m: Matrix, s: Style, ctx: Ctx, depth: number, name: string, firstOnly: boolean): Layer | null {
@@ -802,6 +847,10 @@ function textLayer(el: Element, m: Matrix, s: Style, ctx: Ctx, name: string): La
     const ls = len(p.st['letter-spacing'] ?? '0', 16)
     const run: TextRun = { text: p.text, font: fontRef(p.st), size: r6(size) }
     if (ls) run.letterSpacing = r6(ls * k)
+    // text-decoration isn't inherited, but a text's own lines run under every run in it
+    const lines = `${s['text-decoration'] ?? ''} ${p.st['text-decoration'] ?? ''}`
+    if (/\bunderline\b/.test(lines)) run.underline = true
+    if (/\bline-through\b/.test(lines)) run.strike = true
     return run
   })
   const probe: TextLayer = {
@@ -873,6 +922,30 @@ export function importSvg(svg: string, name: string, opts: ImportOptions = {}): 
   const b = children.length ? layersBox(children) : (frame ?? { x: 0, y: 0, w: 0, h: 0 })
   const group: GroupLayer = charge(ctx, { ...base(ctx, name, b, s, false), type: 'group', children })
   return { group, removed, kept, assets: ctx.assets }
+}
+
+/**
+ * Cleans SVG and keeps all of it as one `svg` layer named `name`, drawn as an image: for SVG too big to turn into
+ * layers. It has the import's limits (5 MB, 50,000 elements); the layer is the size of the SVG's view box (its width
+ * and height when it has them, else 300 by 150).
+ */
+export function importSvgAsOne(svg: string, name: string, opts: ImportOptions = {}): { layer: Layer & { type: 'svg' }; removed: string[]; kept: string[] } {
+  const { root, removed } = cleanSvgRoot(svg)
+  const kept: string[] = []
+  applyStyles(root, n => kept.push(n))
+  const { frame, vp } = rootFrame(root)
+  const w = r3(frame?.w && frame.w > 0 ? frame.w : vp.vw)
+  const h = r3(frame?.h && frame.h > 0 ? frame.h : vp.vh)
+  root.setAttribute('width', num(w, 3))
+  root.setAttribute('height', num(h, 3))
+  if (!root.getAttribute('viewBox')) root.setAttribute('viewBox', `0 0 ${num(w, 3)} ${num(h, 3)}`)
+  const cleaned = cleanSvg(serializeSvg(root)).svg
+  const b: Box = { x: 0, y: 0, w, h }
+  const layer = {
+    id: newId(opts.taken ?? new Set()), name, visible: true, locked: false, opacity: 1, blend: 'normal' as BlendMode,
+    x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1, scaleY: 1, type: 'svg' as const, svg: cleaned
+  }
+  return { layer, removed, kept }
 }
 
 /**

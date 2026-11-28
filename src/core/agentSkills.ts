@@ -268,6 +268,8 @@ removed:
 gdocs design svg post.gdesign --name Logo @logo.svg --x 900 --y 40
 \`\`\`
 
+If an SVG is too big to turn into layers, add --as-one to place all of it as one layer.
+
 Make new shapes from simple ones with boolean. It combines rectangles, ellipses, paths and text into one path where
 the bottom one was, keeping its name and colors: union joins them, subtract takes the ones on top away from the bottom
 one, intersect keeps where they overlap and exclude keeps where they don't. A logo mark, a circle with a bar cut out:

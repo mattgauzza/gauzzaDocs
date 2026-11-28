@@ -549,7 +549,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       d
         .command('svg <file> [svg]')
         .description('import SVG as layers, cleaned first ("-" = stdin, "@logo.svg"; default: stdin), or print a layer as SVG with --get')
-        .option('--name <name>', 'name of the group it comes in as')
+        .option('--name <name>', 'name of the group it comes in as (or of the layer, with --as-one)')
+        .option('--as-one', 'place all of it as one SVG layer instead of turning it into layers (for SVG too big to convert)')
         .option('--x <px>', 'left edge')
         .option('--y <px>', 'top edge')
         .option('--parent <group>', 'a group to put it in')
@@ -561,10 +562,10 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       return ctx.out(r, () => r.svg)
     }
     design(file)
-    const op: AgentOp = { op: 'svg', svg: given(ctx, svg, 'the SVG'), name: o.name, x: o.x, y: o.y, parent: o.parent, artboard: o.artboard }
+    const op: AgentOp = { op: 'svg', svg: given(ctx, svg, 'the SVG'), name: o.name, asOne: o.asOne, x: o.x, y: o.y, parent: o.parent, artboard: o.artboard }
     const r = (await ctx.run(file, op, o)) as { id: string; removed: string[]; kept: string[] }
     ctx.out(r, () => {
-      const rows = [`Imported ${o.name ?? 'the SVG'} as group ${r.id}.`]
+      const rows = [`Imported ${o.name ?? 'the SVG'} as ${o.asOne ? 'one SVG layer' : 'group'} ${r.id}.`]
       if (r.removed.length) rows.push(`Cleaning removed ${list(r.removed)}.`)
       if (r.kept.length) rows.push('Notes:', ...r.kept.slice(0, 10).map(k => `  ${k}`), ...(r.kept.length > 10 ? [`  and ${r.kept.length - 10} more`] : []))
       return rows.join('\n')

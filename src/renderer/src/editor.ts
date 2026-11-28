@@ -16,7 +16,7 @@ export interface MenuItem {
   /** A size grid instead of a list (Insert > Table): hover to pick rows x columns, click to choose. */
   grid?: { rows: number; cols: number; pick(rows: number, cols: number): void }
 }
-export type MenuName = 'Edit' | 'View' | 'Insert' | 'Format' | 'Object' | 'Tools'
+export type MenuName = 'File' | 'Edit' | 'View' | 'Insert' | 'Format' | 'Object' | 'Tools'
 
 export interface EditorHandle {
   /** Current content, for Save / autosave / export. */
@@ -84,6 +84,8 @@ export interface EditorProps {
   /** Call on every content change (user or agent). Marks the tab dirty and schedules autosave. */
   onChange(): void
   setHandle(h: EditorHandle | null): void
+  /** Asks the person in the shell's own dialog: true when they pick `yes`, false on Cancel or closing it. */
+  ask?(title: string, text: string, yes: string): Promise<boolean>
 }
 
 /** Text editor helpers for agents to see where a change landed: flash a region for a moment. */

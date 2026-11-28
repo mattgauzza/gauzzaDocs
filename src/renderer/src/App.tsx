@@ -593,6 +593,18 @@ export default function App() {
       })
     })
   }
+  /** A question from an editor, in the shell's dialog: Cancel is first, so closing the dialog answers no. */
+  const ask = (title: string, text: string, yes: string): Promise<boolean> =>
+    new Promise(resolve =>
+      setConfirm({
+        title,
+        text,
+        buttons: [
+          { label: 'Cancel', run: () => (setConfirm(null), resolve(false)) },
+          { label: yes, primary: true, run: () => (setConfirm(null), resolve(true)) }
+        ]
+      })
+    )
   // Editors can ask the shell to open a file in a new tab (PDF > Open as document writes a .docx and opens it).
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -981,6 +993,7 @@ export default function App() {
       { label: 'Save as…', shortcut: 'Ctrl+Shift+S', run: () => saveAs(cur) },
       { label: 'Rename', run: () => (document.querySelector('.title-input') as HTMLInputElement)?.select() },
       ...(exportsFor[cur.kind].length ? [{ label: 'Download', submenu: exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })) }] : []),
+      ...ed('File'),
       { label: 'Show in folder', run: () => api.reveal(cur.path) },
       { label: 'Reload from disk', run: () => reloadFromDisk(cur.id) },
       { label: 'Version history', shortcut: 'Ctrl+Alt+Shift+H', run: () => showHistory(true) },
@@ -1205,7 +1218,7 @@ export default function App() {
               <div key={`${t.id}:${t.version}`} className="editor-host" data-tab={t.id} style={{ display: t.id === active ? undefined : 'none' }}>
                 <TabBoundary onError={e => patch(t.id, { error: e.message })} onReload={() => reloadFromDisk(t.id)}>
                   <Suspense fallback={<EditorSkeleton kind={t.large ? 'large' : t.kind} />}>
-                    <E path={t.path} payload={t.payload} settings={settings} active={t.id === active} onChange={changeFor(t.id)} setHandle={handleSetter(t)} />
+                    <E path={t.path} payload={t.payload} settings={settings} active={t.id === active} onChange={changeFor(t.id)} setHandle={handleSetter(t)} ask={ask} />
                   </Suspense>
                 </TabBoundary>
               </div>

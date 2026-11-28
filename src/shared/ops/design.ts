@@ -6,7 +6,7 @@ import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, t
 import { type Downgrade, designToSvg } from '../design/render'
 import { defaultShape, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
-import { importSvg, layerAsSvg } from '../design/svgImport'
+import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import type { FontSource } from '../design/fonts'
@@ -20,7 +20,7 @@ import {
 import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, propsOf, refit, shift, shortName,
+  bool, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, propsOf, refit, shift, shortName,
   STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
@@ -86,7 +86,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 color hex (#ff00001a when left out); none: true removes it.
  *                                                 Guides and the grid are editor aids: nothing draws them but the canvas
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
- *   svg { svg, name?, parent?, index?, x?, y? } -> { id, removed, kept }      svg { get: layer | true } -> { svg }
+ *   svg { svg, name?, asOne?, parent?, index?, x?, y? } -> { id, removed, kept } svg { get: layer | true } -> { svg }
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
  *     spec: { name, direction?: right|down|left|up, spacing?, nodes: [{ id, label, in?, icon? }],
  *     links: [{ from, to, label? }], containers?: [{ id, label, in? }] } (or its JSON); text: one item per line,
@@ -1316,8 +1316,19 @@ function svgOp(d: Draft, op: AgentOp): unknown {
   }
   if (typeof op.svg !== 'string' || !op.svg.trim()) throw new OpError('"svg" needs svg (the SVG text to import) or get (a layer)')
   const name = op.name === undefined ? nextName(board, 'SVG') : nameOf('name', op.name)
-  const r = importSvg(op.svg, name, { fonts: d.services.fonts, taken: d.taken })
-  const g = r.group
+  const asOne = op.asOne === undefined ? false : bool('asOne', op.asOne)
+  // asOne keeps all of it as one raw svg layer: for SVG too big to turn into layers
+  let g: Layer
+  let r: { removed: string[]; kept: string[]; assets: Record<string, Uint8Array> }
+  if (asOne) {
+    const one = importSvgAsOne(op.svg, name, { taken: d.taken })
+    g = one.layer
+    r = { ...one, assets: {} }
+  } else {
+    const many = importSvg(op.svg, name, { fonts: d.services.fonts, taken: d.taken })
+    g = many.group
+    r = many
+  }
   roomForSvg(d, [g])
   Object.assign(d.assets, r.assets)
   shift(g, op.x === undefined ? 0 : coord('x', op.x) - g.x, op.y === undefined ? 0 : coord('y', op.y) - g.y)
