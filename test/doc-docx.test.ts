@@ -74,3 +74,18 @@ test('docx: headers and tracked changes make it lossy, and the first save keeps 
   assert.equal((await loadDoc(file)).lossy, false)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('a picture keeps its alt text and width through .docx', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-docx-'))
+  const file = path.join(dir, 'a.docx')
+  fs.writeFileSync(file, await docBytes(file, `<p><img src="${PNG}" alt="Signup flow" width="320"></p>`))
+  const a = await loadDoc(file)
+  assert.match(a.html, /alt="Signup flow"/)
+  assert.match(a.html, /width="320"/)
+  // Saved again from the loaded html, it still holds.
+  fs.writeFileSync(file, await docBytes(file, a.html))
+  const b = await loadDoc(file)
+  assert.match(b.html, /alt="Signup flow"/)
+  assert.match(b.html, /width="320"/)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
