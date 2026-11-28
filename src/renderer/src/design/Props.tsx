@@ -43,7 +43,7 @@ function useFamilies(): string[] | null {
  * The panel keys its fields by layer, so a field always commits to the layer it was opened on, even when the selection
  * moves on before it lets go.
  */
-function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; label: string; className?: string; focus?: number }) {
+function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; label: string; className?: string; focus?: number; disabled?: boolean }) {
   const [draft, setDraft] = useState<string | null>(null)
   const el = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
   // a new `focus` number takes the focus with the text selected (a double-click on an instance's text)
@@ -65,6 +65,7 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
     ref: el,
     className: p.className,
     'aria-label': p.label,
+    disabled: p.disabled,
     value: draft ?? p.value,
     spellCheck: false,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(e.target.value),
@@ -87,12 +88,13 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
  * A number field: what's typed is read as a number, and anything else puts the old value back. A null value (layers
  * that differ) shows empty.
  */
-function Num(p: { value: number | null; onCommit(v: number): void; label: string; suffix?: string; name?: string }) {
+function Num(p: { value: number | null; onCommit(v: number): void; label: string; suffix?: string; name?: string; disabled?: boolean; title?: string }) {
   return (
-    <label className="de-num" title={p.name ?? p.label}>
+    <label className="de-num" title={p.title ?? p.name ?? p.label}>
       <span>{p.label}</span>
       <Field
         label={p.name ?? p.label}
+        disabled={p.disabled}
         value={p.value === null ? '' : fmt(p.value)}
         onCommit={v => {
           const n = Number(v.trim())
@@ -711,16 +713,19 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
                 ))}
               </select>
             </label>
-            <label className="de-num" title="Vertical align">
-              <span>Vertical align</span>
-              <select aria-label="Vertical align" value={text.valign || 'top'} onChange={e => set({ valign: e.target.value })}>
-                {['top', 'middle', 'bottom'].map(a => (
-                  <option key={a} value={a}>
-                    {said(a)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {/* text along a path sits on its path, so it has no vertical alignment (R28) */}
+            {!onPath && (
+              <label className="de-num" title="Vertical align">
+                <span>Vertical align</span>
+                <select aria-label="Vertical align" value={text.valign || 'top'} onChange={e => set({ valign: e.target.value })}>
+                  {['top', 'middle', 'bottom'].map(a => (
+                    <option key={a} value={a}>
+                      {said(a)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <Num label="Letter spacing" suffix="px" value={fin(run?.letterSpacing, 0)} onCommit={v => set({ letterSpacing: v })} />
             <Num label="Line height" value={fin(run?.lineHeight, 1.2)} onCommit={v => set({ lineHeight: v })} />
             {!onPath && (
@@ -737,10 +742,13 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
             <>
               <p className="de-line">Along a path</p>
               <div className="de-grid">
+                {/* the offset moves left text; centered and right text keep to the path's middle and end (R28) */}
                 <Num
                   label="Offset"
                   suffix="px"
                   value={fin(text.onPath?.offset, 0)}
+                  disabled={text.align === 'center' || text.align === 'right'}
+                  title={text.align === 'center' || text.align === 'right' ? 'Offset moves left aligned text along the path' : 'Offset'}
                   onCommit={v => set({ onPath: { offset: v } })}
                 />
                 <button type="button" className="btn sm" title="Make it point text on one line again" onClick={() => set({ onPath: 'none' })}>

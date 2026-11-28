@@ -466,8 +466,11 @@ export interface PathGlyph { run: number; text: string; index: number; x: number
 
 /** How text sits along its path: every shown grapheme (drawn or past an end), every glyph drawn, and overflow. */
 export interface PathPlacement {
-  /** each shown grapheme in order, `width` its advance, `drawn` false past an end of the path */
-  graphemes: (PathGlyph & { width: number; drawn: boolean })[]
+  /**
+   * each shown grapheme in order: `width` its advance (letter spacing included), `ink` its first glyph's own advance
+   * (no spacing: where that glyph's center is placed), `drawn` false past an end of the path
+   */
+  graphemes: (PathGlyph & { width: number; ink: number; drawn: boolean })[]
   /** each glyph drawn: the glyph, its run's scale, and its origin and turn in the layer box */
   glyphs: { run: number; glyph: any; pos: any; k: number; x: number; y: number; angle: number }[]
   /** where the line starts along the path, how wide it is, and the path measured (null when it has no length) */
@@ -528,19 +531,25 @@ export function pathPlacement(layer: TextLayer, fonts: FontSource, overrideText?
     shownG.forEach((g, j) => {
       let gx: number
       let gw = 0
+      // the advance of its first glyph, without the spacing after it: the grapheme is placed (and drawn or not) where
+      // that glyph is, so drawn graphemes and drawn glyphs always agree
+      let ink = 0
       if (mapped) {
         const to = j + 1 < shownG.length ? shownG[j + 1].from : from
         while (gi < starts.length && starts[gi].at < g.from) gi++
         // a grapheme a ligature took in has no glyph of its own: it sits where the glyph before it ends
-        gx = gi < starts.length && starts[gi].at < to ? starts[gi].x : end
+        const own = gi < starts.length && starts[gi].at < to
+        gx = own ? starts[gi].x : end
+        if (own) ink = Math.max(0, starts[gi].adv - spacing)
         while (gi < starts.length && starts[gi].at < to) gw += starts[gi++].adv
       } else {
         // glyphs that don't account for the text: graphemes share its width by their own widths
         gx = end
         gw = shape(fonts, run, g.text).width
+        ink = Math.max(0, gw - spacing)
       }
       end = gx + gw
-      graphemesOut.push({ run: ri, text: g.text, index: g.index, x: pen + gx, y: 0, angle: 0, width: gw, drawn: false })
+      graphemesOut.push({ run: ri, text: g.text, index: g.index, x: pen + gx, y: 0, angle: 0, width: gw, ink, drawn: false })
     })
     pen += width
     typedAt += run.text.length
@@ -558,11 +567,12 @@ export function pathPlacement(layer: TextLayer, fonts: FontSource, overrideText?
   }
   let overflow = false
   for (const g of graphemesOut) {
-    const c = start + g.x + g.width / 2
+    // the same center its (first) glyph is drawn at, so drawn graphemes and drawn glyphs always agree
+    const c = start + g.x + g.ink / 2
     g.drawn = on(c)
     if (!g.drawn) overflow = true
     // past an end, a grapheme stands at that end (where a caret can still show it)
-    const p = place(Math.min(length, Math.max(0, c)), g.drawn ? g.width / 2 : 0)
+    const p = place(Math.min(length, Math.max(0, c)), g.drawn ? g.ink / 2 : 0)
     Object.assign(g, p)
   }
   const glyphs: PathPlacement['glyphs'] = []
@@ -572,6 +582,32 @@ export function pathPlacement(layer: TextLayer, fonts: FontSource, overrideText?
     glyphs.push({ run: q.run, glyph: q.glyph, pos: q.pos, k: q.k, ...place(c, q.adv / 2) })
   }
   return { graphemes: graphemesOut, glyphs, start, width: total, measure, overflow }
+}
+
+/**
+ * The ink of text along its path (R28): for each grapheme drawn, its box (from the font's ascent and descent, a quarter
+ * em of room around it) turned with it, as four corners in the layout's coordinates (the box's place added). What a
+ * filter region covers and where a click catches the text.
+ */
+export function pathInk(layer: TextLayer, fonts: FontSource, overrideText?: string): [number, number][][] {
+  const b = boxOf(layer)
+  const runs = textRuns(layer, overrideText)
+  const out: [number, number][][] = []
+  for (const g of pathPlacement(layer, fonts, overrideText).graphemes) {
+    if (!g.drawn) continue
+    const run = runs[g.run]
+    const size = runSize(run)
+    const font = fonts.get(run.font).font
+    const k = size / (font?.unitsPerEm || 1000)
+    const asc = (Number.isFinite(font?.ascent) ? font.ascent : 800) * k
+    const desc = Math.abs(Number.isFinite(font?.descent) ? font.descent : -200) * k
+    const pad = size / 4
+    const a = (g.angle * Math.PI) / 180
+    const [cos, sin] = [Math.cos(a), Math.sin(a)]
+    const corners: [number, number][] = [[-pad, -asc - pad], [g.width + pad, -asc - pad], [g.width + pad, desc + pad], [-pad, desc + pad]]
+    out.push(corners.map(([x, y]) => [b.x + g.x + x * cos - y * sin, b.y + g.y + x * sin + y * cos]))
+  }
+  return out
 }
 
 /**

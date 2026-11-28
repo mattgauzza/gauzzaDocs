@@ -708,7 +708,7 @@ export function Canvas(p: Props) {
     const scope = board === P.sel.board ? P.sel.scope : null
     const placed = committed(board)
     const pick = (cx: number, cy: number): Placed | null => {
-      const h = hitTest(b, toBoard(board, cx, cy), { scope, tolerance: REACH / pr.current.zoom })
+      const h = hitTest(b, toBoard(board, cx, cy), { scope, tolerance: REACH / pr.current.zoom, fonts: pr.current.fonts })
       const at = h && h.type !== 'connector' ? placed.get(h.id) : undefined
       return at ?? null
     }
@@ -849,9 +849,9 @@ export function Canvas(p: Props) {
     const pt = toBoard(board, e.clientX, e.clientY)
     const reach = REACH / P.zoom
     // the layer itself, not the group holding it
-    let hit = hitTest(b, pt, { tolerance: reach })
+    let hit = hitTest(b, pt, { tolerance: reach, fonts: pr.current.fonts })
     while (hit?.type === 'group') {
-      const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach })
+      const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach, fonts: pr.current.fonts })
       if (!inner || inner.id === hit.id) break
       hit = inner
     }
@@ -1298,7 +1298,7 @@ export function Canvas(p: Props) {
     const P = pr.current
     const scope = board === P.sel.board ? P.sel.scope : null
     const raw = toBoard(board, e.clientX, e.clientY)
-    const hit = boardAt(e.clientX, e.clientY) ? hitTest(b, raw, { scope, tolerance: REACH / P.zoom }) : null
+    const hit = boardAt(e.clientX, e.clientY) ? hitTest(b, raw, { scope, tolerance: REACH / P.zoom, fonts: P.fonts }) : null
     if (hit?.type === 'text' && !committed(board).get(hit.id)?.locked) {
       // the mousedown after this press mustn't take focus from the text
       keepFocus.current = true
@@ -1369,7 +1369,7 @@ export function Canvas(p: Props) {
     const current = same ? P.sel.ids : []
     const placed = committed(board)
     const pt = toBoard(board, e.clientX, e.clientY)
-    const hit = over ? hitTest(b, pt, { scope, tolerance: REACH / P.zoom }) : null
+    const hit = over ? hitTest(b, pt, { scope, tolerance: REACH / P.zoom, fonts: P.fonts }) : null
     const before = P.sel
     // a press on the path being edited leaves its points unchosen (and a drag moves it); anywhere else leaves the points
     const editing = nodesRef.current
@@ -1413,7 +1413,7 @@ export function Canvas(p: Props) {
     const scope = over === P.sel.board ? P.sel.scope : null
     const pt = toBoard(over, e.clientX, e.clientY)
     const reach = REACH / P.zoom
-    const hit = hitTest(b, pt, { scope, tolerance: reach })
+    const hit = hitTest(b, pt, { scope, tolerance: reach, fonts: pr.current.fonts })
     if (hit?.type === 'text') return startEdit(over, { id: hit.id }, pt)
     if (hit?.type === 'path') return startNodes(over, hit.id)
     if (hit?.type === 'instance') {
@@ -1425,7 +1425,7 @@ export function Canvas(p: Props) {
       return P.onPart?.(hit.id, part?.id ?? null)
     }
     if (hit?.type !== 'group') return
-    const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach })
+    const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach, fonts: pr.current.fonts })
     P.onSelect({ board: over, ids: inner && inner.id !== hit.id ? [inner.id] : [], scope: hit.id })
   }
 

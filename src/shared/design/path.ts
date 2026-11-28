@@ -461,6 +461,12 @@ export function pathBounds(segs: Seg[]): Box | null {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
+/** The first subpath of absolute segments (parsePath's): everything before the second move. */
+export function firstSubpath(segs: Seg[]): Seg[] {
+  const second = segs.findIndex((s, i) => i > 0 && s.c === 'M')
+  return second < 0 ? segs : segs.slice(0, second)
+}
+
 /** A point along a path and the way it heads there, in degrees (0 is +x, 90 is +y, down the page). */
 export interface PathPoint { x: number; y: number; angle: number }
 /** A path measured along its length: how long it is, and the point `s` px along it. */
@@ -478,7 +484,7 @@ const MOST_PIECES = 1000
  * between them, so a glyph on a curve sits square to it. Null for a path that draws no length.
  */
 export function pathMeasure(d: string): PathMeasure | null {
-  const segs = withoutArcs(parsePath(d))
+  const segs = withoutArcs(firstSubpath(parsePath(d)))
   // each line: where it starts and ends, how far along it starts, its length, and the heading at each end
   const lines: { x0: number; y0: number; x1: number; y1: number; s: number; len: number; a0: number; a1: number }[] = []
   let total = 0
@@ -509,11 +515,8 @@ export function pathMeasure(d: string): PathMeasure | null {
     }
     return Math.hypot(dx, dy) > 1e-9 ? deg(dx, dy) : chord
   }
-  let started = false
   for (const s of segs) {
     if (s.c === 'M') {
-      if (started) break // only the first subpath
-      started = true
       ;[cx, cy, sx, sy] = [s.v[0], s.v[1], s.v[0], s.v[1]]
     } else if (s.c === 'L' || s.c === 'Z') {
       const [x, y] = s.c === 'L' ? [s.v[0], s.v[1]] : [sx, sy]

@@ -6,7 +6,8 @@ import { newDesign, walk } from '../src/shared/design/model'
 import { parsePath, pathMeasure } from '../src/shared/design/path'
 import { designToSvg } from '../src/shared/design/render'
 import { cleanSvg } from '../src/shared/design/svgClean'
-import { pathGlyphs, textReport, textWidth } from '../src/shared/design/text'
+import { pathGlyphs, pathPlacement, textReport, textWidth } from '../src/shared/design/text'
+import { hitTest } from '../src/renderer/src/design/selection'
 import type { Design, DesignFile, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
 import { describeOps } from '../src/shared/history/describe'
 import { applyDesignOp } from '../src/shared/ops/design'
@@ -197,6 +198,61 @@ const all = (f: DesignFile): Layer[] => {
 }
 const xsOf = (d: string): number[] => parsePath(d).flatMap(s => (s.c === 'A' ? [s.v[5]] : s.v.filter((_, i) => i % 2 === 0)))
 
+test('pathGlyphs: with letter spacing, drawn graphemes and drawn glyphs agree near the end and the start', async () => {
+  const fonts = await fontsOf(designOf())
+  const spaced = (d: string, align: TextLayer['align']) => onPath('s', [run('HHHH', { letterSpacing: 12 })], d, { align })
+  const W = textWidth(fonts, run('HHHH', { letterSpacing: 12 }), 'HHHH')
+  // the probe: at 88 to 92 px the fourth H is drawn, so pathGlyphs has it too and nothing overflows
+  for (let L = 88; L <= 92; L += 0.5) {
+    const l = spaced(`M0 0L${L} 0`, 'left')
+    const drawn = pathPlacement(l, fonts).glyphs.length
+    const { glyphs, overflow } = pathGlyphs(l, fonts)
+    assert.equal(drawn, 4, `L ${L}`)
+    assert.equal(glyphs.length, drawn, `L ${L}`)
+    assert.equal(overflow, false, `L ${L}`)
+  }
+  // all around both ends, left (the end) and right (the start: the line starts before the path)
+  for (const align of ['left', 'right'] as const) {
+    for (let L = W - 40; L <= W + 5; L += 0.25) {
+      const l = spaced(`M0 0L${L} 0`, align)
+      const drawn = pathPlacement(l, fonts).glyphs.length
+      const { glyphs, overflow } = pathGlyphs(l, fonts)
+      assert.equal(glyphs.length, drawn, `${align} L ${L}`)
+      assert.equal(overflow, drawn < 4, `${align} L ${L}`)
+    }
+  }
+})
+
+test('textPath centers text on top of an ellipse and of a rect (Ruling 23)', async () => {
+  const { file, services } = await fresh()
+  for (const [type, w, h] of [['ellipse', 200, 200], ['rect', 300, 100]] as const) {
+    const r = await runOps(
+      file, services,
+      { op: 'add', type, props: { name: 'S', x: 40, y: 60, width: w, height: h } },
+      { op: 'textPath', layer: 'S', text: 'ABCDEFG' }
+    )
+    const t = all(r.file).find(l => l.id === r.result.id) as TextLayer
+    assert.equal(t.align, 'center')
+    const d = pathGlyphs(t, services.fonts).glyphs.find(g => g.text === 'D')!
+    const half = textWidth(services.fonts, t.runs[0], 'D') / 2
+    // the middle glyph's center is the middle of the shape's top, in the box
+    near(d.x + half, w / 2, 1, `${type} x`)
+    near(d.y, 0, 1, `${type} y`)
+    near(d.angle, 0, 1, `${type} angle`)
+  }
+})
+
+test('text on a flat path is caught on its glyphs, given the fonts', async () => {
+  const layer = onPath('h', 'Hello', 'M0 0L200 0', { x: 100, y: 300, height: 0 })
+  const d = designOf(layer)
+  const fonts = await fontsOf(d)
+  const board = d.artboards[0]
+  // 8 px above the path, on the glyphs
+  assert.equal(hitTest(board, [120, 292], { fonts })?.id, 'h')
+  assert.equal(hitTest(board, [120, 292]), null)
+  assert.equal(hitTest(board, [120, 250], { fonts }), null)
+})
+
 test('textPath puts text along an ellipse in its place and deletes the ellipse, unless kept', async () => {
   const { file, services } = await fresh()
   const r = await runOps(
@@ -208,7 +264,9 @@ test('textPath puts text along an ellipse in its place and deletes the ellipse, 
   assert.equal(t.type, 'text')
   assert.deepEqual([t.x, t.y, t.width, t.height, t.rotation], [100, 100, 200, 200, 15])
   assert.equal(t.mode, 'point')
-  assert.match(t.onPath!.d, /^M0 100/)
+  // from the middle of its bottom, clockwise, so the path's middle is the middle of its top (Ruling 23)
+  assert.match(t.onPath!.d, /^M100 200/)
+  assert.equal(t.align, 'center')
   assert.equal(t.runs[0].text, 'Text along a path')
   assert.equal(t.runs[0].size, 24)
   assert.ok(!all(r.file).some(l => l.name === 'Circle'), 'the ellipse is gone')
@@ -274,6 +332,8 @@ test('set onPath puts text on a path sized to it, and refuses data that is not a
   assert.deepEqual(t.onPath, { d: 'M10 10L210 60', offset: 5 })
   assert.deepEqual([t.width, t.height], [210, 60])
   await assert.rejects(runOps(r.file, services, { op: 'set', layer: 'T', props: { onPath: { d: 'oops' } } }), /onPath d must be SVG path data/)
+  const moved = await runOps(r.file, services, { op: 'set', layer: 'T', props: { onPath: { offset: 9 } } })
+  assert.equal(moved.summary, "changed the text's path on T")
   await assert.rejects(runOps(r.file, services, { op: 'set', layer: 'T', props: { onPath: { d: 'M0 0L1 1', offset: 'far' } } }), /onPath offset must be a number/)
   // a read flags it
   const read = (await applyDesignOp(r.file, { op: 'read', format: 'text' }, services)).result as { content: string }

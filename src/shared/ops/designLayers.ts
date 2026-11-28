@@ -181,6 +181,9 @@ export function shift(l: Layer, dx: number, dy: number): void {
   })
 }
 
+/** Path data scaled from its box's top left (0,0). */
+const scaleD = (d: string, sx: number, sy: number): string => pathToString(transformPath(parsePath(d), scaleMatrix(sx, sy)))
+
 /**
  * Resizes a layer to w x h from its top left. A group's children scale with it; a path's data, and the path text runs
  * along, scale to its box.
@@ -196,11 +199,11 @@ export function resize(l: Layer, w: number, h: number): void {
     x.x = b.x + (nb.x - b.x) * sx
     x.y = b.y + (nb.y - b.y) * sy
     if (x.type === 'path' && (nw !== nb.w || nh !== nb.h)) {
-      x.d = pathToString(transformPath(parsePath(x.d), scaleMatrix(nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1)))
+      x.d = scaleD(x.d, nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1)
     }
     // text along a path: its path scales with its box, as a path layer's data does (R28)
     if (x.type === 'text' && x.onPath && typeof x.onPath.d === 'string' && (nw !== nb.w || nh !== nb.h)) {
-      x.onPath = { ...x.onPath, d: pathToString(transformPath(parsePath(x.onPath.d), scaleMatrix(nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1))) }
+      x.onPath = { ...x.onPath, d: scaleD(x.onPath.d, nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1) }
     }
     if (x.type === 'connector' && Array.isArray(x.points)) {
       x.points = x.points.map(([px, py]) => [b.x + (px - b.x) * sx, b.y + (py - b.y) * sy] as [number, number])

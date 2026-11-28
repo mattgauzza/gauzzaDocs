@@ -437,6 +437,10 @@ export default function DesignEditor(props: EditorProps) {
   const editAsks = useRef(0)
   // once a session starts the ask is done, so a canvas drawn afresh never starts it again
   useEffect(() => texts.listen(({ type }) => type === 'start' && setEditRequest(null)), [texts])
+  // an ask whose layer is gone (undone before its session started) is dropped, so a redo never starts one out of nowhere
+  useEffect(() => {
+    if (editRequest && !runsIn(fileRef.current.design, editRequest.board, editRequest.id)) setEditRequest(null)
+  }, [file, editRequest])
   /** Text along the one selected rect, ellipse or path, in its place (R28), then edited with all of its text selected. */
   const textOnPath = async () => {
     const { board, layers } = tops()

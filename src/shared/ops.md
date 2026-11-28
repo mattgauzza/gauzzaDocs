@@ -105,9 +105,11 @@ edit, or a whole `apply` batch, is one undo step.
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
   take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
   `style`
-- `textPath { layer, text?, keep? }` -> `{ id }` puts text along the outline of a rect, ellipse or path (its first
-  subpath, from where it starts: an ellipse's left end, clockwise; a rect's top left corner), as a new text layer just
-  above it with its box, rotation and scale, in Arial 24 px. The text is `text`, or "Text along a path". It stays text
+- `textPath { layer, text?, keep? }` -> `{ id }` puts text along the outline of a rect, ellipse or path, as a new text
+  layer just above it with its box, rotation and scale, in Arial 24 px, centered. A rect's or ellipse's outline starts
+  at the middle of its bottom and runs clockwise, so centered text sits on top of it, upright; a path's is its first
+  subpath as drawn. Set align to left and give `onPath` an offset to start the text elsewhere. The text is `text`, or
+  "Text along a path". It stays text
   you can edit, and `onPath` changes it later. The shape goes unless `keep`. Anything else is refused ("Text goes along
   a rectangle, an ellipse or a path."). `read` flags it "along a path"
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`

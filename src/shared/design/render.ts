@@ -2,13 +2,13 @@ import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
-import { parsePath, pathToString, transformPath, translate } from './path'
+import { firstSubpath, parsePath, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
-  type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathPlacement, runSize, shownText,
+  type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathInk, runSize, shownText,
   textPaths, textRuns
 } from './text'
 import type { Artboard, Component, Design, Layer, Override, Paint, TextLayer, TextRun } from './types'
@@ -531,8 +531,7 @@ function transformOf(l: Layer): string {
 /** Where a text layer's glyphs can reach: its box plus every span's ink (point text and overflow go past the box). */
 function textExtent(fonts: FontSource, l: TextLayer, overrideText?: string): Box {
   const runs = textRuns(l, overrideText)
-  const box = boxOf(l)
-  let b = box
+  let b = boxOf(l)
   const ink = (run: TextRun) => {
     const size = runSize(run)
     const font = fonts.get(run.font).font
@@ -542,16 +541,7 @@ function textExtent(fonts: FontSource, l: TextLayer, overrideText?: string): Box
   }
   if (onPathOf(l)) {
     // each grapheme along the path: its ink box turned with it about its origin (R28)
-    for (const g of pathPlacement(l, fonts, overrideText).graphemes) {
-      if (!g.drawn) continue
-      const { asc, desc, pad } = ink(runs[g.run])
-      const a = (g.angle * Math.PI) / 180
-      const [cos, sin] = [Math.cos(a), Math.sin(a)]
-      const pts: Point[] = ([[-pad, -asc - pad], [g.width + pad, -asc - pad], [g.width + pad, desc + pad], [-pad, desc + pad]] as Point[]).map(
-        ([x, y]) => [box.x + g.x + x * cos - y * sin, box.y + g.y + x * sin + y * cos]
-      )
-      b = union(b, boundsOf(pts))
-    }
+    for (const q of pathInk(l, fonts, overrideText)) b = union(b, boundsOf(q))
     return b
   }
   for (const line of layoutText(l, fonts, overrideText).lines) {
@@ -881,9 +871,7 @@ function textSvg(ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrid
   if (path) {
     // text along a path stays text on a path for Inkscape and Illustrator: the first subpath, moved to the box, in
     // defs, and a textPath pointing at it, one tspan per run on one line (R28). Glyph advances there are the reader's.
-    const segs = parsePath(path.d)
-    const second = segs.findIndex((s, i) => i > 0 && s.c === 'M')
-    const first = second < 0 ? segs : segs.slice(0, second)
+    const first = firstSubpath(parsePath(path.d))
     const id = nextId(ctx, 't', key)
     addDef(ctx, `<path id="${id}" d="${pathToString(b.x || b.y ? transformPath(first, translate(b.x, b.y)) : first)}"/>`)
     const at =

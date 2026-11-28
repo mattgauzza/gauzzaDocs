@@ -1,5 +1,5 @@
 import { boxOf, fin } from './geometry'
-import { type Seg, closedPath, parsePath, transformPath, translate } from './path'
+import { type Seg, closedPath, firstSubpath, parsePath, transformPath, translate } from './path'
 import type { Layer, ShapeSpec } from './types'
 import { MAX_SHAPE_COUNT } from './validate'
 
@@ -79,6 +79,38 @@ export function shapeSegs(l: Layer): Seg[] | null {
       return x || y ? transformPath(segs, translate(x, y)) : segs
     }
   }
+  return null
+}
+
+/**
+ * The outline text goes along (R28, Ruling 23), in the layer box's own coordinates (0,0 its top left): a rect's or an
+ * ellipse's from the middle of its bottom edge, clockwise (up the left side, across the top left to right, down the
+ * right), so the outline's middle is the middle of its top and centered text sits on top, upright; a path's first
+ * subpath as it's drawn. Null for any other type.
+ */
+export function textOutline(l: Layer): Seg[] | null {
+  const { w, h } = boxOf(l)
+  if (l.type === 'ellipse') {
+    const [rx, ry] = [w / 2, h / 2]
+    return [{ c: 'M', v: [rx, h] }, { c: 'A', v: [rx, ry, 0, 0, 1, rx, 0] }, { c: 'A', v: [rx, ry, 0, 0, 1, rx, h] }, { c: 'Z', v: [] }]
+  }
+  if (l.type === 'rect') {
+    const [tl, tr, br, bl] = cornerRadii(l)
+    const segs: Seg[] = [{ c: 'M', v: [w / 2, h] }, { c: 'L', v: [bl, h] }]
+    const arc = (r: number, ex: number, ey: number) => {
+      if (r > 0) segs.push({ c: 'A', v: [r, r, 0, 0, 1, ex, ey] })
+    }
+    arc(bl, 0, h - bl)
+    segs.push({ c: 'L', v: [0, tl] })
+    arc(tl, tl, 0)
+    segs.push({ c: 'L', v: [w - tr, 0] })
+    arc(tr, w, tr)
+    segs.push({ c: 'L', v: [w, h - br] })
+    arc(br, w - br, h)
+    segs.push({ c: 'L', v: [w / 2, h] }, { c: 'Z', v: [] })
+    return segs
+  }
+  if (l.type === 'path') return firstSubpath(parsePath(l.d))
   return null
 }
 

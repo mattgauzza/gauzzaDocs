@@ -1,4 +1,6 @@
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, layerIndex } from '../../../shared/design/geometry'
+import type { FontSource } from '../../../shared/design/fonts'
+import { onPathOf, pathInk } from '../../../shared/design/text'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
 
 // The design canvas's hit testing and handle math, in artboard coordinates. Pure (no DOM), so it's tested on its own.
@@ -142,7 +144,21 @@ const distToSegment = (p: Point, a: Point, b: Point): number => {
  * Whether a layer that draws itself (not a group) covers `pt`: inside its box, or for lines and connectors within `tol`
  * of their stroke (a box gets no extra reach, so a click just outside a shape never picks it).
  */
-function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, index: Map<string, Layer>): boolean {
+/** Whether a point is inside a convex polygon (its corners in either turning order; on an edge counts). */
+function inConvex(pt: Point, poly: Point[]): boolean {
+  let sign = 0
+  for (let i = 0; i < poly.length; i++) {
+    const [ax, ay] = poly[i]
+    const [bx, by] = poly[(i + 1) % poly.length]
+    const c = (bx - ax) * (pt[1] - ay) - (by - ay) * (pt[0] - ax)
+    if (c === 0) continue
+    if (sign === 0) sign = Math.sign(c)
+    else if (Math.sign(c) !== sign) return false
+  }
+  return true
+}
+
+function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, index: Map<string, Layer>, fonts?: FontSource): boolean {
   if (l.type === 'connector' || l.type === 'line') {
     const reach = tol + fin(l.strokeWidth, l.type === 'connector' ? 2 : 1) / 2
     const pts: Point[] =
@@ -154,14 +170,16 @@ function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, in
   if (!inv) return false
   const [x, y] = apply(inv, pt)
   const b = boxOf(l)
-  return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+  if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return true
+  // text along a path also catches on its glyphs, which stand off its path's box (a flat path's is 0 px tall: R28)
+  return !!fonts && l.type === 'text' && !!onPathOf(l) && pathInk(l, fonts).some(q => inConvex([x, y], q))
 }
 
 /**
  * The topmost visible, unlocked layer that draws under `pt`, with the groups holding it (outermost first, the layer
  * last). A clipping group's mask isn't drawn, and what the group holds only shows inside it.
  */
-function chainAt(board: Artboard, pt: Point, tol: number): Layer[] | null {
+function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource): Layer[] | null {
   const index = layerIndex(board.layers)
   const go = (list: Layer[], outer: Matrix): Layer[] | null => {
     for (let i = list.length - 1; i >= 0; i--) {
@@ -177,7 +195,7 @@ function chainAt(board: Artboard, pt: Point, tol: number): Layer[] | null {
         }
         const below = go(kids, m)
         if (below) return [l, ...below]
-      } else if (covers(l, m, pt, tol, board, index)) return [l]
+      } else if (covers(l, m, pt, tol, board, index, fonts)) return [l]
     }
     return null
   }
@@ -187,10 +205,13 @@ function chainAt(board: Artboard, pt: Point, tol: number): Layer[] | null {
 /**
  * What a click at `pt` selects: the topmost visible, unlocked layer drawn there, as the layer directly inside `scope`
  * (a group entered with a double-click) that holds it, or as its top-level layer when it isn't inside `scope`.
- * `tolerance` (artboard pixels) widens what counts as on a line or connector, so thin ones can be clicked.
+ * `tolerance` (artboard pixels) widens what counts as on a line or connector, so thin ones can be clicked. With
+ * `fonts`, text along a path also catches on its glyphs.
  */
-export function hitTest(board: Artboard, pt: Point, opts: { scope?: string | null; tolerance?: number } = {}): Layer | null {
-  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0))
+export function hitTest(
+  board: Artboard, pt: Point, opts: { scope?: string | null; tolerance?: number; fonts?: FontSource } = {}
+): Layer | null {
+  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts)
   if (!chain) return null
   const i = opts.scope ? chain.findIndex(l => l.id === opts.scope) : -1
   return i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0]

@@ -4,7 +4,7 @@ import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, l
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
 import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
-import { defaultShape, shapePath, shapeSegs } from '../design/shapes'
+import { defaultShape, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
@@ -71,8 +71,10 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 onto the layers, each taking the keys its type has
  *   textPath { layer, text?, keep? }            -> { id }: text along the outline of a rect, ellipse or path (its
  *                                                 first subpath), as a new text layer above it with its box, rotation
- *                                                 and scale: Arial 24 px, "Text along a path" unless `text` is given.
- *                                                 The shape goes unless `keep` (R28)
+ *                                                 and scale: Arial 24 px, centered, "Text along a path" unless `text`
+ *                                                 is given. A rect's or ellipse's outline starts at the middle of its
+ *                                                 bottom and runs clockwise, so the text sits on top (Ruling 23). The
+ *                                                 shape goes unless `keep` (R28)
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
  *   guide { action: add, axis: x|y, at } -> { index }    { action: move, index, at }    { action: remove, index }
@@ -566,7 +568,10 @@ function setOp(d: Draft, op: AgentOp): unknown {
       if (GEOMETRY.some(k => k in props)) pinMoved(board, layer)
     }
   }
-  d.changes.push({ verb: 'set', names: found.map(f => f.layer.name), what: what.length > 3 ? `${what.length} properties` : list(what.map(words)) })
+  const names = found.map(f => f.layer.name)
+  // the text's path alone reads as what it is, not as a property name (R28)
+  if (what.length === 1 && what[0] === 'onPath') d.changes.push({ verb: "changed the text's path on", names })
+  else d.changes.push({ verb: 'set', names, what: what.length > 3 ? `${what.length} properties` : list(what.map(words)) })
   const ids = found.map(f => f.layer.id)
   return notes.length ? { ids, note: [...new Set(notes)].join(' ') } : { ids }
 }
@@ -943,19 +948,18 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
 
 /**
  * Puts text along a shape's outline (R28): a new text layer above a rect, ellipse or path, in the same parent, with its
- * box, rotation and scale, running along the shape's outline (its first subpath, in the box) from where that starts. The
- * text is `text`, or "Text along a path", in the default font at 24 px. The shape is deleted (with any connector left
- * joining nothing) unless `keep`.
+ * box, rotation and scale, running along textOutline (a rect or ellipse from the middle of its bottom, clockwise; a
+ * path's first subpath), centered, so on a rect or ellipse it sits on top (Ruling 23). The text is `text`, or "Text
+ * along a path", in the default font at 24 px. The shape is deleted (with any connector left joining nothing) unless
+ * `keep`.
  */
 function textPathOp(d: Draft, op: AgentOp): unknown {
   const board = boardOf(d, op)
   const shape = layerOn(board, op.layer)
-  const segs = shape.type === 'rect' || shape.type === 'ellipse' || shape.type === 'path' ? shapeSegs(shape) : null
+  const segs = textOutline(shape)
   if (!segs) throw new OpError('Text goes along a rectangle, an ellipse or a path.')
   const b = boxOf(shape)
-  const second = segs.findIndex((s, i) => i > 0 && s.c === 'M')
-  const first = second < 0 ? segs : segs.slice(0, second)
-  const path = pathToString(transformPath(first, translate(-b.x, -b.y)))
+  const path = pathToString(segs)
   if (!pathMeasure(path)) throw new OpError(`${named(shape.name)} has no length to put text along.`)
   const words = op.text === undefined ? 'Text along a path' : textOf('text', op.text)
   if (!words.trim()) throw new OpError('Text along a path needs some text.')
@@ -964,7 +968,7 @@ function textPathOp(d: Draft, op: AgentOp): unknown {
   const layer: TextLayer = {
     id: newId(d.taken), name: nextName(board, 'Text'), visible: shape.visible, locked: false, opacity: 1, blend: 'normal',
     x: b.x, y: b.y, width: b.w, height: b.h, rotation: fin(shape.rotation, 0), scaleX: fin(shape.scaleX, 1), scaleY: fin(shape.scaleY, 1),
-    type: 'text', mode: 'point', align: 'left', valign: 'top', runs: [{ text: words, font: DEFAULT_FONT, size: 24 }], onPath: { d: path }
+    type: 'text', mode: 'point', align: 'center', valign: 'top', runs: [{ text: words, font: DEFAULT_FONT, size: 24 }], onPath: { d: path }
   }
   const at = locate(board, shape.id)
   at.list.splice(at.index + 1, 0, layer)

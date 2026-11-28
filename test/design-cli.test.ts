@@ -123,7 +123,9 @@ test('text-path puts text along a circle, and --props onPath takes it off again'
   assert.match(lines[0], /text {2}.*"Round we go"/)
   assert.match(lines[0], /along a path/)
   const [t] = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers as any[]
-  assert.match(t.onPath.d, /^M0 150/)
+  // from the middle of the circle's bottom, so centered text sits on top (Ruling 23)
+  assert.match(t.onPath.d, /^M150 300/)
+  assert.equal(t.align, 'center')
   ok(['design', 'set', file, '--layer', id, '--props', '{"onPath":"none"}'])
   assert.doesNotMatch(layerLines(file)[0], /along a path/)
   const bad = gdocs(['design', 'text-path', file, '--layer', id])

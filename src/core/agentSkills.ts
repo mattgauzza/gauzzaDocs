@@ -195,10 +195,11 @@ drawn, so the text stays as typed. A run in a runs list can set them too.
 Put text around a circle with text-path. Draw the circle, then run text-path on it. The text stays text you can edit,
 and the circle goes unless you add --keep:
 \`gdocs design add post.gdesign --type ellipse --name Ring --x 340 --y 340 --w 400 --h 400\`
-\`gdocs design text-path post.gdesign --layer Ring --text "Fresh coffee every morning"\`. It starts at the circle's left
-end and runs clockwise over the top. Set align to center to center it on the path, or move left text along with
-offset: \`gdocs design set post.gdesign --layer Text --props '{"onPath":{"offset":40}}'\`. Text longer than its path
-stops at the end and read flags it "overflow". "none" takes it off the path:
+\`gdocs design text-path post.gdesign --layer Ring --text "Fresh coffee every morning"\`. The text is centered on top
+of the circle (or rectangle), since its path starts at the middle of the bottom and runs clockwise. To start it
+somewhere else, set align to left and give an offset along the path:
+\`gdocs design set post.gdesign --layer Text --props '{"align":"left","onPath":{"offset":40}}'\`. Text longer than its
+path stops at the end and read flags it "overflow". "none" takes it off the path:
 \`gdocs design set post.gdesign --layer Text --props '{"onPath":"none"}'\`.
 
 Give layers the look of another with copy-style. Each one takes what its kind has, so text takes the color, font and
