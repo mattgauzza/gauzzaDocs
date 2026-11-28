@@ -34,6 +34,12 @@ export interface EditorHandle {
    * and must call props.onChange(). Throw an Error with a helpful message for bad input. The shell handles 'save'.
    */
   agent(op: AgentOp, agent: AgentInfo): Promise<unknown>
+  /**
+   * Finishes what the person has under way (a design's text editing session) and waits for it and every change already
+   * queued to be in, so a save, a close or quitting sees it. The shell calls it before an explicit save and before it
+   * decides whether a closing tab has unsaved changes. Editors with nothing like that leave it out.
+   */
+  flush?(): Promise<void>
   /** HTML for Print and export to PDF (doc and sheet). A design's waits for its fonts, and throws when it can't print. */
   getPrintHtml?(): string | Promise<string>
   /** Plain-text access, used by plugin formatters, previews and commands. */

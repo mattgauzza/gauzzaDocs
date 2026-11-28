@@ -3,7 +3,7 @@ import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, fin } from '../../../shared/design/geometry'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import { cleanText } from '../../../shared/design/text'
-import type { Artboard, Design, DesignFile, Layer, Paint, TextRun } from '../../../shared/design/types'
+import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
 import { applyDesignOp } from '../../../shared/ops/design'
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
@@ -12,7 +12,8 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
-import { type CaretStop, caretStops, moveStop, nearestStop, plainText, spliceRuns, stopFor } from './textEdit'
+import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
+import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
@@ -49,6 +50,8 @@ interface Props {
   onSelect(sel: Sel): void
   /** Applies ops the person made on one artboard as one undo step; settles once they're in. */
   onOps(board: string, ops: AgentOp[]): Promise<unknown>
+  /** The editor's text sessions: the canvas starts them, shows them and feeds them what's typed. */
+  texts: TextSessions
 }
 
 /** Screen pixels around the pointer that still count as on a layer (thin lines). */
@@ -134,31 +137,11 @@ function outline(shape: { type: string; props: Record<string, unknown> }, m: Mat
 interface Preview { board: string; design: Design; n: number }
 
 /**
- * A text editing session: the layer it edits and the runs it holds now. A new layer has no id until its first preview
- * names one, and is added (by `fresh`, the add op's props and the group it goes into) only when the session ends with
- * text in it.
+ * How the canvas shows one text session (textSession.ts holds the session itself): its preview's number, where its
+ * caret goes first (a point on the artboard, all of the text, or the start), and a new layer's preview, one add worked
+ * out at a time with the newest text last.
  */
-interface Edit {
-  board: string
-  /** its preview's number */
-  n: number
-  id: string | null
-  fresh: { props: Record<string, unknown>; parent: string | null } | null
-  /** the runs it started from, and the runs now */
-  start: TextRun[]
-  runs: TextRun[]
-  /** the plain text the textarea held at its last input */
-  text: string
-  /** where the caret goes first: a point on the artboard, all of the text, or the start */
-  place: Point | 'all' | null
-  /** the line the caret shows on when its index ends one line and starts the next, and the x Up and Down keep going for */
-  line: number | null
-  goal: number | null
-  /** a new layer's preview: one add worked out at a time, the newest text last */
-  busy: boolean
-  queued: boolean
-  done: boolean
-}
+interface View { n: number; place: Point | 'all' | null; busy: boolean; queued: boolean }
 
 /** A text session's selection, as the textarea holds it. */
 interface Caret { s: number; e: number; back: boolean }
@@ -194,8 +177,8 @@ export function Canvas(p: Props) {
   const [space, setSpace] = useState(false)
   const spaceRef = useRef(false)
   const [panning, setPanning] = useState(false)
-  /** The text editing session under way, its hidden textarea, and the selection it holds. */
-  const editRef = useRef<Edit | null>(null)
+  /** How each text session shows, its hidden textarea, and the selection it holds. */
+  const views = useRef(new WeakMap<TextSession, View>())
   const [, bump] = useState(0)
   const ta = useRef<HTMLTextAreaElement>(null)
   const [caret, setCaret] = useState<Caret | null>(null)
@@ -216,7 +199,7 @@ export function Canvas(p: Props) {
   const placedRef = useRef(placedBy)
   placedRef.current = placedBy
   /** The layer a text session edits, as drawn now (its preview's), and where the caret can stand in it. */
-  const edit = editRef.current
+  const edit = p.texts.current
   const editing = edit?.id ? placedBy.get(edit.board)?.get(edit.id) : undefined
   const editLayer = editing?.layer.type === 'text' ? editing.layer : null
   const stops = useMemo(() => (editLayer ? caretStops(editLayer, p.fonts) : []), [editLayer, p.fonts])
@@ -338,7 +321,7 @@ export function Canvas(p: Props) {
     // Enter on one selected text layer edits it, all of its text selected
     const enter = (e: KeyboardEvent) => {
       const P = pr.current
-      if (P.tool !== 'select' || editRef.current || P.sel.ids.length !== 1) return
+      if (P.tool !== 'select' || P.texts.current || P.sel.ids.length !== 1) return
       const q = committed(P.sel.board).get(P.sel.ids[0])
       if (q?.layer.type !== 'text' || q.locked) return
       e.preventDefault()
@@ -671,8 +654,10 @@ export function Canvas(p: Props) {
   }
 
   // ---------- editing text: a hidden textarea holds the plain text, the canvas previews it and draws its caret ----------
+  /** The session under way. */
+  const cur = (): TextSession | null => pr.current.texts.current
   /** The layer a session edits, as drawn now. */
-  const editPlaced = (s: Edit): Placed | undefined => (s.id ? placedRef.current.get(s.board)?.get(s.id) : undefined)
+  const editPlaced = (s: TextSession): Placed | undefined => (s.id ? placedRef.current.get(s.board)?.get(s.id) : undefined)
   /** A point on the artboard in a placed layer's box coordinates, and back. */
   const toBox = (q: Placed, pt: Point): Point | null => {
     const inv = invert(q.matrix)
@@ -681,39 +666,39 @@ export function Canvas(p: Props) {
     return [x - q.box.x, y - q.box.y]
   }
   const fromBox = (q: Placed, [x, y]: Point): Point => apply(q.matrix, [q.box.x + x, q.box.y + y])
-  const freshOp = (s: Edit): AgentOp => ({
-    op: 'add', type: 'text', props: { ...s.fresh!.props, text: s.text }, ...(s.fresh!.parent ? { parent: s.fresh!.parent } : {})
-  })
   /** The selection as the textarea holds it now. */
   const syncCaret = () => {
     const t = ta.current
-    if (!t || !editRef.current) return
+    if (!t || !cur()) return
     const next: Caret = { s: t.selectionStart, e: t.selectionEnd, back: t.selectionDirection === 'backward' }
     setCaret(c => (c && c.s === next.s && c.e === next.e && c.back === next.back ? c : next))
   }
   /** Shows the session's text: a set of its runs on the layer, or a new layer's add op, worked out as the op does it. */
-  const previewEdit = (s: Edit) => {
+  const previewEdit = (s: TextSession) => {
+    const v = views.current.get(s)
+    if (!v) return
     if (!s.fresh) {
       const id = s.id!
       const runs = s.runs
-      return showPreview(s.n, s.board, () => edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]])))
+      return showPreview(v.n, s.board, () => edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]])))
     }
-    if (s.busy) return void (s.queued = true)
-    s.busy = true
-    void applyDesignOp(pr.current.file, { ...freshOp(s), artboard: s.board }, { fonts: pr.current.fonts })
+    if (v.busy) return void (v.queued = true)
+    v.busy = true
+    const live = () => cur() === s
+    void applyDesignOp(pr.current.file, { ...freshOp(s.fresh, s.text), artboard: s.board }, { fonts: pr.current.fonts })
       .then(
         r => {
           const d = r.file?.design
-          if (!d || s.done) return
+          if (!d || !live()) return
           s.id = idsOf(r.result)[0] ?? s.id
-          showPreview(s.n, s.board, () => d)
+          showPreview(v.n, s.board, () => d)
         },
         () => {}
       )
       .finally(() => {
-        s.busy = false
-        if (s.queued && !s.done) {
-          s.queued = false
+        v.busy = false
+        if (v.queued && live()) {
+          v.queued = false
           previewEdit(s)
         }
       })
@@ -722,84 +707,68 @@ export function Canvas(p: Props) {
    * Starts editing an existing text layer (`id`) or a new one (`fresh`), ending any session under way first. `place` is
    * where the caret goes: a point on the artboard, all of the text, or the start.
    */
-  const startEdit = (board: string, target: { id: string } | { fresh: NonNullable<Edit['fresh']> }, place: Edit['place']) => {
-    endEdit()
-    let start: TextRun[] = []
-    let id: string | null = null
-    if ('id' in target) {
-      const placed = committed(board)
-      const q = placed.get(target.id)
-      if (!q || q.layer.type !== 'text' || q.locked) return
-      start = q.layer.runs
-      id = q.layer.id
-      pr.current.onSelect({ board, ids: [id], scope: parentOf(placed, id) })
-    } else {
-      // a new layer: nothing else stays selected while it's typed
-      const sel = pr.current.sel
-      pr.current.onSelect({ board, ids: [], scope: sel.board === board ? sel.scope : null })
-    }
-    const s: Edit = {
-      board, n: ++drags.current, id, fresh: 'fresh' in target ? target.fresh : null, start, runs: start, text: plainText(start),
-      place, line: null, goal: null, busy: false, queued: false, done: false
-    }
-    editRef.current = s
-    setCaret(null)
-    bump(v => v + 1)
-    // a new layer shows (empty, with its caret) straight away
-    if (s.fresh) previewEdit(s)
-  }
-  /**
-   * Ends the session under way: one op when anything changed (a set of the runs, or the add of a new layer that has text),
-   * nothing otherwise. Its preview stays until the op is in, so the text never blinks back.
-   */
-  const endEdit = () => {
-    const s = editRef.current
-    if (!s) return
-    editRef.current = null
-    s.done = true
-    setCaret(null)
-    bump(v => v + 1)
+  const startEdit = (board: string, target: { id: string } | { fresh: Fresh }, place: View['place']) => {
     const P = pr.current
-    if (pending.current?.n === s.n) drawPending()
-    if (s.fresh) {
-      if (P.tool === 'text') P.onTool('select')
-      if (!s.text.trim()) return dropPreview(s.n)
-      const parent = s.fresh.parent
-      void P.onOps(s.board, [freshOp(s)])
-        .then(r => {
-          const ids = idsOf(r)
-          if (ids.length) pr.current.onSelect({ board: s.board, ids, scope: parent })
-        })
-        .finally(() => dropPreview(s.n))
-      return
+    if ('id' in target) {
+      const q = committed(board).get(target.id)
+      if (!q || q.layer.type !== 'text' || q.locked) return
     }
-    if (!s.id || JSON.stringify(s.runs) === JSON.stringify(s.start)) return dropPreview(s.n)
-    void P.onOps(s.board, [{ op: 'set', layer: s.id, props: { runs: s.runs } }]).finally(() => dropPreview(s.n))
+    const n = ++drags.current
+    const s = P.texts.start(board, target)
+    if (!s) return
+    views.current.set(s, { n, place, busy: false, queued: false })
+    if (s.id) P.onSelect({ board, ids: [s.id], scope: parentOf(committed(board), s.id) })
+    else {
+      // a new layer: nothing else stays selected while it's typed, and it shows (empty, with its caret) straight away
+      P.onSelect({ board, ids: [], scope: P.sel.board === board ? P.sel.scope : null })
+      previewEdit(s)
+    }
+    // (the session started before its view was set: draw again now that it has one)
+    bump(x => x + 1)
   }
+  /** Ends the session under way (textSession.ts applies its op). */
+  const endEdit = () => void pr.current.texts.end()
+  // A session starting or ending: the canvas draws it again. An ended one's preview shows its last text until its op
+  // is in, so the text never blinks back.
+  useEffect(
+    () =>
+      p.texts.listen(({ type, session: s, done }) => {
+        if (type === 'end') {
+          const v = views.current.get(s)
+          if (v) {
+            if (pending.current?.n === v.n) drawPending()
+            void done.finally(() => dropPreview(v.n))
+          }
+          setCaret(null)
+        }
+        bump(x => x + 1)
+      }),
+    [p.texts]
+  )
   // A new session: the textarea gets the text and focus, and the caret goes where it was asked for.
-  const editN = edit?.n ?? 0
+  const editN = edit ? (views.current.get(edit)?.n ?? 0) : 0
   useLayoutEffect(() => {
-    const s = editRef.current
+    const s = cur()
     const t = ta.current
-    if (!s || !t) return
+    const v = s ? views.current.get(s) : undefined
+    if (!s || !t || !v) return
     t.value = s.text
     t.focus({ preventScroll: true })
     const q = editPlaced(s)
-    if (s.place === 'all') t.setSelectionRange(0, s.text.length)
-    else if (s.place && q && q.layer.type === 'text') {
-      const at = toBox(q, s.place)
+    if (v.place === 'all') t.setSelectionRange(0, s.text.length)
+    else if (v.place && q && q.layer.type === 'text') {
+      const at = toBox(q, v.place)
       const stop = at ? nearestStop(caretStops(q.layer, pr.current.fonts), at) : null
       s.line = stop?.line ?? null
       t.setSelectionRange(stop?.index ?? 0, stop?.index ?? 0)
     } else t.setSelectionRange(0, 0)
     syncCaret()
   }, [editN])
-  // Switching tools or tabs ends the session; so does the canvas going away (dropping it, with nothing to apply it to).
+  // Switching tools or tabs ends the session.
   useEffect(() => endEdit(), [p.tool, p.active])
-  useEffect(() => () => void (editRef.current = null), [])
-  // The design changed under a session (an agent's op): its preview is worked out again on what's there now.
+  // The design changed under a session (an agent's op on another layer): its preview is worked out again on it.
   useEffect(() => {
-    const s = editRef.current
+    const s = cur()
     if (s && (s.fresh || s.runs !== s.start)) previewEdit(s)
   }, [p.file])
   useEffect(() => {
@@ -811,7 +780,7 @@ export function Canvas(p: Props) {
 
   /** Each change to the textarea: the runs take it (a splice where it changed), and the preview shows it. */
   const onTextInput = (ev: React.FormEvent<HTMLTextAreaElement>) => {
-    const s = editRef.current
+    const s = cur()
     const t = ta.current
     if (!s || !t) return
     // what a design can't hold (control characters) goes, as the op would drop it (not while an IME is composing)
@@ -820,27 +789,13 @@ export function Canvas(p: Props) {
       t.value = cleanText(t.value)
       t.setSelectionRange(at, at)
     }
-    const prev = s.text
-    const next = t.value
-    if (next !== prev) {
-      // the change ends at the caret: the longest common end after it, then the longest common start before that
-      const end = t.selectionEnd
-      let tail = 0
-      const most = Math.min(prev.length, Math.max(0, next.length - end))
-      while (tail < most && prev[prev.length - 1 - tail] === next[next.length - 1 - tail]) tail++
-      let head = 0
-      const most2 = Math.min(prev.length, next.length) - tail
-      while (head < most2 && prev[head] === next[head]) head++
-      if (!s.fresh) s.runs = spliceRuns(s.runs, head, prev.length - tail, next.slice(head, next.length - tail))
-      s.text = next
-      previewEdit(s)
-    }
+    if (pr.current.texts.input(t.value, t.selectionEnd)) previewEdit(s)
     s.line = null
     s.goal = null
     syncCaret()
   }
   const onTextKey = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const s = editRef.current
+    const s = cur()
     const t = ta.current
     if (!s || !t || ev.nativeEvent.isComposing) return
     if (ev.key === 'Escape') {
@@ -872,15 +827,15 @@ export function Canvas(p: Props) {
     }
   }
   const onTextBlur = () => {
-    const s = editRef.current
+    const s = cur()
     // focus going elsewhere in the window ends the session; the window losing focus (another app) doesn't
     window.setTimeout(() => {
-      if (editRef.current === s && document.activeElement !== ta.current && document.hasFocus()) endEdit()
+      if (cur() === s && document.activeElement !== ta.current && document.hasFocus()) endEdit()
     }, 0)
   }
   /** A press inside the layer being edited places the caret (Shift extends the selection), and a drag selects. */
   const pressInEdit = (e: React.PointerEvent, board: string): boolean => {
-    const s = editRef.current
+    const s = cur()
     const t = ta.current
     const q = s ? editPlaced(s) : undefined
     if (!s || !t || !q || board !== s.board || q.layer.type !== 'text') return false
@@ -946,7 +901,7 @@ export function Canvas(p: Props) {
   }
   /** A double-click in the text being edited selects the word under it (a run of letters, or of spaces). */
   const selectWord = () => {
-    const s = editRef.current
+    const s = cur()
     const t = ta.current
     if (!s || !t) return
     const text = t.value
@@ -966,11 +921,11 @@ export function Canvas(p: Props) {
     const P = pr.current
     if (e.button === 1 || (e.button === 0 && (spaceRef.current || P.tool === 'hand'))) return pan(e)
     if (e.button !== 0) return
-    if (editRef.current) {
+    if (cur()) {
       if (pressInEdit(e, boardAt(e.clientX, e.clientY) ?? '')) return
       // a press anywhere else ends the session, then does what it does (ending a new layer's just ends it: the tool
       // goes back to select)
-      const fresh = !!editRef.current.fresh
+      const fresh = !!cur()?.fresh
       endEdit()
       if (fresh) return
     }
@@ -1016,7 +971,7 @@ export function Canvas(p: Props) {
   // caret under the pointer; in the text being edited it selects a word.
   const onDoubleClick = (e: React.MouseEvent) => {
     const P = pr.current
-    if (editRef.current) return selectWord()
+    if (cur()) return selectWord()
     if (P.tool !== 'select') return
     const over = boardAt(e.clientX, e.clientY)
     const b = over ? boardOf(over) : undefined

@@ -19,7 +19,8 @@ import { Props } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
-import { trimUndo } from './undo'
+import { TextSessions, runsIn } from './textSession'
+import { serial, trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { type Placed, deltaIn, placeAll } from './selection'
 import './design.css'
@@ -137,7 +138,8 @@ export default function DesignEditor(props: EditorProps) {
   const saves = useRef(new DesignSaves(loaded?.file.assets ?? {}))
   /** The thumbnail saves carry: drawn anew when the file's doesn't show the design saved. */
   const thumbs = useRef(new DesignThumbs(loaded?.file))
-  const queue = useRef<Promise<unknown>>(Promise.resolve())
+  /** Ops, undo and redo, one at a time in the order asked for (so an undo comes after a text session's commit). */
+  const enqueue = useRef(serial()).current
   const scroller = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
@@ -165,6 +167,22 @@ export default function DesignEditor(props: EditorProps) {
     setMsg(m)
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
+  }
+  /** Text edited on the canvas: at most one session at a time, each ending in at most one op (textSession.ts). */
+  const textsRef = useRef<TextSessions | null>(null)
+  textsRef.current ??= new TextSessions({
+    runsOf: (board, id) => runsIn(fileRef.current.design, board, id),
+    apply: (board, ops) => live.current.userOps(board, ops),
+    changed: () => propsRef.current.onChange(),
+    say: m => live.current.say(m),
+    added: (board, ids, parent) => select({ board, ids, scope: parent }),
+    doneDrawing: () => toolRef.current === 'text' && live.current.setTool('select')
+  })
+  const texts = textsRef.current
+  /** Ends any text session and waits for its op and everything already queued (before a save, a close or quitting). */
+  const flush = async (): Promise<void> => {
+    await texts.flush()
+    await enqueue(() => {})
   }
 
   // ---------- fonts (installed faces and the fallback come from the worker; bytes fetched once per face) ----------
@@ -215,14 +233,23 @@ export default function DesignEditor(props: EditorProps) {
     future.current = []
     setFile(next)
   }
+  /** Undo and redo end a text session first and go in the queue behind its commit, so they undo or redo whole steps. */
   const undo = () => {
+    void texts.end()
+    void enqueue(undoNow)
+  }
+  const redo = () => {
+    void texts.end()
+    void enqueue(redoNow)
+  }
+  const undoNow = () => {
     const step = past.current.pop()
     if (!step) return
     lastMerge.current = null
     future.current.push({ file: fileRef.current, label: step.label })
     setFile(step.file)
   }
-  const redo = () => {
+  const redoNow = () => {
     const step = future.current.pop()
     if (!step) return
     lastMerge.current = null
@@ -287,17 +314,15 @@ export default function DesignEditor(props: EditorProps) {
       return r
     }
   }
-  const enqueue = <T,>(fn: () => Promise<T>): Promise<T> => {
-    const run = queue.current.then(fn)
-    queue.current = run.catch(() => {})
-    return run
-  }
   const agentOp = (op: AgentOp, agent: AgentInfo): Promise<unknown> =>
     enqueue(async () => {
+      const before = fileRef.current.design
       const r = await applyOp(op, s => `${agent?.name || 'Agent'}: ${s}`)
       if (r.file) {
         const ids = touched(r.result)
         if (ids.length) setFlash({ ids, n: Date.now() })
+        // the text being edited changed or went: the session ends (the person's text goes in after this step)
+        texts.agentChanged(before, fileRef.current.design)
       }
       return r.result
     })
@@ -610,32 +635,38 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
-  const menus = (): Partial<Record<'Edit' | 'View' | 'Insert', MenuItem[]>> => ({
-    Edit: [
-      { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
-      { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
-      { label: '', sep: true },
-      { label: 'Group', shortcut: 'Ctrl+G', run: () => void live.current.group() },
-      { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', run: () => void live.current.ungroup() }
-    ],
-    Insert: [
-      { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
-      { label: 'Ellipse', shortcut: 'O', run: () => live.current.setTool('ellipse') },
-      { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
-      { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },
-      { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
-      { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
-    ],
-    View: [
-      { label: 'Zoom in', run: () => zoomBy(1) },
-      { label: 'Zoom out', run: () => zoomBy(-1) },
-      { label: 'Fit artboards', run: fit },
-      { label: '', sep: true },
-      { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
-    ]
-  })
-  const live = useRef({ agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool })
-  live.current = { agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool }
+  const menus = (): Partial<Record<'Edit' | 'View' | 'Insert', MenuItem[]>> => {
+    // a menu keeps focus where it was, so a text session is still going: Edit and Insert end it first
+    const ending = (items: MenuItem[]): MenuItem[] =>
+      items.map(i => (i.run ? { ...i, run: () => (void live.current.texts.end(), i.run!()) } : i))
+    const m = {
+      Edit: [
+        { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
+        { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
+        { label: '', sep: true },
+        { label: 'Group', shortcut: 'Ctrl+G', run: () => void live.current.group() },
+        { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', run: () => void live.current.ungroup() }
+      ],
+      Insert: [
+        { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
+        { label: 'Ellipse', shortcut: 'O', run: () => live.current.setTool('ellipse') },
+        { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
+        { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },
+        { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
+        { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
+      ],
+      View: [
+        { label: 'Zoom in', run: () => zoomBy(1) },
+        { label: 'Zoom out', run: () => zoomBy(-1) },
+        { label: 'Fit artboards', run: fit },
+        { label: '', sep: true },
+        { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
+      ]
+    }
+    return { ...m, Edit: ending(m.Edit), Insert: ending(m.Insert) }
+  }
+  const live = useRef({ agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool, userOps, say, texts, flush })
+  live.current = { agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool, userOps, say, texts, flush }
 
   useEffect(() => {
     let gone = false
@@ -661,11 +692,14 @@ export default function DesignEditor(props: EditorProps) {
       getPrintHtml: () => L().printHtml(),
       agent: (op, agent) => L().agentOp(op, agent),
       command: id => {
+        // the shell's Edit menu keeps focus in a text session: it ends first
+        if (id === 'undo' || id === 'redo' || id === 'selectAll') void L().texts.end()
         if (id === 'undo') L().undo()
         else if (id === 'redo') L().redo()
         else if (id === 'selectAll') L().selectAll()
       },
       menus: () => L().menus(),
+      flush: () => L().flush(),
       zoomBy: dir => L().zoomBy(dir),
       focus: () => scroller.current?.focus({ preventScroll: true }),
       status: () => statusRef.current,
@@ -806,6 +840,7 @@ export default function DesignEditor(props: EditorProps) {
               scroller={scroller}
               onSelect={select}
               onOps={userOps}
+              texts={texts}
             />
           )}
         </div>

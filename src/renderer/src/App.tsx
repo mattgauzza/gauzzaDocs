@@ -423,6 +423,8 @@ export default function App() {
       // file already holds what the tab shows.
       if ((changeSeq.current.get(id) || 0) === loadedAt.current.get(id)) return
     }
+    // what the person has under way goes in first (a design's text session), so an explicit save holds it
+    if (opts.explicit) await handles.current.get(id)?.flush?.().catch(() => {})
     const t = tabsRef.current.find(x => x.id === id)
     const h = handles.current.get(id)
     if (!t || !h || !t.payload || t.large) return
@@ -515,7 +517,11 @@ export default function App() {
     if (!t) return
     changeSeq.current.set(id, (changeSeq.current.get(id) || 0) + 1)
     noteChange(id)
-    if (!t.dirty) patch(id, { dirty: true })
+    if (!t.dirty) {
+      // at once in the ref too: a close deciding right after a flush must see it
+      tabsRef.current = tabsRef.current.map(x => (x.id === id ? { ...x, dirty: true } : x))
+      patch(id, { dirty: true })
+    }
     window.gd.changed(t.path, { type: 'changed' })
     if (!agentBusy.current.has(id)) userEdited(id)
     if (settingsRef.current?.autosave && !isLossy(t)) {
@@ -564,8 +570,10 @@ export default function App() {
     if (activeRef.current === id) setActive(rest[Math.min(i, rest.length - 1)]?.id ?? HOME)
     setHomeKey(k => k + 1)
   }
-  const close = (id: number): Promise<boolean> =>
-    new Promise(resolve => {
+  /** Closes a tab, asking first when it has unsaved changes (after the editor finishes what's under way, see flush). */
+  const close = async (id: number): Promise<boolean> => {
+    await handles.current.get(id)?.flush?.().catch(() => {})
+    return new Promise(resolve => {
       const t = tabsRef.current.find(x => x.id === id)
       if (!t) return resolve(true)
       if (!t.dirty) {
@@ -583,6 +591,7 @@ export default function App() {
         ]
       })
     })
+  }
   // Editors can ask the shell to open a file in a new tab (PDF > Open as document writes a .docx and opens it).
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -595,6 +604,8 @@ export default function App() {
     return () => window.removeEventListener('gd-open-file', onOpen)
   }, [])
   useEffect(() => window.gd.on('confirm-quit', async () => {
+    // every editor finishes what's under way first, so a tab with only that unsaved still asks
+    for (const t of tabsRef.current) await handles.current.get(t.id)?.flush?.().catch(() => {})
     for (const t of tabsRef.current.filter(x => x.dirty)) if (!(await close(t.id))) return
     api.quit()
   }), [])

@@ -37,3 +37,16 @@ export function trimUndo<T extends { file: DesignFile }>(steps: T[], most = 100,
   }
   return keep >= steps.length ? steps : steps.slice(steps.length - keep)
 }
+
+/**
+ * A queue that runs jobs one at a time, in the order given: each starts once the one before has settled. The design
+ * editor's ops, undo and redo all go through one, so an undo always comes after the commits asked for before it.
+ */
+export function serial(): <T>(job: () => T | Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve()
+  return <T>(job: () => T | Promise<T>): Promise<T> => {
+    const run = tail.then(job)
+    tail = run.then(() => {}, () => {})
+    return run
+  }
+}

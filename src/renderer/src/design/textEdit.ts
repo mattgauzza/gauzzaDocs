@@ -43,8 +43,11 @@ export function caretStops(layer: TextLayer, fonts: FontSource): CaretStop[] {
       const run = runs[s.run]
       const glyphs = glyphStarts(fonts, run, s.text)
       let offset = 0
+      // glyphs and graphemes both go forward through the text, so one pointer walks the glyphs
+      let gi = 0
       for (const g of graphemes(s.text)) {
-        const drawn = glyphs?.find(q => q.at === offset)
+        while (glyphs && gi < glyphs.length && glyphs[gi].at < offset) gi++
+        const drawn = glyphs && gi < glyphs.length && glyphs[gi].at === offset ? glyphs[gi] : null
         at(from + offset, s.x - b.x + (drawn ? drawn.x : textWidth(fonts, run, s.text.slice(0, offset))))
         offset += g.length
       }
@@ -123,10 +126,11 @@ export const caretMove = (stops: CaretStop[], index: number, dir: 'up' | 'down',
 /**
  * `runs` with the plain text from `start` to `end` replaced by `insert`. Inserted text takes the style of the character
  * before `start` (the first run's at 0). Runs left empty go, but at least one run stays. Every other field a run holds
- * is kept, and the runs given aren't changed.
+ * is kept, and the runs given aren't changed. With no runs there's no style to give text, so there are still none (a
+ * session never starts on a layer without runs).
  */
 export function spliceRuns(runs: TextRun[], start: number, end: number, insert: string): TextRun[] {
-  if (!runs.length) return [{ text: insert } as TextRun]
+  if (!runs.length) return []
   const total = plainText(runs).length
   const s = Math.max(0, Math.min(start, total))
   const e = Math.max(s, Math.min(end, total))
