@@ -21,7 +21,7 @@ import { partAt } from './parts'
 import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
-import { type Guide, type Targets, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
+import { type Gap, type Guide, type Targets, dragGuides, gapLabel, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
 import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
@@ -225,6 +225,8 @@ export function Canvas(p: Props) {
   const [box, setBox] = useState<Box | null>(null)
   /** The snap guides of the drag under way. */
   const [guides, setGuides] = useState<{ board: string; lines: Guide[] } | null>(null)
+  /** The spacing labels of the move under way (R26): the gaps to the nearest layers around the moving selection. */
+  const [gaps, setGaps] = useState<{ board: string; list: Gap[] } | null>(null)
   /** The shape a drawing tool is drawing, as an outline on its artboard. */
   const [draft, setDraft] = useState<{ board: string; pts: Point[]; closed: boolean } | null>(null)
   /** The connector being dragged out: where it starts, the pointer, and the layer it would join. */
@@ -379,12 +381,14 @@ export function Canvas(p: Props) {
     const stop = () => {
       off()
       setGuides(null)
+      setGaps(null)
       abort()
     }
     const mv = (e: PointerEvent) => (e.buttons === 0 ? stop() : move(e))
     const u = (e: PointerEvent) => {
       off()
       setGuides(null)
+      setGaps(null)
       up(e)
     }
     const key = (e: KeyboardEvent) => {
@@ -516,6 +520,9 @@ export function Canvas(p: Props) {
         // in each layer's own parent space, so a layer inside a turned group follows the pointer
         const ds = movers.map(m => deltaIn(m.outer, start, now).map(fine ? v => Math.round(v * 100) / 100 : Math.round) as Point)
         deltas = ds
+        // spacing labels (R26): from where the selection ends up to the layers around it, Ctrl or not
+        const list = targets ? spacingGaps({ ...held, x: held.x + now[0] - start[0], y: held.y + now[1] - start[1] }, targets.boxes) : []
+        setGaps(list.length ? { board, list } : null)
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)))
       },
       () => {
@@ -1564,6 +1571,28 @@ export function Canvas(p: Props) {
                       <line key={i} className="de-guide" y1={g.at * z} y2={g.at * z} x1={g.from * z} x2={g.to * z} />
                     )
                   )}
+                {gaps?.board === a.id &&
+                  gaps.list.map((g, i) => {
+                    // a measure line with a tick at each end, and its label on a backing; sizes are screen pixels
+                    const [x1, y1, x2, y2] = g.axis === 'x' ? [g.from * z, g.at * z, g.to * z, g.at * z] : [g.at * z, g.from * z, g.at * z, g.to * z]
+                    const text = gapLabel(g.px)
+                    const tw = text.length * 6.4 + 8
+                    const t = 3
+                    return (
+                      <g key={`gap${i}`} className="de-gap">
+                        <line x1={x1} y1={y1} x2={x2} y2={y2} />
+                        {g.axis === 'x' ? (
+                          <path d={`M${x1} ${y1 - t}V${y1 + t}M${x2} ${y2 - t}V${y2 + t}`} />
+                        ) : (
+                          <path d={`M${x1 - t} ${y1}H${x1 + t}M${x2 - t} ${y2}H${x2 + t}`} />
+                        )}
+                        <rect x={(x1 + x2) / 2 - tw / 2} y={(y1 + y2) / 2 - 8} width={tw} height={16} rx={3} />
+                        <text x={(x1 + x2) / 2} y={(y1 + y2) / 2} textAnchor="middle" dominantBaseline="central">
+                          {text}
+                        </text>
+                      </g>
+                    )
+                  })}
                 {draft?.board === a.id &&
                   (draft.closed ? (
                     <polygon className="de-draft" points={pts(draft.pts, z)} />

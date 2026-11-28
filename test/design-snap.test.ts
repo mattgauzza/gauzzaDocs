@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Artboard, Layer } from '../src/shared/design/types'
-import { dragGuides, snapBox, snapPoint, snapTargets } from '../src/renderer/src/design/snap'
+import { dragGuides, gapLabel, snapBox, snapPoint, snapTargets, spacingGaps } from '../src/renderer/src/design/snap'
 
 // Snapping to the artboard and to other layers: pure, in artboard coordinates.
 
@@ -137,4 +137,43 @@ test('a box edge 3 px from a layout grid column edge snaps to it when the grid i
   // a square grid's lines catch too
   const sq: Artboard = { ...board(), grid: { size: 64 } }
   assert.deepEqual(snapPoint([130, 7], snapTargets(sq, new Set(), { grid: true }), 6).pt, [128, 7])
+})
+
+// ---------- spacing labels (R26) ----------
+
+const mv = { x: 100, y: 0, w: 100, h: 100 }
+
+test('a box to the right gives one x gap, measured at the middle of the overlap', () => {
+  assert.deepEqual(spacingGaps(mv, [{ x: 224, y: 50, w: 76, h: 100 }]), [{ axis: 'x', from: 200, to: 224, at: 75, px: 24 }])
+})
+
+test('with two boxes on one side the nearer one gives the gap', () => {
+  const g = spacingGaps(mv, [{ x: 400, y: 0, w: 10, h: 10 }, { x: 230, y: 20, w: 10, h: 10 }])
+  assert.deepEqual(g, [{ axis: 'x', from: 200, to: 230, at: 25, px: 30 }])
+})
+
+test('a box that does not overlap on the other axis, or overlaps the moving box, gives nothing', () => {
+  assert.deepEqual(spacingGaps(mv, [{ x: 300, y: -60, w: 50, h: 50 }]), [])
+  assert.deepEqual(spacingGaps(mv, [{ x: 150, y: 50, w: 100, h: 100 }]), [])
+  // touching on the other axis only at a corner is no overlap
+  assert.deepEqual(spacingGaps(mv, [{ x: 250, y: 100, w: 10, h: 10 }]), [])
+})
+
+test('boxes on all four sides give four gaps', () => {
+  const g = spacingGaps(mv, [
+    { x: 20, y: 10, w: 40, h: 20 }, // left, gap 40
+    { x: 230, y: 10, w: 40, h: 20 }, // right, gap 30
+    { x: 120, y: -50, w: 20, h: 30 }, // above, gap 20
+    { x: 120, y: 110, w: 20, h: 30 } // below, gap 10
+  ])
+  assert.equal(g.length, 4)
+  assert.deepEqual(g.map(x => [x.axis, x.px]).sort(), [['x', 30], ['x', 40], ['y', 10], ['y', 20]])
+  assert.deepEqual(g.find(x => x.axis === 'y' && x.px === 20), { axis: 'y', from: -20, to: 0, at: 130, px: 20 })
+})
+
+test('gapLabel rounds to 0.01 and drops trailing zeros', () => {
+  assert.equal(gapLabel(24), '24 px')
+  assert.equal(gapLabel(12.345), '12.35 px')
+  assert.equal(gapLabel(12.5), '12.5 px')
+  assert.equal(gapLabel(0.004), '0 px')
 })

@@ -41,6 +41,11 @@
 .de-rotate line { stroke: #1a73e8; stroke-width: 1.5; pointer-events: none; }
 .de-rotate circle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; }
 .de-guide { stroke: #e5258b; stroke-width: 1; pointer-events: none; }
+/* spacing labels while moving (R26): the guide pink, with a solid backing so the text reads on any canvas and theme */
+.de-gap { pointer-events: none; }
+.de-gap line, .de-gap path { stroke: #e5258b; stroke-width: 1; fill: none; }
+.de-gap rect { fill: #e5258b; }
+.de-gap text { fill: #fff; font-size: 11px; font-variant-numeric: tabular-nums; }
 /* ruler guides and the layout grid (R25): editor aids, drawn only here and never by designToSvg */
 .de-lgrid path { fill: none; stroke-width: 1; }
 .de-rguide { stroke: #00a2d6; stroke-width: 1; pointer-events: none; }
