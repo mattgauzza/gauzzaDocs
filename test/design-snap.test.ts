@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Artboard, Layer } from '../src/shared/design/types'
-import { snapBox, snapPoint, snapTargets } from '../src/renderer/src/design/snap'
+import { dragGuides, snapBox, snapPoint, snapTargets } from '../src/renderer/src/design/snap'
 
 // Snapping to the artboard and to other layers: pure, in artboard coordinates.
 
@@ -86,6 +86,25 @@ test('the tolerance is inclusive at exactly 6 and off just past it', () => {
   assert.equal(snapPoint([493.99, 50], t, 6).pt[0], 493.99)
   assert.equal(snapBox(box(394, 20), t, 6).dx, 6)
   assert.equal(snapBox(box(393.99, 20), t, 6).dx, 0)
+})
+
+test('a resize guide comes from the dragged edge, not a fixed edge on a line', () => {
+  const t = snapTargets(board(), new Set())
+  // left edge fixed at 0 (on the artboard's left line), the east handle dragged onto the right edge at 1000
+  const drawn = box(0, 100, 1000, 80)
+  const gs = dragGuides([1000, 140], { x: true, y: false }, drawn, t)
+  assert.deepEqual(gs.map(g => [g.axis, g.at, g.from, g.to]), [['x', 1000, 100, 180]])
+  // a dragged handle off every line draws nothing, even with a fixed edge on one
+  assert.deepEqual(dragGuides([950, 140], { x: true, y: false }, drawn, t), [])
+})
+
+test('a resize guide on y respects the tolerance, and a side handle checks only its axis', () => {
+  const t = snapTargets(board(), new Set())
+  const drawn = box(100, 0, 80, 300)
+  assert.equal(dragGuides([140, 300.005], { x: false, y: true }, drawn, t)[0].at, 300)
+  assert.deepEqual(dragGuides([140, 300.02], { x: false, y: true }, drawn, t), [])
+  // x is on the center line 500 but the handle only moves on y
+  assert.deepEqual(dragGuides([500, 250], { x: false, y: true }, drawn, t), [])
 })
 
 test('a point snaps to the nearest line on each axis', () => {

@@ -83,6 +83,20 @@ export function snapBox(box: Box, t: Targets, tolerance: number): { dx: number; 
 }
 
 /**
+ * The guides for a dragged handle at `pt` (where it ended up): on each axis in `axes`, a guide only when `pt` sits on a
+ * target line (within `tol`), spanning `span` (the shape as drawn) and every target box on that line. Only the handle's
+ * own coordinates count, so a fixed edge or center that happens to touch a line draws nothing.
+ */
+export function dragGuides(pt: Point, axes: { x: boolean; y: boolean }, span: Box, t: Targets, tol = 0.01): Guide[] {
+  const sx = axes.x ? nearest([pt[0]], t.xs, tol) : null
+  const sy = axes.y ? nearest([pt[1]], t.ys, tol) : null
+  const guides: Guide[] = []
+  if (sx) guides.push(guideFor('x', sx.at, span, t))
+  if (sy) guides.push(guideFor('y', sy.at, span, t))
+  return guides
+}
+
+/**
  * `snapBox` for one point (a dragged handle): each coordinate goes to the nearest target line within `tolerance`. A
  * guide spans `span` (the drawn shape the point belongs to, artboard coordinates) and every target box on the line; with
  * no `span` it spans only the point and those boxes.

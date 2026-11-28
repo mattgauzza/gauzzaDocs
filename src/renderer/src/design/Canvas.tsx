@@ -9,7 +9,7 @@ import {
   HANDLES, type Handle, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
-import { type Guide, snapBox, snapPoint, snapTargets } from './snap'
+import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -365,8 +365,8 @@ export function Canvas(p: Props) {
         const nb = resizeBox(l, k, from, apply(inv, now), ev.shiftKey)
         // guides come from the shape as it will be drawn, and only for lines it touches (Shift can pull the handle off)
         if (live) {
-          const drawn = boundsOf(corners({ ...target, matrix: multiply(target.outer, ownMatrix({ ...l, x: nb.x, y: nb.y, width: nb.w, height: nb.h })), box: nb }))
-          const lines = snapBox(drawn, live, 0.01).guides.filter(g => (g.axis === 'x' ? onX : onY))
+          const after: Placed = { ...target, matrix: multiply(target.outer, ownMatrix({ ...l, x: nb.x, y: nb.y, width: nb.w, height: nb.h })), box: nb }
+          const lines = dragGuides(handlePoints(after)[k], { x: onX, y: onY }, boundsOf(corners(after)), live)
           setGuides(lines.length ? { board, lines } : null)
         } else setGuides(null)
         const next = resizeProps(l, nb)
