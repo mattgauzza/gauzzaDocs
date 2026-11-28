@@ -104,6 +104,120 @@ docs/superpowers/plans/2026-11-25-design-editor-1a-rulings.md (not reopened here
 
 ---
 
+## Amendment 1 (2026-11-28): Matt asked for per-corner radius and ten more tools. Tasks 12 to 12h run after Task 13 and before Task 14.
+
+## New Global Constraints (add to the plan's list)
+
+- An older build keeps new data. Every format addition is a new optional key on a kind of object that already exists:
+  never a new layer type, never a new type for an existing key. 0.2.0's `validateDesign` keeps unknown keys and writes
+  them back, so a file made here and saved by 0.2.0 loses nothing. A design without the new keys reads, draws and saves
+  exactly as before.
+- New lists are bounded in the shared limits check (`pastLimit`) and by reading: 8 shadows per layer, 1,000 guides per
+  artboard, 1,000 columns or rows in a layout grid, 3 to 100 points on a polygon or star. Reading cuts past them with a
+  note; ops refuse in reading's words.
+- Editor aids (rulers, guides, the layout grid, spacing labels, snap guides) draw only in the canvas overlay.
+  `designToSvg` never draws them, so no export, thumbnail, print or `gdocs look` shows them.
+- New shortcuts are checked free in DesignEditor.tsx and App.tsx before they're assigned, matched by `e.code`, and
+  handled only after `typing()` and `here` (Ctrl+Alt is AltGr on some layouts). Edit, Insert and Object items go through
+  `ending` (Ruling 8). View toggles change no design, so they stay outside it, as Snap to layers does.
+- Every new property and op reaches agents: `set`/`add` props or an op, a CLI surface (`--props` counts for a
+  property), a line in src/shared/ops.md, the skill text in src/core/agentSkills.ts, and a phrase in
+  src/shared/history/describe.ts for each new op.
+
+## New Review Focus (add to the plan's list)
+
+- A 1a design (one `shadow`, a uniform `radius`, none of the new keys) opens, draws and saves its design.json unchanged,
+  and every new key is one 0.2.0 doesn't know, so it survives an older build. Tests in Tasks 12 (the key guard, which
+  later tasks extend), 12c (legacy shadow output byte for byte).
+- Corner radii bigger than the box, per corner, with an inside or outside border, rotated and flipped: the drawing, the
+  boolean outline and the border's clip agree. Tests in Tasks 12 and 12b.
+- Flip of a rotated layer, of several layers at once, and of a layer inside a rotated group: it mirrors in place, and
+  flipping twice gives back the exact layer. Tests in Task 12.
+- Several shadows, an inner shadow, negative spread and an outside border survive SVG export's `cleanSvg`, and nothing
+  is cut off by the filter region. Tests in Tasks 12b and 12c.
+- Text along a path longer than the path, on a closed ellipse, in all caps, edited on the canvas: glyphs stop at the end
+  with overflow reported, the caret follows the path, and outlines (boolean, Text as outlines, stored glyphs) match
+  what's drawn. Tests in Tasks 12e and 12h.
+
+## Rulings made while writing this amendment
+
+- R15. Format additions follow the first new Global Constraint. That's why per-corner radius is a second key, a single
+  shadow keeps its old key, and polygon and star are `path` layers rather than new layer types (0.2.0 refuses to open a
+  file with a layer type it doesn't know).
+- R16. Per-corner radius: `radius` in an op or CLI takes a number, four numbers `[tl, tr, br, bl]` or the text
+  `"8 8 0 0"`. Four equal values are stored as `radius: n`; otherwise as `radii: [tl, tr, br, bl]` with `radius`
+  removed. `radii`, when present, wins over `radius`. Radii bigger than the box shrink together as CSS border-radius
+  does (one factor, the smallest side over the sum of its two corners). A uniform radius still draws `<rect rx ry>`;
+  per-corner draws a `<path>`. One helper (`cornerRadii`) serves the renderer, `outlineOf` and the border clip.
+- R17. Shadows: `Shadow` gains `inner?: boolean` and `spread?: number` (px, negative shrinks). A layer's list is
+  `shadows?: Shadow[]`, at most 8, in paint order (the first is drawn lowest). One plain drop shadow (not inner, no
+  spread) is stored as `shadow`, as today; anything else as `shadows`, and never both. `shadowsOf(l)` reads either;
+  a file holding both keeps `shadows` and drops `shadow` with a note. Drop shadows draw under the layer and inner
+  shadows over it, clipped to it. `set { shadow }` still works and means a list of one.
+- R18. Border alignment: `strokeAlign?: 'center' | 'inside' | 'outside'` on rect, ellipse and path (polygon and star
+  included). Text, lines and connectors draw centered. Inside draws the stroke at twice its width clipped to the
+  shape; outside, at twice its width clipped to everything but the shape (an even-odd clip of the stroke's reach and
+  the shape, so a ring's hole counts as outside, and a path that overlaps itself counts its overlaps as outside).
+  Clip paths, never masks, so PDF keeps it vector. The filter region already grows by the full stroke width, which
+  covers outside.
+- R19. Booleans combine filled areas only. Border width, alignment, caps and joins never change the result; the result
+  takes the bottom layer's stroke, width, dash, alignment, caps and joins along with the fill it already takes.
+- R20. Caps and joins: `cap?: 'butt' | 'round' | 'square'` and `join?: 'miter' | 'round' | 'bevel'` on every layer type
+  that strokes (added to `COMMON` beside `stroke`). Left out means SVG's defaults (butt, miter), so nothing is written.
+  SVG import maps `stroke-linecap` and `stroke-linejoin` onto them instead of noting "drawn plain".
+- R21. Arrowheads: `line` and `path` layers take `arrow?: 'none' | 'start' | 'end' | 'both'`, drawn with the
+  connector's filled triangle (4 stroke widths, in the stroke's color, a gradient's first stop). On a path they sit at
+  the start of the first subpath and the end of the last. The panel offers them for lines and open paths. Connectors
+  keep `end | both | none`.
+- R22. Polygon and star are `path` layers with `shape?: { kind: 'polygon' | 'star'; count: number; ratio?: number }`:
+  `count` sides or points (3 to 100, whole), `ratio` the star's inner radius over its outer (0.01 to 1, default 0.382).
+  `d` is made to fill the box, the first point at the top middle, scaled so the points touch all four sides (a triangle
+  in 100x100 is (50,0), (100,100), (0,100)). `set { shape }` makes `d` again; `set { d }` (a pen edit) drops `shape`;
+  a resize scales `d` as for any path, so `shape` stays true. `add` takes `type: 'polygon' | 'star'` as a shorthand for
+  a path with that shape (defaults: 3 sides, 5 points). Tools Polygon (Y) and Star (S).
+- R23. Flip: op `flip { layers, axis: 'x' | 'y' }` mirrors the layers in place, in their parent's space (a layer in a
+  rotated group flips along the group's axes), about the center of their combined boxes: each layer's `scaleX` (or
+  `scaleY`) and `rotation` are negated and its box moves to its mirrored place. Connectors are skipped with a note
+  (they follow their ends); only connectors is refused. Flipping twice gives the exact layer back. A diagram node
+  flipped is pinned, as `set` pins it. Shift+H and Shift+V, and Object > Flip horizontal and Flip vertical.
+- R24. Copy and paste style: `styleProps` reads a layer's look (the `STYLE_KEYS`: fill, stroke, width, dash, alignment,
+  caps, joins, opacity, blend, shadows, blur, radius; for text the first run's font, size, weight, italic, spacing and
+  line height, and its color as `fill`; Tasks 12d and 12e add arrows and decorations). Pasting writes only what each
+  target's type takes. Op `pasteStyle { layers, from?, style? }`. Edit > Copy style (Ctrl+Alt+C) and Paste style
+  (Ctrl+Alt+V) hold the style in memory for the app session, across design tabs, not on the system clipboard. A color
+  style reference pasted into a design that lacks that style becomes its color.
+- R25. Rulers, guides and the layout grid: rulers (View > Rulers, Shift+R) count px from the top left of the artboard in
+  view. Guides are design data, `Artboard.guides?: { axis: 'x' | 'y'; at: number }[]` in artboard coordinates, made by
+  dragging from a ruler, moved by dragging, removed by dragging off the artboard or back onto a ruler; each is one op
+  and one undo step. `Artboard.grid?` holds a square grid size and column and row tracks. View > Guides and View >
+  Layout grid (Ctrl+Shift+4) show or hide them for the session. Shown guides and grid lines are snap targets at the
+  same 6 px; View > Snap to layers off (or Ctrl held) turns all snapping off. `gdocs read` names them on the artboard
+  line.
+- R26. Spacing labels: while layers are moved, the gap from the moving selection's bounds to the nearest layer on each
+  side whose bounds overlap it on the other axis is drawn as a measure line with "<n> px" (rounded to 0.01, as the
+  panel rounds). No neighbour on a side, no label. Not while resizing, and no equal-spacing hints (not asked for).
+- R27. Underline, strikethrough and all caps are per run (`underline?`, `strike?`, `caps?`); layer-wide props set every
+  run, as weight does. All caps changes only what's drawn and measured: each grapheme is uppercased on its own (so ß
+  becomes SS), the text stays as typed, and caret stops stay at the typed graphemes. Underline and strikethrough are
+  drawn by gauzzaDocs as filled rectangles in the run's color, from the font's own metrics (post underline position and
+  thickness, OS/2 strikeout position and size; 0.1 em below, 0.3 em above and 0.05 em thick when missing), in every
+  mode, live SVG text included, so they look the same everywhere. They're part of the text's outlines (booleans, Text
+  as outlines, stored glyphs).
+- R28. Text along a path: a text layer gains `onPath?: { d: string; offset?: number }`, `d` in the layer box's
+  coordinates as a path layer keeps it, and the box is the path's. It's point text only, one line (a line break draws
+  as a space), along the first subpath. Glyphs sit on the path by their advance centers, each turned to the path's
+  direction there; align left starts at `offset` px, center centers on the path's middle, right ends at its end, and
+  justify reads as left. Glyphs past the end aren't drawn and the layer reports overflow. Underline and strikethrough
+  aren't drawn along a path (the panel greys them out); all caps is. The window and outlines use the placed glyph
+  outlines; live SVG export writes `<text><textPath xlink:href>` with the path in `<defs>`, so Inkscape and
+  Illustrator keep it as text on a path (glyph advances there come from the reader's fonts, as with all live text).
+  Made from a rect, ellipse or path by op `textPath` (the shape goes unless `keep`), or by `set { onPath }`; edited on
+  the canvas with the same session (R5), the caret drawn along the path.
+
+---
+
+---
+
 ### Task 1: Small fixes from the 1a review
 
 **Files:**
@@ -516,27 +630,507 @@ docs/superpowers/plans/2026-11-25-design-editor-1a-rulings.md (not reopened here
   Use as mask on a picture and a circle; screenshot.
 - [ ] **Step 6: Commit** `feat(design): boolean operations and clipping masks`
 
-### Task 12: The full properties panel, align and distribute
+### Task 12: The properties panel, align and distribute, corner radius per corner, and flip
 
 **Files:**
-- Modify: `src/renderer/src/design/Props.tsx`, `src/renderer/src/design/design.css`
-- Test: manual; the props it sends are the ops' existing props, covered by design-ops.
+- Create: `src/shared/design/shapes.ts` (shape geometry shared by the renderer, booleans and ops),
+  `test/fixtures/known-0.2.0.json`
+- Modify: `src/shared/design/types.ts` (`radii`), `src/shared/design/validate.ts`, `src/shared/design/render.ts`
+  (`shapeEl`), `src/shared/design/boolean.ts` (`rectSegs` moves to shapes.ts), `src/shared/ops/designLayers.ts`
+  (`radius`, `mirrored`), `src/shared/ops/design.ts` (op `flip`, header comment), `src/cli/design.ts` (`--radius`
+  takes four, `flip`), `src/renderer/src/design/Props.tsx`, `src/renderer/src/design/DesignEditor.tsx` (keys, Object
+  menu), `src/renderer/src/design/design.css`, `src/core/agentSkills.ts`, `src/shared/ops.md`,
+  `src/shared/history/describe.ts`
+- Test: `test/design-format.test.ts`, `test/design-render.test.ts`, `test/design-boolean.test.ts`,
+  `test/design-ops.test.ts`, `test/design-cli.test.ts`
 
 **Interfaces:**
-- Consumes: `set`, `align`, `distribute` ops; `writeProps` keys (designLayers.ts `COMMON`, `TEXT_PROPS`).
-- Produces, in the right panel (sentence case headings):
-  - Every layer: rotation (Task 6), and under Effects: shadow on or off with x, y, blur and color, and blur.
-  - Shapes: dash (a text field of numbers, "4 2").
-  - Text: weight (a select of 100 to 900 in steps of 100), italic, align (left, center, right, justify), vertical align
-    (top, middle, bottom), letter spacing, line height, and box or point.
-  - Two or more layers: Align (left, center, right, top, middle, bottom; to the selection, or to the artboard when one
-    layer is selected) and, for three or more, Distribute across and down; opacity and fill set on all of them as one
-    apply.
+- Consumes: `set`, `align`, `distribute` ops; `writeProps` keys (`COMMON`, `TEXT_PROPS`); `StylePick` and the `children`
+  slot from Task 13 (keep both); `placeAll`, `corners` (selection.ts) in tests.
+- Produces:
+  - `Base.radii?: [number, number, number, number]` (types.ts), top left, top right, bottom right, bottom left.
+  - In `shapes.ts`: `cornerRadii(l: Layer): [number, number, number, number]` (R16: `radii` else `radius` four times,
+    each at least 0, shrunk to fit the box) and `rectSegs(l: Layer): Seg[]` (moved from boolean.ts, now per corner).
+  - `writeProps` `radius`: number, four numbers or `"a b c d"` (R16); anything else throws `OpError('radius must be a
+    number or four numbers: top left, top right, bottom right, bottom left')`.
+  - `mirrored(l: Layer, axis: 'x' | 'y', about: number): void` in designLayers.ts: negates `scaleX` (or `scaleY`) and
+    `rotation` and moves the box so its center lands at `2 * about - center` (groups move their children with
+    `shift`).
+  - Op `flip { layers, axis }` -> `{ ids, note? }` (R23), summary "flipped <names>". `describeOps(['flip'], 'design')`
+    reads "Flipped layers". CLI `gdocs design flip <file> --layers a,b --axis x|y`.
+  - Editor: Shift+H and Shift+V (checked free: the plain-key branch only takes `TOOL_KEYS` without Shift; App.tsx has
+    neither), Object > Flip horizontal, Flip vertical (through `ending`).
+  - Panel (sentence case headings), every field one `set` (one undo step):
+    - Shapes: dash (a text field of numbers, "4 2"); rect: Corner radius as one field plus a "Corners" toggle that shows
+      four fields (top left, top right, bottom right, bottom left).
+    - Text: weight (a select of 100 to 900 in steps of 100), italic, align (left, center, right, justify), vertical
+      align (top, middle, bottom), letter spacing, line height, and box or point.
+    - Every layer: Flip buttons (horizontal, vertical) beside Rotation.
+    - Two or more layers: Align (left, center, right, top, middle, bottom; to the selection, or to the artboard when one
+      layer is selected) and, for three or more, Distribute across and down; opacity and fill set on all of them as
+      one `apply`.
+    - Effects move to Task 12c.
+  - `test/fixtures/known-0.2.0.json`: 0.2.0's `KNOWN` key lists (`git show 326d851:src/shared/design/validate.ts`),
+    and in design-format a test `new keys are ones 0.2.0 keeps` with a list `NEW_KEYS: [kind, key][]` that each later
+    task of this amendment extends.
 
-- [ ] **Step 1: Run `npm test`, `npx tsc --noEmit`, `npm run build`** after the change. Expected: PASS.
-- [ ] **Step 2: Manual check:** each new field on a rect, a text and a group; align three layers, distribute them;
-  each change is one undo step; screenshots in light and dark.
-- [ ] **Step 3: Commit** `feat(design): effects, text details, align and distribute in the properties panel`
+- [ ] **Step 1: Write the failing tests:**
+  - design-format: `NEW_KEYS` starts as `[['rect', 'radii']]`, and none is in the fixture's list for its kind;
+    `validateDesign` keeps `radii: [4, 4, 0, 0]`, repairs `['4', 4, 0, 0]` to numbers with a note, drops `[1, 2, 3]`
+    with a note and keeps `radius`; a 1a design with `radius: 8` comes back deep equal.
+  - shapes: `cornerRadii` of a 100x50 rect with `radii [10, 20, 30, 40]` is `[10, 20, 30, 40]`; with `[60, 60, 0, 0]`
+    it's `[50, 50, 0, 0]`; with `radius 80` it's `[25, 25, 25, 25]`; a negative entry reads as 0.
+  - design-ops: `set { radius: [8, 8, 8, 8] }` stores `radius: 8` and no `radii`; `[8, 8, 0, 0]` and `"8 8 0 0"` store
+    `radii [8, 8, 0, 0]` and no `radius`; then `radius: 4` stores `radius: 4` and deletes `radii`; `[1, 2, 3]` throws
+    the radius message.
+  - design-render: a rect with `radius 8` still exports `rx="8" ry="8"`; with `radii [8, 8, 0, 0]` it exports a
+    `<path` and no `rx`, and `cleanSvg` keeps it.
+  - design-boolean: `outlineOf` a 100x100 rect at 0,0 with `radii [50, 0, 0, 0]`: (5,5) is outside, (95,5) and (5,95)
+    inside (the test's scanline helper).
+  - design-ops, flip: rects A (0,0 100x50) and B (200,0 100x50), `flip { layers: [A, B], axis: 'x' }`: A at x 200 and B
+    at x 0, both `scaleX -1`; flipping again gives designs deep equal to the start. A rect rotated 30 flipped on x has
+    rotation -30, `scaleX -1`, the same box, and its four drawn corners (`corners(placeAll(...))`) are the mirror of
+    the old ones across the vertical line through its center, to 0.01. A rect in a group rotated 45 flipped alone keeps
+    its box and gets `scaleX -1`. A connector in the layers is left alone and the reply's note reads "Connectors follow
+    the layers they join, so they weren't flipped."; only a connector throws "Pick a layer to flip. Connectors follow
+    the layers they join.". A diagram node flipped is pinned. `describeOps(['flip'], 'design')` is "Flipped layers".
+  - design-cli: `design flip <file> --layers a,b --axis y` sets `scaleY -1` on both; `--axis z` fails with "--axis must
+    be x or y"; `design set --radius "8 8 0 0"` stores `radii`.
+- [ ] **Step 2: Run `npm test -- design-format design-render design-boolean design-ops design-cli`.** Expected: FAIL.
+- [ ] **Step 3: Implement** shapes.ts, `radii` (types, validate, writeProps, render, boolean), `mirrored` and `flip`,
+  the CLI, then the panel, keys and menu. Skill: one line on per-corner radius and one on flip. ops.md: `flip`.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check** (isolated instance): each new field on a rect, a text and a group; per-corner radius on
+  a rect; flip a rotated layer and two layers with Shift+H; align three layers, distribute them; each change one undo
+  step; screenshots in light and dark.
+- [ ] **Step 6: Commit** `feat(design): text details, align and distribute, corners and flip in the properties panel`
+
+### Task 12b: Gradient editing, border alignment, caps and joins
+
+**Files:**
+- Create: `src/renderer/src/design/gradient.ts`
+- Modify: `src/shared/design/types.ts` (`strokeAlign`, `cap`, `join`), `src/shared/design/validate.ts`,
+  `src/shared/design/render.ts` (`strokeAttr`, `shapeEl`), `src/shared/design/shapes.ts` (`shapeSegs`),
+  `src/shared/ops/designLayers.ts` (`COMMON`, `BY_TYPE`, `paintOf` reads JSON text), `src/shared/ops/design.ts`
+  (boolean copies the stroke look), `src/shared/design/svgImport.ts` (caps and joins), `src/cli/design.ts` (`--fill`
+  and `--stroke` help), `src/renderer/src/design/Props.tsx`, `src/renderer/src/design/design.css`,
+  `src/core/agentSkills.ts`, `src/shared/ops.md`
+- Test: `test/design-gradient.test.ts`, `test/design-render.test.ts`, `test/design-ops.test.ts`,
+  `test/design-boolean.test.ts`, `test/design-svg.test.ts`, `test/design-format.test.ts`
+
+**Interfaces:**
+- Consumes: `cornerRadii`, `rectSegs` (Task 12); `Paint` (types.ts); `paintOf` (designLayers.ts).
+- Produces:
+  - `Base.strokeAlign?: 'center' | 'inside' | 'outside'`, `Base.cap?: 'butt' | 'round' | 'square'`,
+    `Base.join?: 'miter' | 'round' | 'bevel'`. `cap` and `join` join `COMMON`; `strokeAlign` is in `BY_TYPE` for rect,
+    ellipse and path. Errors from `oneOf` ("strokeAlign must be center, inside or outside").
+  - `shapeSegs(l: Layer): Seg[] | null` in shapes.ts: a rect's, ellipse's or path's own outline in its own coordinates
+    (before its transform), null for other types. `outlineOf` and the border clip both use it.
+  - Render (R18): `inside` and `outside` add a `<clipPath>` (id from `nextId(ctx, 'c', key)`) and draw the fill and
+    the stroke as two elements, the stroke at twice the width with `clip-path`. Outside's clip is one path: the
+    shape's box grown by twice the stroke width, then the shape, `clip-rule="evenodd"`. `cap` and `join` write
+    `stroke-linecap` and `stroke-linejoin` when set and not the default.
+  - `paintOf` reads a string starting with `{` as JSON, so `--fill '{"type":"linear","stops":[...]}'` works.
+  - The boolean result takes the bottom layer's `stroke`, `strokeWidth`, `dash`, `strokeAlign`, `cap` and `join` (R19).
+  - In `gradient.ts` (pure): `paintAs(p: Paint | null, type: 'color' | 'linear' | 'radial', fallback: string): Paint`
+    (a color c becomes stops c at 0 and c with alpha 00 at 1, linear angle 90; a gradient becomes its first stop's
+    color; a style resolves first, through a `colorOf` argument); `addStop(p, offset: number): { paint; index }` (the
+    color between its neighbours, interpolated per channel, alpha included, rounded); `moveStop(p, i, offset): {
+    paint; index }` (kept in offset order; returns where it went); `removeStop(p, i): Paint | null` (null below two);
+    `setStopColor(p, i, color): Paint`; `setAngle(p, deg): Paint` (linear only, normalized to [0, 360)).
+  - Panel: Fill, Stroke and Text color rows get a type select (Color, Linear, Radial); a gradient shows a bar with its
+    stops (click the bar adds one, drag moves one, a chosen stop takes a color input and a Remove button, disabled at
+    two), and linear an Angle field. Dragging a stop previews with `live` and commits as one undo step. Stroke gets
+    Align (rect, ellipse and closed paths), Caps (lines and open paths) and Joins selects.
+  - svgImport: a stroked shape keeps `cap` and `join` from `stroke-linecap` and `stroke-linejoin`; the "drawn plain"
+    note goes.
+
+- [ ] **Step 1: Write the failing tests:**
+  - design-gradient: `paintAs({ type: 'color', color: '#ff0000' }, 'linear', '#000000')` is `{ type: 'linear', stops:
+    [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#ff000000' }], angle: 90 }`; linear to radial keeps the
+    stops and drops the angle; a gradient to color gives its first stop's color; `addStop` at 0.5 between `#000000` and
+    `#ffffff` gives `#808080` at index 1; `moveStop(p, 0, 0.7)` with stops at 0 and 0.5 gives offsets `[0.5, 0.7]` and
+    index 1; `removeStop` of a two-stop gradient is null; `setAngle(p, -90)` gives 270.
+  - design-render: a 100x100 rect with stroke 10 and `strokeAlign: 'inside'` exports one `<clipPath`, a stroke element
+    with `stroke-width="20"` and `clip-path="url(#`; `outside` adds `clip-rule="evenodd"`; the same rect with no
+    `strokeAlign` exports byte for byte what it did before this task (string captured in the test); a rect with
+    `radii [20, 0, 0, 0]` and `outside` puts the rounded corner in its clip path's data; both survive `cleanSvg`.
+    A line with `cap: 'round'` exports `stroke-linecap="round"`; a rect with `join: 'bevel'` exports
+    `stroke-linejoin="bevel"`; `cap: 'butt'` writes nothing.
+  - design-ops: `set { strokeAlign: 'inside' }` on a rect works; on a text throws the unknown property message listing
+    what text takes; `'middle'` throws "strokeAlign must be center, inside or outside"; `set { fill: '{"type":"radial",
+    "stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}]}' }` stores a radial paint.
+  - design-boolean: the union of two rects with stroke 10, `strokeAlign: 'outside'`, `cap: 'round'` has the same box as
+    without strokes (140x100 in the Task 11 case) and keeps `strokeAlign`, `cap` and `strokeWidth` from the bottom one.
+  - design-svg: `<path d="M0 0L10 10" stroke="#000" stroke-linecap="round" stroke-linejoin="bevel"/>` imports with
+    `cap: 'round'`, `join: 'bevel'` and no note about caps.
+  - design-format: `NEW_KEYS` gains `strokeAlign`, `cap` and `join` on rect, ellipse, line and path; `validateDesign`
+    drops `cap: 'roundish'` with a note and keeps `strokeAlign: 'outside'`.
+- [ ] **Step 2: Run `npm test -- design-gradient design-render design-ops design-boolean design-svg design-format`.**
+  Expected: FAIL.
+- [ ] **Step 3: Implement.** Skill: a gradient fill example through `--props` or `--fill` JSON, and one line on border
+  alignment, caps and joins. ops.md: the three props and gradient JSON in `--fill`.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** make a linear gradient from a fill, add and drag a stop, change the angle, switch to
+  radial and back to color; an inside and an outside border on a rounded rect; round caps on a dashed line; each one
+  undo step; screenshots in light and dark.
+- [ ] **Step 6: Commit** `feat(design): gradient editing, border alignment, caps and joins`
+
+### Task 12c: Several shadows, inner shadow and spread; copy and paste style
+
+**Files:**
+- Create: `src/shared/design/effects.ts`, `src/renderer/src/design/styleClipboard.ts`
+- Modify: `src/shared/design/types.ts` (`Shadow`, `shadows`), `src/shared/design/validate.ts` (and the limits check),
+  `src/shared/design/render.ts` (`filterFor`), `src/shared/ops/designLayers.ts` (`shadows`, `STYLE_KEYS`,
+  `styleProps`), `src/shared/ops/design.ts` (op `pasteStyle`), `src/cli/design.ts` (`copy-style`),
+  `src/renderer/src/design/Props.tsx` (Effects), `src/renderer/src/design/DesignEditor.tsx` (Edit menu, keys),
+  `src/renderer/src/design/design.css`, `src/core/agentSkills.ts`, `src/shared/ops.md`, `src/shared/history/describe.ts`
+- Test: `test/design-render.test.ts`, `test/design-ops.test.ts`, `test/design-format.test.ts`, `test/design-cli.test.ts`
+
+**Interfaces:**
+- Consumes: `paintOf`, `propsOf`, `writeProps`, `BY_TYPE` (designLayers.ts).
+- Produces:
+  - `Shadow` gains `inner?: boolean; spread?: number`; `Base.shadows?: Shadow[]`. `MAX_SHADOWS = 8` and
+    `TOO_LONG.shadows = 'A layer can have at most 8 shadows.'` in validate.ts, counted by `pastLimit`.
+  - In `effects.ts`: `shadowsOf(l: Layer): Shadow[]`, `storeShadows(l: Layer, list: Shadow[]): void` (R17: one plain
+    one as `shadow`, else `shadows`, empty deletes both) and `effectReach(l: Layer): number` (how far shadows and blur
+    reach past what the layer draws: for each shadow |x| + |y| + 3 x blur + max(0, spread), plus 3 x blur, plus 2).
+    `filterFor` uses `effectReach`; Task 15's `rasterBox` must too.
+  - `writeProps` takes `shadows` (a list, or none) and `shadow` (one, or none), both through `storeShadows`. Each
+    shadow: x, y (coordinates), blur (0 to 1e5), spread (-1e5 to 1e5), color (hex, default `#00000040`), inner (bool).
+  - Render: drop shadows merge under `SourceGraphic` in list order; spread uses `feMorphology` (`dilate` for a positive
+    spread, `erode` for a negative one, radius |spread|) on `SourceAlpha` before the blur; inner shadows are built from
+    the inverted alpha, offset and blurred, composited `in` the source, and merged over it; then the layer blur. A
+    layer with only the old `shadow` gets exactly today's filter.
+  - In designLayers.ts: `STYLE_KEYS: string[]` (R24) and `styleProps(design: Design, l: Layer, opts: { resolve:
+    boolean }): Record<string, unknown>` (props `set` takes; `shadows` as the full list; with `resolve`, `style:<name>`
+    paints become their colors).
+  - Op `pasteStyle { layers, from?: string, style?: Record<string, unknown> }` -> `{ ids }`: exactly one of `from` (a
+    layer on this artboard) or `style`; each target gets the keys its type takes, through `writeProps`; refuses "Pick
+    layers to paste the style onto." and "Give either from (a layer) or style (its properties).". Summary "pasted a
+    style onto <names>". `describeOps(['pasteStyle'], 'design')` is "Pasted a style".
+  - CLI `gdocs design copy-style <file> --from <ref> --layers a,b` (or `--style <json>` in place of `--from`).
+  - `styleClipboard.ts`: `copyStyle(design: Design, l: Layer): void` keeps `{ designId, props, resolved }`;
+    `styleToPaste(design: Design): Record<string, unknown> | null` (props for the same design id, resolved for another).
+  - Editor: Edit > Copy style (Ctrl+Alt+C) and Paste style (Ctrl+Alt+V), through `ending`, keys by `e.code` KeyC and
+    KeyV (checked free: DesignEditor's Ctrl+Alt branch has Digit7, KeyK and KeyB; App.tsx's handler has no c or v with
+    Alt). Paste with nothing copied says "Copy a layer's style first (Ctrl+Alt+C)."; with nothing selected, "Select
+    layers to paste the style onto."
+  - Panel Effects section: a list of shadows (each: Drop or Inner, x, y, blur, spread, color, a remove button), an "Add
+    shadow" button (a drop shadow 0, 4, 8, 0, `#00000040`; disabled at 8), and Blur.
+
+- [ ] **Step 1: Write the failing tests:**
+  - design-ops: `set { shadows: [{ x: 0, y: 4, blur: 8, color: '#00000040' }, { inner: true, x: 0, y: 2, blur: 4,
+    spread: 1, color: '#ffffff80' }] }` stores `shadows` with two entries and no `shadow`; `set { shadows: [{ x: 1, y:
+    1, blur: 2, color: '#000000' }] }` stores `shadow` and no `shadows`; `set { shadows: 'none' }` removes both; nine
+    shadows throw `TOO_LONG.shadows`.
+  - design-render: a rect with the old `shadow { x: 2, y: 3, blur: 4, color: '#00000080' }` exports the exact filter
+    string this commit's parent exports (captured in the test); two drop shadows give two `feOffset`; spread 4 gives
+    `feMorphology` with `operator="dilate"` and `radius="4"`, spread -2 `operator="erode"`; an inner shadow's filter
+    draws after `SourceGraphic` in its `feMerge`; a shadow x 10, blur 0, spread 5 makes the filter region start at
+    least 15 px left of the box; every case keeps its filter after `cleanSvg`.
+  - design-format: `NEW_KEYS` gains `shadows` on every layer kind and `inner`, `spread` on `shadow`; ten shadows read as
+    eight with a note; `spread: '2'` is repaired to 2; a layer with both `shadow` and `shadows` keeps `shadows` and
+    drops `shadow` with a note.
+  - design-ops, paste style: a red rect with `radius 8` and a shadow pasted onto an ellipse gives it the fill and
+    shadow and no radius; onto a text, its `fill` is red and its runs have no `color`; a bold 32 px text pasted onto a
+    text gives weight 700 and size 32; `styleProps` with `resolve: true` of a layer filled `style:Brand` (Brand
+    `#1a73e8`) gives `fill: '#1a73e8'`, and with false `style:Brand`; `pasteStyle { style: { fill: 'style:Missing' } }`
+    throws the existing no-such-style message; both `from` and `style` throw the "either" message;
+    `describeOps(['pasteStyle'], 'design')` is "Pasted a style".
+  - design-cli: `design copy-style <file> --from Red --layers Blue` gives Blue Red's fill.
+- [ ] **Step 2: Run `npm test -- design-render design-ops design-format design-cli`.** Expected: FAIL.
+- [ ] **Step 3: Implement.** Skill: shadows as a list with an inner one, and `copy-style`. ops.md: `shadows`,
+  `pasteStyle`.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** two drop shadows and an inner shadow on a card, a negative spread, export SVG and open
+  it in the app's Insert > Design preview; copy a style with Ctrl+Alt+C and paste it onto a layer in another design
+  tab; screenshots in light and dark.
+- [ ] **Step 6: Commit** `feat(design): several shadows, inner shadows and spread, and copy and paste style`
+
+### Task 12d: Arrowheads on lines and paths, and polygon and star tools
+
+**Files:**
+- Modify: `src/shared/design/types.ts` (`arrow` on line and path, `shape`), `src/shared/design/validate.ts`,
+  `src/shared/design/shapes.ts` (`shapePath`), `src/shared/design/render.ts` (markers on lines and paths, `extentOf`),
+  `src/shared/ops/designLayers.ts` (`BY_TYPE`, `STYLE_KEYS` gains `arrow`), `src/shared/ops/design.ts` (`add` takes
+  polygon and star), `src/renderer/src/design/tools.ts`, `src/renderer/src/design/ToolStrip.tsx`,
+  `src/renderer/src/design/Canvas.tsx`, `src/renderer/src/design/DesignEditor.tsx` (Insert menu),
+  `src/renderer/src/design/Props.tsx`, `src/cli/design.ts` (`--type` help), `src/core/agentSkills.ts`,
+  `src/shared/ops.md`
+- Test: `test/design-render.test.ts`, `test/design-ops.test.ts`, `test/design-tools.test.ts`,
+  `test/design-format.test.ts`
+
+**Interfaces:**
+- Consumes: `marker(ctx, key, hex, start)` and `solid` (render.ts); `shapeFromDrag`, `TOOL_KEYS`, `TOOL_LABELS`
+  (tools.ts); `STYLE_KEYS` (Task 12c).
+- Produces:
+  - `arrow?: 'none' | 'start' | 'end' | 'both'` on line and path layers (R21); `shape?: ShapeSpec` on path layers, with
+    `interface ShapeSpec { kind: 'polygon' | 'star'; count: number; ratio?: number }` in types.ts.
+  - `shapePath(s: ShapeSpec, w: number, h: number): string` in shapes.ts (R22), coordinates rounded to 0.01.
+  - `writeProps`: `arrow` per type (`oneOf` lists start for line and path only); `shape` (merged over the old one,
+    then `d` made with `shapePath` at the layer's size; "shape count must be a whole number from 3 to 100", "shape ratio
+    must be from 0.01 to 1"); `d` deletes `shape`.
+  - Op `add { type: 'polygon' | 'star', props }`: a path with `shape { kind, count: 3 or 5, ratio for a star }`, name
+    "Polygon" or "Star", fill `#d9d9d9`; `props.shape` may set count and ratio.
+  - `extentOf` grows a line or path with arrows by 4 stroke widths, as for connectors.
+  - tools.ts: `Tool` gains `'polygon' | 'star'`; `TOOL_KEYS` gains `y: 'polygon'`, `s: 'star'` (checked free: no
+    plain y or s in DesignEditor or App); `TOOL_LABELS` "Polygon (Y)", "Star (S)"; `shapeFromDrag` takes them and
+    returns `{ type: 'polygon' | 'star', props: { x, y, width, height, fill } }` with the rect rules (Shift square,
+    Alt from the center, a click 100x100).
+  - Panel: Arrows select (None, Start, End, Both) for lines and open paths; Sides (polygon), Points and Inner radius %
+    (star).
+
+- [ ] **Step 1: Write the failing tests:**
+  - design-render: a line with `arrow: 'end'` exports one `marker-end="url(#` and its marker path `M0 0L10 5L0 10Z`;
+    `start` exports `marker-start` with `M10 0L0 5L10 10Z`; `both` both; a path `M0 0C50 0 50 100 100 100` with
+    `arrow: 'both'` has both on its `<path`; markers survive `cleanSvg`; a blurred line with an end arrow and stroke 2
+    has a filter region reaching 8 px past the line's end.
+  - design-ops: `set { arrow: 'start' }` on a connector throws "arrow must be end, both or none"; `add { type: 'polygon'
+    }` gives a path named by `nextName` from "Polygon", with `shape { kind: 'polygon', count: 3 }` and `d`
+    `M50 0L100 100L0 100Z` at 100x100; `add { type: 'star', props: { width: 200, height: 200 } }` has 10
+    vertices, the first at (100, 0); `set { shape: { count: 6 } }` keeps the kind and makes 6 vertices; `set { width:
+    400 }` scales `d` and keeps `shape`; `set { d: 'M0 0L10 0L5 10Z' }` drops `shape`; `count: 2` and `ratio: 0` throw
+    their messages.
+  - shapes: `shapePath({ kind: 'polygon', count: 4 }, 100, 100)` touches all four sides; every vertex of a 7 point star
+    in 120x80 lies within the box.
+  - design-tools: `TOOL_KEYS.y === 'polygon'`, `TOOL_KEYS.s === 'star'`; a star drag from (10,10) to (110,60) gives
+    type `star` with box 10,10 100x50; a click gives 100x100.
+  - design-format: `NEW_KEYS` gains `arrow` on line and path and `shape` on path; `shape { kind: 'hexagon' }` is dropped
+    with a note and the path keeps its `d`; `count: 500` reads as 100.
+  - `STYLE_KEYS` includes `arrow`: pasting a line's style with `arrow: 'end'` onto a line gives it the arrow, and onto
+    a rect leaves no `arrow`.
+- [ ] **Step 2: Run `npm test -- design-render design-ops design-tools design-format`.** Expected: FAIL.
+- [ ] **Step 3: Implement.** Skill: an arrow on a line, a star with `add --type star`. ops.md: `arrow` on lines and
+  paths, `shape`, the two add types.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** draw a polygon and a star (Y, S), change sides, points and inner radius, resize one;
+  an arrow on a line and on an open pen path; screenshots in light and dark.
+- [ ] **Step 6: Commit** `feat(design): arrowheads on lines and paths, and polygon and star tools`
+
+### Task 12e: Underline, strikethrough and all caps
+
+**Files:**
+- Modify: `src/shared/design/types.ts` (`TextRun`), `src/shared/design/validate.ts`, `src/shared/design/text.ts`,
+  `src/shared/design/render.ts` (`textSvg`), `src/shared/ops/designLayers.ts` (`TEXT_PROPS`, `runsOf`, `STYLE_KEYS`),
+  `src/renderer/src/design/textEdit.ts`, `src/renderer/src/design/Props.tsx`, `src/core/agentSkills.ts`,
+  `src/shared/ops.md`
+- Test: `test/design-render.test.ts`, `test/design-textedit.test.ts`, `test/design-ops.test.ts`,
+  `test/design-boolean.test.ts`, `test/design-format.test.ts`
+
+**Interfaces:**
+- Consumes: `layoutText`, `textPaths`, `glyphPath`, `graphemes` (text.ts); `caretStops`, `spliceRuns` (textEdit.ts).
+- Produces:
+  - `TextRun.underline?: boolean; strike?: boolean; caps?: boolean` (R27). `TEXT_PROPS` gains the three (true sets
+    every run, false deletes the key); `runsOf` reads them.
+  - In text.ts: `shownText(run: TextRun, text: string): string` (caps: each grapheme uppercased on its own) used by
+    shaping, layout and drawing; `decorations(layer: TextLayer, fonts: FontSource, overrideText?: string): { run:
+    number; box: Box }[]` (box coordinates, from the layout's spans and each font's metrics, R27). `textPaths` (and so
+    `textOutlines`, `outlineOf` and stored glyphs) includes each decoration as a closed rectangle subpath.
+  - Render: live text writes the shown text in each `<tspan>` (never CSS `text-transform` or `text-decoration`), then
+    one `<rect>` per decoration filled with the run's paint after the `<text>`.
+  - `caretStops` keeps one stop per typed grapheme while measuring shown text (a grapheme that grows, like ß, still
+    gives one stop).
+  - Panel: Underline, Strikethrough and All caps toggles in the Text section.
+
+- [ ] **Step 1: Write the failing tests** (Liberation Sans, 40 px):
+  - text: `shownText({ caps: true, ... }, 'straße')` is `STRASSE`; the layout width of "straße" in caps equals that of
+    "STRASSE"; `decorations` of an underlined "Hello" gives one box as wide as the span, its top between the baseline
+    and 0.2 em below it, its height the font's underline thickness in px; strikethrough's box sits between 0.2 and 0.4
+    em above the baseline; a run without either gives none.
+  - design-render: caps exports `STRASSE` in the tspan; underline exports a `<rect` with the run's fill after
+    `</text>`; neither writes `text-decoration` or `text-transform`; raster output of underlined text has the rect.
+  - design-textedit: caps "straße" has 7 stops and the last stop's x equals the line width; `spliceRuns` inserting into
+    an underlined run keeps `underline: true` on the inserted text.
+  - design-boolean: `outlineOf` an underlined "a" is wider than the glyph's own outline (the rule spans the advance).
+  - design-ops: `set { underline: true }` sets it on every run and `false` removes the key; `runs: [{ text: 'x', caps:
+    'yes' }]` throws "run 1 caps must be true or false".
+  - design-format: `NEW_KEYS` gains `underline`, `strike`, `caps` on `run`; `underline: 'true'` is repaired, `caps: 1`
+    dropped with a note.
+  - `STYLE_KEYS` includes the three: pasting an underlined text's style onto a text underlines it.
+- [ ] **Step 2: Run `npm test -- design-render design-textedit design-ops design-boolean design-format`.** Expected:
+  FAIL.
+- [ ] **Step 3: Implement.** Skill and ops.md: the three props.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** underline, strike and caps on a box text with a wrapped line; edit it on the canvas
+  (the caret stays on the letters); export SVG with live text and as outlines; screenshots.
+- [ ] **Step 6: Commit** `feat(design): underline, strikethrough and all caps`
+
+### Task 12f: Rulers, guides and a layout grid
+
+**Files:**
+- Create: `src/renderer/src/design/rulers.ts`, `src/renderer/src/design/Rulers.tsx`, `src/renderer/src/design/grid.ts`
+- Modify: `src/shared/design/types.ts` (`Artboard.guides`, `Artboard.grid`), `src/shared/design/validate.ts` (and
+  limits), `src/shared/ops/design.ts` (ops `guide`, `grid`; `read` artboard line), `src/cli/design.ts` (`guide`,
+  `grid`), `src/renderer/src/design/snap.ts` (`snapTargets` options), `src/renderer/src/design/Canvas.tsx` (overlay,
+  guide drags), `src/renderer/src/design/DesignEditor.tsx` (View menu, keys), `src/renderer/src/design/design.css`,
+  `src/core/agentSkills.ts`, `src/shared/ops.md`, `src/shared/history/describe.ts`
+- Test: `test/design-guides.test.ts`, `test/design-snap.test.ts`, `test/design-ops.test.ts`,
+  `test/design-format.test.ts`, `test/design-render.test.ts`, `test/design-cli.test.ts`
+
+**Interfaces:**
+- Consumes: `snapTargets`, `snapPoint`, `Targets` (snap.ts); `boardInView` (tools.ts); `writeProps`-style clamps
+  (`coord`, `MAX_SIZE`).
+- Produces:
+  - types.ts: `interface RulerGuide { axis: 'x' | 'y'; at: number }`, `interface GridTrack { count: number; gutter:
+    number; margin: number }`, `interface LayoutGrid { size?: number; columns?: GridTrack; rows?: GridTrack; color?:
+    string }`; `Artboard.guides?: RulerGuide[]`, `Artboard.grid?: LayoutGrid`. `MAX_GUIDES = 1000`, `MAX_TRACKS =
+    1000`, their `TOO_LONG` lines ("An artboard can have at most 1,000 guides.", "A layout grid can have at most 1,000
+    columns or rows."), counted by `pastLimit`.
+  - Op `guide { action: 'add', axis, at } -> { index }`, `{ action: 'move', index, at }`, `{ action: 'remove', index
+    }`, `{ action: 'clear' }`; `at` clamped like a coordinate and rounded to 0.01. Op `grid { size?, columns?, rows?,
+    color?, none? }`: size 1 to 1,000; count 1 to 1,000; gutter and margin 0 to 1e5; color hex, default `#ff00001a`;
+    `none: true` removes it. `describeOps` "Changed guides" and "Changed the layout grid".
+  - `read`'s artboard line ends with `, 3 guides` and `, grid 12 columns` (or `8 px grid`) when set.
+  - CLI: `gdocs design guide <file> --add x:100 | --move 0:120 | --remove 0 | --clear`; `gdocs design grid <file>
+    [--size <px>] [--columns <count,gutter,margin>] [--rows <count,gutter,margin>] [--color <hex>] [--none]`.
+  - `gridLines(board: Artboard): { xs: number[]; ys: number[]; bands: Box[] }` in grid.ts: square grid lines, column
+    and row edges, and the filled bands the overlay tints.
+  - `snapTargets(board, skip, opts?: { guides?: boolean; grid?: boolean })`: shown guides and `gridLines` join `xs` and
+    `ys`.
+  - `rulerTicks(zoom: number, origin: number, from: number, to: number): { at: number; value: number; major: boolean
+    }[]` in rulers.ts: screen positions from `from` to `to`; the major step is the smallest of 1, 2 or 5 times a power
+    of ten whose screen length is at least 50 px, with 5 minor ticks between majors when they're at least 8 px apart.
+  - Canvas: rulers 20 px wide on the top and left, in the artboard in view's px; dragging from a ruler shows a guide
+    and releasing on that artboard runs `guide add` (snapped to layer edges by `snapPoint`); a guide under the pointer
+    takes cursor `col-resize` or `row-resize` and drags with `guide move`; released off the artboard or over a ruler,
+    `guide remove`. The grid draws its bands and lines under the selection chrome. Nothing goes through `designToSvg`.
+  - View menu: Rulers (Shift+R), Guides, Layout grid (Ctrl+Shift+4, `e.code` Digit4), each checked, for the session;
+    Rulers off by default, Guides and Layout grid on. Checked free: DesignEditor's plain branch takes no Shift+R; its
+    Ctrl branch has no Digit4; App.tsx has neither.
+
+- [ ] **Step 1: Write the failing tests:**
+  - design-guides: `gridLines` with columns `{ count: 12, gutter: 20, margin: 40 }` on a 1080 wide artboard gives
+    columns 65 wide, `xs` starting 40, 105, 125 and ending 1040; a square grid of 100 on 1000x1000 gives 11 xs and 11 ys
+    from 0 to 1000; `rulerTicks(1, 0, 0, 500)` has majors every 50 labeled 0, 50, 100; at zoom 0.25 every 200; at zoom
+    4 every 20.
+  - design-snap: a box at x 98 snaps to a guide at 100 (dx 2) when `guides: true` and not when false; a box edge 3 px
+    from a grid column edge snaps to it.
+  - design-ops: `guide add x 100` then `guide move 0 to 120` then `guide remove 0` leaves no guides, each one undo step
+    with "Changed guides"; a 1,001st guide throws the limit message; `grid { columns: { count: 12, gutter: 20, margin:
+    40 } }` stores it; `grid { none: true }` removes it; `read` shows `, 1 guide` (singular) and `, grid 12 columns`.
+  - design-render: an artboard with guides and a grid exports byte for byte what it exports without them.
+  - design-format: `NEW_KEYS` gains `guides` and `grid` on `artboard`; a guide `{ axis: 'z' }` is dropped with a note;
+    1,200 guides read as 1,000; a grid count of 0 is dropped with a note.
+  - design-cli: `design guide <file> --add y:50` adds a y guide at 50; `--add q:1` fails with "--add takes x:<px> or
+    y:<px>"; `design grid <file> --columns 4,10,0` stores 4 columns.
+- [ ] **Step 2: Run `npm test -- design-guides design-snap design-ops design-format design-render design-cli`.**
+  Expected: FAIL.
+- [ ] **Step 3: Implement.** Skill: one paragraph (guides and a grid help people, agents align with `align` and
+  `distribute`). ops.md: `guide`, `grid`.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** turn rulers on, zoom in and out (ticks stay readable), drag two guides out, move one,
+  drag one back to the ruler, snap a layer to a guide, set a 12 column grid from the CLI with the design open, toggle
+  it with Ctrl+Shift+4; export SVG and check no guide is in it; screenshots in light and dark.
+- [ ] **Step 6: Commit** `feat(design): rulers, guides and a layout grid`
+
+### Task 12g: Spacing labels while dragging
+
+**Files:**
+- Modify: `src/renderer/src/design/snap.ts`, `src/renderer/src/design/Canvas.tsx` (move overlay),
+  `src/renderer/src/design/design.css`
+- Test: `test/design-snap.test.ts`
+
+**Interfaces:**
+- Consumes: `Targets.boxes` from `snapTargets` (the same layers snapping sees, through their groups' turns).
+- Produces, in snap.ts:
+  - `interface Gap { axis: 'x' | 'y'; from: number; to: number; at: number; px: number }` (artboard coordinates;
+    `from` and `to` along `axis`, `at` the middle of the overlap on the other axis).
+  - `spacingGaps(moving: Box, others: Box[]): Gap[]` (R26): at most one per side, the nearest box whose span overlaps
+    the moving box's on the other axis and that doesn't overlap it.
+  - `gapLabel(px: number): string`: `"<n> px"`, rounded to 0.01 with trailing zeros dropped.
+- Canvas: during a move, after snapping, each gap draws as a thin line with end ticks and its label on a small
+  backing, in the guide color, at a fixed screen size. Cleared when the move ends or is cancelled.
+
+- [ ] **Step 1: Write the failing tests:** moving box x 100 to 200, y 0 to 100, with a box at x 224 to 300, y 50 to
+  150: one gap `{ axis: 'x', from: 200, to: 224, at: 75, px: 24 }`; two boxes on the right give the nearer one; a box
+  above that doesn't overlap on x gives nothing; an overlapping box gives nothing; boxes on all four sides give four
+  gaps; `gapLabel(24)` is "24 px" and `gapLabel(12.345)` "12.35 px".
+- [ ] **Step 2: Run `npm test -- design-snap`.** Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run `npm test -- design-snap`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** drag a layer between two others (labels on both sides), inside a rotated group, with
+  Ctrl held; screenshot.
+- [ ] **Step 6: Commit** `feat(design): spacing labels while dragging`
+
+### Task 12h: Text along a path
+
+**Files:**
+- Modify: `src/shared/design/types.ts` (`onPath`), `src/shared/design/validate.ts`, `src/shared/design/path.ts`
+  (`pathMeasure`), `src/shared/design/text.ts` (`pathGlyphs`, `textPaths`, `textReport`), `src/shared/design/render.ts`
+  (`textSvg`, `textExtent`), `src/shared/design/shapes.ts` (outline for a new text path), `src/shared/ops/designLayers.ts`
+  (`onPath`, `resize`, `fitText`), `src/shared/ops/design.ts` (op `textPath`), `src/cli/design.ts` (`text-path`),
+  `src/renderer/src/design/textEdit.ts` (`CaretStop.angle`), `src/renderer/src/design/Canvas.tsx` (caret along the
+  path), `src/renderer/src/design/DesignEditor.tsx` (Object menu), `src/renderer/src/design/Props.tsx`,
+  `src/core/agentSkills.ts`, `src/shared/ops.md`, `src/shared/history/describe.ts`
+- Test: `test/design-textpath.test.ts`, `test/design-textedit.test.ts`, `test/design-boolean.test.ts`,
+  `test/design-format.test.ts`, `test/design-cli.test.ts`
+
+**Interfaces:**
+- Consumes: `shapeSegs` (Task 12b), `shownText` (Task 12e), `layoutText`, `glyphPath`, `textPaths` (text.ts),
+  `caretStops`, text sessions (Task 9, R5), `resize` (designLayers.ts, as it scales a path's `d`).
+- Produces:
+  - `TextLayer.onPath?: { d: string; offset?: number }` (R28).
+  - `pathMeasure(d: string): { length: number; at(s: number): { x: number; y: number; angle: number } } | null` in
+    path.ts: the first subpath, arcs converted, curves flattened to within 0.1 px; `angle` in degrees; `s` clamped to
+    the length; null for data with no length.
+  - `pathGlyphs(layer: TextLayer, fonts: FontSource, overrideText?: string): { glyphs: { run: number; text: string;
+    index: number; x: number; y: number; angle: number }[]; overflow: boolean }` in text.ts: each grapheme's baseline
+    origin and turn in box coordinates; `index` in typed UTF-16 units. `textPaths`, `textReport` and `textExtent` use
+    it when `onPath` is set, so outlines, stored glyphs, booleans, layout notes and filter regions follow the path.
+  - Render, live export: `<text>` holding `<textPath xlink:href="#<prefix>t-<key>-<n>" startOffset="<offset>">` (center:
+    `startOffset="50%"` and `text-anchor="middle"`; right: `100%` and `end`), one `<tspan>` per run, and the path in
+    `<defs>` translated to the box. Raster and outlines: placed glyph outlines.
+  - `writeProps` `onPath`: `{ d, offset? }` sets `mode: 'point'` and the box's size from `d` (as `pathBox` does),
+    "onPath d must be SVG path data"; `'none'` removes it and fits the layer as point text; `mode: 'box'` while on a
+    path throws "Text along a path is point text, so it can't be box text."; a resize scales `onPath.d`; `fitText`
+    leaves a path text's box alone.
+  - Op `textPath { layer, text?, keep? }` -> `{ id }`: a rect, ellipse or path (else "Text goes along a rectangle, an
+    ellipse or a path."); a new text layer above it in the same parent with its box, rotation and scale, `onPath.d`
+    the shape's outline in its box (`shapeSegs`, first subpath), text (default "Text along a path"), `DEFAULT_FONT` at
+    24 px, black; the shape is deleted unless `keep`. Summary "put text along <name>"; `describeOps(['textPath'],
+    'design')` is "Put text on a path".
+  - CLI `gdocs design text-path <file> --layer <shape> [--text <text>] [--keep]`; `--props '{"onPath":{...}}'` on add
+    and set.
+  - `CaretStop.angle?: number` (degrees); `caretStops` of path text maps each stop along the path with its angle, and
+    `caretAt` and `caretMove` keep working (up and down go to the start and end).
+  - Editor: Object > Put text on path (one rect, ellipse or path selected; through `ending`) runs `textPath` and starts
+    a text session on the new layer with its text selected. Panel: an "Along a path" line with Offset and a "Take it off
+    the path" button (`onPath: 'none'`); Underline and Strikethrough disabled with the title "Not drawn on text along a
+    path".
+
+- [ ] **Step 1: Write the failing tests** (Liberation Sans, 20 px):
+  - design-textpath, `pathMeasure`: `M0 0L100 0` has length 100 and `at(50)` (50, 0, angle 0); `M0 50A50 50 0 1 1 100
+    50` has length 157.08 within 0.5 and its middle is (50, 0) within 0.5 with angle 0 within 0.5; `M5 5` is null.
+  - `pathGlyphs`: "Hello" on `M0 0L200 0`, left: the first glyph at (0, 0) angle 0 and the "o" at the width of "Hell";
+    center: the first glyph at (200 minus the width) / 2; on `M0 0L0 200` every angle is 90; "Hello world, again and
+    again" on `M0 0L60 0` has overflow true and no glyph whose x passes 60; "a\nb" places 3 glyphs; caps places
+    `STRASSE` glyphs for "straße" with indexes from the typed text.
+  - Render: raster output of path text has no `<text`; export has `<textPath`, an `xlink:href` naming a `<path id=` in
+    the same SVG, and keeps both after `cleanSvg`; export with `outlines: true` has no `<text`; an underlined path
+    text draws no decoration `<rect`.
+  - `textPath` op on a 200x200 ellipse at (100, 100): a text layer at the same box whose `onPath.d` starts `M0 100`, the
+    ellipse gone; with `keep` it stays; on a group it throws the message; `describeOps(['textPath'], 'design')` is "Put
+    text on a path"; `set { mode: 'box' }` on it throws the point text message; `set { width: 400 }` doubles
+    `onPath.d`'s x values; `set { onPath: 'none' }` leaves point text sized to its line.
+  - design-textedit: "Hi" on `M0 0L0 100` has 3 stops at x 0 with rising y and angle 90; `caretAt` a point beside the
+    "i" gives 1 or 2 by the nearer stop.
+  - design-boolean: `outlineOf` "Hello" on `M0 0L0 200` has bounds taller than wide.
+  - design-format: `NEW_KEYS` gains `onPath` on `text`; `onPath: { d: 5 }` is dropped with a note and the layer stays
+    point text.
+  - design-cli: `design text-path <file> --layer Circle --text "Round we go"` makes the layer and the read line shows
+    the text.
+- [ ] **Step 2: Run `npm test -- design-textpath design-textedit design-boolean design-format design-cli`.** Expected:
+  FAIL.
+- [ ] **Step 3: Implement.** Skill: text on a circle with `text-path`, and that it stays editable text. ops.md:
+  `onPath`, `textPath`.
+- [ ] **Step 4: Run `npm test -- design`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check:** put text on an ellipse from the Object menu, type over it, center it, add so much text
+  it overflows (the read line flags it), resize the ellipse text, union it with a rect, export SVG live and as outlines
+  and open the live one in Inkscape if installed (else note it); screenshots.
+- [ ] **Step 6: Commit** `feat(design): text along a path`
+
+---
 
 ### Task 13: Styles and components in the panel
 
@@ -736,6 +1330,49 @@ docs/superpowers/plans/2026-11-25-design-editor-1a-rulings.md (not reopened here
 - [ ] **Step 4: Commit** `docs(design): README for drawing, logo tools and PDF`
 
 ---
+
+## Amendment 1: changes to later tasks and map
+
+## Changes to later tasks
+
+- **Task 15 (PDF)** must also handle, with a test each in design-pdf:
+  - `pdfPlan.raster` lists every layer whose `shadowsOf(l)` isn't empty (inner shadows and spread included) or that has
+    a blur; `rasterBox` grows the drawn area by `effectReach(l)` (Task 12c), so a 300 dpi picture never cuts a shadow.
+    Test: a rect with only an inner shadow is in `raster`.
+  - Border-aligned strokes (clip paths), decorations (rects) and arrowheads (markers) stay vector.
+  - Text along a path: live through `<textPath>` with the embedded face; outlined (through `textPaths`, which follows
+    the path) when its font is missing or can't be embedded. Test: a path text in a font with fsType 2 has no
+    `<textPath` in `designPdfHtml` and draws its glyphs as paths.
+  - All caps writes the shown text, so the PDF's text layer copies as capitals.
+- **Task 17 (README and end to end):** the README's Designs section names corner radius per corner, gradients, several
+  shadows, border alignment, arrowheads, polygon and star, flip, rulers and guides, copy and paste style, and text along
+  a path; the end-to-end check adds a star with an inner shadow and text on a circle to the logo it makes.
+- **Manual passes (ledger Ruling 4):** run one after Task 12d and one after Task 12h, covering the manual steps not run
+  by their implementers.
+
+## Constraint and focus map (new lines; the plan's table stands for the rest)
+
+| Global Constraint or Review Focus line | Built or tested in |
+| --- | --- |
+| An older build keeps new data: new keys only, no new layer types | 12 (key guard), 12b, 12c, 12d, 12e, 12f, 12h (each extends it) |
+| New lists bounded by reading and `pastLimit` | 12c (shadows), 12d (points), 12f (guides, tracks) |
+| Editor aids draw only in the overlay, never exported | 12f (export byte test), 12g |
+| New shortcuts checked free, `e.code`, behind `typing()` and `here`, `ending` | 12 (Shift+H, Shift+V), 12c (Ctrl+Alt+C, V), 12d (Y, S), 12f (Shift+R, Ctrl+Shift+4), 12h (menu) |
+| New props and ops reach agents: op, CLI, ops.md, skill, history phrase | 12, 12b, 12c, 12d, 12e, 12f, 12h; read-through in 17 |
+| One renderer (existing line) for every new visual, SVG export kept | 12, 12b, 12c, 12d, 12e, 12h (each has export and `cleanSvg` tests); 15 for PDF |
+| Every gesture is ops, one undo step (existing line) | 12 (flip, panel), 12b (stop drags), 12c (paste style), 12f (guide drags), 12h (text session on a path) |
+| Focus: a 1a design unchanged; new keys survive an older build | 12, 12c tests |
+| Focus: radii past the box, borders, rotation and flip agree | 12, 12b tests |
+| Focus: flip in place, twice gives the layer back | 12 tests |
+| Focus: shadows and borders survive `cleanSvg`, nothing cut off | 12b, 12c tests |
+| Focus: text along a path overflowing, closed, caps, edited, outlined | 12e, 12h tests |
+
+**Type consistency:** `cornerRadii`, `rectSegs`, `shapeSegs`, `shapePath` (shapes.ts: 12, 12b, 12d; used by render,
+boolean and 12h); `mirrored`, op `flip` (12); `paintAs`, `addStop`, `moveStop`, `removeStop` (12b); `shadowsOf`,
+`storeShadows`, `effectReach` (12c, used by 15); `STYLE_KEYS`, `styleProps`, op `pasteStyle` (12c, extended by 12d and
+12e); `ShapeSpec` (12d); `shownText`, `decorations` (12e, used by 12h); `RulerGuide`, `LayoutGrid`, `GridTrack`,
+`gridLines`, `rulerTicks`, `snapTargets` opts (12f); `Gap`, `spacingGaps`, `gapLabel` (12g); `pathMeasure`,
+`pathGlyphs`, `CaretStop.angle`, op `textPath` (12h).
 
 ## Self-review
 
