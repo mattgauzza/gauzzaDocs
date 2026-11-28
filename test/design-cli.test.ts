@@ -233,3 +233,40 @@ test('add --image and set --image place a picture from a file on disk, as does d
   fs.writeFileSync(path.join(work, 'not.png'), 'just text')
   assert.match(gdocs(['design', 'add', file, '--type', 'image', '--image', 'not.png']).stderr, /An image must be a PNG, JPEG, GIF or WebP/)
 })
+
+test('imageFile decides on a picture file from its size and first megabyte, never reading the whole of a big one', async () => {
+  const { imageFile } = await import('../src/cli/design')
+  const { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE } = await import('../src/shared/design/svgClean')
+  assert.equal(MAX_IMAGE_FILE, 100 * 1024 * 1024)
+  // a sparse file just over the limit, and one that says it is 9000x9000 with 2 MB of nothing after the header
+  const huge = path.join(work, 'huge.png')
+  const fd = fs.openSync(huge, 'w')
+  fs.ftruncateSync(fd, MAX_IMAGE_FILE + 1024 * 1024)
+  fs.closeSync(fd)
+  const header = Buffer.alloc(24)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header)
+  header.writeUInt32BE(9000, 16)
+  header.writeUInt32BE(9000, 20)
+  const wide = path.join(work, 'wide.png')
+  fs.writeFileSync(wide, Buffer.concat([header, Buffer.alloc(2 * 1024 * 1024)]))
+  const small = path.join(work, 'small.png')
+  fs.writeFileSync(small, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+
+  const real = fs.readFileSync
+  let wholeReads = 0
+  ;(fs as { readFileSync: unknown }).readFileSync = () => {
+    wholeReads++
+    throw new Error('read the whole file')
+  }
+  try {
+    assert.throws(() => imageFile(huge), { message: IMAGE_FILE_TOO_LARGE })
+    assert.throws(() => imageFile(wide), { message: "Images over 50 megapixels can't be placed." })
+    assert.equal(wholeReads, 0, 'neither was read whole')
+  } finally {
+    ;(fs as { readFileSync: unknown }).readFileSync = real
+  }
+  // a small good picture is still read and sent whole
+  assert.match(imageFile(small), /^data:;base64,iVBORw0KGgo/)
+  assert.throws(() => imageFile(path.join(work, 'nope.png')), /Can't read the image file/)
+  assert.equal(IMAGE_FILE_TOO_LARGE, "Pictures over 100 MB can't be placed.")
+})

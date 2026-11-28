@@ -21,7 +21,8 @@ import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { LOOK_MAX, closeLook, look, rasterize } from './look'
-import { designImage, exportDesign } from '../core/design/export'
+import { designImage, exportDesign, exportTargets } from '../core/design/export'
+import { upTo } from '../shared/ops/designLayers'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
@@ -545,6 +546,18 @@ const api: Record<string, (...a: any[]) => unknown> = {
       })
       if (r.canceled || !r.filePaths[0]) return null
       out = r.filePaths[0] + path.sep
+      // the folder may already hold files of these names: ask before replacing them
+      const there = (await exportTargets(file, { format, out }, { run, rasterize: drawDesign })).filter(f => fs.existsSync(f))
+      if (there.length) {
+        const answer = await dialog.showMessageBox(win!, {
+          message: 'Replace these files?',
+          detail: `${there.length} of them are already in ${path.basename(r.filePaths[0])}: ${upTo(there.map(f => path.basename(f)), 5)}.`,
+          buttons: ['Replace', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1
+        })
+        if (answer.response !== 0) return null
+      }
     }
     const r = await exportDesign(file, { format, out }, { run, rasterize: drawDesign })
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }

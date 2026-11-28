@@ -2,7 +2,7 @@ import { type Box, boxOf, fin, transformedBounds, union } from '../design/geomet
 import { walk } from '../design/model'
 import { parsePath, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { sharedAssetName } from '../design/sha256'
-import { MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
+import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
 import type {
   Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, TextLayer, TextRun, Timing
@@ -322,7 +322,7 @@ export function imageAsset(doc: DesignDoc, v: unknown): { asset: string; width: 
   const data = /^data:/i.test(s) ? dataUriBytes(s) : /^[A-Za-z0-9+/\s]+={0,2}$/.test(s) ? dataUriBytes(`data:;base64,${s}`) : null
   const info = data && imageInfo(data.bytes)
   if (!data || !info || !info.width || !info.height) throw new OpError('An image must be a PNG, JPEG, GIF or WebP, given as a data URL or base64.')
-  if (info.width * info.height > MAX_IMAGE_PIXELS) throw new OpError("Images over 50 megapixels can't be placed.")
+  if (info.width * info.height > MAX_IMAGE_PIXELS) throw new OpError(IMAGE_TOO_MANY_PIXELS)
   const asset = sharedAssetName(data.bytes, info.type)
   doc.assets[asset] = data.bytes
   return { asset, width: info.width, height: info.height }

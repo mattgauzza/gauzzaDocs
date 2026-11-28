@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
 import { kindOf } from '../shared/kinds'
+import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
 import { DEFAULT_FONT, list, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
 import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, refuseOpenDesign } from './common'
@@ -49,16 +50,43 @@ const propOptions = (c: Command) =>
     .option('--image <path>', 'a PNG, JPEG, GIF or WebP file to show (image layers)')
     .option('--props <json>', 'any other properties as a JSON object ("-" = stdin, "@file"), e.g. {"opacity":0.5}')
 
+/** How much of a picture file is read to learn its size. */
+const HEAD_BYTES = 1024 * 1024
+
 /**
  * A picture file as the data an image takes (base64 in a data URL; the op checks what it is and its size). The CLI
- * reads it, so a photo never has to fit on a command line.
+ * reads it, so a photo never has to fit on a command line. Too big a file (MAX_IMAGE_FILE) or a header that says too
+ * many pixels is refused from the file's size and its first megabyte, before the whole of it is read.
  */
-function imageFile(file: string): string {
+export function imageFile(file: string): string {
+  const p = path.resolve(file)
+  const cantRead = new Error(`Can't read the image file ${file}.`)
+  let size: number
+  try {
+    size = fs.statSync(p).size
+  } catch {
+    throw cantRead
+  }
+  if (size > MAX_IMAGE_FILE) throw new Error(IMAGE_FILE_TOO_LARGE)
+  let head: Buffer
+  try {
+    const fd = fs.openSync(p, 'r')
+    try {
+      const buf = Buffer.alloc(Math.min(size, HEAD_BYTES))
+      head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0))
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    throw cantRead
+  }
+  const info = imageInfo(head)
+  if (info && info.width * info.height > MAX_IMAGE_PIXELS) throw new Error(IMAGE_TOO_MANY_PIXELS)
   let bytes: Buffer
   try {
-    bytes = fs.readFileSync(path.resolve(file))
+    bytes = fs.readFileSync(p)
   } catch {
-    throw new Error(`Can't read the image file ${file}.`)
+    throw cantRead
   }
   return `data:;base64,${bytes.toString('base64')}`
 }

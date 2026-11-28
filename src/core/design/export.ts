@@ -37,6 +37,8 @@ export interface ExportOptions {
    * Left out, files go beside the design.
    */
   out?: string
+  /** Replace files that are already there (default true). False refuses, before writing anything, when one is. */
+  overwrite?: boolean
 }
 
 export interface ExportDeps {
@@ -127,14 +129,17 @@ export interface DesignImage {
  * One artboard (the one `artboard` names, else the first) as an image for a document, by the same op and the same
  * code as an export, and written nowhere: SVG cleaned as an export file is, or a PNG at INSERT_SCALE times the
  * artboard's size, checked against the PNG limits before it's drawn. Refuses as an export does: PNG without a window to
- * draw in with RENDER_NEEDS_APP, and an artboard that isn't there or a size past the limits in the op's words.
+ * draw in with RENDER_NEEDS_APP, and an artboard that isn't there or a size past the limits in the op's words. Every
+ * id in it starts with a prefix of its own (`i` and 6 hex digits), so SVGs of the same design inlined into one document
+ * never share an id.
  */
 export async function designImage(o: { format: 'svg' | 'png'; artboard?: string }, deps: ExportDeps): Promise<DesignImage> {
   const format = o.format
   if (format !== 'svg' && format !== 'png') throw new Error('The format must be svg or png.')
   if (format === 'png' && !deps.rasterize) throw new Error(RENDER_NEEDS_APP)
   // the op sizes a PNG and refuses one past the limits before it draws anything
-  const r = (await deps.run({ op: 'export', format, scale: format === 'png' ? INSERT_SCALE : undefined, artboard: o.artboard })) as Drawn
+  const idPrefix = `i${randomBytes(3).toString('hex')}-`
+  const r = (await deps.run({ op: 'export', format, scale: format === 'png' ? INSERT_SCALE : undefined, artboard: o.artboard, idPrefix })) as Drawn
   const notes = new Set<string>()
   const data = await artboardBytes(r, format, deps, notes)
   return {
@@ -168,17 +173,11 @@ async function writeAll(files: { to: string; data: string | Uint8Array }[], fold
 }
 
 /**
- * Exports a design's artboards: the one `artboard` names, else every artboard. Files are named after the design, and
- * after the artboard when there are several or one was named: `<stem>.<ext>`, or `<stem> <artboard>.<ext>` (made safe
- * for a file name, by id when nothing is left of the name or two names come out the same). They go beside the design
- * unless `out` says where: into it when it's a folder (one ending in a path separator is made), else to it for one
- * artboard; a file or "-" with several artboards is refused. Every artboard's size is checked before any is drawn (a
- * PNG past its limits is refused) and every file is made before any is written. Then they're written whole
- * (writeAll), so a refusal or failure writes nothing. Every SVG is cleaned, with room for what it draws (exportLimits). A PNG is drawn
- * as the editor draws it, by `rasterize`. Returns the files, what the format can't hold and the layers the drawing left
- * out.
+ * What an export is going to do, from the `plan` op (nothing is drawn): the format and the op's options, every artboard
+ * with its size, whether `out` is a folder, and the path each artboard is written to. Refuses what exportDesign refuses
+ * before it draws.
  */
-export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
+async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
   const p = path.resolve(file)
   const format = o.format
   if (format !== 'svg' && format !== 'png') throw new Error('The format must be svg or png.')
@@ -204,6 +203,42 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
     const name = `${nameOf(a)}.${format}`
     if (o.out === undefined) return path.join(path.dirname(p), name)
     return toFolder ? path.join(path.resolve(o.out!), name) : path.resolve(o.out!)
+  }
+  // names are made once each, in artboard order (nameOf keeps what it has used): so are the targets
+  const targets = new Map(boards.map(a => [a.id, target(a)]))
+  return { format, given, boards, toFolder, target: (a: { id: string }): string => targets.get(a.id)! }
+}
+
+/**
+ * The paths exportDesign would write for these options, in artboard order, found from the `plan` op alone: nothing is
+ * drawn and nothing is written. Empty for "-", which writes no file. Refuses as exportDesign does before it draws.
+ */
+export async function exportTargets(file: string, o: ExportOptions, deps: ExportDeps): Promise<string[]> {
+  if (o.out === '-') return []
+  const { boards, target } = await planExport(file, o, deps)
+  return boards.map(target)
+}
+
+/**
+ * Exports a design's artboards: the one `artboard` names, else every artboard. Files are named after the design, and
+ * after the artboard when there are several or one was named: `<stem>.<ext>`, or `<stem> <artboard>.<ext>` (made safe
+ * for a file name, by id when nothing is left of the name or two names come out the same). They go beside the design
+ * unless `out` says where: into it when it's a folder (one ending in a path separator is made), else to it for one
+ * artboard; a file or "-" with several artboards is refused. With `overwrite: false`, a target that's already there is
+ * refused too (`<file name> is already there.`), before anything is drawn. Every artboard's size is checked before any is drawn (a
+ * PNG past its limits is refused) and every file is made before any is written. Then they're written whole
+ * (writeAll), so a refusal or failure writes nothing. Every SVG is cleaned, with room for what it draws (exportLimits). A PNG is drawn
+ * as the editor draws it, by `rasterize`. Returns the files, what the format can't hold and the layers the drawing left
+ * out.
+ */
+export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
+  const { format, given, boards, toFolder, target } = await planExport(file, o, deps)
+  // refuse before anything is drawn or written, naming the first file that's in the way
+  if (o.overwrite === false && o.out !== '-') {
+    for (const a of boards) {
+      const to = target(a)
+      if (fs.existsSync(to)) throw new Error(`${path.basename(to)} is already there.`)
+    }
   }
 
   const out: ExportResult = { files: [], downgrades: [], leftOut: [] }

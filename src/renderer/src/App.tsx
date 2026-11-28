@@ -882,9 +882,10 @@ export default function App() {
     try {
       const r = await api.designDownload(t.path, format)
       if (!r) return
-      const parts = [r.files.length === 1 ? `Saved ${baseName(r.files[0])}.` : `Saved ${r.files.length} files.`]
-      if (r.leftOut) parts.push(`${r.leftOut} ${r.leftOut === 1 ? 'layer was' : 'layers were'} left out.`)
-      say([...parts, ...r.downgrades].join(' '))
+      // `Saved Post.svg; 1 layer was left out. Blend modes may be ...`: no period after a file name, then "; " and the notes
+      const notes = [...(r.leftOut ? [`${r.leftOut} ${r.leftOut === 1 ? 'layer was' : 'layers were'} left out.`] : []), ...r.downgrades]
+      const saved = r.files.length === 1 ? `Saved ${baseName(r.files[0])}` : `Saved ${r.files.length} files`
+      say(notes.length ? `${saved}; ${notes.join(' ')}` : saved)
     } catch (e) {
       say((e as Error)?.message || String(e))
     }

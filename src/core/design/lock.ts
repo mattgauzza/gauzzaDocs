@@ -12,6 +12,9 @@ export const LOCK_STALE_MS = 60_000
 const SKEW_MS = 5_000
 /** Refusals to create the lock, with no lock there, before the folder itself is tried. */
 const DENIED_TRIES = 3
+/** How long the folder check keeps trying to remove its probe when Windows says EPERM or EBUSY, and the wait between tries. */
+const PROBE_RM_MS = 1_000
+const PROBE_RM_RETRY_MS = 20
 
 /**
  * How long a writer waits between tries, and for how long in all. Past the stale time a lock is taken over, so the
@@ -103,8 +106,45 @@ async function folderTakesFiles(lock: string): Promise<boolean> {
     throw e
   }
   await fh.close().catch(() => {})
-  await lockIo.rm(probe).catch(() => {})
+  // Windows refuses to delete a file a scanner or indexer has open for a moment: try for a second before leaving it
+  // to sweepLeftovers
+  const giveUp = Date.now() + PROBE_RM_MS
+  for (;;) {
+    try {
+      await lockIo.rm(probe)
+      break
+    } catch (e) {
+      if (!['EPERM', 'EBUSY'].includes(codeOf(e)) || Date.now() > giveUp) break
+      await sleep(PROBE_RM_RETRY_MS)
+    }
+  }
   return true
+}
+
+/**
+ * Removes the probe and moved-aside files `<lock>.*.probe` and `<lock>.*.stale` in the lock's folder that are older than
+ * LOCK_STALE_MS: what a writer that stopped midway (or a delete that was refused) left behind. A fresh one may belong
+ * to a writer at work, so it stays. Best effort: whatever can't be read or removed is left for the next time.
+ */
+export async function sweepLeftovers(lock: string): Promise<void> {
+  const dir = path.dirname(lock)
+  const prefix = path.basename(lock) + '.'
+  let names: string[]
+  try {
+    names = await fs.promises.readdir(dir)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !(name.endsWith('.probe') || name.endsWith('.stale'))) continue
+    const full = path.join(dir, name)
+    try {
+      const st = await fs.promises.stat(full)
+      if (Date.now() - st.mtimeMs > LOCK_STALE_MS) await lockIo.rm(full)
+    } catch {
+      // gone already, or can't be removed now
+    }
+  }
 }
 
 /**
@@ -173,6 +213,7 @@ export async function withDesignLock<T>(file: string, fn: () => Promise<T>): Pro
     await sleep(lockTiming.retryMs)
   }
   try {
+    await sweepLeftovers(lock)
     return await fn()
   } finally {
     await release(lock, mine)

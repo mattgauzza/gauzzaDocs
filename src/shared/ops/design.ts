@@ -334,7 +334,8 @@ function exportSize(board: Artboard, format: 'svg' | 'png', op: AgentOp): { widt
  * pixels for the app's window to draw (exportSize). Layers the drawing leaves out are listed in `leftOut`, and `drawn`
  * is what the renderer counted (DrawCounts: what cleaning allows the drawing, exportLimits). With `plan`, nothing is
  * drawn: it gives every artboard (or the one `artboard` names) with the size its export comes out at, checking each
- * PNG's against the limits first, so an export of several refuses before drawing any.
+ * PNG's against the limits first, so an export of several refuses before drawing any. `idPrefix` (letters, digits, _
+ * and -) goes before every id the drawing writes, so two drawings inlined into one page don't share ids.
  */
 function exportOp(d: Draft, op: AgentOp): unknown {
   const format = op.format === undefined ? 'svg' : oneOf('format', op.format, ['svg', 'png'] as const)
@@ -354,7 +355,12 @@ function exportOp(d: Draft, op: AgentOp): unknown {
   const downgrades: Downgrade[] = []
   const drawn = { svg: 0, fragmentElements: 0, paints: 0 }
   const mode = format === 'png' ? 'raster' : 'export'
-  const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode, downgrades, size, counts: drawn })
+  let idPrefix: string | undefined
+  if (op.idPrefix !== undefined) {
+    if (typeof op.idPrefix !== 'string' || !/^[A-Za-z0-9_-]*$/.test(op.idPrefix)) throw new OpError('idPrefix may hold only letters, digits, _ and -')
+    idPrefix = op.idPrefix
+  }
+  const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode, downgrades, size, counts: drawn, idPrefix })
   const result: Record<string, unknown> = { svg, artboard: { id: board.id, name: board.name }, width, height, drawn }
   if (downgrades.length) result.leftOut = downgrades
   return result

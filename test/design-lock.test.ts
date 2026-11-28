@@ -14,7 +14,7 @@ after(() => {
   for (const dir of [work, home]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
-const { NO_WRITE, lockIo, lockTiming, stuckLock, withDesignLock } = await import('../src/core/design/lock')
+const { LOCK_STALE_MS, NO_WRITE, lockIo, lockTiming, stuckLock, withDesignLock } = await import('../src/core/design/lock')
 
 const fail = (code: string) => Object.assign(new Error(`${code}: refused`), { code })
 /** Settles on a later turn of the event loop, as real file calls do, so a loop that never sleeps still lets timers run. */
@@ -150,6 +150,45 @@ test('a stale lock in a folder that refuses changes fails fast with the folder m
       assert.ok(Date.now() - t0 < 5_000)
     }
   )
+})
+
+test('a probe whose removal is refused twice with EPERM is still gone afterwards', async () => {
+  const file = path.join(work, 'probe-eperm.gdesign')
+  const lock = path.resolve(file) + '.lock'
+  const realOpen = lockIo.open
+  const realRm = lockIo.rm
+  let refusals = 3 // refused with no lock there, so the folder is tried with a probe of its own
+  let probeRemovals = 0
+  await withIo(
+    {
+      open: (p, flags) => (p === lock && flags === 'wx' && refusals-- > 0 ? later(() => { throw fail('EPERM') }) : realOpen(p, flags)),
+      rm: p => {
+        if (!p.endsWith('.probe')) return realRm(p)
+        return ++probeRemovals <= 2 ? later(() => { throw fail('EPERM') }) : realRm(p)
+      }
+    },
+    async () => {
+      assert.equal(await withDesignLock(file, async () => 'ran'), 'ran')
+    }
+  )
+  assert.equal(probeRemovals, 3, 'refused twice, then removed')
+  assert.deepEqual(fs.readdirSync(work).filter(n => n.startsWith('probe-eperm')), [], 'no probe is left')
+})
+
+test('a probe and a .stale file older than the stale time are swept after the next lock; a fresh one stays', async () => {
+  const dir = fs.mkdtempSync(path.join(work, 'sweep-'))
+  const file = path.join(dir, 'Post.gdesign')
+  const lockName = 'Post.gdesign.lock'
+  const old = new Date(Date.now() - 2 * 60_000)
+  assert.ok(2 * 60_000 > LOCK_STALE_MS)
+  const probe = `${lockName}.11.aaaaaaaa.probe`
+  const stale = `${lockName}.12.bbbbbbbb.stale`
+  const fresh = `${lockName}.13.cccccccc.probe`
+  const theirs = 'Other.gdesign.lock.14.dddddddd.probe' // another design's, just as old: not this lock's to sweep
+  for (const n of [probe, stale, fresh, theirs]) fs.writeFileSync(path.join(dir, n), '')
+  for (const n of [probe, stale, theirs]) fs.utimesSync(path.join(dir, n), old, old)
+  await withDesignLock(file, async () => {})
+  assert.deepEqual(fs.readdirSync(dir).sort(), [fresh, theirs].sort())
 })
 
 test('lock, stale, probe and export temp files are never listed', async () => {

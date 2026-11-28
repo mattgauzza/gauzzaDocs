@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import {
-  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, type ExportDeps
+  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportTargets, type ExportDeps
 } from '../src/core/design/export'
 import { insertFormat, insertFormats } from '../src/shared/design/insert'
 import { designZipBytes } from '../src/core/formats/design'
@@ -544,7 +544,10 @@ test('designImage: png is drawn in raster mode at twice the artboard size by the
   assert.deepEqual(img.data, png)
   assert.deepEqual([img.width, img.height], [800, 600])
   assert.deepEqual([drawn[0].width, drawn[0].height], [800, 600])
-  const raster = (await deps.run({ op: 'export', format: 'png', scale: 2 })) as { svg: string }
+  // the same drawing but for its own id prefix (the one the op was given, found in what was drawn)
+  const idPrefix = /\bid="(i[0-9a-f]{6}-)/.exec(drawn[0].svg)?.[1]
+  assert.ok(idPrefix, 'ids start with the insert prefix')
+  const raster = (await deps.run({ op: 'export', format: 'png', scale: 2, idPrefix })) as { svg: string }
   assert.equal(drawn[0].svg, raster.svg, 'the export op in raster mode at scale 2')
   assert.deepEqual(img.downgrades, [])
   // an 8192 artboard at 2x is right at the PNG limits and still passes
@@ -560,4 +563,60 @@ test('designImage: refusals are plain, png needs the app and nothing is drawn', 
   await assert.rejects(designImage({ format: 'png', artboard: 'Nope' }, deps), /Nope/)
   await assert.rejects(designImage({ format: 'gif' as 'png' }, deps), /svg or png/)
   assert.equal(drew, 0)
+})
+
+// ---------- 1b task 1 ----------
+
+test('two designImage calls on one design with a gradient give SVGs whose ids do not meet', async () => {
+  const file = await build(
+    { design: newDesign('logo'), assets: {} },
+    { op: 'add', type: 'rect', props: { name: 'Box', width: 100, height: 100, fill: { type: 'linear', angle: 30, stops: [{ offset: 0, color: '#1a73e8' }, { offset: 1, color: '#f4b400' }] } } }
+  )
+  const deps = await inMemory(file)
+  const ids = async (): Promise<Set<string>> => {
+    const img = await designImage({ format: 'svg' }, deps)
+    return new Set([...String(img.data).matchAll(/\bid="([^"]*)"/g)].map(m => m[1]))
+  }
+  const a = await ids()
+  const b = await ids()
+  assert.ok(a.size > 0 && b.size > 0)
+  assert.deepEqual([...a].filter(id => b.has(id)), [], 'no id in both')
+  for (const id of [...a, ...b]) assert.match(id, /^i[0-9a-f]{6}-/, id)
+  // an export keeps its plain ids
+  const r = await exportDesign(path.join(folder(), 'Plain.gdesign'), { format: 'svg' }, await inMemory(file))
+  assert.doesNotMatch(fs.readFileSync(r.files[0], 'utf8'), /\bid="i[0-9a-f]{6}-/)
+})
+
+test('the export op takes an idPrefix of letters, digits, _ and - and refuses anything else', async () => {
+  const file = await build({ design: newDesign('logo'), assets: {} }, { op: 'add', type: 'rect', props: { name: 'Box', width: 100, height: 100 } })
+  const deps = await inMemory(file)
+  const r = (await deps.run({ op: 'export', format: 'svg', idPrefix: 'zz_9-' })) as { svg: string }
+  assert.match(r.svg, /id="zz_9-/)
+  await assert.rejects(deps.run({ op: 'export', format: 'svg', idPrefix: 'a b"' }), /idPrefix/)
+})
+
+test('exportDesign with overwrite false refuses before writing anything, and the old file keeps its bytes', async () => {
+  const file = await build({ design: newDesign('logo'), assets: {} }, { op: 'add', type: 'rect', props: { name: 'Box', width: 100, height: 100 } })
+  const out = folder()
+  const old = path.join(out, 'Post.svg')
+  fs.writeFileSync(old, 'old bytes')
+  const design = path.join(out, 'Post.gdesign')
+  await assert.rejects(exportDesign(design, { format: 'svg', overwrite: false }, await inMemory(file)), { message: 'Post.svg is already there.' })
+  assert.equal(fs.readFileSync(old, 'utf8'), 'old bytes')
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post.svg'], 'nothing else written')
+  // overwrite is on by default
+  const r = await exportDesign(design, { format: 'svg' }, await inMemory(file))
+  assert.notEqual(fs.readFileSync(r.files[0], 'utf8'), 'old bytes')
+})
+
+test('exportTargets lists the files an export would write, drawing nothing', async () => {
+  const file = await build({ design: newDesign('logo'), assets: {} }, { op: 'artboard', action: 'add', name: 'Back', size: '400x300' })
+  const out = folder()
+  const deps = await inMemory(file)
+  const names = file.design.artboards.map(a => a.name)
+  const got = await exportTargets(path.join(out, 'Post.gdesign'), { format: 'svg', out: out + path.sep }, deps)
+  assert.deepEqual(got, names.map(n => path.join(out, `Post ${n}.svg`)))
+  assert.equal(got.length, 2)
+  assert.ok(deps.ops.every(op => op.op === 'export' && op.plan === true), 'only the plan op, nothing drawn')
+  assert.deepEqual(fs.readdirSync(out), [], 'nothing written')
 })

@@ -29,6 +29,10 @@ export const MAX_USE_DEPTH = 8
 /** Deeper nesting than any real drawing; it keeps every walk well inside the call stack. */
 export const MAX_NESTING = 256
 export const MAX_IMAGE_PIXELS = 50_000_000
+/** Biggest picture file the CLI reads to place (a size it can tell from the file's size alone, before reading it). */
+export const MAX_IMAGE_FILE = 100 * 1024 * 1024
+export const IMAGE_FILE_TOO_LARGE = "Pictures over 100 MB can't be placed."
+export const IMAGE_TOO_MANY_PIXELS = "Images over 50 megapixels can't be placed."
 
 /**
  * Steps one style sheet may take to apply its rules (each candidate rule costing 1 plus its declarations when applied
