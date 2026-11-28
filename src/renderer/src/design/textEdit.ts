@@ -1,4 +1,4 @@
-import type { FontSource } from '../../../shared/design/fonts'
+import { type FontSource, looseKey } from '../../../shared/design/fonts'
 import { type Point, boxOf } from '../../../shared/design/geometry'
 import { glyphStarts, graphemes, layoutText, onPathOf, pathPlacement, runSize, textRuns, textWidth } from '../../../shared/design/text'
 import type { FontRef, Paint, TextLayer, TextRun } from '../../../shared/design/types'
@@ -239,6 +239,8 @@ const stable = (v: unknown): string => {
   const keys = Object.keys(o).filter(k => o[k] !== undefined).sort()
   return `{${keys.map(k => `${JSON.stringify(k)}:${stable(o[k])}`).join(',')}}`
 }
+/** Whether two lists of runs hold the same, whatever order each run's keys are in. */
+export const sameRuns = (a: TextRun[], b: TextRun[]): boolean => a.length === b.length && a.every((r, i) => stable(r) === stable(b[i]))
 /** Whether two runs draw the same apart from their text (false underline, strike or caps is the same as none). */
 const sameStyle = (a: TextRun, b: TextRun): boolean => {
   const plain = (r: TextRun): string => {
@@ -249,8 +251,6 @@ const sameStyle = (a: TextRun, b: TextRun): boolean => {
   return plain(a) === plain(b)
 }
 
-/** A face by family, weight and style, as keepFonts matches a run that names no postscript face. */
-const looseKey = (f: FontRef): string => `${String(f.family ?? '').toLowerCase()}|${f.weight}|${f.style}`
 
 /** One run with a style given. A weight or italic change goes through otherFace, as the panel's whole layer change does. */
 function styleRun(r: TextRun, patch: RangeStyle): TextRun {
@@ -271,9 +271,9 @@ function styleRun(r: TextRun, patch: RangeStyle): TextRun {
 }
 
 /**
- * `runs` with the plain text from `start` to `end` given `patch`: the runs are split at the ends, the pieces between
- * them styled, and neighbours that end up the same as a styled piece merged (runs away from the range stay as they
- * are). A run whose weight or italic changes lets go of its packed face (otherFace) and takes a face these runs already
+ * `runs` with the plain text from `start` to `end` given `patch`: the runs are split at the ends and the pieces between
+ * them styled. Styled pieces that end up the same merge, and so does the one neighbour on each side of them that ends
+ * up the same as the styled piece next to it; runs past those stay as they are, even when they match. A run whose weight or italic changes lets go of its packed face (otherFace) and takes a face these runs already
  * pack with that family, weight and style, as keepFonts would when the op goes in; with none, the op packs one. An
  * empty range, or a style every character already has, gives back `runs` itself. Every other field a run holds is
  * kept, and the runs given aren't changed.
@@ -303,7 +303,8 @@ export function styleRange(runs: TextRun[], start: number, end: number, patch: R
       let run = styleRun({ ...r, text }, patch)
       if (run.font !== r.font && !run.font.asset && !run.font.postscript) {
         const face = packed.get(looseKey(run.font))
-        if (face) run = { ...run, font: { ...run.font, asset: face.asset, ...(face.postscript ? { postscript: face.postscript } : {}) } }
+        // the packed face itself when it names the family the same way, so its keys keep their order
+        if (face) run = { ...run, font: face.family === run.font.family ? face : { ...run.font, asset: face.asset, ...(face.postscript ? { postscript: face.postscript } : {}) } }
       }
       if (stable(run) !== stable({ ...r, text })) changed = true
       pieces.push({ run, styled: true })
@@ -315,7 +316,8 @@ export function styleRange(runs: TextRun[], start: number, end: number, patch: R
     const last = out.at(-1)
     if (last && (last.styled || p.styled) && sameStyle(last.run, p.run)) {
       last.run = { ...last.run, text: last.run.text + p.run.text }
-      last.styled = true
+      // a styled piece takes in the neighbour before it and the one after it, and the chain stops there
+      last.styled = p.styled
     } else out.push({ ...p })
   }
   return out.map(p => p.run)

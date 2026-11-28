@@ -325,6 +325,85 @@ test('a new layer being typed has no runs to style: toggles and styles do nothin
   assert.equal(ed.texts.toggle('bold'), false)
 })
 
+// a packed face, so bold and back again goes through the face re-match (its keys come back in another order)
+function packedEditor() {
+  const ed = editor()
+  const l = ed.file.design.artboards[0].layers[0] as TextLayer
+  const A: FontRef = { family: 'Liberation Sans', weight: 400, style: 'normal', postscript: 'LiberationSans', asset: 'assets/a.ttf' }
+  const B: FontRef = { family: 'Liberation Sans', weight: 700, style: 'normal', postscript: 'LiberationSans-Bold', asset: 'assets/b.ttf' }
+  l.runs = [{ text: 'Hello ', font: A, size: 32, color: { type: 'color', color: '#112233' } }, { text: 'world', font: B, size: 32 }]
+  return ed
+}
+
+test('a word styled then unstyled ends with no op, whatever order its keys came back in', async () => {
+  const ed = packedEditor()
+  ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.select(0, 5)
+  ed.texts.toggle('bold')
+  ed.texts.toggle('bold')
+  // the color taken off and put back comes back as the run's last key
+  ed.texts.style({ color: null })
+  ed.texts.style({ color: { type: 'color', color: '#112233' } })
+  await ed.texts.flush()
+  assert.equal(ed.applied.length, 0)
+  assert.equal(ed.past.length, 0)
+})
+
+test('a panel preview on the selected text shows on the runs from before it, and cancelling puts them back', async () => {
+  const ed = editor()
+  const s = ed.texts.start(ed.board, { id: 't1' })!
+  const start = s.runs
+  ed.texts.select(0, 5)
+  const red = { type: 'color' as const, color: '#ff0000' }
+  const blue = { type: 'color' as const, color: '#0000ff' }
+  assert.equal(ed.texts.preview({ color: red }), true)
+  ed.texts.preview({ color: blue })
+  assert.deepEqual(s.runs.map(r => [r.text, r.color?.type === 'color' ? r.color.color : null]), [['Hello', '#0000ff'], [' ', null], ['world', null]])
+  ed.texts.preview(null)
+  assert.deepEqual(s.runs, start)
+  // a preview that ends in a style keeps it, and a null after it changes nothing
+  ed.texts.preview({ color: red })
+  ed.texts.style({ color: red })
+  ed.texts.preview(null)
+  assert.equal(s.runs[0].text, 'Hello')
+  assert.deepEqual(s.runs[0].color, red)
+  await ed.texts.flush()
+  assert.equal(ed.applied.length, 1)
+})
+
+test("a round trip that changed nothing doesn't take an agent's change over", async () => {
+  const ed = packedEditor()
+  ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.select(0, 5)
+  ed.texts.style({ color: null })
+  ed.texts.style({ color: { type: 'color', color: '#112233' } })
+  ed.texts.toggle('bold')
+  ed.texts.toggle('bold')
+  await ed.agentOp({ op: 'set', layer: 't1', props: { text: 'Theirs' } })
+  await ed.enqueue(() => {})
+  assert.deepEqual(ed.said, [])
+  assert.equal(ed.applied.length, 0)
+  assert.equal(ed.text(), 'Theirs')
+})
+
+test('a style given at a caret goes on what an IME composes there, through every update', async () => {
+  const ed = editor()
+  const s = ed.texts.start(ed.board, { id: 't1' })!
+  ed.texts.select(5, 5)
+  ed.texts.toggle('underline')
+  // the composition grows and is replaced in place; the caret moves with it while composing
+  ed.texts.input('Hellok world', 6, true)
+  ed.texts.select(6, 6, true)
+  ed.texts.input('Helloka world', 7, true)
+  ed.texts.select(7, 7, true)
+  ed.texts.input('Helloか world', 6, true)
+  ed.texts.select(6, 6, true)
+  assert.deepEqual(s.runs.map(r => [r.text, !!r.underline]), [['Hello', false], ['か', true], [' ', false], ['world', false]])
+  // once the composition ends, the caret having moved forgets the style
+  ed.texts.select(6, 6)
+  assert.equal(s.pending, null)
+})
+
 test('a session never starts on a layer that is not text', () => {
   const ed = editor()
   assert.equal(ed.texts.start(ed.board, { id: 'nope' }), null)

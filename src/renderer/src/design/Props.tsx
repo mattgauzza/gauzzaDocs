@@ -353,7 +353,14 @@ function overrideWords(o: Override): string {
  * selection. The panel's Weight, Italic, Underline, Strikethrough, All caps and Color show its styles and go on it
  * (`apply`, with the same props `set` takes); `refocus` gives the text focus back.
  */
-export interface TextRange { runs: TextRun[]; start: number; end: number; apply(patch: Record<string, unknown>, refocus?: boolean): void }
+export interface TextRange {
+  runs: TextRun[]
+  start: number
+  end: number
+  apply(patch: Record<string, unknown>, refocus?: boolean): void
+  /** Shows a style on it while a gesture in the panel is under way (a gradient stop dragged); null: cancelled. */
+  preview(patch: Record<string, unknown> | null): void
+}
 
 /** A checkbox that can show mixed (some of the selected text has it). */
 function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void }) {
@@ -717,6 +724,7 @@ function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPa
                 paint={part.color ?? l.fill ?? BLACK}
                 mixed={part.color === undefined}
                 onPaint={v => setStyle({ color: v }, false)}
+                onPreview={v => range?.preview(v === null ? null : { color: v })}
               />
             ) : (
               <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />

@@ -457,16 +457,24 @@ export default function DesignEditor(props: EditorProps) {
    * focus left it) the panel's change goes on the whole layer as one step, as it always has. `refocus`: the text gets
    * focus back, so typing and Ctrl+B, I and U go on.
    */
-  const styleText = (board: string, id: string, patch: Record<string, unknown>, refocus?: boolean) => {
+  /** A panel style with its color checked and read as the op reads it, or null (said) when the op would refuse it. */
+  const textStyle = (patch: Record<string, unknown>): Record<string, unknown> | null => {
     const style: Record<string, unknown> = { ...patch }
-    if (typeof style.color === 'string') {
+    // any color, written or a paint object, is checked here: one the op would refuse would lose the session's typing
+    if (style.color !== undefined && style.color !== null) {
       try {
         const doc: DesignDoc = { design: fileRef.current.design, assets: fileRef.current.assets, services: {} }
         style.color = paintOf(doc, 'color', style.color)
       } catch (e) {
-        return say((e as Error)?.message || String(e))
+        say((e as Error)?.message || String(e))
+        return null
       }
     }
+    return style
+  }
+  const styleText = (board: string, id: string, patch: Record<string, unknown>, refocus?: boolean) => {
+    const style = textStyle(patch)
+    if (!style) return
     if (texts.style(style)) return refocus && texts.focus()
     void texts.end()
     void userOps(board, [{ op: 'set', layer: id, props: patch }])
@@ -995,7 +1003,11 @@ export default function DesignEditor(props: EditorProps) {
           runs: session.runs,
           start: session.sel.start,
           end: session.sel.end,
-          apply: (patch, refocus) => styleText(session.board, session.id!, patch, refocus)
+          apply: (patch, refocus) => styleText(session.board, session.id!, patch, refocus),
+          preview: patch => {
+            const style = patch && textStyle(patch)
+            if (!patch || style) texts.preview(style)
+          }
         }
       : null
   return (

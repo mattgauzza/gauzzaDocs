@@ -1,7 +1,7 @@
 import { walk } from '../../../shared/design/model'
 import type { Design, Layer, TextRun } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
-import { type RangeStyle, plainText, rangeState, spliceRuns, styleAt, styleRange, toggleStyle } from './textEdit'
+import { type RangeStyle, plainText, rangeState, sameRuns, spliceRuns, styleAt, styleRange, toggleStyle } from './textEdit'
 
 // A text editing session's life, apart from the canvas that shows it: start, input, end, an agent's change and flush.
 // No DOM: the editor gives it a host to apply ops through, and the canvas listens for it to start and end.
@@ -83,7 +83,8 @@ export const freshOp = (fresh: Fresh, text: string): AgentOp => ({
   op: 'add', type: 'text', props: { ...fresh.props, text }, ...(fresh.parent ? { parent: fresh.parent } : {})
 })
 
-const same = (a: TextRun[], b: TextRun[]): boolean => JSON.stringify(a) === JSON.stringify(b)
+// runs compared by what they hold: a style taken off and put back may bring its keys back in another order
+const same = sameRuns
 const settled = (p: Promise<unknown>): Promise<void> => p.then(() => {}, () => {})
 
 /**
@@ -156,8 +157,11 @@ export class TextSessions {
     return s
   }
 
-  /** The text is now `next`, the caret at `end`. True when it changed. */
-  input(next: string, end: number): boolean {
+  /**
+   * The text is now `next`, the caret at `end`. True when it changed. While an IME is `composing`, a style given at the
+   * caret stays on what it composes there through every update.
+   */
+  input(next: string, end: number, composing = false): boolean {
     const s = this.current
     if (!s || next === s.text) return false
     const first = !s.fresh && same(s.runs, s.start)
@@ -165,9 +169,9 @@ export class TextSessions {
       const c = textChange(s.text, next, end)
       s.runs = spliceRuns(s.runs, c.start, c.end, c.insert)
       // a style given at the caret goes on what's typed there, once
-      if (s.pending && c.insert && c.start === c.end && c.start === s.pendingAt) s.runs = styleRange(s.runs, c.start, c.start + c.insert.length, s.pending)
+      if (s.pending && c.insert && c.start === s.pendingAt) s.runs = styleRange(s.runs, c.start, c.start + c.insert.length, s.pending)
     }
-    s.pending = null
+    if (!composing) s.pending = null
     const wasEmpty = !s.text.trim()
     s.text = next
     // the tab has unsaved changes from the first change on (a new layer's once it has text)
@@ -177,14 +181,14 @@ export class TextSessions {
 
   /**
    * The canvas reports the selection (`start` and `end` in either order). A caret moved from where a pending style was
-   * given forgets it.
+   * given forgets it, except while an IME is `composing` there.
    */
-  select(start: number, end: number): void {
+  select(start: number, end: number, composing = false): void {
     const s = this.current
     if (!s) return
     const sel = { start: Math.min(start, end), end: Math.max(start, end) }
     const moved = sel.start !== s.sel.start || sel.end !== s.sel.end
-    const forget = !!s.pending && (sel.start !== sel.end || sel.start !== s.pendingAt)
+    const forget = !!s.pending && !composing && (sel.start !== sel.end || sel.start !== s.pendingAt)
     if (!moved && !forget) return
     s.sel = sel
     if (forget) s.pending = null
@@ -208,7 +212,29 @@ export class TextSessions {
   style(patch: RangeStyle): boolean {
     const s = this.current
     if (!s || s.fresh || !s.id || s.sel.end <= s.sel.start) return false
+    this.before = null
     this.restyle(s, styleRange(s.runs, s.sel.start, s.sel.end, patch))
+    return true
+  }
+
+  /** The runs before a preview under way (a gradient stop dragged in the panel), to go back to if it's cancelled. */
+  private before: { session: TextSession; runs: TextRun[] } | null = null
+  /**
+   * Shows `patch` on the selected text while a gesture in the panel is under way, each one worked out on the runs from
+   * before it; null puts those runs back (cancelled). The gesture ends with style(), or null. False when there's nothing
+   * to style here, as for style().
+   */
+  preview(patch: RangeStyle | null): boolean {
+    const s = this.current
+    if (!s || s.fresh || !s.id || s.sel.end <= s.sel.start) return false
+    if (this.before?.session !== s) this.before = null
+    if (!patch) {
+      if (this.before) this.restyle(s, this.before.runs)
+      this.before = null
+      return true
+    }
+    this.before ??= { session: s, runs: s.runs }
+    this.restyle(s, styleRange(this.before.runs, s.sel.start, s.sel.end, patch))
     return true
   }
 

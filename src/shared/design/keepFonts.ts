@@ -1,4 +1,4 @@
-import { type FontSource, type LoadedFont, canPack, faceKey, fontExt, parseFace } from './fonts'
+import { type FontSource, type LoadedFont, canPack, faceKey, fontExt, looseKey, parseFace } from './fonts'
 import { boxOf } from './geometry'
 import { parsePath, pathBounds } from './path'
 import { fontKey } from '../pdf/fontNames'
@@ -61,8 +61,6 @@ function changed(was: TextLayer, now: TextLayer): boolean {
 const has = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
 interface Face { asset?: string; postscript?: string; font?: any }
-/** A face by family, weight and style, whatever its postscript name. */
-const looseKey = (r: FontRef): string => `${String(r.family ?? '').toLowerCase()}|${r.weight}|${r.style}`
 
 /**
  * Packs, outlines or marks the fonts of the text layers `file` brought in or changed since `before` (see the top of this

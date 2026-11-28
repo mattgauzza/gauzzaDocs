@@ -254,6 +254,8 @@ export function Canvas(p: Props) {
   const [, bump] = useState(0)
   const ta = useRef<HTMLTextAreaElement>(null)
   const [caret, setCaret] = useState<Caret | null>(null)
+  /** Whether an IME is composing in the textarea (a style given at the caret stays on what it composes). */
+  const composing = useRef(false)
   /** Set by a press that places the caret, so the mousedown after it keeps focus in the textarea. */
   const keepFocus = useRef(false)
 
@@ -1094,7 +1096,7 @@ export function Canvas(p: Props) {
     const next: Caret = { s: t.selectionStart, e: t.selectionEnd, back: t.selectionDirection === 'backward' }
     setCaret(c => (c && c.s === next.s && c.e === next.e && c.back === next.back ? c : next))
     // the session keeps it too: the panel styles it, and a caret moved forgets a style given for the next text
-    pr.current.texts.select(next.s, next.e)
+    pr.current.texts.select(next.s, next.e, composing.current)
   }
   /** Shows the session's text: a set of its runs on the layer, or a new layer's add op, worked out as the op does it. */
   const previewEdit = (s: TextSession) => {
@@ -1239,7 +1241,7 @@ export function Canvas(p: Props) {
       t.value = cleanText(t.value)
       t.setSelectionRange(at, at)
     }
-    if (pr.current.texts.input(t.value, t.selectionEnd)) previewEdit(s)
+    if (pr.current.texts.input(t.value, t.selectionEnd, (ev.nativeEvent as InputEvent).isComposing)) previewEdit(s)
     s.line = null
     s.goal = null
     syncCaret()
@@ -1756,7 +1758,11 @@ export function Canvas(p: Props) {
                   onKeyUp={syncCaret}
                   onSelect={syncCaret}
                   onBlur={onTextBlur}
-                  onCompositionEnd={syncCaret}
+                  onCompositionStart={() => void (composing.current = true)}
+                  onCompositionEnd={() => {
+                    composing.current = false
+                    syncCaret()
+                  }}
                 />
               )}
             </div>

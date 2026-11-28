@@ -6,7 +6,7 @@ import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import { layoutText } from '../src/shared/design/text'
 import type { Design, FontRef, TextLayer, TextRun } from '../src/shared/design/types'
-import { caretAt, caretMove, caretStops, rangeState, spliceRuns, stopFor, styleAt, styleRange } from '../src/renderer/src/design/textEdit'
+import { caretAt, caretMove, caretStops, rangeState, sameRuns, spliceRuns, stopFor, styleAt, styleRange } from '../src/renderer/src/design/textEdit'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const LIB: FontRef = { family: 'Liberation Sans', weight: 400, style: 'normal' }
@@ -244,6 +244,17 @@ test('styleRange on the whole text, an empty range and a style already there', (
   // runs an agent split that already match, away from the range, aren't merged
   const split: TextRun[] = [{ text: 'ab', font: LIB, size: 32 }, { text: 'cd', font: LIB, size: 32 }, { text: 'ef', font: LIB, size: 32 }]
   assert.deepEqual(styleRange(split, 4, 6, { caps: true }).map(r => r.text), ['ab', 'cd', 'ef'])
+  // a styled piece merges with one neighbour on each side, not a chain of matching runs past it
+  const capped: TextRun[] = [{ text: 'ab', font: LIB, size: 32, caps: true }, { text: 'cd', font: LIB, size: 32, caps: true }, { text: 'xy', font: LIB, size: 32 }, { text: 'ef', font: LIB, size: 32, caps: true }, { text: 'gh', font: LIB, size: 32, caps: true }]
+  assert.deepEqual(styleRange(capped, 4, 6, { caps: true }).map(r => r.text), ['ab', 'cdxyef', 'gh'])
+})
+
+test('sameRuns compares runs whatever order their keys are in', () => {
+  const a: TextRun[] = [{ text: 'a', font: { family: 'X', weight: 400, style: 'normal', postscript: 'P', asset: 'q' }, size: 2, color: RED }]
+  const b: TextRun[] = [{ color: RED, size: 2, font: { asset: 'q', postscript: 'P', style: 'normal', weight: 400, family: 'X' }, text: 'a' }]
+  assert.equal(sameRuns(a, b), true)
+  assert.equal(sameRuns(a, [{ ...b[0], text: 'b' }]), false)
+  assert.equal(sameRuns(a, [...a, ...a]), false)
 })
 
 test('styleRange sets color, and weight and italic through the face matching the panel uses', () => {

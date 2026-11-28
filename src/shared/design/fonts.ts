@@ -135,6 +135,8 @@ function textRefs(design: Design): FontRef[] {
 }
 
 /** A face by family, weight, style and PostScript name, whether or not it's packed: one face is packed once. */
+/** A face by family, weight and style, whatever its postscript name (how a run that names no postscript face is matched). */
+export const looseKey = (r: FontRef): string => `${String(r.family ?? '').toLowerCase()}|${r.weight}|${r.style}`
 export const faceKey = (r: FontRef): string => `${String(r.family ?? '').toLowerCase()}|${r.weight}|${r.style}|${r.postscript || ''}`
 const keyOf = (r: FontRef) => (r.asset ? `asset:${r.asset}` : faceKey(r))
 
