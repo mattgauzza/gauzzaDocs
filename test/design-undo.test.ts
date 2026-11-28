@@ -12,7 +12,7 @@ after(() => {
   for (const dir of [work, home]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
-const { MERGE_MS, designWeight, joinsStep, trimUndo } = await import('../src/renderer/src/design/undo')
+const { MERGE_MS, designWeight, joinsStep, previewSlot, trimUndo } = await import('../src/renderer/src/design/undo')
 const { designThumbnail, designThumbCache } = await import('../src/core/files')
 const { designZipBytes } = await import('../src/core/formats/design')
 const { newDesign } = await import('../src/shared/design/model')
@@ -78,4 +78,32 @@ test('joinsStep: a change joins the step before only for the same kind of change
   assert.equal(joinsStep(null, 'props:a:fill', at + 1, true), false)
   // nothing to join when there's no step before
   assert.equal(joinsStep(last, 'props:a:fill', at + 1, false), false)
+})
+
+test('previewSlot: a preview shown and then released before the editor renders still clears once the set is in', () => {
+  const drawn: (string | null)[] = []
+  const slot = previewSlot<string>(v => drawn.push(v))
+  slot.show('at 20%')
+  // what the last render held; the final frame's preview comes after it, then the release, all before a render
+  const rendered = slot.current
+  slot.show('at 30%')
+  const done = slot.sending()
+  assert.equal(rendered, 'at 20%')
+  done()
+  assert.equal(slot.current, null, 'the preview is cleared')
+  assert.equal(drawn.at(-1), null, 'and the canvas told so')
+  // a newer drag shown while the set was on its way keeps its own preview
+  slot.show('a')
+  const first = slot.sending()
+  slot.show('b')
+  first()
+  assert.equal(slot.current, 'b')
+  // a cancel clears outright
+  slot.show(null)
+  assert.equal(slot.current, null)
+  // a set with no preview (any other field) clears nothing it didn't show
+  slot.show('c')
+  const plain = previewSlot<string>(() => {})
+  plain.sending()()
+  assert.equal(slot.current, 'c')
 })

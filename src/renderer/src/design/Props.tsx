@@ -492,7 +492,7 @@ function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layer
           label="Fill"
           paint={fill(filled[0])}
           mixed={!sameAll(filled.map(fill))}
-          target={filled.map(x => x.id).join(",")}
+          target={filled.map(x => x.id).join(',')}
           onPaint={(v, live) => onSet(filled.map(x => x.id), { fill: v }, live)}
           onPreview={v => onPreview?.(filled.map(x => x.id), v === null ? null : { fill: v })}
         />
@@ -600,8 +600,8 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
       {SHAPES.has(l.type) && (
         <section>
           <h4>Fill and stroke</h4>
-          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} onPreview={preview("fill")} />}
-          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview("stroke")} />
+          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} onPreview={preview('fill')} />}
+          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
             <label className="de-num" title="Dash: the lengths of each dash and gap, like 4 2">
@@ -614,7 +614,7 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
             {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
               <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
             )}
-            {(l.type === "rect" || l.type === "path") && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
+            {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
           </div>
           {l.type === 'rect' && (
             <>
@@ -655,7 +655,7 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
             </select>
           </label>
           {/* the first run's color (or the layer's fill), set on every run */}
-          <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview("color")} />
+          <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />
           <div className="de-grid">
             <Num label="Size" value={fin(run?.size, 24)} onCommit={v => set({ size: v })} />
             <label className="de-num" title="Weight">

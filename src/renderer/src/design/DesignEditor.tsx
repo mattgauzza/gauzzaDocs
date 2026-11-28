@@ -22,7 +22,7 @@ import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
 import { TextSessions, runsIn } from './textSession'
-import { type LastChange, joinsStep, serial, trimUndo } from './undo'
+import { type LastChange, joinsStep, previewSlot, serial, trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { type Placed, deltaIn, placeAll } from './selection'
 import './design.css'
@@ -139,6 +139,8 @@ export default function DesignEditor(props: EditorProps) {
    * these props set, through the op's own code, and nothing is applied until the gesture ends.
    */
   const [panelEdit, setPanelEdit] = useState<PanelEdit | null>(null)
+  /** Where the newest panel preview is held, so a set clears the one it went out with (see previewSlot). */
+  const [panelSlot] = useState(() => previewSlot<PanelEdit>(setPanelEdit))
   /** What the file on disk holds: a save sends only the other assets. */
   const saves = useRef(new DesignSaves(loaded?.file.assets ?? {}))
   /** The thumbnail saves carry: drawn anew when the file's doesn't show the design saved. */
@@ -969,13 +971,13 @@ export default function DesignEditor(props: EditorProps) {
           design={file.design}
           layers={picked}
           onSet={(ids, p, liveChange) => {
-            // a panel preview stays until its op is in, so the layer never shows its old paint for a frame
-            const shown = panelEdit
-            const done = () => setPanelEdit(cur => (cur === shown ? null : cur))
+            // a panel preview stays until its op is in, so the layer never shows its old paint for a frame; the newest
+            // preview (shown even if not yet rendered) is the one this set clears
+            const done = panelSlot.sending()
             if (!board) return done()
             void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined).finally(done)
           }}
-          onPreview={(ids, p) => setPanelEdit(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
+          onPreview={(ids, p) => panelSlot.show(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
           onCombine={op => void combine(op)}
           onFlip={flip}
           onAlign={alignTo}

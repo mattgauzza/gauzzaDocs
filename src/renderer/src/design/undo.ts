@@ -52,6 +52,32 @@ export function joinsStep(last: LastChange | null, merge: string | undefined, no
 }
 
 /**
+ * The properties panel's preview on the canvas, held where the newest is always read, never as a value a past render
+ * captured (a stop's last frame can be shown and released before the editor renders it). `show` sets it (null clears
+ * it); `sending`, called as the set goes out, gives what clears it once the set is in, unless a newer preview was
+ * shown meanwhile. `onChange` hears every change, to draw it.
+ */
+export function previewSlot<T>(onChange: (v: T | null) => void): { readonly current: T | null; show(v: T | null): void; sending(): () => void } {
+  let current: T | null = null
+  const set = (v: T | null) => {
+    current = v
+    onChange(v)
+  }
+  return {
+    get current() {
+      return current
+    },
+    show: set,
+    sending() {
+      const sent = current
+      return () => {
+        if (sent !== null && current === sent) set(null)
+      }
+    }
+  }
+}
+
+/**
  * A queue that runs jobs one at a time, in the order given: each starts once the one before has settled. The design
  * editor's ops, undo and redo all go through one, so an undo always comes after the commits asked for before it.
  */
