@@ -1,0 +1,230 @@
+import { useMemo, useState } from 'react'
+import { fin } from '../../../shared/design/geometry'
+import { walk } from '../../../shared/design/model'
+import type { Design, Layer, Paint } from '../../../shared/design/types'
+import type { AgentOp } from '../../../shared/types'
+
+/** A paint's color, with a style paint's own color; null for none or a gradient. */
+export function paintHex(design: Design, paint: Paint | null | undefined): string | null {
+  if (!paint) return null
+  if (paint.type === 'color') return paint.color
+  if (paint.type === 'style') return design.styles?.colors?.find(c => c.name === paint.ref)?.color ?? null
+  return null
+}
+
+/** The paint a layer's color style would replace: a text's first run (else its fill), a line's stroke, a shape's fill. */
+function paintOf(l: Layer): Paint | null | undefined {
+  if (l.type === 'text') return l.runs?.[0]?.color ?? l.fill
+  if (l.type === 'line') return l.stroke ?? l.fill
+  return l.fill
+}
+
+/** The prop that writes a layer's main color, or null when it has none. */
+function colorProp(l: Layer): 'fill' | 'stroke' | 'color' | null {
+  if (l.type === 'rect' || l.type === 'ellipse' || l.type === 'path') return 'fill'
+  if (l.type === 'line') return 'stroke'
+  if (l.type === 'text') return 'color'
+  return null
+}
+
+/** The first "<base> <n>" no style has yet. */
+function freeName(design: Design, base: string): string {
+  const taken = new Set([...(design.styles?.colors ?? []), ...(design.styles?.text ?? [])].map(s => s.name))
+  let n = 1
+  while (taken.has(`${base} ${n}`)) n++
+  return `${base} ${n}`
+}
+
+/**
+ * Picks a color style for a paint. Choosing one paints with it; "No style" keeps the color it shows as a plain one.
+ * Shows only when the design has color styles (or the paint already uses one).
+ */
+export function StylePick(p: { design: Design; paint: Paint | null | undefined; label: string; onPick(paint: string): void }) {
+  const names = p.design.styles?.colors?.map(c => c.name) ?? []
+  const current = p.paint?.type === 'style' ? p.paint.ref : ''
+  if (!p.paint || (!names.length && !current)) return null
+  return (
+    <select
+      className="de-style-pick"
+      aria-label={`${p.label} style`}
+      title={current ? `Style ${current}` : 'Paint with a color style'}
+      value={current}
+      onChange={e => {
+        const v = e.target.value
+        const hex = paintHex(p.design, p.paint)
+        if (v) p.onPick(`style:${v}`)
+        else if (hex) p.onPick(hex)
+      }}
+    >
+      <option value="">{current ? 'No style' : 'Style'}</option>
+      {current && !names.includes(current) && <option value={current}>{current} (missing)</option>}
+      {names.map(n => (
+        <option key={n} value={n}>
+          {n}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+/** A name that turns into a field on double-click, committing on Enter or blur and going back on Escape. */
+function Named(p: { value: string; label: string; onCommit(v: string): void; onClick?(): void; title?: string; children?: React.ReactNode }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const done = (ok: boolean) => {
+    const v = draft?.trim()
+    setDraft(null)
+    if (ok && v && v !== p.value) p.onCommit(v)
+  }
+  if (draft !== null) {
+    return (
+      <input
+        className="de-rename"
+        aria-label={p.label}
+        autoFocus
+        value={draft}
+        spellCheck={false}
+        onChange={e => setDraft(e.target.value)}
+        onFocus={e => e.currentTarget.select()}
+        onBlur={() => done(true)}
+        onKeyDown={e => {
+          if (e.key === 'Enter') done(true)
+          else if (e.key === 'Escape') done(false)
+          e.stopPropagation()
+        }}
+      />
+    )
+  }
+  return (
+    <button className="de-lib-name" title={p.title} onClick={p.onClick} onDoubleClick={() => setDraft(p.value)}>
+      {p.children}
+      <span>{p.value}</span>
+    </button>
+  )
+}
+
+interface LibraryProps {
+  design: Design
+  /** the selected layers */
+  layers: Layer[]
+  /** Runs ops on the current artboard as one undo step (a refusal shows as a message). */
+  run(ops: AgentOp[]): void
+  /** Places an instance of a component at the middle of the artboard in view. */
+  onPlace(component: string): void
+  /** Makes a component of the selected layers. */
+  onCreate(): void
+}
+
+/**
+ * The design's color styles, text styles and components, below the layer properties. A color style click paints the
+ * selection with it; a text style click gives the selected text its font, size and weight; "Place" puts an instance of
+ * a component on the artboard in view. A double-click renames.
+ */
+export function Library(p: LibraryProps) {
+  const { design, layers } = p
+  const colors = design.styles?.colors ?? []
+  const texts = design.styles?.text ?? []
+  const comps = design.components ?? []
+  const counts = useMemo(() => {
+    const n = new Map<string, number>()
+    const roots = [...design.artboards.flatMap(a => a.layers), ...comps.flatMap(c => (c.root ? [c.root] : []))]
+    walk(roots, l => {
+      if (l.type === 'instance') n.set(l.component, (n.get(l.component) ?? 0) + 1)
+    })
+    return n
+  }, [design])
+
+  const paintable = layers.filter(l => colorProp(l))
+  const apply = (name: string) =>
+    p.run(paintable.map(l => ({ op: 'set', layer: l.id, props: { [colorProp(l)!]: `style:${name}` } })))
+  const one = layers.length === 1 ? layers[0] : null
+  const fillHex = one ? paintHex(design, paintOf(one)) : null
+  const addColor = () => fillHex && p.run([{ op: 'style', color: { name: freeName(design, 'Color'), color: fillHex } }])
+
+  const texted = layers.filter(l => l.type === 'text')
+  const applyText = (i: number) => {
+    const run = texts[i].run
+    const props: Record<string, unknown> = { font: run.font, size: run.size }
+    if (run.letterSpacing !== undefined) props.letterSpacing = run.letterSpacing
+    if (run.lineHeight !== undefined) props.lineHeight = run.lineHeight
+    p.run(texted.map(l => ({ op: 'set', layer: l.id, props })))
+  }
+  const oneText = one?.type === 'text' ? one : null
+  const addText = () => {
+    const r = oneText?.runs?.[0]
+    if (!r) return
+    const { text: _text, ...run } = r
+    p.run([{ op: 'style', text: { name: freeName(design, 'Text'), run } }])
+  }
+
+  return (
+    <>
+      <section className="de-lib">
+        <h4>Color styles</h4>
+        {!colors.length && <p className="de-line muted">No color styles yet</p>}
+        {colors.map(c => (
+          <div className="de-lib-row" key={c.name}>
+            <Named
+              value={c.name}
+              label="Style name"
+              title={paintable.length ? `Paint the selection with ${c.name}` : 'Select a shape or text to paint it with this style'}
+              onClick={() => paintable.length && apply(c.name)}
+              onCommit={to => p.run([{ op: 'style', rename: { from: c.name, to } }])}
+            >
+              <i className="de-swatch" style={{ background: c.color }} />
+            </Named>
+            <button className="de-x" aria-label={`Delete style ${c.name}`} title="Delete this style" onClick={() => p.run([{ op: 'style', remove: c.name }])}>
+              &times;
+            </button>
+          </div>
+        ))}
+        <button className="btn sm" disabled={!fillHex} onClick={addColor}>
+          Add the fill as a color style
+        </button>
+      </section>
+      <section className="de-lib">
+        <h4>Text styles</h4>
+        {!texts.length && <p className="de-line muted">No text styles yet</p>}
+        {texts.map((s, i) => (
+          <div className="de-lib-row" key={s.name}>
+            <Named
+              value={s.name}
+              label="Style name"
+              title={texted.length ? `Give the selected text ${s.run.font?.family} ${fin(s.run.size, 0)}` : 'Select text to apply this style'}
+              onClick={() => texted.length && applyText(i)}
+              onCommit={to => p.run([{ op: 'style', rename: { from: s.name, to } }])}
+            />
+            <span className="muted de-note">{`${fin(s.run.size, 0)} / ${s.run.font?.weight ?? 400}`}</span>
+            <button className="de-x" aria-label={`Delete style ${s.name}`} title="Delete this style" onClick={() => p.run([{ op: 'style', remove: s.name }])}>
+              &times;
+            </button>
+          </div>
+        ))}
+        <button className="btn sm" disabled={!oneText} onClick={addText}>
+          Add the text as a text style
+        </button>
+      </section>
+      <section className="de-lib">
+        <h4>Components</h4>
+        {!comps.length && <p className="de-line muted">No components yet</p>}
+        {comps.map(c => {
+          const n = counts.get(c.id) ?? 0
+          return (
+            <div className="de-lib-row" key={c.id}>
+              <Named value={c.name} label="Component name" onCommit={name => p.run([{ op: 'component', action: 'rename', component: c.id, name }])} />
+              <span className="muted de-note">{n === 1 ? '1 instance' : `${n} instances`}</span>
+              <button className="btn sm" title="Put an instance on the artboard in view" onClick={() => p.onPlace(c.id)}>
+                Place
+              </button>
+              <button className="de-x" aria-label={`Delete component ${c.name}`} title="Delete this component" onClick={() => p.run([{ op: 'component', action: 'delete', component: c.id }])}>
+                &times;
+              </button>
+            </div>
+          )
+        })}
+        <button className="btn sm" disabled={!layers.length} onClick={p.onCreate}>
+          Create component from selection
+        </button>
+      </section>
+    </>
+  )
+}

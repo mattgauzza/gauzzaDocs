@@ -45,10 +45,17 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 one. Nothing left is refused. Runs paper.js, loaded on first use
  *   mask { layers, name? } -> { id }            groups siblings as group does, clipped to the bottom one
  *   unmask { layer } -> { id }                  the group stops clipping
+ *   component { action: create, layers, name? } -> { component, id }: sibling layers become a component (their group is
+ *                                                 its root) and an instance takes their place, drawn the same.
+ *                                                 Connectors joining them to layers outside are refused
+ *                                               { action: detach, layer } -> { id }: an instance becomes a group of
+ *                                                 copies (new ids) with its overrides applied
+ *                                               { action: rename, component, name }   { action: delete, component }
+ *                                                 (refused while instances use it, listing up to 20 of their ids)
  *   align { layers, edge, to?: selection|artboard } -> { ids }      distribute { layers, axis: x|y } -> { ids }
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
- *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name } -> { colors, text }
+ *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
  *   svg { svg, name?, parent?, index?, x?, y? } -> { id, removed, kept }      svg { get: layer | true } -> { svg }
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
  *     spec: { name, direction?: right|down|left|up, spacing?, nodes: [{ id, label, in?, icon? }],
@@ -121,7 +128,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -166,6 +173,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return maskOp(d, op)
     case 'unmask':
       return unmaskOp(d, op)
+    case 'component':
+      return componentOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -805,23 +814,27 @@ function roomForSvg(d: Draft, layers: Layer[]): void {
   if (adding && svgMarkupOf(d.design) + adding > MAX_SVG_MARKUP) throw new OpError(SVG_LAYERS_FULL)
 }
 
+/** Gives every layer in `root` (a copy) a new id, and connectors inside it follow the copies of their ends. */
+function freshIds(d: Draft, root: Layer): void {
+  const map = new Map<string, string>()
+  walk([root], l => {
+    const id = newId(d.taken)
+    map.set(l.id, id)
+    l.id = id
+  })
+  walk([root], l => {
+    if (l.type !== 'connector') return
+    if (l.from && map.has(l.from.layer)) l.from = { ...l.from, layer: map.get(l.from.layer)! }
+    if (l.to && map.has(l.to.layer)) l.to = { ...l.to, layer: map.get(l.to.layer)! }
+  })
+}
+
 function duplicateOp(d: Draft, op: AgentOp): unknown {
   const board = boardOf(d, op)
   const src = layerOn(board, op.layer)
   roomForSvg(d, [src])
   const copy = structuredClone(src)
-  // every layer in the copy gets a new id, and connectors inside it follow the copies of their ends
-  const map = new Map<string, string>()
-  walk([copy], l => {
-    const id = newId(d.taken)
-    map.set(l.id, id)
-    l.id = id
-  })
-  walk([copy], l => {
-    if (l.type !== 'connector') return
-    if (l.from && map.has(l.from.layer)) l.from = { ...l.from, layer: map.get(l.from.layer)! }
-    if (l.to && map.has(l.to.layer)) l.to = { ...l.to, layer: map.get(l.to.layer)! }
-  })
+  freshIds(d, copy)
   shift(copy, op.dx === undefined ? 0 : coord('dx', op.dx), op.dy === undefined ? 0 : coord('dy', op.dy))
   const at = locate(board, src.id)
   at.list.splice(at.index + 1, 0, copy)
@@ -892,7 +905,34 @@ function styleOp(d: Draft, op: AgentOp): unknown {
   const styles = (d.design.styles ??= { colors: [], text: [] })
   styles.colors ??= []
   styles.text ??= []
-  if (op.color === undefined && op.text === undefined && op.remove === undefined) throw new OpError('"style" needs color, text or remove')
+  if (op.color === undefined && op.text === undefined && op.remove === undefined && op.rename === undefined) {
+    throw new OpError('"style" needs color, text, remove or rename')
+  }
+  if (op.rename !== undefined) {
+    const r = (op.rename ?? {}) as Record<string, unknown>
+    if (typeof op.rename !== 'object' || Array.isArray(op.rename)) throw new OpError('rename must be { from, to }')
+    const from = nameOf('style name', r.from)
+    const to = nameOf('new style name', r.to)
+    const hit = [...styles.colors, ...styles.text].filter(s => s.name === from)
+    if (!hit.length) throw new OpError(`No style "${from}"`)
+    if (from !== to) {
+      if ([...styles.colors, ...styles.text].some(s => s.name === to)) throw new OpError(`There's already a style "${to}"`)
+      for (const s of hit) s.name = to
+      // layers that paint with it follow, wherever they are
+      const follow = (p: unknown): void => {
+        if (p && typeof p === 'object' && (p as Paint).type === 'style' && (p as { ref?: unknown }).ref === from) (p as { ref: string }).ref = to
+      }
+      const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(c => (c.root ? [c.root] : []))]
+      walk(roots, l => {
+        follow(l.fill)
+        follow(l.stroke)
+        if (l.type === 'text') for (const run of l.runs ?? []) follow(run?.color)
+        if (l.type === 'instance') for (const o of Object.values(l.overrides ?? {})) (follow(o?.fill), follow(o?.stroke))
+      })
+      for (const s of styles.text) follow(s.run.color)
+      d.changes.push({ verb: `renamed style ${named(from)}`, names: [] })
+    }
+  }
   if (op.color !== undefined) {
     let name: string
     let value: unknown
@@ -984,6 +1024,149 @@ function svgOp(d: Draft, op: AgentOp): unknown {
   refit(board, new Set([g.id]))
   d.changes.push({ verb: `imported SVG as ${named(name)}`, names: [] })
   return { id: g.id, removed: r.removed, kept: r.kept }
+}
+
+// ---------- components ----------
+
+function componentOp(d: Draft, op: AgentOp): unknown {
+  switch (op.action) {
+    case 'create':
+      return createComponent(d, op)
+    case 'detach':
+      return detachInstance(d, op)
+    case 'rename': {
+      const c = componentOf(d, op.component)
+      const name = nameOf('name', op.name)
+      if ((d.design.components ?? []).some(x => x !== c && x.name === name)) throw new OpError(`There's already a component named "${name}"`)
+      c.name = name
+      d.changes.push({ verb: `renamed component ${named(name)}`, names: [] })
+      return { component: c.id }
+    }
+    case 'delete': {
+      const c = componentOf(d, op.component)
+      const users: string[] = []
+      const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(x => (x.root ? [x.root] : []))]
+      walk(roots, l => {
+        if (l.type === 'instance' && l.component === c.id) users.push(l.id)
+      })
+      if (users.length) throw new OpError(`Instances use the component "${c.name}": ${upTo(users, 20)}. Delete or detach them first.`)
+      if (d.design.artboards.some(a => a.diagrams?.some(x => x.nodeComponent === c.id))) {
+        throw new OpError(`A diagram draws its nodes with the component "${c.name}".`)
+      }
+      d.design.components = d.design.components.filter(x => x !== c)
+      d.changes.push({ verb: `deleted component ${named(c.name)}`, names: [] })
+      return { component: c.id }
+    }
+    default:
+      throw new OpError('component needs action: create, detach, rename or delete')
+  }
+}
+
+/** The layers become a component and an instance of it takes their place, so the artboard looks the same. */
+function createComponent(d: Draft, op: AgentOp): unknown {
+  const { board, layers } = selection(d, op)
+  const comps = (d.design.components ??= [])
+  let name: string
+  if (op.name === undefined) {
+    let n = 1
+    while (comps.some(c => c.name === `Component ${n}`)) n++
+    name = `Component ${n}`
+  } else {
+    name = nameOf('name', op.name)
+    if (comps.some(c => c.name === name)) throw new OpError(`There's already a component named "${name}"`)
+  }
+  // what the component would take with it: connectors must join layers on the same side, and a diagram's group stays
+  const inside = new Set<string>()
+  walk(layers, l => inside.add(l.id))
+  const cut: string[] = []
+  walk(board.layers, l => {
+    if (l.type !== 'connector') return
+    const ends = [l.from?.layer, l.to?.layer].filter((x): x is string => typeof x === 'string')
+    const within = inside.has(l.id)
+    if (ends.some(e => inside.has(e) !== within)) cut.push(l.id)
+  })
+  if (cut.length) throw new OpError(`Connectors join these layers to others: ${upTo(cut, 20)}. Delete them first.`)
+  if (board.diagrams?.some(x => typeof x.layer === 'string' && inside.has(x.layer))) throw new OpError("A diagram's group can't become a component")
+  const group = groupLayers(d, board, layers, name, 'Component')
+  const at = locate(board, group.id)
+  const id = newId(d.taken)
+  comps.push({ id, name, root: group })
+  const instance: Layer = {
+    id: newId(d.taken), name, type: 'instance', visible: true, locked: false, opacity: 1, blend: 'normal', x: group.x, y: group.y,
+    width: group.width, height: group.height, rotation: 0, scaleX: 1, scaleY: 1, component: id, overrides: {}
+  }
+  at.list.splice(at.index, 1, instance)
+  d.changes.push({ verb: `made component ${named(name)}`, names: [] })
+  return { component: id, id: instance.id }
+}
+
+/** An instance becomes a plain group of copies of its component's layers, with its overrides applied. */
+function detachInstance(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  const inst = layerOn(board, op.layer)
+  if (inst.type !== 'instance') throw new OpError(`"${inst.name}" isn't an instance`)
+  const comp = componentOf(d, inst.component)
+  if (!comp.root) throw new OpError(`The component "${comp.name}" has nothing in it`)
+  const attached: string[] = []
+  walk(board.layers, l => {
+    if (l.type === 'connector' && (l.from?.layer === inst.id || l.to?.layer === inst.id)) attached.push(l.id)
+  })
+  if (attached.length) throw new OpError(`Connectors are attached to ${inst.name}: ${attached.join(', ')}. Detach or delete them first.`)
+  roomForSvg(d, [comp.root])
+  const root = structuredClone(comp.root) as GroupLayer
+  const overrides = inst.overrides && typeof inst.overrides === 'object' ? inst.overrides : {}
+  walk([root], l => {
+    const o: Override | undefined = Object.hasOwn(overrides, l.id) ? overrides[l.id] : undefined
+    if (!o) return
+    if (o.fill !== undefined) {
+      if (l.type === 'text') for (const r of l.runs) r.color = structuredClone(o.fill)
+      else l.fill = structuredClone(o.fill)
+    }
+    if (o.stroke !== undefined) l.stroke = structuredClone(o.stroke)
+    if (typeof o.visible === 'boolean') l.visible = o.visible
+    if (typeof o.asset === 'string' && (l.type === 'image' || l.type === 'paint')) l.asset = o.asset
+    if (typeof o.text === 'string' && l.type === 'text') {
+      l.runs = l.runs.slice(0, 1).map(r => ({ ...r, text: o.text as string }))
+      delete l.glyphs
+    }
+  })
+  freshIds(d, root)
+  // the instance draws the root mapped onto its own box: scaled about the center, then moved to the instance's center
+  const r = boxOf(comp.root)
+  const b = boxOf(inst)
+  const [rx, ry] = centerOf(r)
+  const [bx, by] = centerOf(b)
+  shift(root, bx - rx, by - ry)
+  const sx = r.w ? b.w / r.w : 1
+  const sy = r.h ? b.h / r.h : 1
+  const plain =
+    !fin(root.rotation, 0) && fin(root.scaleX, 1) === 1 && fin(root.scaleY, 1) === 1 && fin(root.opacity, 1) === 1 &&
+    (!root.blend || root.blend === 'normal') && !root.shadow && !fin(root.blur, 0) && !root.timing
+  let group: GroupLayer
+  if (plain) group = root
+  else {
+    const c = boxOf(root)
+    group = {
+      id: newId(d.taken), name: inst.name, type: 'group', visible: true, locked: false, opacity: 1, blend: 'normal', x: c.x, y: c.y,
+      width: c.w, height: c.h, rotation: 0, scaleX: 1, scaleY: 1, children: [root]
+    }
+  }
+  group.name = inst.name
+  group.visible = inst.visible
+  group.locked = inst.locked
+  group.opacity = fin(inst.opacity, 1)
+  group.blend = inst.blend ?? 'normal'
+  group.rotation = fin(inst.rotation, 0)
+  group.scaleX = sx * fin(inst.scaleX, 1)
+  group.scaleY = sy * fin(inst.scaleY, 1)
+  if (inst.shadow) group.shadow = inst.shadow
+  if (fin(inst.blur, 0)) group.blur = inst.blur
+  if (inst.timing) group.timing = inst.timing
+  const at = locate(board, inst.id)
+  at.list.splice(at.index, 1, group)
+  if (at.parent) refit(board, new Set([at.parent.id]))
+  d.changes.push({ verb: 'detached', names: [inst.name] })
+  return { id: group.id }
 }
 
 // ---------- diagrams ----------

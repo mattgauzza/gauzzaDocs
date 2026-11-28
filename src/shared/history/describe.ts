@@ -77,6 +77,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     boolean: 'Combined shapes',
     mask: 'Masked layers',
     unmask: 'Released a mask',
+    component: 'Changed components',
     apply: 'Changed the design',
   },
 }

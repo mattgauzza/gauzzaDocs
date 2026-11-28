@@ -142,7 +142,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     .command('design')
     .description(
       'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, duplicate, artboard, ' +
-        'style, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
+        'style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -336,12 +336,61 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       .option('--size <px>', 'with --text: font size')
       .option('--weight <n>', 'with --text: font weight, like 400 or 700')
       .option('--remove <name>', 'remove a style no layer uses')
+      .option('--rename <old=new>', 'rename a style; the layers that use it follow')
   ).action(async (file: string, o) => {
+    let rename: { from: string; to: string } | undefined
+    if (o.rename !== undefined) {
+      const eq = String(o.rename).indexOf('=')
+      if (eq < 1) throw new Error('--rename takes the old and new names: --rename "Old=New"')
+      rename = { from: String(o.rename).slice(0, eq).trim(), to: String(o.rename).slice(eq + 1).trim() }
+    }
     if (o.text === undefined && (o.font !== undefined || o.size !== undefined || o.weight !== undefined)) throw new Error('--font, --size and --weight go with --text <name>')
     const font = o.weight !== undefined ? { family: o.font ?? DEFAULT_FONT.family, weight: o.weight } : o.font
     const text = o.text === undefined ? undefined : { name: o.text, run: { font, size: o.size } }
-    const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove }, o)) as { colors: string[]; text: string[] }
+    const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove, rename }, o)) as { colors: string[]; text: string[] }
     ctx.out(r, () => `Color styles: ${r.colors.join(', ') || '(none)'}\nText styles: ${r.text.join(', ') || '(none)'}`)
+  })
+
+  // ---------- components ----------
+  // One command (like diagram), so the options mean the same before and after the action word.
+  liveOptions(
+    onArtboard(
+      d
+        .command('component <file> [designFile]')
+        .usage(
+          '[options] <file>\n       gdocs design component detach <file> --layer <ref>\n       gdocs design component rename <file> --component <ref> --name <name>\n' +
+            '       gdocs design component delete <file> --component <ref>'
+        )
+        .description(
+          'make a component from layers (--layers, --name) and put an instance in their place. "component detach" turns an ' +
+            'instance into a plain group, "component rename" and "component delete" (not while instances use it) change the library'
+        )
+        .option('--layers <refs>', 'layers separated by commas: ids, names or paths')
+        .option('--layer <ref>', 'with detach: the instance')
+        .option('--component <ref>', 'with rename or delete: the component, by id or name')
+        .option('--name <name>', 'the component\'s name (with rename: the new name)')
+    )
+  ).action(async (first: string, second: string | undefined, o) => {
+    const action = ['detach', 'rename', 'delete'].includes(first) && second ? first : 'create'
+    const file = design(action === 'create' ? first : (second as string))
+    const need = (key: string, flag: string): void => {
+      if (o[key] === undefined) throw new Error(`${action === 'create' ? 'Making a component' : `component ${action}`} needs ${flag}`)
+    }
+    if (action === 'create') need('layers', '--layers <refs>')
+    if (action === 'detach') need('layer', '--layer <ref>')
+    if (action === 'rename') [need('component', '--component <ref>'), need('name', '--name <name>')]
+    if (action === 'delete') need('component', '--component <ref>')
+    const r = (await ctx.run(
+      file,
+      { op: 'component', action, layers: o.layers, layer: o.layer, component: o.component, name: o.name, artboard: o.artboard },
+      o
+    )) as { component?: string; id?: string }
+    ctx.out(r, () =>
+      action === 'create' ? `Made component ${r.component} and put instance ${r.id} in place.`
+      : action === 'detach' ? `Detached it as group ${r.id}.`
+      : action === 'rename' ? `Renamed component ${r.component}.`
+      : `Deleted component ${r.component}.`
+    )
   })
 
   // ---------- batches ----------

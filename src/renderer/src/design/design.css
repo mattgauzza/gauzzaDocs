@@ -101,6 +101,17 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-overrides { margin: 0; padding-left: 18px; font-size: 12px; }
 .de-overrides li { margin: 2px 0; }
 .de-props .btn { align-self: flex-start; }
+.de-props select.de-style-pick { width: 84px; flex: none; height: 24px; font-size: 12px; }
+
+/* the library: color styles, text styles and components */
+.de-lib-row { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; }
+.de-lib-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.de-lib-name:hover { background: var(--hover, rgba(127, 127, 127, .12)); }
+.de-lib-name span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.de-swatch { flex: none; width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--line); }
+.de-x { flex: none; width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.de-x:hover { background: var(--hover, rgba(127, 127, 127, .12)); color: var(--text); }
+.de-lib .de-rename { flex: 1; }
 
 /* the tool strip, and the pointer for the tool in hand */
 .de-tools { display: inline-flex; align-items: center; gap: 2px; }

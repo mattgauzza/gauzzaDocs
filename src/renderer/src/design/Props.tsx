@@ -5,6 +5,7 @@ import { walk } from '../../../shared/design/model'
 import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/design/types'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
+import { StylePick } from './Library'
 import { normalizeRotation } from './selection'
 
 const BLENDS: BlendMode[] = [
@@ -108,7 +109,8 @@ function PaintRow(p: { design: Design; label: string; paint: Paint | null | unde
         {p.label}
       </label>
       <input type="color" aria-label={`${p.label} color`} value={six(c)} disabled={!p.paint} onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)} />
-      {note && <span className="muted de-note" title={note}>{note}</span>}
+      <StylePick design={p.design} paint={p.paint} label={p.label} onPick={v => p.onPaint(v)} />
+      {note && p.paint?.type !== 'style' && <span className="muted de-note" title={note}>{note}</span>}
     </div>
   )
 }
@@ -131,6 +133,8 @@ interface Props {
   onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
   /** Combines the selected shapes into one (a boolean). */
   onCombine?(op: BooleanOp): void
+  /** Shown below the layer's properties (the library of styles and components). */
+  children?: React.ReactNode
 }
 
 /** What a boolean can combine, and its four buttons. */
@@ -165,6 +169,7 @@ export function Props(p: Props) {
           </section>
         )}
         {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} />}
+        {p.children}
       </div>
     </aside>
   )
@@ -247,6 +252,7 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
                 value={six(colorOf(design, run?.color ?? l.fill))}
                 onChange={e => set({ color: keepAlpha(e.target.value, colorOf(design, run?.color ?? l.fill)) }, true)}
               />
+              <StylePick design={design} paint={run?.color ?? l.fill} label="Text color" onPick={v => set({ color: v })} />
             </div>
           </div>
         </section>

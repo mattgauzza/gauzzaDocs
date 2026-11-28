@@ -66,12 +66,18 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
   takes every layer above away from the bottom one. A result with nothing left is refused
 - `mask { layers, name? }` -> `{ id }` groups layers (as `group` does) so the bottom one masks the rest (`clip`);
   `unmask { layer }` -> `{ id }` stops a group masking
+- `component { action: "create", layers, name? }` -> `{ component, id }` makes the layers (siblings) a component, whose
+  root is a group where they were, and puts an instance of it in their place, so the artboard looks the same. A
+  connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into
+  a group of copies (new ids) with its overrides applied. `{ action: "rename", component, name }` and
+  `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side
-- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name }` -> `{ colors, text }`
+- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
+  (a rename moves every layer that uses the style to the new name)
 - `svg { svg, name?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning it
   (`removed` says what went); `svg { get: layer | true }` -> `{ svg }`
 - `diagram { name?, spec | text }` -> `{ id, nodes, links, containers, note? }` lays a diagram out for you. `text` has one

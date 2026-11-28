@@ -178,6 +178,17 @@ gdocs design style post.gdesign --color Brand=#1a73e8
 gdocs design set post.gdesign --layer Background --fill style:Brand
 \`\`\`
 
+Make a component from layers you'll repeat. The layers become the component and an instance takes their place, so the
+design looks the same. Add more instances with \`add --type instance --props '{"component":"Card","x":80,"y":900}'\`,
+change one instance's text or color with \`set --part\`, and \`component detach\` turns an instance back into plain
+layers. A component can only be deleted once no instance uses it:
+
+\`\`\`
+gdocs design component post.gdesign --layers Card,CardTitle --name Card
+gdocs design add post.gdesign --type instance --props '{"component":"Card","x":80,"y":900}'
+gdocs design component detach post.gdesign --layer "Card 2"
+\`\`\`
+
 Send batches with apply. Several changes in one JSON array land as one step the person can undo, and nothing changes
 if one fails. \`gdocs ops\` lists every op:
 

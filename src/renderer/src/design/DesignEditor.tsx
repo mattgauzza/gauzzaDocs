@@ -16,6 +16,7 @@ import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type Drawn, type Sel } from './Canvas'
 import { Layers } from './Layers'
+import { Library } from './Library'
 import { Props } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
@@ -411,6 +412,21 @@ export default function DesignEditor(props: EditorProps) {
     const masks = layers.filter(p => p.layer.type === 'group' && p.layer.clip)
     void userOps(board, masks.map(p => ({ op: 'unmask', layer: p.layer.id })))
   }
+  /** The selected layers become a component and an instance takes their place, selected. */
+  const createComponent = async () => {
+    const { board, layers } = tops()
+    if (!layers.length) return say('Select the layers to make a component of.')
+    const r = await userOps(board, [{ op: 'component', action: 'create', layers: layers.map(p => p.layer.id) }])
+    if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  }
+  /** Every selected instance becomes a plain group of copies. */
+  const detach = async () => {
+    const { board, layers } = tops()
+    const found = layers.filter(p => p.layer.type === 'instance')
+    if (!found.length) return say('Select an instance to detach.')
+    const r = await userOps(board, found.map(p => ({ op: 'component', action: 'detach', layer: p.layer.id })))
+    if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  }
   const selectAll = () => {
     const s = selRef.current
     const b = boardOf(s.board)
@@ -444,6 +460,25 @@ export default function DesignEditor(props: EditorProps) {
     toolRef.current = t
     setToolState(t)
   }
+  /** The artboard in view: the one drawn under the middle of the canvas, else the one showing most, else the selected one. */
+  const boardInSight = (): Artboard | undefined => {
+    const view = scroller.current?.getBoundingClientRect()
+    const drawn = [...(scroller.current?.querySelectorAll<HTMLElement>('.de-board-area[data-board]') ?? [])].map(el => ({ id: el.dataset.board!, rect: el.getBoundingClientRect() }))
+    const id = view ? boardInView(drawn, view, selRef.current.board) : null
+    return boardOf(id ?? selRef.current.board) ?? fileRef.current.design.artboards[0]
+  }
+  /** An instance of a component at the middle of the artboard in view, selected. */
+  const placeInstance = async (component: string) => {
+    const b = boardInSight()
+    const c = fileRef.current.design.components?.find(x => x.id === component)
+    if (!b || !c) return
+    const w = c.root ? fin(c.root.width, 100) : 100
+    const h = c.root ? fin(c.root.height, 100) : 100
+    const props = { component, x: r2((b.width - w) / 2), y: r2((b.height - h) / 2) }
+    const r = await userOps(b.id, [{ op: 'add', type: 'instance', props }])
+    const ids = idsIn(r)
+    if (ids.length) select({ board: b.id, ids, scope: null })
+  }
   /**
    * Places a picture file at the middle of the artboard in view (the one drawn under the middle of the canvas, else the
    * one showing most, else the selected one), as one layer: refused when the file is too big, before it's read; scaled
@@ -451,10 +486,7 @@ export default function DesignEditor(props: EditorProps) {
    */
   const placePicture = async (f: File) => {
     if (f.size > MAX_IMAGE_FILE) return say(IMAGE_FILE_TOO_LARGE)
-    const view = scroller.current?.getBoundingClientRect()
-    const drawn = [...(scroller.current?.querySelectorAll<HTMLElement>('.de-board-area[data-board]') ?? [])].map(el => ({ id: el.dataset.board!, rect: el.getBoundingClientRect() }))
-    const id = view ? boardInView(drawn, view, selRef.current.board) : null
-    const b = boardOf(id ?? selRef.current.board) ?? fileRef.current.design.artboards[0]
+    const b = boardInSight()
     if (!b) return
     try {
       const data = await new Promise<string>((ok, no) => {
@@ -620,6 +652,10 @@ export default function DesignEditor(props: EditorProps) {
         else if (here && e.code === 'Digit7' && !e.shiftKey) run = () => void L.mask()
       } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'Digit7') {
         run = L.unmask
+      } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyK') {
+        run = () => void L.createComponent()
+      } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyB') {
+        run = () => void L.detach()
       } else if (here && !mod && !e.altKey) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
@@ -690,7 +726,10 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Exclude', run: () => void live.current.combine('exclude') },
         { label: '', sep: true },
         { label: 'Use as mask', shortcut: 'Ctrl+7', run: () => void live.current.mask() },
-        { label: 'Release mask', shortcut: 'Ctrl+Alt+7', run: () => live.current.unmask() }
+        { label: 'Release mask', shortcut: 'Ctrl+Alt+7', run: () => live.current.unmask() },
+        { label: '', sep: true },
+        { label: 'Create component', shortcut: 'Ctrl+Alt+K', run: () => void live.current.createComponent() },
+        { label: 'Detach instance', shortcut: 'Ctrl+Alt+B', run: () => void live.current.detach() }
       ],
       View: [
         { label: 'Zoom in', run: () => zoomBy(1) },
@@ -703,11 +742,11 @@ export default function DesignEditor(props: EditorProps) {
     return { ...m, Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
   }
   const live = useRef({
-    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, selectAll, escape, showAnchor,
+    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush
   })
   live.current = {
-    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, selectAll, escape, showAnchor,
+    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush
   }
 
@@ -894,7 +933,18 @@ export default function DesignEditor(props: EditorProps) {
             board && void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined)
           }
           onCombine={op => void combine(op)}
-        />
+        >
+          <Library
+            design={file.design}
+            layers={picked}
+            run={ops => {
+              void texts.end()
+              if (board) void userOps(board.id, ops)
+            }}
+            onPlace={c => void placeInstance(c)}
+            onCreate={() => void createComponent()}
+          />
+        </Props>
       </div>
       {msg && (
         <div className="toast" role="status">

@@ -976,3 +976,98 @@ test('a connector box follows its ends after they move, resize or rotate (so svg
     assert.deepEqual(box(link(r.file)), box(byName(again.file, 'Check')), JSON.stringify(op))
   }
 })
+
+// ---------- components ----------
+
+// no rasterizer here, so the layer wrappers (and an instance's identity transform) are dropped, leaving the shapes drawn
+const unid = (svg: string): string => svg.replace(/\s(?:data-)?id="[^"]*"/g, '').replace(/<\/?g\b[^>]*>/g, '')
+const drawn = (f: DesignFile, services: { fonts: FontSource }): string =>
+  unid(designToSvg(f.design, f.design.artboards[0].id, { fonts: services.fonts, assets: {}, mode: 'export' }))
+
+async function twoRects() {
+  const { file, services } = await fresh()
+  const r = await run(
+    file, services,
+    { op: 'add', type: 'rect', props: { name: 'Back', x: 100, y: 100, width: 200, height: 120, fill: '#ff0000' } },
+    { op: 'add', type: 'rect', props: { name: 'Front', x: 150, y: 140, width: 60, height: 40, fill: '#0000ff', stroke: '#00ff00' } }
+  )
+  return { file: r.file, services }
+}
+
+test('component create turns layers into a component and leaves an instance that draws the same', async () => {
+  const { file, services } = await twoRects()
+  const before = drawn(file, services)
+  const r = await run(file, services, { op: 'component', action: 'create', layers: ['Back', 'Front'], name: 'Card' })
+  assert.equal(r.file.design.components.length, 1)
+  const comp = r.file.design.components[0]
+  assert.equal(comp.name, 'Card')
+  assert.equal(r.result.component, comp.id)
+  assert.equal(comp.root.type, 'group')
+  assert.equal(comp.root.children.length, 2)
+  assert.equal(layers(r.file).length, 1)
+  const inst = layers(r.file)[0]
+  assert.equal(inst.type, 'instance')
+  assert.equal(inst.id, r.result.id)
+  assert.equal((inst as any).component, comp.id)
+  assert.equal(drawn(r.file, services), before)
+  assert.match(r.summary, /component/)
+})
+
+test('component create refuses a connector that would be cut off', async () => {
+  const { file, services } = await twoRects()
+  const c = await run(file, services, { op: 'add', type: 'rect', props: { name: 'Other', x: 400, y: 400, width: 50, height: 50 } },
+    { op: 'add', type: 'connector', props: { from: 'Back', to: 'Other' } })
+  await assert.rejects(applyDesignOp(c.file, { op: 'component', action: 'create', layers: ['Back', 'Front'] }, services), /connector/i)
+})
+
+test('component detach gives a group of copies with the overrides applied and new ids', async () => {
+  const { file, services } = await twoRects()
+  const made = await run(file, services, { op: 'component', action: 'create', layers: ['Back', 'Front'], name: 'Card' })
+  const comp = made.file.design.components[0]
+  const inner = (comp.root as any).children as Layer[]
+  const front = inner.find(l => l.name === 'Front')!
+  const set = await run(made.file, services, { op: 'set', layer: made.result.id, part: front.id, props: { fill: '#00ff00' } })
+  const d = await run(set.file, services, { op: 'component', action: 'detach', layer: made.result.id })
+  const g = layers(d.file)[0] as any
+  assert.equal(g.type, 'group')
+  assert.equal(g.id, d.result.id)
+  assert.equal(g.children.length, 2)
+  assert.deepEqual(g.children.map((c: Layer) => c.type), ['rect', 'rect'])
+  const ids = new Set([...inner.map(l => l.id), comp.root.id])
+  for (const c of [g, ...g.children]) assert.ok(!ids.has(c.id), 'new id')
+  assert.deepEqual(g.children.find((c: Layer) => c.name === 'Front').fill, { type: 'color', color: '#00ff00' })
+  assert.equal(drawn(d.file, services), drawn(set.file, services))
+  // the component itself is untouched
+  assert.deepEqual((comp.root as any).children.find((c: Layer) => c.name === 'Front').fill, { type: 'color', color: '#0000ff' })
+})
+
+test('component rename and delete; delete refuses while instances use it', async () => {
+  const { file, services } = await twoRects()
+  const made = await run(file, services, { op: 'component', action: 'create', layers: ['Back', 'Front'], name: 'Card' })
+  await assert.rejects(
+    applyDesignOp(made.file, { op: 'component', action: 'delete', component: 'Card' }, services),
+    (e: Error) => e.message.includes(made.result.id) && /instance/i.test(e.message)
+  )
+  const renamed = await run(made.file, services, { op: 'component', action: 'rename', component: 'Card', name: 'Tile' })
+  assert.equal(renamed.file.design.components[0].name, 'Tile')
+  const gone = await run(renamed.file, services, { op: 'delete', layer: made.result.id }, { op: 'component', action: 'delete', component: 'Tile' })
+  assert.equal(gone.file.design.components.length, 0)
+})
+
+test('style rename moves the layers that use it, and refuses a name already taken', async () => {
+  const { file, services } = await fresh()
+  const r = await run(
+    file, services,
+    { op: 'style', color: 'Brand=#112233' },
+    { op: 'style', color: 'Other=#445566' },
+    { op: 'add', type: 'rect', props: { name: 'Box', fill: 'style:Brand' } }
+  )
+  await assert.rejects(applyDesignOp(r.file, { op: 'style', rename: { from: 'Brand', to: 'Other' } }, services), /already a style/)
+  const n = await run(r.file, services, { op: 'style', rename: { from: 'Brand', to: 'Primary' } })
+  assert.deepEqual(n.file.design.styles.colors.map(c => c.name), ['Primary', 'Other'])
+  assert.deepEqual((byName(n.file, 'Box') as any).fill, { type: 'style', ref: 'Primary' })
+})
+
+test('component ops are described as changed components', () => {
+  assert.equal(describeOps(['component'], 'design'), 'Changed components')
+})
