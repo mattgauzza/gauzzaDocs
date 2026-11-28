@@ -16,6 +16,7 @@ import { Canvas, type Drawn, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Props } from './Props'
 import { rasterize, thumbnailSize } from './raster'
+import { trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { type Placed, deltaIn, placeAll } from './selection'
 import './design.css'
@@ -26,13 +27,12 @@ import './design.css'
  * and the selected layer's properties on the right. Everything that changes the design, the person's clicks and drags
  * as much as an agent's ops, goes through applyDesignOp (shared/ops/design.ts) exactly as on disk, one at a time, each
  * one undo step: an agent's named for it ("Claude: added 3 layers"), the person's for what it did ("set fill on Logo").
- * Undo keeps 100 designs. Fonts are measured with the installed faces the worker finds, and diagrams are laid out by the
+ * Undo keeps up to 100 designs and about 256 MB of them (trimUndo). Fonts are measured with the installed faces the worker finds, and diagrams are laid out by the
  * worker too (ELK can't run in this window). Layers an agent touches flash in its color.
  */
 
 /** Zoom levels, as a share of the design's own pixels. */
 const ZOOMS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4]
-const MAX_UNDO = 100
 /** Changes of one kind (a run of arrow nudges, a color being picked) closer together than this are one undo step. */
 const MERGE_MS = 1000
 /** How far Ctrl+D puts a copy from its layer. */
@@ -189,7 +189,7 @@ export default function DesignEditor(props: EditorProps) {
     if (merge && top && last?.key === merge && now - last.at < MERGE_MS) top.label = label
     else {
       past.current.push({ file: fileRef.current, label })
-      if (past.current.length > MAX_UNDO) past.current.shift()
+      past.current = trimUndo(past.current)
     }
     lastMerge.current = merge ? { key: merge, at: now } : null
     future.current = []
@@ -612,6 +612,14 @@ export default function DesignEditor(props: EditorProps) {
       .finally(() => {
         if (!gone) props.setHandle(handle)
       })
+      .then(() => {
+        // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
+        // in the home folder. Opening never writes the design file or adds a version.
+        const opened = loaded?.file
+        if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
+        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png))
+      })
+      .catch(() => {})
     return () => {
       gone = true
       props.setHandle(null)

@@ -134,6 +134,8 @@ export const api = {
   fontFaces: () => window.gd.call<FontRef[]>('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) to show the kind's icon. */
   designThumbnail: (path: string) => window.gd.call<string | null>('designThumbnail', path),
+  /** Keeps a thumbnail drawn when a design opened, for its Home card (the design file isn't written). */
+  designThumbCache: (path: string, png: Uint8Array) => window.gd.call<void>('designThumbCache', path, png),
   /** A design's artboards, from its open tab when it's open (Insert > Design). */
   designArtboards: (path: string) => window.gd.call<DesignArtboard[]>('designArtboards', path),
   /** File > Download for a design: saves every artboard as SVG or PNG where the person picks (null when they cancel). */

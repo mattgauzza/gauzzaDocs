@@ -513,6 +513,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
   fontFaces: () => work('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) for the kind's icon. */
   designThumbnail: (file: string) => work('designThumbnail', [file]),
+  /** A thumbnail drawn when a design opened, kept in the home folder for its Home card (the file itself isn't written). */
+  designThumbCache: (file: string, png: Uint8Array) => work('designThumbCache', [file, png]),
   // ---------- a design into a document (Insert > Design): read-only ops, live when the design is open ----------
   /** A design's artboards, [{ id, name, width, height }]. */
   designArtboards: async (file: string) => ((await readDesign(file, { op: 'read' })) as { artboards: unknown[] }).artboards,

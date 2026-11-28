@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 import path from 'node:path'
 import { kindOf } from '../shared/kinds'
 import type { FilePayload, OpenFile } from '../shared/types'
@@ -13,6 +14,7 @@ import { type WriteContext, guardedWrite, writeAtomic } from './history'
 import { newDeck } from '../shared/slides/model' // slides
 import { DEFAULT_DESIGN_PRESET, newDesign } from '../shared/design/model'
 import { LARGE_BYTES } from './large'
+import { HOME } from './paths'
 import { extOf } from '../shared/kinds'
 
 /** `full` forces loading everything (offline edits of huge files); the window never asks for that. */
@@ -55,13 +57,47 @@ export async function designThumbnail(file: string): Promise<string | null> {
   if (!st?.isFile() || st.size > THUMBNAIL_FILE_LIMIT) return null
   const known = thumbnails.get(p)
   if (known && known.size === st.size && known.mtime === st.mtimeMs) return known.url
-  const png = await fs.promises.readFile(p).then(b => readDesignThumbnail(new Uint8Array(b)), () => null)
+  const png = (await fs.promises.readFile(p).then(b => readDesignThumbnail(new Uint8Array(b)), () => null)) ?? (await cachedThumbnail(p, st))
   const url = png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
   thumbnails.delete(p)
   thumbnails.set(p, { size: st.size, mtime: st.mtimeMs, url })
   // the oldest go first
   while (thumbnails.size > 200) thumbnails.delete(thumbnails.keys().next().value!)
   return url
+}
+
+/** Where a design's redrawn thumbnail is kept, under the home folder: never in the design file (opening one writes nothing to it). */
+function thumbCacheFiles(p: string): { png: string; meta: string } {
+  const base = path.join(HOME, 'thumbs', crypto.createHash('sha256').update(p).digest('hex'))
+  return { png: base + '.png', meta: base + '.json' }
+}
+
+/** The thumbnail drawn for a design when it opened, if the file's size and modified time are still what they were then. */
+async function cachedThumbnail(p: string, st: { size: number; mtimeMs: number }): Promise<Uint8Array | null> {
+  try {
+    const c = thumbCacheFiles(p)
+    const meta = JSON.parse(await fs.promises.readFile(c.meta, 'utf8')) as { size?: unknown; mtime?: unknown }
+    if (meta.size !== st.size || meta.mtime !== st.mtimeMs) return null
+    return new Uint8Array(await fs.promises.readFile(c.png))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Keeps a thumbnail the editor drew for a design whose own was stale or missing, in the home folder beside the file's
+ * size and modified time, so the Home card shows it until the file changes. Never touches the design file.
+ */
+export async function designThumbCache(file: string, png: Uint8Array): Promise<void> {
+  const p = path.resolve(file)
+  if (kindOf(p) !== 'design') return
+  const st = await fs.promises.stat(p).catch(() => null)
+  if (!st?.isFile()) return
+  const c = thumbCacheFiles(p)
+  await fs.promises.mkdir(path.dirname(c.png), { recursive: true })
+  await fs.promises.writeFile(c.png, png)
+  await fs.promises.writeFile(c.meta, JSON.stringify({ size: st.size, mtime: st.mtimeMs }))
+  thumbnails.delete(p)
 }
 
 /** The file on disk, for a partial design save to copy its unchanged assets and thumbnail from (none when it's new). */

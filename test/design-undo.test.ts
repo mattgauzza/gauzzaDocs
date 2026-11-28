@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+
+// Always a fresh home, never inherited; set before the modules load.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-du-home-'))
+process.env.GAUZZADOCS_HOME = home
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-du-work-'))
+after(() => {
+  for (const dir of [work, home]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
+
+const { designWeight, trimUndo } = await import('../src/renderer/src/design/undo')
+const { designThumbnail, designThumbCache } = await import('../src/core/files')
+const { designZipBytes } = await import('../src/core/formats/design')
+const { newDesign } = await import('../src/shared/design/model')
+type Design = import('../src/shared/design/types').Design
+
+const MB = 1024 * 1024
+const withText = (n: number): Design => {
+  const d = newDesign('instagram')
+  ;(d.artboards[0].layers as unknown[]).push({ type: 'text', id: 't', name: 't', runs: [{ text: 'x'.repeat(n) }] })
+  return d
+}
+
+test('designWeight: 2 bytes a character, and asking twice walks once', () => {
+  const w = designWeight(withText(1_000_000))
+  assert.ok(w > 2 * MB * 0.95 && w < 3 * MB, String(w))
+  let reads = 0
+  const d = newDesign('instagram')
+  Object.defineProperty(d, 'format', { enumerable: true, get: () => (reads++, 1) })
+  designWeight(d)
+  const first = reads
+  assert.ok(first > 0)
+  designWeight(d)
+  assert.equal(reads, first)
+})
+
+test('trimUndo: the most steps, the budget, and the newest always', () => {
+  const small = newDesign('instagram')
+  const many = Array.from({ length: 150 }, (_, i) => ({ file: { design: small, assets: {} }, i }))
+  const kept = trimUndo(many)
+  assert.equal(kept.length, 100)
+  assert.equal(kept[0].i, 50)
+  const big = withText(50 * MB) // 100 MB
+  const heavy = Array.from({ length: 5 }, (_, i) => ({ file: { design: big, assets: {} }, i }))
+  assert.deepEqual(trimUndo(heavy).map(s => s.i), [3, 4])
+  const huge = [{ file: { design: withText(150 * MB), assets: {} } }]
+  assert.equal(trimUndo(huge).length, 1)
+})
+
+test('designThumbnail: a stale design shows its cached thumbnail until the file changes', async () => {
+  const file = path.join(work, 'stale.gdesign')
+  const design = { ...newDesign('instagram'), thumbnailStale: true }
+  fs.writeFileSync(file, await designZipBytes({ design, assets: {}, thumbnail: new Uint8Array([1, 2, 3]) }))
+  assert.equal(await designThumbnail(file), null)
+  const png = new Uint8Array([137, 80, 78, 71, 9])
+  await designThumbCache(file, png)
+  assert.equal(await designThumbnail(file), `data:image/png;base64,${Buffer.from(png).toString('base64')}`)
+  const t = new Date(Date.now() + 5000)
+  fs.utimesSync(file, t, t)
+  assert.equal(await designThumbnail(file), null)
+})
