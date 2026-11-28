@@ -141,7 +141,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, duplicate, artboard, ' +
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, copy-style, duplicate, artboard, ' +
         'style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
@@ -299,6 +299,33 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     if (o.axis !== 'x' && o.axis !== 'y') throw new Error('--axis must be x or y')
     const r = (await ctx.run(design(file), { op: 'flip', layers: o.layers, axis: o.axis, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => said(r, `Flipped ${idsOf(r)}.`))
+  })
+
+  liveOptions(
+    layersOption(
+      onArtboard(
+        d
+          .command('copy-style <file>')
+          .description(
+            "give layers the look of another: its fill, stroke, opacity, blend, shadows, blur and radius, and for text its font, " +
+              'size, weight and color. Each layer takes what its kind has'
+          )
+          .option('--from <layer>', 'the layer whose style to copy')
+          .option('--style <json>', 'the style as JSON properties instead, like {"fill":"#ff0000","opacity":0.5} ("-" or "@file" read it)')
+      )
+    )
+  ).action(async (file: string, o) => {
+    if ((o.from === undefined) === (o.style === undefined)) throw new Error('Give either --from (a layer) or --style (its properties)')
+    let style: unknown
+    if (o.style !== undefined) {
+      try {
+        style = JSON.parse(ctx.input(String(o.style)))
+      } catch (e) {
+        throw new Error(`--style must be a JSON object: ${(e as Error).message}`)
+      }
+    }
+    const r = (await ctx.run(design(file), { op: 'pasteStyle', layers: o.layers, from: o.from, style, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Pasted the style onto ${idsOf(r)}.`)
   })
 
   liveOptions(

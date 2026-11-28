@@ -3,7 +3,9 @@ import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import { parsePath } from '../../../shared/design/path'
-import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/design/types'
+import { shadowsOf } from '../../../shared/design/effects'
+import type { BlendMode, Design, Layer, Override, Paint, Shadow } from '../../../shared/design/types'
+import { MAX_SHADOWS } from '../../../shared/design/validate'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
@@ -85,12 +87,12 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
  * A number field: what's typed is read as a number, and anything else puts the old value back. A null value (layers
  * that differ) shows empty.
  */
-function Num(p: { value: number | null; onCommit(v: number): void; label: string; suffix?: string }) {
+function Num(p: { value: number | null; onCommit(v: number): void; label: string; suffix?: string; name?: string }) {
   return (
-    <label className="de-num" title={p.label}>
+    <label className="de-num" title={p.name ?? p.label}>
       <span>{p.label}</span>
       <Field
-        label={p.label}
+        label={p.name ?? p.label}
         value={p.value === null ? '' : fmt(p.value)}
         onCommit={v => {
           const n = Number(v.trim())
@@ -705,6 +707,7 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
           </div>
         </section>
       )}
+      <Effects layer={l} set={set} />
       {l.type === 'instance' && (
         <section>
           <h4>Component</h4>
@@ -740,6 +743,59 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
         </section>
       )}
     </>
+  )
+}
+
+/** What Add shadow adds: a soft drop shadow just below. */
+const NEW_SHADOW: Shadow = { x: 0, y: 4, blur: 8, color: '#00000040' }
+const SHADOW_KINDS: [string, string][] = [['drop', 'Drop'], ['inner', 'Inner']]
+
+/**
+ * A layer's shadows, each Drop or Inner with its offset, blur, spread, color and Remove, in paint order (the first
+ * drawn lowest), with Add shadow (up to 8); and the layer's blur. Every change sets the whole list as one undo step,
+ * a color picker dragged sharing one.
+ */
+function Effects({ layer: l, set }: { layer: Layer; set(props: Record<string, unknown>, live?: boolean): void }) {
+  const list = shadowsOf(l)
+  const write = (next: Shadow[], live?: boolean) => set({ shadows: next.length ? next : 'none' }, live)
+  const change = (i: number, patch: Partial<Shadow>, live?: boolean) => write(list.map((s, j) => (j === i ? { ...s, ...patch } : s)), live)
+  const full = list.length >= MAX_SHADOWS
+  return (
+    <section>
+      <h4>Effects</h4>
+      {list.map((s, i) => {
+        const name = `Shadow ${i + 1}`
+        return (
+          <div key={i} className="de-shadow" role="group" aria-label={name}>
+            <div className="de-prop-row">
+              <select className="de-shadow-kind" aria-label={`${name} kind`} value={s.inner ? 'inner' : 'drop'} onChange={e => change(i, { inner: e.target.value === 'inner' })}>
+                {SHADOW_KINDS.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input type="color" aria-label={`${name} color`} value={six(s.color)} onChange={e => change(i, { color: keepAlpha(e.target.value, s.color) }, true)} />
+              <button type="button" className="btn sm" title={`Remove ${name.toLowerCase()}`} onClick={() => write(list.filter((_, j) => j !== i))}>
+                Remove
+              </button>
+            </div>
+            <div className="de-grid de-grid-4">
+              <Num label="X" name={`${name} x`} value={fin(s.x, 0)} onCommit={v => change(i, { x: v })} />
+              <Num label="Y" name={`${name} y`} value={fin(s.y, 0)} onCommit={v => change(i, { y: v })} />
+              <Num label="Blur" name={`${name} blur`} value={fin(s.blur, 0)} onCommit={v => change(i, { blur: Math.max(0, v) })} />
+              <Num label="Spread" name={`${name} spread`} value={fin(s.spread, 0)} onCommit={v => change(i, { spread: v })} />
+            </div>
+          </div>
+        )
+      })}
+      <button type="button" className="btn sm" disabled={full} title={full ? `A layer can have at most ${MAX_SHADOWS} shadows` : 'Add a drop shadow'} onClick={() => write([...list, NEW_SHADOW])}>
+        Add shadow
+      </button>
+      <div className="de-grid">
+        <Num label="Blur" name="Layer blur" value={fin(l.blur, 0)} onCommit={v => set({ blur: Math.max(0, v) })} />
+      </div>
+    </section>
   )
 }
 

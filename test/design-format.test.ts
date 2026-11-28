@@ -828,7 +828,11 @@ const KNOWN_020 = (JSON.parse(fs.readFileSync('test/fixtures/known-0.2.0.json', 
 const NEW_KEYS: [kind: string, key: string][] = [
   ['rect', 'radii'],
   // border alignment, caps and joins (Task 12b)
-  ...(['rect', 'ellipse', 'line', 'path'] as const).flatMap(kind => (['strokeAlign', 'cap', 'join'] as const).map((key): [string, string] => [kind, key]))
+  ...(['rect', 'ellipse', 'line', 'path'] as const).flatMap(kind => (['strokeAlign', 'cap', 'join'] as const).map((key): [string, string] => [kind, key])),
+  // several shadows on every kind of layer, each shadow inner or not and with a spread (Task 12c, R17)
+  ...['rect', 'ellipse', 'line', 'path', 'text', 'image', 'paint', 'group', 'instance', 'connector', 'svg'].map((kind): [string, string] => [kind, 'shadows']),
+  ['shadow', 'inner'],
+  ['shadow', 'spread']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -876,4 +880,43 @@ test('validateDesign keeps border alignment, caps and joins, and drops ones it d
   assert.deepEqual([e.strokeAlign, e.cap], [undefined, 'square'])
   assert.ok(notes.some(n => /cap/.test(n)), notes.join('; '))
   assert.ok(notes.some(n => /strokeAlign/.test(n)), notes.join('; '))
+})
+
+test('validateDesign keeps up to 8 shadows, repairs a spread written as text, and keeps the list over a lone shadow (R17)', () => {
+  const read = (extra: Record<string, unknown>) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([rrect('r1', 'R', extra)]), notes).artboards[0].layers[0], notes }
+  }
+  const s = { x: 0, y: 4, blur: 8, color: '#00000040' }
+  const ten = read({ shadows: Array.from({ length: 10 }, () => s) })
+  assert.equal(ten.l.shadows?.length, 8)
+  assert.ok(ten.notes.some(n => /8 shadows/.test(n)), ten.notes.join('; '))
+  const text = read({ shadows: [{ ...s, spread: '2', inner: true }] })
+  assert.deepEqual(text.l.shadows, [{ ...s, spread: 2, inner: true }])
+  assert.ok(text.notes.some(n => /spread/.test(n)), text.notes.join('; '))
+  const both = read({ shadow: s, shadows: [s, { ...s, inner: true }] })
+  assert.equal(both.l.shadow, undefined)
+  assert.equal(both.l.shadows?.length, 2)
+  assert.ok(both.notes.some(n => /shadow/.test(n)), both.notes.join('; '))
+  // a list that isn't one, and a shadow in it without a color, go with a note
+  assert.equal(read({ shadows: 'big' }).l.shadows, undefined)
+  const bad = read({ shadows: [s, { x: 1 }] })
+  assert.deepEqual(bad.l.shadows, [s])
+  assert.ok(bad.notes.length > 0)
+  // a well-formed list reads back exactly, notes and all
+  const good = { shadows: [s, { ...s, spread: -2 }, { ...s, inner: true }] }
+  const back = read(good)
+  assert.deepEqual(back.l.shadows, good.shadows)
+  assert.deepEqual(back.notes, [])
+})
+
+test('a save refuses a layer with more than 8 shadows in reading\'s words', async () => {
+  const d = newDesign('instagram')
+  const s = { x: 0, y: 4, blur: 8, color: '#00000040' }
+  const layer = { ...rect('r', 'R'), shadows: Array.from({ length: 9 }, () => s) } as Layer
+  await assert.rejects(designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [layer] }] }, assets: {} }), { message: 'A layer can have at most 8 shadows.' })
+  const eight = { ...layer, shadows: layer.shadows!.slice(0, 8) } as Layer
+  const back = await readDesignZip(await designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [eight] }] }, assets: {} }))
+  assert.equal(back.notes, undefined)
+  assert.deepEqual(back.design.artboards[0].layers[0].shadows, eight.shadows)
 })

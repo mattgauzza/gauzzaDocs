@@ -112,6 +112,23 @@ test('flip --axis y mirrors layers, a bad axis is refused, and set --radius take
   assert.equal(r.radius, undefined)
 })
 
+test('copy-style --from Red --layers Blue gives Blue the look of Red, and --style takes properties as JSON', async () => {
+  const file = newDesign('Style')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Red', '--fill', '#ff0000', '--props', '{"shadows":[{"y":4,"blur":8},{"inner":true,"y":2,"blur":4}]}'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Blue', '--fill', '#0000ff'])
+  const out = ok(['design', 'copy-style', file, '--from', 'Red', '--layers', 'Blue'])
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  const [red, blue] = await layersOf()
+  assert.deepEqual(blue.fill, { type: 'color', color: '#ff0000' })
+  assert.deepEqual(blue.shadows, red.shadows)
+  assert.match(out, new RegExp(`Pasted the style onto ${blue.id}\\.`))
+  ok(['design', 'copy-style', file, '--style', '{"opacity":0.5}', '--layers', 'Blue'])
+  assert.equal((await layersOf())[1].opacity, 0.5)
+  const both = gdocs(['design', 'copy-style', file, '--layers', 'Blue'])
+  assert.notEqual(both.code, 0)
+  assert.match(both.stderr, /Give either --from \(a layer\) or --style \(its properties\)/)
+})
+
 test('svg --name Mark - with a script inside reports that it removed a script', () => {
   const file = newDesign('Mark')
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><script>alert(1)</script><circle cx="50" cy="50" r="40" fill="#336699"/></svg>'

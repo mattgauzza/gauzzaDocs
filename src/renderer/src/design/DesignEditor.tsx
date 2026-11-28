@@ -24,6 +24,7 @@ import { rasterize, thumbnailSize } from './raster'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, joinsStep, previewSlot, serial, trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
+import { copyStyle, styleToPaste } from './styleClipboard'
 import { type Placed, deltaIn, placeAll } from './selection'
 import './design.css'
 
@@ -439,6 +440,22 @@ export default function DesignEditor(props: EditorProps) {
     if (ids.length < 3) return say('Pick three or more layers that aren\'t locked to space them evenly.')
     void userOps(board, [{ op: 'distribute', layers: ids, axis }])
   }
+  /** Holds the first selected layer's style for Paste style, in this design tab or another (styleClipboard.ts). */
+  const copyStyleNow = () => {
+    const l = tops().layers[0]?.layer
+    if (!l) return say('Select a layer to copy its style.')
+    copyStyle(fileRef.current.design, l)
+    say(`Copied the style of ${l.name}.`)
+  }
+  /** The held style onto the selected layers that aren't locked, as one undo step. */
+  const pasteStyleNow = () => {
+    const style = styleToPaste(fileRef.current.design)
+    if (!style) return say("Copy a layer's style first (Ctrl+Alt+C).")
+    const { board, layers } = tops()
+    const ids = movable(layers)
+    if (!ids.length) return say('Select layers to paste the style onto.')
+    void userOps(board, [{ op: 'pasteStyle', layers: ids, style }])
+  }
   /** Every selected mask group stops clipping. */
   const unmask = () => {
     const { board, layers } = tops()
@@ -689,6 +706,10 @@ export default function DesignEditor(props: EditorProps) {
         run = () => void L.createComponent()
       } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyB') {
         run = () => void L.detach()
+      } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyC') {
+        run = L.copyStyleNow
+      } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyV') {
+        run = L.pasteStyleNow
       } else if (here && !mod && !e.altKey) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
@@ -743,6 +764,9 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
         { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
         { label: '', sep: true },
+        { label: 'Copy style', shortcut: 'Ctrl+Alt+C', run: () => live.current.copyStyleNow() },
+        { label: 'Paste style', shortcut: 'Ctrl+Alt+V', run: () => live.current.pasteStyleNow() },
+        { label: '', sep: true },
         { label: 'Group', shortcut: 'Ctrl+G', run: () => void live.current.group() },
         { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', run: () => void live.current.ungroup() }
       ],
@@ -782,11 +806,11 @@ export default function DesignEditor(props: EditorProps) {
   }
   const live = useRef({
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow
   })
   live.current = {
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow
   }
 
   useEffect(() => {

@@ -53,8 +53,11 @@ edit, or a whole `apply` batch, is one undo step.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, text, image, group, instance,
   connector. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
-  locked, fill, stroke, strokeWidth, dash, cap ("butt", "round" or "square"), join ("miter", "round" or "bevel"), shadow
-  `{ x, y, blur, color }`, blur, timing `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and path: "center",
+  locked, fill, stroke, strokeWidth, dash, cap ("butt", "round" or "square"), join ("miter", "round" or "bevel"), shadows
+  (a list of up to 8 `{ x, y, blur, spread?, color, inner? }`, drawn in order with the first lowest, or "none"; `spread`
+  in px grows a shadow or shrinks it when negative, `inner: true` draws it inside the layer; one plain drop shadow is
+  stored as `shadow`, anything else as `shadows`), shadow (one shadow, the same as a list of one), blur, timing
+  `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and path: "center",
   "inside" or "outside", where the border sits on the outline; text, lines and connectors draw it centered); radius
   (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
   stored as one radius, others as `radii`); d (path, SVG path data); text, runs, font, size, weight, italic, color,
@@ -85,6 +88,10 @@ edit, or a whole `apply` batch, is one undo step.
   mirrored place, so flipping again puts it back. A layer in a rotated group flips along the group's axes. Connectors
   follow their ends, so they're left out (noted); only connectors is refused. `read` flags a layer "flipped
   horizontally" or "flipped vertically"
+- `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
+  `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, opacity, blend, shadows, blur, radius, and
+  for text font, size, weight, italic, letterSpacing and lineHeight (a text's color is its fill). Each layer takes only
+  what its type has, so a radius never reaches an ellipse. Give one of `from` or `style`
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side

@@ -17,8 +17,9 @@ import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, propsOf, refit, shift, shortName,
-  upTo, fitConnectors, writeProps
+  STYLE_KEYS, styleKeysFor, styleProps, upTo, fitConnectors, writeProps
 } from './designLayers'
+import { shadowsOf, storeShadows } from '../design/effects'
 import { OpError, type OpHandler, type OpServices, str } from './types'
 
 /**
@@ -59,6 +60,10 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 moves to its mirrored place, so flipping twice gives it back.
  *                                                 Connectors are left to follow their ends (noted); only connectors
  *                                                 is refused. A diagram node flipped is pinned
+ *   pasteStyle { layers, from?, style? }       -> { ids }: the look of `from` (a layer) or `style` (props: fill, stroke,
+ *                                                 strokeWidth, dash, strokeAlign, cap, join, opacity, blend, shadows,
+ *                                                 blur, radius, font, size, weight, italic, letterSpacing, lineHeight)
+ *                                                 onto the layers, each taking the keys its type has
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
@@ -134,7 +139,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -183,6 +188,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return componentOp(d, op)
     case 'flip':
       return flipOp(d, op)
+    case 'pasteStyle':
+      return pasteStyleOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -685,7 +692,8 @@ function ungroupOp(d: Draft, op: AgentOp): unknown {
   }
   const dropped: string[] = []
   if (g.clip && kids.length > 1) dropped.push('clipping')
-  if (g.shadow) dropped.push('shadow')
+  const shadows = shadowsOf(g).length
+  if (shadows) dropped.push(shadows > 1 ? 'shadows' : 'shadow')
   if (fin(g.blur, 0)) dropped.push('blur')
   if (g.blend && g.blend !== 'normal') dropped.push('blend mode')
   if (g.timing) dropped.push('timing')
@@ -860,6 +868,44 @@ function flipOp(d: Draft, op: AgentOp): unknown {
   d.changes.push({ verb: 'flipped', names: flips.map(l => l.name) })
   const ids = flips.map(l => l.id)
   return flips.length < tops.length ? { ids, note: "Connectors follow the layers they join, so they weren't flipped." } : { ids }
+}
+
+/**
+ * Pastes a style onto layers (R24): the look of `from` (a layer on this artboard) or `style` (props, STYLE_KEYS only).
+ * Each layer takes the keys its type has, through writeProps, so a rect's radius never reaches an ellipse and text
+ * takes a fill as its color. The layer the style comes from is left as it is.
+ */
+function pasteStyleOp(d: Draft, op: AgentOp): unknown {
+  const given = (v: unknown) => v !== undefined && v !== null && v !== ''
+  if (given(op.from) === given(op.style)) throw new OpError('Give either from (a layer) or style (its properties).')
+  const refs = op.layers
+  if (!(Array.isArray(refs) ? refs.length : typeof refs === 'string' && refs.split(',').some(s => s.trim()))) {
+    throw new OpError('Pick layers to paste the style onto.')
+  }
+  const { board, layers } = selection(d, op)
+  let source: Layer | null = null
+  let style: Record<string, unknown>
+  if (given(op.from)) {
+    source = layerOn(board, op.from)
+    style = styleProps(d.design, source, { resolve: false })
+  } else {
+    const s = op.style
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw new OpError('style must be an object of properties, like { "fill": "#ff0000" }')
+    style = s as Record<string, unknown>
+    for (const k of Object.keys(style)) if (!STYLE_KEYS.includes(k)) throw new OpError(`A style doesn't take "${k}". It takes: ${STYLE_KEYS.join(', ')}`)
+  }
+  const onto = layers.filter(l => l !== source)
+  if (!onto.length) throw new OpError('Pick layers to paste the style onto.')
+  for (const l of onto) {
+    const takes = styleKeysFor(l.type)
+    // in STYLE_KEYS order, whatever order the style was given in, so a font comes before its weight
+    const props: Record<string, unknown> = {}
+    for (const k of takes) if (k in style) props[k] = style[k]
+    if (Object.keys(props).length) writeProps(d, board, l, props)
+  }
+  refit(board, new Set(onto.map(l => l.id)))
+  d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
+  return { ids: onto.map(l => l.id) }
 }
 
 /**
@@ -1220,7 +1266,7 @@ function detachInstance(d: Draft, op: AgentOp): unknown {
   const sy = r.h ? b.h / r.h : 1
   const plain =
     !fin(root.rotation, 0) && fin(root.scaleX, 1) === 1 && fin(root.scaleY, 1) === 1 && fin(root.opacity, 1) === 1 &&
-    (!root.blend || root.blend === 'normal') && !root.shadow && !fin(root.blur, 0) && !root.timing
+    (!root.blend || root.blend === 'normal') && !shadowsOf(root).length && !fin(root.blur, 0) && !root.timing
   let group: GroupLayer
   if (plain) group = root
   else {
@@ -1238,7 +1284,8 @@ function detachInstance(d: Draft, op: AgentOp): unknown {
   group.rotation = fin(inst.rotation, 0)
   group.scaleX = sx * fin(inst.scaleX, 1)
   group.scaleY = sy * fin(inst.scaleY, 1)
-  if (inst.shadow) group.shadow = inst.shadow
+  const shadows = shadowsOf(inst)
+  if (shadows.length) storeShadows(group, shadows)
   if (fin(inst.blur, 0)) group.blur = inst.blur
   if (inst.timing) group.timing = inst.timing
   const at = locate(board, inst.id)

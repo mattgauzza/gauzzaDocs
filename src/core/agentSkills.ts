@@ -177,6 +177,14 @@ Borders sit centered on the outline unless you set strokeAlign to inside or outs
 stroke takes cap (butt, round or square) and join (miter, round or bevel):
 \`gdocs design set post.gdesign --layer Card --props '{"strokeAlign":"inside","join":"round"}'\`.
 
+A layer takes up to 8 shadows, drawn in order with the first lowest. spread grows a shadow (negative shrinks it) and
+inner draws it inside the layer:
+\`gdocs design set post.gdesign --layer Card --props '{"shadows":[{"y":4,"blur":8,"color":"#00000040"},{"inner":true,"y":1,"blur":2,"color":"#ffffff80"}]}'\`.
+Give "none" to take them all off.
+
+Give layers the look of another with copy-style. Each one takes what its kind has, so text takes the color, font and
+size but not a radius: \`gdocs design copy-style post.gdesign --from Card --layers Card2,Card3\`.
+
 Group related layers, so they move and line up together:
 
 \`\`\`

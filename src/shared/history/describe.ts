@@ -79,6 +79,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     unmask: 'Released a mask',
     component: 'Changed components',
     flip: 'Flipped layers',
+    pasteStyle: 'Pasted a style',
     apply: 'Changed the design',
   },
 }

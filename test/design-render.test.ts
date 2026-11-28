@@ -664,3 +664,68 @@ test('caps and joins are written when set and not the default', async () => {
   // an aligned border keeps them on its stroke
   assert.match(await drawn(sq({ strokeAlign: 'inside', join: 'round' })), /stroke-width="20"[^>]*stroke-linejoin="round"/)
 })
+
+// ---------- Task 12c: several shadows, inner shadows and spread (R17) ----------
+
+/** The one filter a drawing holds. */
+const filterOf = (svg: string): string => {
+  const m = /<filter [^]*?<\/filter>/.exec(svg)
+  assert.ok(m, 'the drawing has a filter')
+  return m[0]
+}
+const drop = (more: Record<string, unknown> = {}) => ({ x: 0, y: 4, blur: 8, color: '#00000040', ...more })
+
+test('a 1a layer with one shadow draws exactly the filter it drew before several shadows came in', async () => {
+  const svg = await drawn(rect('r1', 'R', { shadow: { x: 2, y: 3, blur: 4, color: '#00000080' } }))
+  // captured from this commit's parent (b178702)
+  assert.equal(
+    filterOf(svg),
+    '<filter id="f-r1-1" filterUnits="userSpaceOnUse" x="-9" y="-9" width="138" height="88" color-interpolation-filters="sRGB">' +
+      '<feGaussianBlur in="SourceAlpha" stdDeviation="2"/><feOffset dx="2" dy="3" result="o"/>' +
+      '<feFlood flood-color="#000000" flood-opacity="0.502"/><feComposite in2="o" operator="in" result="s"/>' +
+      '<feMerge result="m"><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+  )
+  assert.match(svg, /filter="url\(#f-r1-1\)"/)
+})
+
+test('several shadows, spread and inner shadows draw in one filter that survives cleanSvg', async () => {
+  const two = await drawn(rect('r1', 'R', { shadows: [drop(), drop({ y: 12, blur: 24 })] }))
+  assert.equal(filterOf(two).match(/<feOffset /g)?.length, 2)
+  // drop shadows go under the layer in list order
+  assert.match(filterOf(two), /<feMerge result="m"><feMergeNode in="s"\/><feMergeNode in="s1"\/><feMergeNode in="SourceGraphic"\/><\/feMerge>/)
+  const wide = await drawn(rect('r1', 'R', { shadows: [drop({ spread: 4 })] }))
+  assert.match(filterOf(wide), /<feMorphology in="SourceAlpha" operator="dilate" radius="4"[^>]*\/><feGaussianBlur in="p"/)
+  const narrow = await drawn(rect('r1', 'R', { shadows: [drop({ spread: -2 })] }))
+  assert.match(filterOf(narrow), /<feMorphology in="SourceAlpha" operator="erode" radius="2"/)
+  const inner = await drawn(rect('r1', 'R', { shadows: [drop(), drop({ inner: true })] }))
+  const merge = /<feMerge result="m">([^]*?)<\/feMerge>/.exec(filterOf(inner))![1]
+  const nodes = [...merge.matchAll(/in="([^"]+)"/g)].map(m => m[1])
+  assert.equal(nodes.length, 3)
+  assert.ok(nodes.indexOf('SourceGraphic') < nodes.length - 1, `the inner shadow draws over the layer: ${nodes.join(', ')}`)
+  assert.equal(nodes.indexOf('SourceGraphic'), 1, 'the drop shadow draws under it')
+  // the inner shadow comes from the inverted alpha and is kept to the layer's own shape
+  assert.match(filterOf(inner), /<feFuncA type="table" tableValues="1 0"\/>/)
+  assert.match(filterOf(inner), /in2="SourceAlpha" operator="in"/)
+  // the layer blur goes over the merged result
+  assert.match(filterOf(await drawn(rect('r1', 'R', { shadows: [drop({ inner: true })], blur: 3 }))), /<\/feMerge><feGaussianBlur in="m" stdDeviation="3"\/><\/filter>$/)
+  for (const s of [two, wide, narrow, inner]) {
+    const clean = cleanSvg(s)
+    assert.deepEqual(clean.removed, [])
+    assert.equal(filterOf(clean.svg).replace(/\s+/g, ' '), filterOf(s).replace(/\s+/g, ' '), 'cleanSvg keeps the filter as it is')
+    assert.match(clean.svg, /filter="url\(#f-r1-1\)"/)
+  }
+})
+
+test("a shadow's offset and spread grow the filter region so nothing is cut off", async () => {
+  // the rect's box starts at x 10
+  const f = filterOf(await drawn(rect('r1', 'R', { shadows: [drop({ x: 10, y: 0, blur: 0, spread: 5 })] })))
+  const x = Number(/ x="(-?[\d.]+)"/.exec(f)![1])
+  assert.ok(x <= 10 - 15, `the region starts at ${x}`)
+  // a group's region holds its children's own shadows
+  const kid = rect('k1', 'K', { ...box(0, 0, 100, 100), shadows: [drop({ x: 40, y: 0, blur: 0 })] })
+  const g = { ...base, ...box(0, 0, 100, 100), id: 'g1', name: 'G', type: 'group', blur: 2, children: [kid] } as Layer
+  const gf = /<filter id="f-g1[^]*?<\/filter>/.exec(await drawn(g))![0]
+  const gx = Number(/ x="(-?[\d.]+)"/.exec(gf)![1])
+  const gw = Number(/ width="([\d.]+)"/.exec(gf)![1])
+  assert.ok(gx + gw >= 140, `the group's region reaches the child's shadow: ${gx} + ${gw}`)
+})

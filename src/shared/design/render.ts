@@ -1,3 +1,4 @@
+import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
@@ -552,7 +553,9 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   let b = l.type === 'text' ? textExtent(ctx.opts.fonts, l, overrideText) : boxOf(l)
   if (l.type === 'group') {
     walk(l.children ?? [], d => {
-      b = union(b, transformedBounds(d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), offCenter(d) ? alignedReach(d) : fin(d.strokeWidth, 0)), d))
+      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), offCenter(d) ? alignedReach(d) : fin(d.strokeWidth, 0))
+      // a child's own shadows and blur draw inside the group's filter too, so its region holds them
+      b = union(b, transformedBounds(hasEffects(d) ? grow(own, effectReach(d)) : own, d))
     })
   }
   // an aligned border reaches further than a centered one (its doubled stroke and miter tips: Ruling 16b)
@@ -560,26 +563,51 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
 }
 
 /**
- * An SVG 1.1 filter for the shadow and blur, as f-<key>-<n>. The region is in user space: the layer's drawn extent
- * grown by the shadow offset and three times each blur, so glyph shadows and blurs are never cut off.
+ * An SVG 1.1 filter for the shadows and blur, as f-<key>-<n>. The region is in user space: the layer's drawn extent
+ * grown by effectReach (the farthest shadow's offset, spread and three times its blur, and three times the layer
+ * blur), so glyph shadows and blurs are never cut off.
+ *
+ * Each shadow is its alpha (an inner one's inverted, so it's what lies outside the shape), grown or shrunk by its
+ * spread (feMorphology), blurred, offset and filled with its color; an inner one is then kept to the layer's own
+ * shape. Drop shadows merge under the layer in list order, inner shadows over it, and the layer blur goes over all
+ * of it (R17). The first shadow's results are named o and s, so a 1a layer with one shadow draws the very filter it
+ * drew before.
  */
 function filterFor(ctx: Ctx, l: Layer, key: string, extent: () => Box): string {
-  const sh = l.shadow
+  const shadows = shadowsOf(l)
   const blur = Math.max(0, fin(l.blur, 0))
-  if (!sh && !blur) return ''
+  if (!shadows.length && !blur) return ''
   const id = nextId(ctx, 'f', key)
-  const shBlur = sh ? Math.max(0, fin(sh.blur, 0)) : 0
-  const reach = (sh ? Math.abs(fin(sh.x, 0)) + Math.abs(fin(sh.y, 0)) + 3 * shBlur : 0) + 3 * blur + 2
-  const region = `filterUnits="userSpaceOnUse" ${boxAttrs(grow(extent(), reach))}`
+  const region = `filterUnits="userSpaceOnUse" ${boxAttrs(grow(extent(), effectReach(l)))}`
   let body = ''
   let input = 'SourceGraphic'
-  if (sh) {
-    // a shadow's blur is a radius, as in CSS: the deviation is half of it
-    const c = color(sh.color)
-    body +=
-      `<feGaussianBlur in="SourceAlpha" stdDeviation="${n(shBlur / 2)}"/><feOffset dx="${n(fin(sh.x, 0))}" dy="${n(fin(sh.y, 0))}" result="o"/>` +
-      `<feFlood flood-color="${c.hex}" flood-opacity="${n(c.alpha, 3)}"/><feComposite in2="o" operator="in" result="s"/>` +
-      `<feMerge result="m"><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge>`
+  if (shadows.length) {
+    const under: string[] = []
+    const over: string[] = []
+    shadows.forEach((sh, i) => {
+      const k = i ? String(i) : ''
+      let from = 'SourceAlpha'
+      if (sh.inner) {
+        body += `<feComponentTransfer in="SourceAlpha" result="v${k}"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer>`
+        from = `v${k}`
+      }
+      // a spread grows the shape (an inner shadow's inverted alpha, so the shadow reaches further in) or shrinks it
+      const spread = fin(sh.spread, 0)
+      if (spread) {
+        body += `<feMorphology in="${from}" operator="${spread > 0 ? 'dilate' : 'erode'}" radius="${n(Math.abs(spread))}" result="p${k}"/>`
+        from = `p${k}`
+      }
+      // a shadow's blur is a radius, as in CSS: the deviation is half of it
+      const c = color(sh.color)
+      body +=
+        `<feGaussianBlur in="${from}" stdDeviation="${n(Math.max(0, fin(sh.blur, 0)) / 2)}"/><feOffset dx="${n(fin(sh.x, 0))}" dy="${n(fin(sh.y, 0))}" result="o${k}"/>` +
+        `<feFlood flood-color="${c.hex}" flood-opacity="${n(c.alpha, 3)}"/><feComposite in2="o${k}" operator="in" result="s${k}"/>`
+      if (sh.inner) {
+        body += `<feComposite in="s${k}" in2="SourceAlpha" operator="in" result="i${k}"/>`
+        over.push(`i${k}`)
+      } else under.push(`s${k}`)
+    })
+    body += `<feMerge result="m">${[...under, 'SourceGraphic', ...over].map(x => `<feMergeNode in="${x}"/>`).join('')}</feMerge>`
     input = 'm'
   }
   if (blur) body += `<feGaussianBlur in="${input}" stdDeviation="${n(blur)}"/>`

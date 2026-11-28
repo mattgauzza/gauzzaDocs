@@ -7,7 +7,8 @@ import { cleanText, layoutText } from '../design/text'
 import type {
   Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, TextLayer, TextRun, Timing
 } from '../design/types'
-import { CAPS, JOINS, MAX_DASH, MAX_NAME, MAX_POINTS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
+import { shadowsOf, storeShadows } from '../design/effects'
+import { CAPS, JOINS, MAX_DASH, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
@@ -207,7 +208,7 @@ const BLENDS: BlendMode[] = [
 ]
 const COMMON = [
   'name', 'x', 'y', 'width', 'height', 'rotation', 'scaleX', 'scaleY', 'opacity', 'blend', 'visible', 'locked', 'fill',
-  'stroke', 'strokeWidth', 'dash', 'cap', 'join', 'shadow', 'blur', 'timing'
+  'stroke', 'strokeWidth', 'dash', 'cap', 'join', 'shadow', 'shadows', 'blur', 'timing'
 ]
 export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', 'color', 'align', 'valign', 'mode', 'letterSpacing', 'lineHeight', 'outlines']
 const BY_TYPE: Record<string, string[]> = {
@@ -392,13 +393,30 @@ export function endOf(board: Artboard, key: string, v: unknown): End {
   throw new OpError(`${key} must name a layer`)
 }
 
-function shadowOf(v: unknown): Shadow | undefined {
-  if (v === null || v === 'none') return undefined
-  if (!v || typeof v !== 'object') throw new OpError('shadow must be { x, y, blur, color } or none')
+/**
+ * One shadow from an op: x and y, blur (0 or more), spread (negative shrinks it), color (#00000040 when left out) and
+ * inner. A spread of 0 and inner false are left out, so a plain drop shadow is the shape 1a wrote (R17).
+ */
+function shadowOf(v: unknown, key = 'shadow'): Shadow {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    throw new OpError(`${key} must be { x, y, blur, spread?, color, inner? }${key === 'shadow' ? ' or none' : ''}`)
+  }
   const s = v as Record<string, unknown>
   const color = hexColor(s.color ?? '#00000040')
-  if (!color) throw new OpError('shadow color must be like #rrggbb or #rrggbbaa')
-  return { x: coord('shadow x', s.x ?? 0), y: coord('shadow y', s.y ?? 0), blur: size('shadow blur', s.blur ?? 0, 0), color }
+  if (!color) throw new OpError(`${key} color must be like #rrggbb or #rrggbbaa`)
+  const out: Shadow = { x: coord(`${key} x`, s.x ?? 0), y: coord(`${key} y`, s.y ?? 0), blur: size(`${key} blur`, s.blur ?? 0, 0), color }
+  const spread = s.spread === undefined ? 0 : within(`${key} spread`, s.spread, MAX_SIZE)
+  if (spread) out.spread = spread
+  if (s.inner !== undefined && bool(`${key} inner`, s.inner)) out.inner = true
+  return out
+}
+
+/** A layer's shadows from an op: a list of at most 8, or none (null, "none" or an empty list). */
+function shadowListOf(v: unknown): Shadow[] {
+  if (v === null || v === 'none') return []
+  if (!Array.isArray(v)) throw new OpError('shadows must be a list of { x, y, blur, spread?, color, inner? }, or none')
+  if (v.length > MAX_SHADOWS) throw new OpError(TOO_LONG.shadows)
+  return v.map((s, i) => shadowOf(s, `shadow ${i + 1}`))
 }
 
 const RADIUS_MESSAGE = 'radius must be a number or four numbers: top left, top right, bottom right, bottom left'
@@ -516,6 +534,72 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
   return out
 }
 
+// ---------- copy and paste style (R24) ----------
+
+/**
+ * What a style is: a layer's look, as props `set` takes. Fill and stroke with the stroke's width, dash, alignment, caps
+ * and joins; opacity, blend, shadows (the whole list) and blur; a rect's corner radius; and for text the first run's
+ * font, size, weight, italic, letter spacing and line height, with its color as fill. In this order, so a font comes
+ * before the weight and italic that pick its face.
+ */
+export const STYLE_KEYS: string[] = [
+  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'opacity', 'blend', 'shadows', 'blur', 'radius',
+  'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight'
+]
+/** The keys that paint a fill or stroke, which only layers that draw one take. */
+const PAINT_STYLE = new Set(['fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join'])
+/** Layers that draw a fill or stroke of their own: a group, picture, instance or svg layer would keep one it never draws. */
+const PAINTED = new Set(['rect', 'ellipse', 'line', 'path', 'text', 'connector'])
+
+/** The style keys a layer of this type takes, in STYLE_KEYS order. */
+export function styleKeysFor(type: string): string[] {
+  const takes = new Set([...COMMON, ...(BY_TYPE[type] ?? [])])
+  return STYLE_KEYS.filter(k => takes.has(k) && (PAINTED.has(type) || !PAINT_STYLE.has(k)))
+}
+
+/**
+ * A layer's style as props `set` takes (STYLE_KEYS, the ones its type has): what it leaves out at its default is given
+ * as that default (no stroke as "none", no shadows as an empty list), so pasting it makes another layer look the same.
+ * A paint is #hex, style:<name>, "none" or a gradient; with `resolve`, a color style becomes its color, for a design
+ * that may not have that style. Text's letter spacing and line height are given only when its first run sets them.
+ */
+export function styleProps(design: Design, l: Layer, opts: { resolve: boolean }): Record<string, unknown> {
+  const paint = (p: Paint | null | undefined): unknown => {
+    if (!p) return 'none'
+    if (p.type === 'color') return p.color
+    if (p.type === 'style') {
+      const named = opts.resolve && !p.ref.startsWith('kit/') ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
+      return named ?? `style:${p.ref}`
+    }
+    return structuredClone(p)
+  }
+  const keys = new Set(styleKeysFor(l.type))
+  const run = l.type === 'text' ? l.runs?.[0] : undefined
+  const out: Record<string, unknown> = {}
+  if (keys.has('fill')) out.fill = l.type === 'text' ? paint(run?.color ?? l.fill ?? { type: 'color', color: '#000000' }) : paint(l.fill)
+  if (keys.has('stroke')) out.stroke = paint(l.stroke)
+  // a stroke left at its width draws 1 px wide
+  if (keys.has('strokeWidth') && (typeof l.strokeWidth === 'number' || (l.stroke && l.type !== 'connector'))) out.strokeWidth = fin(l.strokeWidth, 1)
+  if (keys.has('dash')) out.dash = Array.isArray(l.dash) && l.dash.length ? [...l.dash] : 'none'
+  if (keys.has('strokeAlign')) out.strokeAlign = l.strokeAlign ?? 'center'
+  if (keys.has('cap')) out.cap = l.cap ?? 'butt'
+  if (keys.has('join')) out.join = l.join ?? 'miter'
+  out.opacity = fin(l.opacity, 1)
+  out.blend = l.blend || 'normal'
+  out.shadows = shadowsOf(l).map(s => ({ ...s }))
+  out.blur = fin(l.blur, 0)
+  if (keys.has('radius')) out.radius = Array.isArray(l.radii) && l.radii.length === 4 ? [...l.radii] : fin(l.radius, 0)
+  if (run && keys.has('font')) {
+    out.font = run.font.family
+    out.size = run.size
+    out.weight = run.font.weight
+    out.italic = run.font.style === 'italic'
+    if (typeof run.letterSpacing === 'number') out.letterSpacing = run.letterSpacing
+    if (typeof run.lineHeight === 'number') out.lineHeight = run.lineHeight
+  }
+  return out
+}
+
 /**
  * Writes props onto a layer. Text props reach every run; a new size of a path scales its data, and of a group its
  * children; x and y move a group's children with it. Coordinates are clamped to +/- MAX_COORD and sizes to MAX_SIZE.
@@ -556,9 +640,15 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         L[key] = within(key, v, MAX_SIZE)
         break
       case 'strokeWidth':
-      case 'blur':
         L[key] = size(key, v, 0)
         break
+      case 'blur': {
+        // no blur is left out, so a pasted style without one leaves no trace
+        const b = size(key, v, 0)
+        if (b) l.blur = b
+        else delete l.blur
+        break
+      }
       case 'radius': {
         // four equal corners are one radius, as 1a wrote it; corners that differ are radii, and radius goes (R16)
         const r = radiiOf(v)
@@ -625,12 +715,13 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         l.dash = lengths.map((x, i) => size(`dash ${i + 1}`, x, 0))
         break
       }
-      case 'shadow': {
-        const s = shadowOf(v)
-        if (s) l.shadow = s
-        else delete l.shadow
+      // one shadow or a list, stored as 1a stored one plain shadow, or as a list (R17)
+      case 'shadow':
+        storeShadows(l, v === null || v === 'none' ? [] : [shadowOf(v)])
         break
-      }
+      case 'shadows':
+        storeShadows(l, shadowListOf(v))
+        break
       case 'timing': {
         const t = timingOf(v)
         if (t) l.timing = t

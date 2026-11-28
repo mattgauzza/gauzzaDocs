@@ -8,9 +8,11 @@ import { designToSvg } from '../src/shared/design/render'
 import type { Design, DesignFile, Layer } from '../src/shared/design/types'
 import { describeOps } from '../src/shared/history/describe'
 import { applyDesignOp, designOps } from '../src/shared/ops/design'
+import { styleProps } from '../src/shared/ops/designLayers'
 import { isReadOp } from '../src/shared/ops/readOps'
 import type { AgentOp, FilePayload } from '../src/shared/types'
 import { corners, placeAll } from '../src/renderer/src/design/selection'
+import { clearStyle, copyStyle, styleToPaste } from '../src/renderer/src/design/styleClipboard'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const fontsOf = (d: Design): Promise<FontSource> => fontsFor(d, {}, async () => liberation, liberation)
@@ -1389,4 +1391,95 @@ test('border alignment on shapes, caps and joins on any stroke, and a gradient g
   assert.deepEqual(byName(radial.file, 'Box').fill, { type: 'radial', stops: [{ offset: 0, color: '#ffffff' }, { offset: 1, color: '#000000' }] })
   await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { fill: '{"type":"radial"' } }, services), { message: "fill: that JSON doesn't parse." })
   await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Box', props: { stroke: '{nope' } }, services), { message: "stroke: that JSON doesn't parse." })
+})
+
+// ---------- Task 12c: several shadows, inner shadows and spread; copy and paste style ----------
+
+test('set shadows keeps a list, one plain drop shadow as shadow, none removes both, and nine are refused (R17)', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(file, services, { op: 'add', type: 'rect', props: { name: 'Card', width: 100, height: 100 } })
+  const two = await run(f, services, {
+    op: 'set', layer: 'Card',
+    props: { shadows: [{ x: 0, y: 4, blur: 8, color: '#00000040' }, { inner: true, x: 0, y: 2, blur: 4, spread: 1, color: '#ffffff80' }] }
+  })
+  const card = byName(two.file, 'Card')
+  assert.deepEqual(card.shadows, [{ x: 0, y: 4, blur: 8, color: '#00000040' }, { x: 0, y: 2, blur: 4, spread: 1, color: '#ffffff80', inner: true }])
+  assert.equal(card.shadow, undefined)
+  const one = byName((await run(two.file, services, { op: 'set', layer: 'Card', props: { shadows: [{ x: 1, y: 1, blur: 2, color: '#000000' }] } })).file, 'Card')
+  assert.deepEqual(one.shadow, { x: 1, y: 1, blur: 2, color: '#000000' })
+  assert.equal(one.shadows, undefined)
+  const none = byName((await run(two.file, services, { op: 'set', layer: 'Card', props: { shadows: 'none' } })).file, 'Card')
+  assert.deepEqual([none.shadow, none.shadows], [undefined, undefined])
+  // set { shadow } is a list of one: an inner one goes in shadows
+  const inner = byName((await run(f, services, { op: 'set', layer: 'Card', props: { shadow: { inner: true, x: 0, y: 2, blur: 4 } } })).file, 'Card')
+  assert.deepEqual([inner.shadow, inner.shadows], [undefined, [{ x: 0, y: 2, blur: 4, color: '#00000040', inner: true }]])
+  // a spread of 0 and inner false are left out, so the shadow is a plain one again
+  const plain = byName((await run(f, services, { op: 'set', layer: 'Card', props: { shadows: [{ y: 2, spread: 0, inner: false }] } })).file, 'Card')
+  assert.deepEqual([plain.shadow, plain.shadows], [{ x: 0, y: 2, blur: 0, color: '#00000040' }, undefined])
+  const nine = Array.from({ length: 9 }, () => ({ x: 0, y: 1, blur: 2, color: '#000000' }))
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Card', props: { shadows: nine } }, services), { message: 'A layer can have at most 8 shadows.' })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Card', props: { shadows: [{ spread: 'wide' }] } }, services), { message: 'shadow 1 spread must be a number' })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'Card', props: { shadows: { x: 1 } } }, services), /shadows must be a list/)
+})
+
+test('pasteStyle gives each layer the look it can take, from a layer or from properties (R24)', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'style', color: 'Brand=#1a73e8' },
+    { op: 'add', type: 'rect', props: { name: 'Red', fill: '#ff0000', radius: 8, shadow: { x: 0, y: 4, blur: 8, color: '#00000040' } } },
+    { op: 'add', type: 'ellipse', props: { name: 'Round', fill: '#00ff00', stroke: '#000000', strokeWidth: 3 } },
+    { op: 'add', type: 'text', props: { name: 'Words', text: 'Hi', color: '#00ff00' } },
+    { op: 'add', type: 'text', props: { name: 'Bold', text: 'Big', size: 32, weight: 700 } },
+    { op: 'add', type: 'text', props: { name: 'Plain', text: 'Small', size: 12 } },
+    { op: 'add', type: 'rect', props: { name: 'Branded', fill: 'style:Brand' } }
+  )
+  const red = { type: 'color', color: '#ff0000' }
+  const onto = await run(f, services, { op: 'pasteStyle', from: 'Red', layers: ['Round'] })
+  assert.equal(onto.summary, 'pasted a style onto Round')
+  assert.deepEqual(onto.result.ids, [byName(f, 'Round').id])
+  const round = byName(onto.file, 'Round')
+  assert.deepEqual(round.fill, red)
+  assert.deepEqual(round.shadow, { x: 0, y: 4, blur: 8, color: '#00000040' })
+  assert.equal(round.stroke, null, "Red has no stroke, so Round's goes")
+  assert.equal(round.radius, undefined)
+  const words = byName((await run(f, services, { op: 'pasteStyle', from: 'Red', layers: 'Words' })).file, 'Words')
+  assert.deepEqual(words.fill, red)
+  assert.ok(words.type === 'text' && words.runs.every(r => r.color === undefined))
+  const plain = byName((await run(f, services, { op: 'pasteStyle', from: 'Bold', layers: ['Plain'] })).file, 'Plain')
+  assert.ok(plain.type === 'text')
+  assert.deepEqual([plain.runs[0].font.weight, plain.runs[0].size], [700, 32])
+  assert.equal(plain.runs[0].text, 'Small', 'the text stays its own')
+  // a style reference, as it is or as its color
+  assert.equal(styleProps(f.design, byName(f, 'Branded'), { resolve: true }).fill, '#1a73e8')
+  assert.equal(styleProps(f.design, byName(f, 'Branded'), { resolve: false }).fill, 'style:Brand')
+  assert.deepEqual(styleProps(f.design, byName(f, 'Red'), { resolve: false }).shadows, [{ x: 0, y: 4, blur: 8, color: '#00000040' }])
+  // properties given as they are
+  const given = await run(f, services, { op: 'pasteStyle', layers: ['Round', 'Words'], style: { fill: '#0000ff', opacity: 0.5 } })
+  assert.equal(given.summary, 'pasted a style onto 2 layers')
+  assert.deepEqual([byName(given.file, 'Round').fill, byName(given.file, 'Round').opacity], [{ type: 'color', color: '#0000ff' }, 0.5])
+  await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: ['Round'], style: { fill: 'style:Missing' } }, services), { message: 'No color style "Missing". Color styles: Brand' })
+  const either = 'Give either from (a layer) or style (its properties).'
+  await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: ['Round'], from: 'Red', style: { fill: '#000000' } }, services), { message: either })
+  await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: ['Round'] }, services), { message: either })
+  await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: [], from: 'Red' }, services), { message: 'Pick layers to paste the style onto.' })
+  await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: ['Round'], style: { text: 'Nope' } }, services), /A style doesn't take "text"/)
+  assert.equal(describeOps(['pasteStyle'], 'design'), 'Pasted a style')
+})
+
+test('the style clipboard keeps style references for the same design and colors for another', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(file, services, { op: 'style', color: 'Brand=#1a73e8' }, { op: 'add', type: 'rect', props: { name: 'B', fill: 'style:Brand' } })
+  clearStyle()
+  assert.equal(styleToPaste(f.design), null)
+  copyStyle(f.design, byName(f, 'B'))
+  assert.equal(styleToPaste(f.design)?.fill, 'style:Brand')
+  const other = newDesign('instagram')
+  assert.notEqual(other.id, f.design.id)
+  assert.equal(styleToPaste(other)?.fill, '#1a73e8')
+  // pasting it into the other design works there, where Brand doesn't exist
+  const { file: o } = await run({ design: other, assets: {} }, services, { op: 'add', type: 'ellipse', props: { name: 'E' } })
+  const pasted = await run(o, services, { op: 'pasteStyle', layers: ['E'], style: styleToPaste(o.design)! })
+  assert.deepEqual(byName(pasted.file, 'E').fill, { type: 'color', color: '#1a73e8' })
+  clearStyle()
 })

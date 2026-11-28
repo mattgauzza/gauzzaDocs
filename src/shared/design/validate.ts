@@ -26,6 +26,8 @@ export const MAX_STOPS = 256
 /** Most lengths a dash, and points a connector, may hold; reading drops a longer one. */
 export const MAX_DASH = 1000
 export const MAX_POINTS = 10_000
+/** Most shadows one layer holds (R17); reading keeps the first 8. */
+export const MAX_SHADOWS = 8
 /** An id: letters, digits, _ and -, at most 64 of them. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i
@@ -91,7 +93,8 @@ export const TOO_LONG = {
   label: `Labels can be at most ${count(MAX_NAME)} characters.`,
   stops: `Gradients can have at most ${MAX_STOPS} stops.`,
   dash: `A dash can have at most ${count(MAX_DASH)} lengths.`,
-  points: `A connector can have at most ${count(MAX_POINTS)} points.`
+  points: `A connector can have at most ${count(MAX_POINTS)} points.`,
+  shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`
 }
 
 // The zip itself: reading refuses one past these before it opens design.json (core/formats/design.ts).
@@ -122,14 +125,14 @@ interface Usage {
   runs: number; runsAt: string; layerText: number; layerTextAt: string; overrideText: number; text: number
   /**
    * How many values reading would drop or cut: svg layers over 5 MB, names and connector labels over 1,000
-   * characters, gradients over 256 stops, dashes over 1,000 lengths, connectors over 10,000 points and layer boxes
-   * over 100,000 px per side
+   * characters, gradients over 256 stops, dashes over 1,000 lengths, connectors over 10,000 points, layer boxes
+   * over 100,000 px per side and layers with more than 8 shadows
    */
-  bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number
+  bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -180,6 +183,7 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (manyStops(l.fill)) u.stops++
     if (manyStops(l.stroke)) u.stops++
     if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
+    if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -285,7 +289,8 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'labels', most: 0, message: TOO_LONG.label },
   { key: 'stops', most: 0, message: TOO_LONG.stops },
   { key: 'dashes', most: 0, message: TOO_LONG.dash },
-  { key: 'points', most: 0, message: TOO_LONG.points }
+  { key: 'points', most: 0, message: TOO_LONG.points },
+  { key: 'shadows', most: 0, message: TOO_LONG.shadows }
 ]
 
 /**
@@ -295,7 +300,7 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
  * which reading refuses as damage (`reason`, in its words); and in a sentence of its own (`message`, reading's words
  * where it says one): an artboard over 8192 px, an svg layer over 5 MB, and anything reading would cut, drop or clamp
  * (a name or label over 1,000 characters, a gradient over 256 stops, a dash over 1,000 lengths, a connector over
- * 10,000 points, a layer box over 100,000 px per side). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
+ * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
  * `design` takes more of it than `before` did, so an op that doesn't make a design worse (a delete, say) is never
  * refused for what it already was.
  */
@@ -427,7 +432,8 @@ const MAX_NOTES = 200
 
 const keys = (s: string): Set<string> => new Set(s.split(' '))
 // cap and join (R20) are keys 0.2.0 doesn't check, on every kind that strokes, so an older build keeps them as they are
-const BASE_KEYS = 'id name type visible locked opacity blend x y width height rotation scaleX scaleY fill stroke strokeWidth dash radius shadow blur timing cap join'
+// shadows (R17) too: 0.2.0 keeps the list as an unknown key, and draws the layer without it
+const BASE_KEYS = 'id name type visible locked opacity blend x y width height rotation scaleX scaleY fill stroke strokeWidth dash radius shadow blur timing cap join shadows'
 /**
  * The fields this release checks, by kind of object: each is checked for its type (and bounded) wherever an object of
  * that kind is read. A field the kind doesn't list, including one another kind uses (a color paint's `stops`, a text
@@ -458,7 +464,8 @@ const KNOWN: Record<string, Set<string>> = {
   stop: keys('offset color'),
   override: keys('text fill stroke visible asset'),
   end: keys('layer side'),
-  shadow: keys('x y blur color'),
+  // inner and spread (R17): 0.2.0 keeps them on a shadow as unknown keys
+  shadow: keys('x y blur color inner spread'),
   // tracks and text effects arrive in a later release: until then their values count as unknown
   timing: keys('start end in out'),
   animation: keys('duration fps loop'),
@@ -854,7 +861,39 @@ function shadow(v: unknown, r: Reader): Obj | undefined {
   out.x = r.num(v, 'x', 0, -MAX_COORD, MAX_COORD)
   out.y = r.num(v, 'y', 0, -MAX_COORD, MAX_COORD)
   out.blur = r.num(v, 'blur', 0, 0, MAX_SIZE)
+  r.optNum(out, 'spread', -MAX_SIZE, MAX_SIZE)
+  r.optBool(out, 'inner')
   return out
+}
+
+/**
+ * A layer's list of shadows (R17): the first 8 well-formed ones, cut and dropped with notes; none left drops the list.
+ * Beside it, a lone `shadow` goes (a note), as the list is what this release wrote.
+ */
+function shadows(out: Obj, r: Reader): void {
+  const v = out.shadows
+  if (!Array.isArray(v)) {
+    r.note('shadows that were not a list (dropped)')
+    delete out.shadows
+    return
+  }
+  if (v.length > MAX_SHADOWS) r.note(`a layer with more than ${MAX_SHADOWS} shadows (cut to ${MAX_SHADOWS})`)
+  const list: Obj[] = []
+  for (const s of v.slice(0, MAX_SHADOWS)) {
+    const k = shadow(s, r)
+    if (k) list.push(k)
+    else r.note('a shadow that was not well formed (dropped)')
+  }
+  if (!list.length) {
+    if (!v.length) r.note('an empty list of shadows (dropped)')
+    delete out.shadows
+    return
+  }
+  out.shadows = list
+  if (out.shadow !== undefined) {
+    r.note('a shadow beside a list of shadows (the list kept)')
+    delete out.shadow
+  }
 }
 
 // ---------- layers ----------
@@ -922,6 +961,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
       delete out.shadow
     }
   }
+  if (out.shadows !== undefined) shadows(out, r)
   if (out.timing !== undefined) {
     const t = timing(out.timing, r)
     if (t) out.timing = t

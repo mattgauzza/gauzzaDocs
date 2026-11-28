@@ -10,7 +10,8 @@ export type BlendMode =
   | 'hard-light' | 'soft-light' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity'
 export interface FontRef { family: string; weight: number; style: 'normal' | 'italic'; postscript?: string; asset?: string }
 export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number }
-export interface Shadow { x: number; y: number; blur: number; color: string }
+/** A shadow: `inner` draws it inside the layer, over it; `spread` (px) grows it, or shrinks it when negative (R17). */
+export interface Shadow { x: number; y: number; blur: number; color: string; inner?: boolean; spread?: number }
 export interface Timing { start?: number; end?: number; in?: string; out?: string; tracks?: unknown[]; text?: unknown }
 interface Base {
   id: string; name: string; visible: boolean; locked: boolean; opacity: number; blend: BlendMode
@@ -24,6 +25,11 @@ interface Base {
   cap?: 'butt' | 'round' | 'square'
   join?: 'miter' | 'round' | 'bevel'
   shadow?: Shadow; blur?: number; timing?: Timing
+  /**
+   * Several shadows, or one that's inner or spread, in paint order (the first drawn lowest), at most 8; never beside
+   * `shadow`, which holds one plain drop shadow as 1a wrote it (R17). Read both through shadowsOf (effects.ts).
+   */
+  shadows?: Shadow[]
 }
 export type Layer =
   | (Base & { type: 'rect' | 'ellipse' | 'line' })
