@@ -301,12 +301,19 @@ export function rotationFor(p: Placed, from: Point, to: Point, snap: boolean): n
   const { c } = topOf(p)
   const ang = (q: Point) => (Math.atan2(q[1] - c[1], q[0] - c[0]) * 180) / Math.PI
   const own = p.layer.type === 'connector' ? 0 : fin(p.layer.rotation, 0)
-  let deg = own + ang(to) - ang(from)
+  // a mirroring group (negative determinant) turns the layer the other way from the pointer. A group scaled unevenly
+  // doesn't keep angles, so there the sweep is only approximate.
+  const o = p.outer
+  const flip = o[0] * o[3] - o[1] * o[2] < 0 ? -1 : 1
+  let deg = own + flip * (ang(to) - ang(from))
   if (snap) deg = Math.round(deg / 15) * 15
-  deg = ((((deg + 180) % 360) + 360) % 360) - 180 // [-180, 180)
-  if (deg === -180) deg = 180
-  const out = Math.round(deg * 100) / 100
-  return out === -180 ? 180 : Object.is(out, -0) ? 0 : out
+  return normalizeRotation(deg)
+}
+
+/** Degrees wrapped into (-180, 180], rounded to a hundredth. */
+export function normalizeRotation(deg: number): number {
+  const out = Math.round((deg - 360 * Math.ceil((deg - 180) / 360)) * 100) / 100
+  return out === -180 ? 180 : out + 0
 }
 
 /**

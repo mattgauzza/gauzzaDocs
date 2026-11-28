@@ -171,7 +171,8 @@ test('resizing point text makes it box text at the dragged width, and the op kee
   const r = await applyDesignOp(file, { op: 'set', layer: point.id, props }, services)
   const box = r.file!.design.artboards[0].layers[0] as TextLayer
   assert.equal(box.mode, 'box')
-  assert.equal(box.width, 300) // not fitted back to its one line  assert.equal(box.x, 100)
+  assert.equal(box.width, 300) // not fitted back to its one line
+  assert.equal(box.x, 100)
   assert.ok(box.height > oneLine * 1.5, `wrapped: ${box.height} vs one line ${oneLine}`)
   assert.equal(r.summary, 'set mode and width on Title')
 
@@ -223,4 +224,17 @@ test('rotateHandle sits 24 screen pixels past the top edge as drawn', () => {
   close(rotateHandle(placedOf(board(rect('r', 0, 0, 100, 100)), 'r'), 1), [50, -24])
   close(rotateHandle(placedOf(board(rect('r', 0, 0, 100, 100)), 'r'), 2), [50, -12])
   close(rotateHandle(placedOf(board(rect('r', 0, 0, 100, 100, { rotation: 90 })), 'r'), 1), [124, 50])
+})
+
+test('rotationFor follows the pointer inside a mirrored group', () => {
+  const g = group('g', [rect('r', 0, 0, 100, 100)], { scaleX: -1 })
+  const b = board(g)
+  const p = placedOf(b, 'r')
+  const c = apply(p.matrix, [50, 50])
+  // the pointer swept a quarter turn clockwise, from above the center to its right
+  const rot = rotationFor(p, rotateHandle(p, 1), [c[0] + 80, c[1]], false)
+  assert.equal(rot, -90)
+  const turned = placeAll([group('g', [rect('r', 0, 0, 100, 100, { rotation: rot })], { scaleX: -1 })])[1]
+  const top = apply(turned.matrix, [50, 0])
+  assert.ok(top[0] > c[0] + 40 && Math.abs(top[1] - c[1]) < 1e-6, 'the drawn top edge points right: ' + top)
 })
