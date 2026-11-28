@@ -1,6 +1,7 @@
 import { type FontSource, type LoadedFont, canPack, faceKey, fontExt, parseFace } from './fonts'
 import { boxOf } from './geometry'
 import { parsePath, pathBounds } from './path'
+import { fontKey } from '../pdf/fontNames'
 import { sharedAssetName } from './sha256'
 import { OutlinesTooLong, layoutText, textPaths } from './text'
 import type { Design, DesignFile, FontRef, Layer, TextLayer, TextRun } from './types'
@@ -199,15 +200,20 @@ export async function keepFonts(
 }
 
 /**
- * A text layer's flags as a read reports them: "missing font" and "overflow". With `partial` fonts (only the packed
- * ones and the fallback: the installed fonts weren't looked at), a font that isn't packed counts as missing only when
- * the layer was marked so. Text drawn from its stored outlines (its font missing) overflows when they reach past the
- * bottom of its box; other text is laid out with the fonts given.
+ * A text layer's flags as a read reports them: "missing font" and "overflow". A font is missing when it's neither packed
+ * nor installed, outlined layers included. Live, `fonts` holds the installed fonts, so a run that loaded nowhere is
+ * missing. With `partial` (only the packed fonts and the fallback were loaded), a run that isn't packed is missing
+ * unless its family is in `partial.installed`. Text drawn from its stored outlines (its font missing) overflows when
+ * they reach past the bottom of its box; other text is laid out with the fonts given.
  */
-export function textFlags(layer: TextLayer, fonts: FontSource, partial = false): { missingFont: boolean; overflow: boolean } {
+export function textFlags(
+  layer: TextLayer, fonts: FontSource, partial?: { installed: Set<string> }
+): { missingFont: boolean; overflow: boolean } {
   const runs = Array.isArray(layer.runs) ? layer.runs : []
   const gone = runs.some(r => !!fonts.get(r.font).missing)
-  const missingFont = partial ? gone && layer.missingFont === true : gone
+  const missingFont = partial
+    ? runs.some(r => !!fonts.get(r.font).missing && !partial.installed.has(fontKey(r.font.family)))
+    : gone
   let overflow: boolean
   if (gone && typeof layer.glyphs === 'string' && layer.glyphs) {
     const b = layer.mode === 'box' ? pathBounds(parsePath(layer.glyphs)) : null

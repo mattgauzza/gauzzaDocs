@@ -165,6 +165,43 @@ async function buildFaces(): Promise<FontFace[]> {
   return out
 }
 
+let families: Promise<Set<string>> | null = null
+const STYLE_WORDS = /\s+(bold|italic|light|medium|semibold|black|regular|condensed|narrow)$/i
+
+/** The key of a font's name, and of the name without its trailing style words (Arial Bold: arialbold and arial). */
+function addFamilyKeys(out: Set<string>, name: string) {
+  let n = name.replace(/\s*\([^)]*\)\s*$/, '').trim()
+  if (!n) return
+  out.add(fontKey(n))
+  while (STYLE_WORDS.test(n)) {
+    n = n.replace(STYLE_WORDS, '')
+    if (n) out.add(fontKey(n))
+  }
+}
+
+/**
+ * The fontKey of every installed font's name and family, for telling "font not installed" without scanning faces: the
+ * registry's value names on Windows (Arial Bold (TrueType) gives arialbold and arial), font file names elsewhere. It
+ * never opens a font file, so it's quick enough for a read. Cached.
+ */
+export function installedFamilies(): Promise<Set<string>> {
+  families ??= (async () => {
+    const out = new Set<string>()
+    if (process.platform === 'win32') {
+      for (const key of ['HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts', 'HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts']) {
+        for (const line of (await regQuery(key)).split(/\r?\n/)) {
+          const m = line.match(/^\s+(.+?)\s+REG_\w+\s+/)
+          if (m) addFamilyKeys(out, m[1])
+        }
+      }
+      return out
+    }
+    for (const f of await fontFiles()) addFamilyKeys(out, path.basename(f).replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '))
+    return out
+  })()
+  return families
+}
+
 /** How many times the installed faces were asked for: tests check that work which never measures text doesn't ask. */
 export const fontListing = { calls: 0 }
 

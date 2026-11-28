@@ -379,7 +379,7 @@ function layerLine(d: Draft, l: Layer): string {
     line += `  "${all.length > 60 ? all.slice(0, 57) + '...' : all}"`
     const fonts = d.services.fonts
     if (fonts) {
-      const report = textFlags(l, fonts, d.services.fontsPartial === true)
+      const report = textFlags(l, fonts, d.services.installed ? { installed: d.services.installed } : undefined)
       if (report.missingFont) flags.push('missing font')
       if (report.overflow) flags.push('overflow')
     } else if (l.missingFont) flags.push('missing font')

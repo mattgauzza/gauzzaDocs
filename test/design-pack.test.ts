@@ -183,10 +183,46 @@ test('offline read measures with packed fonts and stored outlines, never listing
   const line = (name: string) => r.layers.find(l => l.split('  ')[1] === name) ?? ''
   assert.match(line('Packed'), /  overflow$/)
   assert.doesNotMatch(line('Packed'), /missing font/)
-  assert.match(line('Outlined'), /  overflow$/)
-  assert.doesNotMatch(line('Outlined'), /missing font/)
+  // the same rule as live: its font isn't installed here, so it says so even though outlines draw it
+  assert.match(line('Outlined'), /missing font/)
   assert.match(line('Gone'), /missing font/)
   assert.doesNotMatch(line('Roomy'), /overflow|missing font/)
+})
+
+test('an outlined layer reports "font not installed" the same live and offline', async () => {
+  const { fontKey } = await import('../src/shared/pdf/fontNames')
+  const gauzza = { family: 'Gauzza Test', weight: 400, style: 'normal' }
+  const base = (await op(blank(), { op: 'add', type: 'rect' })).file
+  const run = (font: unknown) => ({ text: 'Hello', font, size: 20 })
+  const layer = (id: string, font: unknown, extra: Record<string, unknown> = {}) => ({
+    id, name: id, type: 'text', visible: true, locked: false, opacity: 1, blend: 'normal', x: 0, y: 0, width: 160, height: 40,
+    rotation: 0, scaleX: 1, scaleY: 1, mode: 'box', align: 'left', valign: 'top', runs: [run(font)], ...extra
+  }) as unknown as TextLayer
+  const outlined = layer('o', gauzza, { glyphs: 'M0 0L10 0L10 10Z' })
+  const packedFont = { family: 'Packed Test', weight: 400, style: 'normal', asset: 'assets/' + 'b'.repeat(64) + '.ttf' }
+  const packedLayer = layer('p', packedFont)
+  const assets = { [packedFont.asset]: regular }
+  const design = { ...base.design, artboards: [{ ...base.design.artboards[0], layers: [outlined, packedLayer] }] }
+  const live = async (fetch: (r: FontRef) => Promise<Uint8Array | null>) => fontsFor(design, assets, fetch, regular)
+  const gone = await live(async () => null)
+  const here = await live(async () => regular)
+  assert.equal(textFlags(outlined, gone).missingFont, true, 'live, not installed')
+  assert.equal(textFlags(outlined, gone, { installed: new Set() }).missingFont, true, 'offline, not installed')
+  assert.equal(textFlags(outlined, here).missingFont, false, 'live, installed')
+  const nothing = await live(async () => null)
+  assert.equal(textFlags(outlined, nothing, { installed: new Set([fontKey('Gauzza Test')]) }).missingFont, false, 'offline, installed')
+  assert.equal(textFlags(packedLayer, gone).missingFont, false, 'live, packed')
+  assert.equal(textFlags(packedLayer, gone, { installed: new Set() }).missingFont, false, 'offline, packed')
+})
+
+test('installedFamilies lists families from names alone, without parsing fonts', async () => {
+  const { installedFamilies } = await import('../src/core/systemFonts')
+  const { fontKey } = await import('../src/shared/pdf/fontNames')
+  const calls = fontListing.calls
+  const set = await installedFamilies()
+  assert.equal(fontListing.calls, calls)
+  assert.ok(set instanceof Set)
+  if (process.platform === 'win32') assert.ok(set.has(fontKey('Arial')), 'Arial is installed on Windows')
 })
 
 test('a font that would take the design past its zip limits is kept as outlines instead', async () => {
