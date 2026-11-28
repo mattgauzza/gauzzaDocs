@@ -162,3 +162,26 @@ test('spliceRuns keeps underline, strike and caps on text typed into a run', () 
   assert.equal(out.length, 1)
   assert.deepEqual(out[0], { text: 'axyb', font: LIB, size: 32, underline: true, strike: true, caps: true })
 })
+
+test('all caps in wrapped box text wraps by the shown width, and caret stops cross the wrap', async () => {
+  const typed = 'the quick brown straße fox jumps over'
+  const layer = text('w', [{ text: typed, font: LIB, size: 20, caps: true }], { width: 150, height: 300 })
+  const upper = text('u', [{ text: 'THE QUICK BROWN STRASSE FOX JUMPS OVER', font: LIB, size: 20 }], { width: 150, height: 300 })
+  const fonts = await fontsOf(layer, upper)
+  const lay = layoutText(layer, fonts)
+  assert.ok(lay.lines.length > 1)
+  assert.deepEqual(lay.lines.map(l => l.width), layoutText(upper, fonts).lines.map(l => l.width))
+  const stops = caretStops(layer, fonts)
+  // every typed index has a stop, and each line's first stop is at the box's left edge
+  for (let i = 0; i <= typed.length; i++) assert.ok(stops.some(s => s.index === i), `index ${i} has a stop`)
+  for (let line = 1; line < lay.lines.length; line++) assert.equal(stops.find(s => s.line === line)!.x, 0)
+  // the first stop of line 2 is the first typed letter on it, and the caret there shows on line 2
+  const first = stops.find(s => s.line === 1)!
+  assert.equal(typed[first.index - 1], ' ')
+  assert.equal(stopFor(stops, first.index).line, 1)
+  // each line's last stop is as far right as the line is wide
+  for (let line = 0; line < lay.lines.length; line++) {
+    const on = stops.filter(s => s.line === line)
+    assert.ok(Math.abs(on.at(-1)!.x - lay.lines[line].width) < 1e-6 || line < lay.lines.length - 1, `line ${line} end`)
+  }
+})

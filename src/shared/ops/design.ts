@@ -62,8 +62,9 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 Connectors are left to follow their ends (noted); only connectors
  *                                                 is refused. A diagram node flipped is pinned
  *   pasteStyle { layers, from?, style? }       -> { ids }: the look of `from` (a layer) or `style` (props: fill, stroke,
- *                                                 strokeWidth, dash, strokeAlign, cap, join, opacity, blend, shadows,
- *                                                 blur, radius, font, size, weight, italic, letterSpacing, lineHeight)
+ *                                                 strokeWidth, dash, strokeAlign, cap, join, arrow, opacity, blend,
+ *                                                 shadows, blur, radius, font, size, weight, italic, letterSpacing,
+ *                                                 lineHeight, underline, strike, caps)
  *                                                 onto the layers, each taking the keys its type has
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
@@ -886,7 +887,9 @@ function flipOp(d: Draft, op: AgentOp): unknown {
  * Pastes a style onto layers (R24): the look of `from` (a layer on this artboard) or `style` (props, STYLE_KEYS only).
  * Each layer takes the keys its type has, through writeProps, so a rect's radius never reaches an ellipse and text
  * takes a fill as its color. The layer the style comes from is left as it is, and so is a layer that takes none of
- * the style's keys; when no layer takes any, it's refused.
+ * the style's keys; when no layer takes any, it's refused. The keys are fill, stroke, strokeWidth, dash, strokeAlign,
+ * cap, join, arrow, opacity, blend, shadows, blur, radius and, for text, font, size, weight, italic, letterSpacing,
+ * lineHeight, underline, strike and caps.
  */
 function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   const given = (v: unknown) => v !== undefined && v !== null && v !== ''

@@ -1762,3 +1762,15 @@ test('a pasted style carries underline, strike and caps from the first run (R24,
   assert.equal(b.runs[0].caps, true)
   assert.equal(b.runs[0].strike, undefined)
 })
+
+test('pasting the style of a plain text takes the underline, strike and caps off (R27)', async () => {
+  const { file, services } = await fresh()
+  const r = await run(
+    file, services,
+    { op: 'add', type: 'text', props: { name: 'Plain', text: 'a' } },
+    { op: 'add', type: 'text', props: { name: 'Marked', text: 'b', underline: true, strike: true, caps: true } },
+    { op: 'pasteStyle', layers: ['Marked'], from: 'Plain' }
+  )
+  const run0 = (byName(r.file, 'Marked') as any).runs[0]
+  assert.ok(!('underline' in run0) && !('strike' in run0) && !('caps' in run0), JSON.stringify(run0))
+})

@@ -497,13 +497,15 @@ function ruleMetric(font: any, kind: 'underline' | 'strike'): { pos: number; siz
 
 /**
  * The rule of every underlined or struck-through span, as a box in the layout's coordinates, with its run (R27). Drawn
- * by gauzzaDocs from the font's own metrics: an underline's top is the post table's position (negative is below the
- * baseline) and it's as thick as that table says; a strikethrough's top is OS/2's strikeout position above the baseline
+ * by gauzzaDocs from the font's own metrics: an underline is centered on the post table's position (negative is below
+ * the baseline, as FreeType, Skia and browsers read it) and is as thick as that table says; a strikethrough's top is OS/2's strikeout position above the baseline
  * and it's as thick as that table's size. A font without them gets 0.1 em below, 0.3 em above and 0.05 em thick. Spans of one run
  * next to each other on a line (a justified line's words) share one rule.
  */
 export function decorations(layer: TextLayer, fonts: FontSource, overrideText?: string): { run: number; box: Box }[] {
   const runs = textRuns(layer, overrideText)
+  // plain text has no rules, so it isn't laid out a second time to find none
+  if (!runs.some(r => r.underline || r.strike)) return []
   const out: { run: number; box: Box }[] = []
   for (const line of layoutText(layer, fonts, overrideText).lines) {
     // the rule each kind has open on this line, by the run it belongs to
@@ -519,7 +521,7 @@ export function decorations(layer: TextLayer, fonts: FontSource, overrideText?: 
       if (run.underline) {
         const m = ruleMetric(font, 'underline')
         const h = m ? m.size * k : 0.05 * size
-        rules.push({ kind: 'underline', top: m ? line.y - m.pos * k : line.y + 0.1 * size, h })
+        rules.push({ kind: 'underline', top: m ? line.y - m.pos * k - h / 2 : line.y + 0.1 * size - h / 2, h })
       }
       if (run.strike) {
         const m = ruleMetric(font, 'strike')

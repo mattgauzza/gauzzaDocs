@@ -9,7 +9,7 @@ import { cornerRadii, shapePath } from '../src/shared/design/shapes'
 import { parsePath, pathBounds } from '../src/shared/design/path'
 import { trimPath, trimPoints } from '../src/shared/design/arrows'
 import { cleanSvg } from '../src/shared/design/svgClean'
-import { cleanText, decorations, layoutText, num, shownText, textOutlines, textReport } from '../src/shared/design/text'
+import { cleanText, decorations, layoutText, num, shownText, textOutlines, textPaths, textReport } from '../src/shared/design/text'
 import type { Component, Design, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
@@ -1033,7 +1033,9 @@ test('decorations: an underline sits just under the baseline, a strikethrough ab
   assert.equal(u.length, 1)
   assert.equal(u[0].run, 0)
   assert.ok(Math.abs(u[0].box.w - line.spans[0].width) < 1e-9)
-  assert.ok(u[0].box.y >= line.y && u[0].box.y <= line.y + 0.2 * 40, String(u[0].box.y - line.y))
+  // the post position is the rule's center, as FreeType, Skia and browsers read it: between the baseline and 0.2 em below
+  const mid = u[0].box.y + u[0].box.h / 2 - line.y
+  assert.ok(mid >= 0 && mid <= 0.2 * 40, String(mid))
   // Liberation Sans's post underline thickness is 150 units of 2048
   assert.ok(Math.abs(u[0].box.h - (150 / 2048) * 40) < 1e-6, String(u[0].box.h))
   const s = decorations(strike, fonts)
@@ -1065,10 +1067,41 @@ test('live text writes shown text, with the rule as a rect after the text and no
   assert.ok(/<rect[^>]*fill="#336699"/.test(svg.slice(rect)), svg.slice(rect, rect + 200))
   const raster = designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'raster' })
   assert.ok(/<path[^>]*fill="#336699"/.test(raster))
-  const plain = text('q', [{ text: 'Hello', font: LIB, size: 40 }], { mode: 'point' })
+  // the same text without the rule: one fewer rect live, one fewer path as outlines
+  const plain = text('r', [{ text: 'straße', font: LIB, size: 40, caps: true, color: { type: 'color', color: '#336699' } }], { mode: 'point' })
   const d2 = designOf(plain)
-  const rects = (s: string): number => s.split('<rect').length - 1
-  assert.equal(rects(designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'export' })), rects(designToSvg(d2, d2.artboards[0].id, { fonts, assets: {}, mode: 'export' })) + 1)
+  const count = (s: string, tag: string): number => s.split(tag).length - 1
+  const of = (dd: Design, mode: 'export' | 'raster') => designToSvg(dd, dd.artboards[0].id, { fonts, assets: {}, mode })
+  assert.equal(count(of(d, 'export'), '<rect'), count(of(d2, 'export'), '<rect') + 1)
+  assert.equal(count(raster, '<path'), count(of(d2, 'raster'), '<path') + 1)
+})
+
+test('a stroked underlined text strokes the rule in live SVG as it does as outlines', async () => {
+  const layer = text('k', [{ text: 'Hello', font: LIB, size: 40, underline: true }], { mode: 'point', stroke: { type: 'color', color: '#ff0000' }, strokeWidth: 2 })
+  const d = designOf(layer)
+  const fonts = await fontsOf(d)
+  const svg = designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'export' })
+  const rect = /<rect[^>]*fill="#000000"[^>]*\/>/.exec(svg.slice(svg.indexOf('</text>')))
+  assert.ok(rect, svg)
+  assert.ok(/stroke="#ff0000"/.test(rect[0]), rect[0])
+  const outlined = designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'raster' })
+  assert.ok(/stroke="#ff0000"/.test(outlined))
+})
+
+test('all caps wraps box text by the shown width, and its outlines are the drawn text', async () => {
+  const typed = 'the quick brown straße fox jumps over'
+  const mk = (s: string, caps: boolean) => text('w', [{ text: s, font: LIB, size: 20, caps }], { width: 150, height: 300 })
+  const caps = mk(typed, true)
+  const upper = mk(typed.replace(/ß/g, 'SS').toUpperCase(), false)
+  const fonts = await fontsOf(designOf(caps, upper))
+  const a = layoutText(caps, fonts)
+  const b = layoutText(upper, fonts)
+  assert.ok(a.lines.length > 1)
+  assert.equal(a.lines.length, b.lines.length)
+  assert.deepEqual(a.lines.map(l => l.width), b.lines.map(l => l.width))
+  // outlines (and the paths live and raster draw from) are the shown text's
+  assert.equal(textOutlines(caps, fonts), textOutlines(upper, fonts))
+  assert.deepEqual(textPaths(caps, fonts).map(p => p.d), textPaths(upper, fonts).map(p => p.d))
 })
 
 test('text as outlines draws the rule as a rectangle subpath', async () => {

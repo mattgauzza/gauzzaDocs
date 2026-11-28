@@ -869,7 +869,7 @@ function textSvg(ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrid
   })
   // underline and strikethrough are rectangles in the run's paint, never CSS text-decoration (R27)
   const rules = decorations(l, fonts, overrideText)
-    .map(r => `<rect ${boxAttrs(r.box)}${fillOf(r.run)}/>`)
+    .map(r => `<rect ${boxAttrs(r.box)}${fillOf(r.run)}${stroke}/>`)
     .join('')
   return `<text xml:space="preserve"${stroke}>${lines.join('')}</text>${rules}`
 }

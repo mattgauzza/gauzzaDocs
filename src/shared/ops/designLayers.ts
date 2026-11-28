@@ -546,8 +546,9 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
 
 /**
  * What a style is: a layer's look, as props `set` takes. Fill and stroke with the stroke's width, dash, alignment, caps
- * and joins; opacity, blend, shadows (the whole list) and blur; a rect's corner radius; and for text the first run's
- * font, size, weight, italic, letter spacing and line height, with its color as fill. In this order, so a font comes
+ * and joins; an arrowhead (lines, open paths and connectors); opacity, blend, shadows (the whole list) and blur; a
+ * rect's corner radius; and for text the first run's font, size, weight, italic, letter spacing, line height,
+ * underline, strikethrough and all caps, with its color as fill. In this order, so a font comes
  * before the weight and italic that pick its face.
  */
 export const STYLE_KEYS: string[] = [
@@ -583,8 +584,8 @@ export function styleTakes(l: Layer, key: string, value: unknown): boolean {
  * A layer's style as props `set` takes (STYLE_KEYS, the ones its type has): what it leaves out at its default is given
  * as that default (no stroke as "none", no shadows as an empty list), so pasting it makes another layer look the same.
  * A paint is #hex, style:<name>, "none" or a gradient; with `resolve`, a color style becomes its color, for a design
- * that may not have that style. Text's letter spacing is always given (0 when its first run sets none); its line
- * height only when the run sets one.
+ * that may not have that style. Text's letter spacing, underline, strikethrough and all caps are always given (0 or
+ * false when its first run sets none); its line height only when the run sets one.
  */
 export function styleProps(design: Design, l: Layer, opts: { resolve: boolean }): Record<string, unknown> {
   const paint = (p: Paint | null | undefined): unknown => {
