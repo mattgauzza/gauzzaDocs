@@ -46,10 +46,18 @@ type PathLayer = Extract<Layer, { type: 'path' }>
 const subpaths = (d: string) => parsePath(d).filter(s => s.c === 'M').length
 
 /** Whether a point on the artboard is inside a top-level path layer (its d is in its box, drawn at x, y). */
+let testScope: Promise<any> | null = null
+/** One paper scope for this file's checks (its view removed, as booleanPaths removes its own). */
+const scopeForTests = (): Promise<any> =>
+  (testScope ??= import('paper/dist/paper-core.js').then(m => {
+    const scope = new (m as any).default.PaperScope()
+    scope.setup(new scope.Size(1, 1))
+    scope.view.remove()
+    return scope
+  }))
 async function inside(l: PathLayer, x: number, y: number): Promise<boolean> {
-  const paper = ((await import('paper/dist/paper-core.js')) as any).default
-  const scope = new paper.PaperScope()
-  scope.setup(new scope.Size(1, 1))
+  const scope = await scopeForTests()
+  scope.activate()
   const p = new scope.CompoundPath({ pathData: l.d, insert: false })
   return p.contains(new scope.Point(x - l.x, y - l.y))
 }
@@ -107,36 +115,59 @@ test('a ring unioned with a small rect keeps its hole', async () => {
   assert.equal(await inside(l, 215, 100), true, 'the tab is part of it')
 })
 
-test('rects rotated 45 in a group rotated 30 combine where they were drawn', async () => {
+/** The drawn box of points on the artboard. */
+const extent = (pts: [number, number][]) => {
+  const xs = pts.map(p => p[0])
+  const ys = pts.map(p => p[1])
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }
+}
+
+/**
+ * Rects A (turned by `turn`) and B (turned 45) in a group G given `groupProps` (with `apart`, B stays outside G, on top,
+ * and a third rect C holds G's shape), then unioned: the result stays in G, unturned, and its drawn bounds match the
+ * rects' drawn corners to 0.5 px.
+ */
+async function combinesWhereDrawn(turn: number, groupProps: Record<string, unknown>, apart = false) {
   const { file, services } = await fresh()
   const g = await run(
     file, services,
-    { op: 'add', type: 'rect', props: { name: 'A', x: 100, y: 100, width: 100, height: 50, rotation: 45 } },
+    { op: 'add', type: 'rect', props: { name: 'A', x: 100, y: 100, width: 100, height: 50, rotation: turn } },
+    ...(apart ? [{ op: 'add', type: 'rect', props: { name: 'C', x: 300, y: 300, width: 40, height: 40 } } as AgentOp] : []),
+    { op: 'group', layers: apart ? ['A', 'C'] : ['A'], name: 'G' },
+    { op: 'set', layer: 'G', props: groupProps },
     { op: 'add', type: 'rect', props: { name: 'B', x: 160, y: 140, width: 100, height: 50, rotation: 45 } },
-    { op: 'group', layers: ['A', 'B'], name: 'G' },
-    { op: 'set', layer: 'G', props: { rotation: 30 } }
+    ...(apart ? [] : [{ op: 'move', layer: 'B', to: { parent: 'G' } } as AgentOp])
   )
-  const drawn = (f: DesignFile, ids: string[]) => {
-    const pts = placeAll(f.design.artboards[0].layers).filter(p => ids.includes(p.layer.id)).flatMap(corners)
-    const xs = pts.map(p => p[0])
-    const ys = pts.map(p => p[1])
-    return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }
-  }
   const ids = all(g.file).filter(l => l.name === 'A' || l.name === 'B').map(l => l.id)
-  const want = drawn(g.file, ids)
+  const want = extent(placeAll(g.file.design.artboards[0].layers).filter(p => ids.includes(p.layer.id)).flatMap(corners))
   const r = await run(g.file, services, { op: 'boolean', layers: ['A', 'B'], operation: 'union' })
   const l = byId(r.file, r.result.id) as PathLayer
   const group = r.file.design.artboards[0].layers[0]
   assert.equal(group.type, 'group')
-  assert.equal((group as any).children.length, 1, 'the result stays in the group')
+  assert.ok((group as any).children.some((c: Layer) => c.id === l.id), 'the result stays in the group')
+  assert.equal((group as any).children.length, apart ? 2 : 1)
+  assert.equal(r.file.design.artboards[0].layers.length, 1, 'B is gone')
   assert.equal(l.rotation, 0)
   const placed = placeAll(r.file.design.artboards[0].layers).find(p => p.layer.id === l.id)!
-  const pts = withoutArcs(parsePath(l.d)).filter(s => s.c !== 'Z').map(s => apply(placed.matrix, [s.v[s.v.length - 2] + l.x, s.v[s.v.length - 1] + l.y]))
-  const got = {
-    x0: Math.min(...pts.map(p => p[0])), y0: Math.min(...pts.map(p => p[1])),
-    x1: Math.max(...pts.map(p => p[0])), y1: Math.max(...pts.map(p => p[1]))
-  }
+  const ends = withoutArcs(parsePath(l.d)).filter(s => s.c !== 'Z')
+  const got = extent(ends.map(s => apply(placed.matrix, [s.v[s.v.length - 2] + l.x, s.v[s.v.length - 1] + l.y])))
   for (const k of ['x0', 'y0', 'x1', 'y1'] as const) assert.ok(Math.abs(got[k] - want[k]) <= 0.5, `${k}: ${got[k]} vs ${want[k]}`)
+}
+
+test('rects rotated 45 in a group rotated 30 combine where they were drawn', () => combinesWhereDrawn(45, { rotation: 30 }))
+
+test('shapes in a flipped group (scaleX -1) combine where they were drawn', () => combinesWhereDrawn(20, { scaleX: -1 }))
+
+test('a shape in a flipped group and one outside it combine where they were drawn, into the group', () =>
+  combinesWhereDrawn(20, { scaleX: -1 }, true))
+
+test('a shape in a rotated group and one outside it combine where they were drawn, into the group', () =>
+  combinesWhereDrawn(45, { rotation: 30 }, true))
+
+test('booleans leave paper with no focused view, so pointer moves in the window cost nothing', async () => {
+  await booleanPaths('union', ['M0 0L10 0L10 10Z', 'M5 0L15 0L15 10Z'])
+  const paper = ((await import('paper/dist/paper-core.js')) as any).default
+  assert.equal(paper.View._focused, null)
 })
 
 test('intersect of shapes that don\'t overlap is refused in plain words, and nothing changes', async () => {
@@ -157,7 +188,7 @@ test('intersect of shapes that don\'t overlap is refused in plain words, and not
   // exclude of two identical shapes leaves nothing
   const same = await run(f.file, services, { op: 'set', layer: 'B', props: { x: 0, y: 0 } })
   await assert.rejects(applyDesignOp(same.file, { op: 'boolean', layers: ['A', 'B'], operation: 'exclude' }, services), {
-    message: "These shapes don't overlap, so nothing is left."
+    message: 'These shapes cover each other exactly, so nothing is left.'
   })
 })
 

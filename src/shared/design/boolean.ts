@@ -28,6 +28,7 @@ interface PaperPath {
 interface PaperScope {
   setup(size: unknown): void
   activate(): void
+  view: { remove(): boolean } | null
   Size: new (w: number, h: number) => unknown
   CompoundPath: new (props: { pathData: string; insert: false }) => PaperPath
 }
@@ -35,8 +36,19 @@ interface PaperScope {
 let loading: Promise<PaperScope> | null = null
 
 /**
- * The one paper scope booleans run in, set up at 1x1 the first time it's asked for. A failed load is forgotten, so the
- * next boolean tries again.
+ * The one paper scope booleans run in, set up at 1x1 the first time it's asked for, with its view removed straight
+ * away. A failed load is forgotten, so the next boolean tries again.
+ *
+ * Why the view goes: in a browser, loading paper adds document listeners (pointer and mouse moves, mouseup, keys) that
+ * drive whichever view is focused, and setup makes its canvas view the focused one. Left in place, every pointer move
+ * anywhere in the window would run paper's mouse handling and measure that detached canvas (getBoundingClientRect).
+ * With the view removed (View._focused back to null) the listeners find no view and do nothing beyond a lookup of the
+ * event target's id. Booleans need only the project, never a view.
+ *
+ * In node, paper-core requires its node/self.js, which tries jsdom and falls back to a stub window when it isn't
+ * installed (it isn't here: if it ever were, paper would build a jsdom window on first use), and node/extend.js,
+ * which registers a require hook for .pjs (PaperScript) files only when PaperScript is present: the core build has
+ * none, so nothing is hooked.
  */
 function paperScope(): Promise<PaperScope> {
   if (loading) return loading
@@ -45,6 +57,7 @@ function paperScope(): Promise<PaperScope> {
     const Paper = (mod.default ?? (mod as unknown as { PaperScope: new () => PaperScope })).PaperScope
     const scope = new Paper()
     scope.setup(new scope.Size(1, 1))
+    scope.view?.remove()
     return scope
   })()
   loading = p

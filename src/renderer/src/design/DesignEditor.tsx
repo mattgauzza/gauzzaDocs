@@ -616,6 +616,10 @@ export default function DesignEditor(props: EditorProps) {
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
         else if (here && key === 'a' && !e.shiftKey) run = L.selectAll
         else if (here && key === 'k' && e.shiftKey) run = () => L.setTool('image')
+        // the 7 key by its place, as in Illustrator (a layout may type another character there)
+        else if (here && e.code === 'Digit7' && !e.shiftKey) run = () => void L.mask()
+      } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'Digit7') {
+        run = L.unmask
       } else if (here && !mod && !e.altKey) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
@@ -633,22 +637,8 @@ export default function DesignEditor(props: EditorProps) {
       e.preventDefault()
       run()
     }
-    // Ctrl+Alt+M is also the shell's Insert > Comment: with two or more layers selected in the editor it uses them as a
-    // mask instead, caught before the shell's handler (a comment is still in the Insert menu)
-    const m = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey || e.key.toLowerCase() !== 'm' || typing(e.target)) return
-      const here = !document.activeElement || document.activeElement === document.body || !!root.current?.contains(document.activeElement)
-      if (!here || live.current.tops().layers.length < 2) return
-      e.preventDefault()
-      e.stopPropagation()
-      void live.current.mask()
-    }
     window.addEventListener('keydown', k)
-    window.addEventListener('keydown', m, true)
-    return () => {
-      window.removeEventListener('keydown', k)
-      window.removeEventListener('keydown', m, true)
-    }
+    return () => window.removeEventListener('keydown', k)
   }, [props.active])
 
   // ---------- the handle the shell and agents use ----------
@@ -699,8 +689,8 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Intersect', run: () => void live.current.combine('intersect') },
         { label: 'Exclude', run: () => void live.current.combine('exclude') },
         { label: '', sep: true },
-        { label: 'Use as mask', shortcut: 'Ctrl+Alt+M', run: () => void live.current.mask() },
-        { label: 'Release mask', run: () => live.current.unmask() }
+        { label: 'Use as mask', shortcut: 'Ctrl+7', run: () => void live.current.mask() },
+        { label: 'Release mask', shortcut: 'Ctrl+Alt+7', run: () => live.current.unmask() }
       ],
       View: [
         { label: 'Zoom in', run: () => zoomBy(1) },
@@ -713,11 +703,11 @@ export default function DesignEditor(props: EditorProps) {
     return { ...m, Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
   }
   const live = useRef({
-    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, tops, selectAll, escape, showAnchor,
+    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush
   })
   live.current = {
-    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, tops, selectAll, escape, showAnchor,
+    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush
   }
 

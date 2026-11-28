@@ -696,13 +696,14 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   const { board, layers } = twoOrMore(d, op, 'Pick two or more shapes for a boolean.')
   const operation = oneOf('operation', op.operation, BOOLEAN_OPS)
   const fonts = d.services.fonts
-  if (!fonts && layers.some(l => l.type === 'text')) throw new OpError('Combining text needs fonts to draw it, and none were given')
+  if (!fonts && layers.some(l => l.type === 'text')) throw new OpError('Combining text needs fonts to draw it, and none were given.')
   const shapes = layers.map(l => outlineOf(d.design, board, l, fonts as FontSource))
   const out = await booleanPaths(operation, shapes)
   if (!out) {
     throw new OpError(
       operation === 'subtract' ? 'Nothing is left once the shapes on top are taken away.'
         : operation === 'union' ? 'These shapes have no area, so nothing is left.'
+        : operation === 'exclude' ? 'These shapes cover each other exactly, so nothing is left.'
         : "These shapes don't overlap, so nothing is left."
     )
   }
