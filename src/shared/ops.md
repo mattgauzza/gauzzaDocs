@@ -51,8 +51,9 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, text, image, group, instance,
   connector. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
   locked, fill, stroke, strokeWidth, dash, shadow `{ x, y, blur, color }`, blur, timing `{ start?, end? }`. Then by type:
-  radius (rect); d (path, SVG path data); text, runs, font, size, weight, italic, color, align, valign, mode (box or
-  point), letterSpacing, lineHeight, outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
+  radius (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
+  stored as one radius, others as `radii`); d (path, SVG path data); text, runs, font, size, weight, italic, color,
+  align, valign, mode (box or point), letterSpacing, lineHeight, outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
   component, overrides (instance); from, to, label, route, arrow, points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only
@@ -73,6 +74,11 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
+- `flip { layers, axis: "x" | "y" }` -> `{ ids, note? }` mirrors layers in place about the middle of their boxes: x
+  flips them horizontally, y vertically. Each one's scaleX (or scaleY) and rotation are negated and it moves to its
+  mirrored place, so flipping again puts it back. A layer in a rotated group flips along the group's axes. Connectors
+  follow their ends, so they're left out (noted); only connectors is refused. `read` flags a layer "flipped
+  horizontally" or "flipped vertically"
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side

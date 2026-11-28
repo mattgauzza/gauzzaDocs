@@ -436,7 +436,8 @@ const KNOWN: Record<string, Set<string>> = {
   design: keys('format id artboards components styles kit thumbnailStale'),
   artboard: keys('id name width height background layers animation diagrams'),
   component: keys('id name root'),
-  rect: keys(BASE_KEYS), ellipse: keys(BASE_KEYS), line: keys(BASE_KEYS),
+  // radii: per-corner radius (R16), a key 0.2.0 doesn't check, so an older build keeps it as it is
+  rect: keys(`${BASE_KEYS} radii`), ellipse: keys(BASE_KEYS), line: keys(BASE_KEYS),
   path: keys(`${BASE_KEYS} d`),
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont`),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
@@ -856,6 +857,17 @@ function shadow(v: unknown, r: Reader): Obj | undefined {
 
 // ---------- layers ----------
 
+/** A rect's corner radii: four numbers, each held to what a radius takes; anything else is dropped (radius stays). */
+function radii(out: Obj, r: Reader): void {
+  const v = out.radii
+  const nums = Array.isArray(v) && v.length === 4 ? v.map(x => r.number(x, 'a corner radius')) : null
+  if (nums && nums.every(x => x !== undefined)) out.radii = nums.map(x => clamp(x as number, 0, MAX_SIZE))
+  else {
+    r.note('corner radii that were not four numbers (dropped)')
+    delete out.radii
+  }
+}
+
 /** A layer, checked and repaired; null when it can't be kept (it's dropped, with a note). */
 function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | null {
   if (!isObj(raw)) damaged('a layer is not an object')
@@ -882,6 +894,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
   optPaint(out, 'stroke', r)
   r.optNum(out, 'strokeWidth', 0, MAX_SIZE)
   r.optNum(out, 'radius', 0, MAX_SIZE)
+  if (type === 'rect' && out.radii !== undefined) radii(out, r)
   r.optNum(out, 'blur', 0, MAX_SIZE)
   if (out.dash !== undefined) {
     const d = out.dash

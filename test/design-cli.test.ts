@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
+import { readDesignZip } from '../src/core/formats/design'
 
 // The real CLI, bundled and run as a process against a throwaway app data folder: no app is running there, so every
 // command works on the file on disk.
@@ -90,6 +91,25 @@ test('boolean --op union combines two shapes offline, and mask then unmask a gro
   assert.match(layerLines(file)[0], /Clip {2}group .*clips to its first layer/)
   assert.match(ok(['design', 'unmask', file, '--layer', 'Clip']), /Released the mask/)
   assert.doesNotMatch(layerLines(file)[0], /clips/)
+})
+
+test('flip --axis y mirrors layers, a bad axis is refused, and set --radius takes four corners', async () => {
+  const file = newDesign('Flip')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'A', '--x', '0', '--y', '0', '--w', '100', '--h', '50'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'B', '--x', '0', '--y', '100', '--w', '100', '--h', '50'])
+  const out = ok(['design', 'flip', file, '--layers', 'A,B', '--axis', 'y'])
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  const [a, b] = await layersOf()
+  assert.deepEqual([a.scaleY, b.scaleY, a.y, b.y], [-1, -1, 100, 0])
+  assert.match(out, new RegExp(`Flipped ${a.id} and ${b.id}\\.`))
+  assert.match(layerLines(file)[0], /flipped vertically/)
+  const bad = gdocs(['design', 'flip', file, '--layers', 'A', '--axis', 'z'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--axis must be x or y/)
+  ok(['design', 'set', file, '--layer', 'A', '--radius', '8 8 0 0'])
+  const [r] = await layersOf()
+  assert.deepEqual(r.radii, [8, 8, 0, 0])
+  assert.equal(r.radius, undefined)
 })
 
 test('svg --name Mark - with a script inside reports that it removed a script', () => {

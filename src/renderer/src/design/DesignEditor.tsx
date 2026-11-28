@@ -17,7 +17,7 @@ import { stepZoom } from '../shell/zoom'
 import { Canvas, type Drawn, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Library } from './Library'
-import { Props } from './Props'
+import { type AlignEdge, Props } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
@@ -412,6 +412,26 @@ export default function DesignEditor(props: EditorProps) {
     const r = await userOps(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
+  /** The selected layers that aren't locked, as ids: locked layers stay where they are, as they do for a drag or nudge. */
+  const movable = (layers: Placed[]): string[] => layers.filter(p => !p.locked).map(p => p.layer.id)
+  /** The selected layers mirrored in place, horizontally (x) or vertically (y), as one undo step. */
+  const flip = (axis: 'x' | 'y') => {
+    const { board, layers } = tops()
+    const ids = movable(layers)
+    if (ids.length) void userOps(board, [{ op: 'flip', layers: ids, axis }])
+  }
+  /** The selected layers lined up along an edge or their middles: to each other, or to the artboard when there's one. */
+  const alignTo = (edge: AlignEdge) => {
+    const { board, layers } = tops()
+    const ids = movable(layers)
+    if (ids.length) void userOps(board, [{ op: 'align', layers: ids, edge, to: layers.length > 1 ? 'selection' : 'artboard' }])
+  }
+  /** Three or more selected layers spaced evenly across (x) or down (y). */
+  const distribute = (axis: 'x' | 'y') => {
+    const { board, layers } = tops()
+    const ids = movable(layers)
+    if (ids.length) void userOps(board, [{ op: 'distribute', layers: ids, axis }])
+  }
   /** Every selected mask group stops clipping. */
   const unmask = () => {
     const { board, layers } = tops()
@@ -670,6 +690,9 @@ export default function DesignEditor(props: EditorProps) {
         else if (!e.shiftKey && TOOL_KEYS[key]) run = () => L.setTool(TOOL_KEYS[key])
         else if (!s.ids.length) run = null
         else if (key === 'delete' || key === 'backspace') run = L.remove
+        // by the key's place, as the 7 of the mask keys is
+        else if (e.shiftKey && e.code === 'KeyH') run = () => L.flip('x')
+        else if (e.shiftKey && e.code === 'KeyV') run = () => L.flip('y')
         else if (key === 'arrowleft') run = () => L.nudge(-step, 0)
         else if (key === 'arrowright') run = () => L.nudge(step, 0)
         else if (key === 'arrowup') run = () => L.nudge(0, -step)
@@ -734,6 +757,9 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Use as mask', shortcut: 'Ctrl+7', run: () => void live.current.mask() },
         { label: 'Release mask', shortcut: 'Ctrl+Alt+7', run: () => live.current.unmask() },
         { label: '', sep: true },
+        { label: 'Flip horizontal', shortcut: 'Shift+H', run: () => live.current.flip('x') },
+        { label: 'Flip vertical', shortcut: 'Shift+V', run: () => live.current.flip('y') },
+        { label: '', sep: true },
         { label: 'Create component', shortcut: 'Ctrl+Alt+K', run: () => void live.current.createComponent() },
         { label: 'Detach instance', shortcut: 'Ctrl+Alt+B', run: () => void live.current.detach() }
       ],
@@ -749,11 +775,11 @@ export default function DesignEditor(props: EditorProps) {
   }
   const live = useRef({
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip
   })
   live.current = {
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip
   }
 
   useEffect(() => {
@@ -940,6 +966,9 @@ export default function DesignEditor(props: EditorProps) {
             board && void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined)
           }
           onCombine={op => void combine(op)}
+          onFlip={flip}
+          onAlign={alignTo}
+          onDistribute={distribute}
           focusPart={focusPart}
           onPart={(instance, part, props, liveChange) =>
             board && void userOps(board.id, [{ op: 'set', layer: instance, part, props }], liveChange ? `part:${instance}:${part}:${Object.keys(props).join(',')}` : undefined)

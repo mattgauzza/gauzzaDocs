@@ -819,3 +819,45 @@ test('a save refuses what reading would repair or refuse, in reading\'s own word
   assert.equal(back.notes, undefined)
   assert.deepEqual(back.design.artboards[0].layers, at)
 })
+
+// ---------- Amendment 1: every new key is one 0.2.0 doesn't know, so an older build keeps it ----------
+
+/** 0.2.0's KNOWN key lists, by kind of object (git show 326d851:src/shared/design/validate.ts). */
+const KNOWN_020 = (JSON.parse(fs.readFileSync('test/fixtures/known-0.2.0.json', 'utf8')) as { known: Record<string, string[]> }).known
+/** Each key a task of Amendment 1 adds, with the kind of object it's on. Each later task adds its own. */
+const NEW_KEYS: [kind: string, key: string][] = [['rect', 'radii']]
+
+test('new keys are ones 0.2.0 keeps', () => {
+  for (const [kind, key] of NEW_KEYS) {
+    assert.ok(KNOWN_020[kind], `0.2.0 has no kind ${kind}: a new kind of object is a new format, not a new key`)
+    // a key 0.2.0 doesn't check is kept as it is and written back (within the unknown bounds)
+    assert.ok(!KNOWN_020[kind].includes(key), `0.2.0 already checks ${kind}.${key}, so it would repair it as its own`)
+  }
+})
+
+test('validateDesign keeps per-corner radii, repairs text to numbers and drops a list that is not four numbers', () => {
+  const read = (radii: unknown) => {
+    const notes: string[] = []
+    const r = validateDesign(rawDesign([rrect('r1', 'R', { radius: 6, radii })]), notes).artboards[0].layers[0]
+    return { r, notes }
+  }
+  const kept = read([4, 4, 0, 0])
+  assert.deepEqual(kept.r.radii, [4, 4, 0, 0])
+  assert.deepEqual(kept.notes, [])
+  const text = read(['4', 4, 0, 0])
+  assert.deepEqual(text.r.radii, [4, 4, 0, 0])
+  assert.ok(text.notes.length > 0, 'a radius written as text is noted')
+  const three = read([1, 2, 3])
+  assert.equal(three.r.radii, undefined)
+  assert.equal(three.r.radius, 6)
+  assert.ok(three.notes.some(n => /corner radii/.test(n)), three.notes.join('; '))
+  // negative and huge values are held to what a radius takes
+  assert.deepEqual(read([-5, 1e9, 0, 0]).r.radii, [0, 100000, 0, 0])
+})
+
+test('a 1a design with a uniform radius reads back exactly as it was', () => {
+  const d = rawDesign([rrect('r1', 'R', { radius: 8 })])
+  const notes: string[] = []
+  assert.deepEqual(JSON.parse(JSON.stringify(validateDesign(JSON.parse(JSON.stringify(d)), notes))), d)
+  assert.deepEqual(notes, [])
+})

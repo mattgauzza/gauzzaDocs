@@ -1,8 +1,8 @@
 import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
-import { type Box, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
+import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex, union } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
-import { invert, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
+import { apply, invert, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
@@ -16,8 +16,8 @@ import {
 import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  hexColor, hits, layerOn, list, locate, nameOf, nextName, number, oneOf, overrideOf, paintOf, propsOf, refit, shift, shortName, upTo,
-  fitConnectors, writeProps
+  hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, propsOf, refit, shift, shortName,
+  upTo, fitConnectors, writeProps
 } from './designLayers'
 import { OpError, type OpHandler, type OpServices, str } from './types'
 
@@ -53,6 +53,12 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                               { action: rename, component, name }   { action: delete, component }
  *                                                 (refused while instances use it, listing up to 20 of their ids)
  *   align { layers, edge, to?: selection|artboard } -> { ids }      distribute { layers, axis: x|y } -> { ids }
+ *   flip { layers, axis: x|y }                  -> { ids, note? }: mirrors the layers in place, in their parent's space,
+ *                                                 about the middle of their boxes: x across (left to right), y down.
+ *                                                 Each one's scaleX (or scaleY) and rotation are negated and its box
+ *                                                 moves to its mirrored place, so flipping twice gives it back.
+ *                                                 Connectors are left to follow their ends (noted); only connectors
+ *                                                 is refused. A diagram node flipped is pinned
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
@@ -128,7 +134,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -175,6 +181,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return unmaskOp(d, op)
     case 'component':
       return componentOp(d, op)
+    case 'flip':
+      return flipOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -412,6 +420,8 @@ function layerLine(d: Draft, l: Layer): string {
   }
   if (l.type === 'instance') line += `  of ${one((d.design.components ?? []).find(c => c.id === l.component)?.name ?? l.component)}`
   if (l.type === 'group' && l.clip) flags.push('clips to its first layer')
+  if (fin(l.scaleX, 1) < 0) flags.push('flipped horizontally')
+  if (fin(l.scaleY, 1) < 0) flags.push('flipped vertically')
   if (l.timing && (l.timing.start !== undefined || l.timing.end !== undefined)) {
     line += `  ${fmt(fin(l.timing.start, 0))}s to ${l.timing.end === undefined ? 'end' : `${fmt(fin(l.timing.end, 0))}s`}`
   }
@@ -803,6 +813,48 @@ function distributeOp(d: Draft, op: AgentOp): unknown {
   for (const l of layers) pinMoved(board, l)
   d.changes.push({ verb: 'distributed', names: layers.map(l => l.name) })
   return { ids: layers.map(l => l.id) }
+}
+
+/**
+ * Mirrors layers in place (R23), each in its parent's space, about the middle of their combined boxes. Layers that
+ * share a parent (the usual case) take the middle of their boxes there; layers in different groups take the middle of
+ * their boxes on the artboard, carried into each one's parent space, so a group that's turned flips its layer along its
+ * own axes. A layer inside another one picked goes with it. Connectors are skipped with a note, since they follow the
+ * layers they join; only connectors is refused.
+ */
+function flipOp(d: Draft, op: AgentOp): unknown {
+  const { board, layers } = selection(d, op)
+  const axis = oneOf('axis', op.axis, ['x', 'y'] as const)
+  const tops = layers.filter(l => !layers.some(o => o !== l && contains(o, l.id)))
+  const flips = tops.filter(l => l.type !== 'connector')
+  if (!flips.length) throw new OpError('Pick a layer to flip. Connectors follow the layers they join.')
+  const parents = new Set(flips.map(l => locate(board, l.id).parent))
+  const mid = (b: Box): Point => [b.x + b.w / 2, b.y + b.h / 2]
+  let about: (l: Layer) => number
+  if (parents.size === 1) {
+    const [cx, cy] = mid(flips.map(l => boxOf(l)).reduce(union))
+    about = () => (axis === 'x' ? cx : cy)
+  } else {
+    // the boxes' corners on the artboard, and their middle carried back into each layer's parent space
+    const corners = flips.flatMap(l => {
+      const b = boxOf(l)
+      const m = outerMatrix(board, l)
+      return ([[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]] as Point[]).map(([x, y]) => apply(m, x, y))
+    })
+    const [cx, cy] = mid(pointsBounds(corners))
+    about = l => {
+      const back = invert(outerMatrix(board, l))
+      const [x, y] = back ? apply(back, cx, cy) : [cx, cy]
+      return axis === 'x' ? x : y
+    }
+  }
+  for (const l of flips) mirrored(l, axis, about(l))
+  refit(board, new Set(flips.map(l => l.id)))
+  // a diagram node turned by hand stays as it is, as set pins it
+  for (const l of flips) pinMoved(board, l)
+  d.changes.push({ verb: 'flipped', names: flips.map(l => l.name) })
+  const ids = flips.map(l => l.id)
+  return flips.length < tops.length ? { ids, note: "Connectors follow the layers they join, so they weren't flipped." } : { ids }
 }
 
 /**

@@ -79,14 +79,17 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
   return p.lines ? <textarea rows={3} {...props} /> : <input {...props} />
 }
 
-/** A number field: what's typed is read as a number, and anything else puts the old value back. */
-function Num(p: { value: number; onCommit(v: number): void; label: string; suffix?: string }) {
+/**
+ * A number field: what's typed is read as a number, and anything else puts the old value back. A null value (layers
+ * that differ) shows empty.
+ */
+function Num(p: { value: number | null; onCommit(v: number): void; label: string; suffix?: string }) {
   return (
     <label className="de-num" title={p.label}>
       <span>{p.label}</span>
       <Field
         label={p.label}
-        value={fmt(p.value)}
+        value={p.value === null ? '' : fmt(p.value)}
         onCommit={v => {
           const n = Number(v.trim())
           if (v.trim() && Number.isFinite(n)) p.onCommit(n)
@@ -153,18 +156,73 @@ interface Props {
   onPart?(instance: string, part: string, props: Record<string, unknown>, live?: boolean): void
   /** A double-click on an instance's text asks for this part's field (null: the first text part); `n` is new each time. */
   focusPart?: { instance: string; part: string | null; n: number } | null
+  /** Flips the selected layers in place (Shift+H and Shift+V do the same). */
+  onFlip?(axis: 'x' | 'y'): void
+  /** Lines the selected layers up: to each other, or to the artboard when there's one. */
+  onAlign?(edge: AlignEdge): void
+  /** Spaces three or more selected layers evenly across (x) or down (y). */
+  onDistribute?(axis: 'x' | 'y'): void
   /** Shown below the layer's properties (the library of styles and components). */
   children?: React.ReactNode
 }
+
+export type AlignEdge = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
+
+/** 24px outlined glyphs for the panel's icon buttons. */
+const ICONS: Record<string, string> = {
+  flipX: 'M12 3v18M9 6L3 18h6zM15 6l6 12h-6z',
+  flipY: 'M3 12h18M6 9L18 3v6zM6 15l12 6v-6z',
+  left: 'M4 3v18M8 7h10v4H8zM8 13h6v4H8z',
+  center: 'M12 3v18M6 7h12v4H6zM9 13h6v4H9z',
+  right: 'M20 3v18M6 7h10v4H6zM10 13h6v4h-6z',
+  top: 'M3 4h18M7 8h4v10H7zM13 8h4v6h-4z',
+  middle: 'M3 12h18M7 6h4v12H7zM13 9h4v6h-4z',
+  bottom: 'M3 20h18M7 6h4v10H7zM13 10h4v6h-4z',
+  across: 'M4 4v16M20 4v16M9 8h6v8H9z',
+  down: 'M4 4h16M4 20h16M8 9h8v6H8z',
+  corners: 'M4 10V6a2 2 0 0 1 2-2h4M14 4h4a2 2 0 0 1 2 2v4M20 14v4a2 2 0 0 1-2 2h-4M10 20H6a2 2 0 0 1-2-2v-4'
+}
+function Icon({ name }: { name: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d={ICONS[name]} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+    </svg>
+  )
+}
+/** An icon button whose label is its tooltip and its name for screen readers. */
+function IconButton(p: { icon: string; label: string; on?: boolean; onClick(): void }) {
+  return (
+    <button type="button" className={`tb${p.on ? ' on' : ''}`} title={p.label} aria-label={p.label} aria-pressed={p.on} onClick={p.onClick}>
+      <Icon name={p.icon} />
+    </button>
+  )
+}
+
+const ALIGN: [AlignEdge, string][] = [
+  ['left', 'Align left'], ['center', 'Align centers'], ['right', 'Align right'],
+  ['top', 'Align top'], ['middle', 'Align middles'], ['bottom', 'Align bottom']
+]
+/** Layer types that draw a fill the panel can set on several at once. */
+const FILLED = new Set(['rect', 'ellipse', 'path', 'text'])
+/** The value every layer shares, else null. */
+function same<T>(values: T[]): T | null {
+  return values.length && values.every(v => JSON.stringify(v) === JSON.stringify(values[0])) ? values[0] : null
+}
+
+/** A text layer's first run, which the text fields show. */
+const run0 = (l: Layer) => (l.type === 'text' ? l.runs?.[0] : undefined)
 
 /** What a boolean can combine, and its four buttons. */
 const COMBINABLE = new Set(['rect', 'ellipse', 'path', 'text'])
 const COMBINE: [BooleanOp, string][] = [['union', 'Union'], ['subtract', 'Subtract'], ['intersect', 'Intersect'], ['exclude', 'Exclude']]
 
 /**
- * The properties panel: the selected layer's name, position, size, opacity and blend; fill, stroke, stroke width and
- * corner radius for shapes; text, font, size and color for text; and an instance's overrides with Reset overrides.
- * Two or more shapes (rectangles, ellipses, paths or text) get buttons that combine them.
+ * The properties panel: the selected layer's name, position, size, rotation, flip, opacity and blend; fill, stroke,
+ * stroke width and dash for shapes, and a rect's corner radius (one, or each corner on its own); text, font, size,
+ * color, weight, italic, align, vertical align, letter spacing, line height and box or point for text; and an
+ * instance's overrides with Reset overrides. Two or more layers get their opacity and fill (set on all of them as one
+ * step), and two or more shapes buttons that combine them. Any selection can be aligned (one layer to the artboard),
+ * and three or more distributed. Every field is one set, so one undo step.
  */
 export function Props(p: Props) {
   const l = p.layers.length === 1 ? p.layers[0] : null
@@ -188,15 +246,58 @@ export function Props(p: Props) {
             </div>
           </section>
         )}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} onPart={p.onPart} focusPart={p.focusPart} />}
+        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} />}
+        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {p.layers.length > 0 && p.onAlign && (
+          <section>
+            <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
+            <div className="de-icons">
+              {ALIGN.map(([edge, label]) => (
+                <IconButton key={edge} icon={edge} label={label} onClick={() => p.onAlign?.(edge)} />
+              ))}
+            </div>
+            {p.layers.length > 2 && p.onDistribute && (
+              <div className="de-icons">
+                <span className="de-label">Distribute</span>
+                <IconButton icon="across" label="Distribute across" onClick={() => p.onDistribute?.('x')} />
+                <IconButton icon="down" label="Distribute down" onClick={() => p.onDistribute?.('y')} />
+              </div>
+            )}
+          </section>
+        )}
         {p.children}
       </div>
     </aside>
   )
 }
 
-function LayerProps({ design, layer: l, onSet, onPart, focusPart }: { design: Design; layer: Layer; onSet: Props['onSet']; onPart: Props['onPart']; focusPart: Props['focusPart'] }) {
+/** Two or more layers: their opacity and fill, each set on all of them as one undo step. */
+function ManyProps({ design, layers, onSet }: { design: Design; layers: Layer[]; onSet: Props['onSet'] }) {
+  const filled = layers.filter(x => FILLED.has(x.type))
+  const fill = (x: Layer) => (x.type === 'text' ? (x.runs?.[0]?.color ?? x.fill) : x.fill)
+  const all = layers.map(x => x.id)
+  const opacity = same(layers.map(x => fin(x.opacity, 1)))
+  return (
+    <section>
+      <h4>Appearance</h4>
+      <div className="de-grid">
+        <Num label="Opacity" suffix="%" value={opacity === null ? null : opacity * 100} onCommit={v => onSet(all, { opacity: Math.min(100, Math.max(0, v)) / 100 })} />
+      </div>
+      {filled.length > 0 && (
+        <PaintRow design={design} label="Fill" paint={same(filled.map(fill)) ?? fill(filled[0])} onPaint={(v, live) => onSet(filled.map(x => x.id), { fill: v }, live)} />
+      )}
+    </section>
+  )
+}
+
+const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
+const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
+
+function LayerProps({ design, layer: l, onSet, onPart, focusPart, onFlip }: { design: Design; layer: Layer; onSet: Props['onSet']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
+  const radii: number[] = Array.isArray(l.radii) && l.radii.length === 4 ? l.radii : Array(4).fill(fin(l.radius, 0))
+  const [corners, setCorners] = useState(() => Array.isArray(l.radii))
+  const weight = fin(run0(l)?.font?.weight, 400)
   const fams = useFamilies()
   const text = l.type === 'text' ? l : null
   const run = text?.runs?.[0]
@@ -227,6 +328,15 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart }: { design: De
           {l.type !== 'connector' && (
             <Num label="Rotation" suffix="deg" value={fin(l.rotation, 0)} onCommit={v => set({ rotation: normalizeRotation(v) })} />
           )}
+          {l.type !== 'connector' && onFlip && (
+            <div className="de-num">
+              <span>Flip</span>
+              <div className="de-icons">
+                <IconButton icon="flipX" label="Flip horizontal (Shift+H)" onClick={() => onFlip('x')} />
+                <IconButton icon="flipY" label="Flip vertical (Shift+V)" onClick={() => onFlip('y')} />
+              </div>
+            </div>
+          )}
           <Num label="Opacity" suffix="%" value={fin(l.opacity, 1) * 100} onCommit={v => set({ opacity: Math.min(100, Math.max(0, v)) / 100 })} />
           <label className="de-num" title="Blend">
             <span>Blend</span>
@@ -247,8 +357,31 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart }: { design: De
           <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
-            {l.type === 'rect' && <Num label="Corner radius" value={fin(l.radius, 0)} onCommit={v => set({ radius: v })} />}
+            <label className="de-num" title="Dash: the lengths of each dash and gap, like 4 2">
+              <span>Dash</span>
+              <Field label="Dash" value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
+            </label>
           </div>
+          {l.type === 'rect' && (
+            <>
+              <div className="de-grid">
+                <Num label="Corner radius" value={same(radii)} onCommit={v => set({ radius: v })} />
+                <div className="de-num">
+                  <span>Corners</span>
+                  <div className="de-icons">
+                    <IconButton icon="corners" label="Each corner on its own" on={corners} onClick={() => setCorners(c => !c)} />
+                  </div>
+                </div>
+              </div>
+              {corners && (
+                <div className="de-grid">
+                  {CORNERS.map((label, i) => (
+                    <Num key={label} label={label} value={radii[i]} onCommit={v => set({ radius: radii.map((r, j) => (j === i ? v : r)) })} />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
         </section>
       )}
       {text && (
@@ -279,6 +412,50 @@ function LayerProps({ design, layer: l, onSet, onPart, focusPart }: { design: De
               />
               <StylePick design={design} paint={run?.color ?? l.fill} label="Text color" onPick={v => set({ color: v })} />
             </div>
+            <label className="de-num" title="Weight">
+              <span>Weight</span>
+              <select aria-label="Weight" value={String(weight)} onChange={e => set({ weight: Number(e.target.value) })}>
+                {!WEIGHTS.includes(weight) && <option value={String(weight)}>{weight}</option>}
+                {WEIGHTS.map(w => (
+                  <option key={w} value={String(w)}>
+                    {w}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="de-check de-grid-check">
+              <input type="checkbox" checked={run?.font?.style === 'italic'} onChange={e => set({ italic: e.target.checked })} />
+              Italic
+            </label>
+            <label className="de-num" title="Align">
+              <span>Align</span>
+              <select aria-label="Align" value={text.align || 'left'} onChange={e => set({ align: e.target.value })}>
+                {['left', 'center', 'right', 'justify'].map(a => (
+                  <option key={a} value={a}>
+                    {said(a)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="de-num" title="Vertical align">
+              <span>Vertical align</span>
+              <select aria-label="Vertical align" value={text.valign || 'top'} onChange={e => set({ valign: e.target.value })}>
+                {['top', 'middle', 'bottom'].map(a => (
+                  <option key={a} value={a}>
+                    {said(a)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Num label="Letter spacing" suffix="px" value={fin(run?.letterSpacing, 0)} onCommit={v => set({ letterSpacing: v })} />
+            <Num label="Line height" value={fin(run?.lineHeight, 1.2)} onCommit={v => set({ lineHeight: v })} />
+            <label className="de-num" title="Box text wraps in its width; point text grows to fit its lines">
+              <span>Box or point</span>
+              <select aria-label="Box or point" value={text.mode || 'box'} onChange={e => set({ mode: e.target.value })}>
+                <option value="box">Box</option>
+                <option value="point">Point</option>
+              </select>
+            </label>
           </div>
         </section>
       )}

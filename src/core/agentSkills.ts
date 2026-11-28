@@ -163,6 +163,12 @@ gdocs design read post.gdesign
 Place pictures from files with --image (PNG, JPEG, GIF or WebP; up to 50 megapixels). It comes in at its own size
 unless you give --w or --h: \`gdocs design add post.gdesign --type image --name Photo --image photo.jpg --w 1080\`.
 
+Round a rectangle's corners with --radius: one number for all four, or four for top left, top right, bottom right and
+bottom left: \`gdocs design set post.gdesign --layer Card --radius "24 24 0 0"\`.
+
+Mirror layers in place with flip, x for horizontal and y for vertical. Flipping again puts them back:
+\`gdocs design flip post.gdesign --layers Arrow --axis x\`.
+
 Group related layers, so they move and line up together:
 
 \`\`\`

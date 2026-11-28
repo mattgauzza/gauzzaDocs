@@ -102,6 +102,12 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-overrides li { margin: 2px 0; }
 .de-props .btn { align-self: flex-start; }
 .de-props select.de-style-pick { width: 84px; flex: none; height: 24px; font-size: 12px; }
+/* rows of icon buttons: flip, the corners toggle, align and distribute */
+.de-icons { display: flex; align-items: center; gap: 2px; min-height: 28px; flex-wrap: wrap; }
+.de-icons .de-label { margin-right: 6px; }
+.de-props .de-icons .tb { color: var(--text); }
+.de-props .de-icons .tb.on { color: var(--accent); }
+.de-grid > .de-grid-check { align-self: end; height: 28px; }
 
 /* the library: color styles, text styles and components */
 .de-lib-row { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; }

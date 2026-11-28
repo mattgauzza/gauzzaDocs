@@ -319,6 +319,18 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
   throw bad()
 }
 
+/**
+ * A font with another weight or style. A packed asset and a postscript name pick out one face, so another face lets go
+ * of them (the op then packs or outlines the new face, as for any new text); the same face keeps them.
+ */
+function otherFace(f: FontRef, change: Partial<Pick<FontRef, 'weight' | 'style'>>): FontRef {
+  const next = { ...f, ...change }
+  if (next.weight === f.weight && next.style === f.style) return f
+  delete next.asset
+  delete next.postscript
+  return next
+}
+
 export function fontOf(v: unknown, fallback: FontRef = DEFAULT_FONT): FontRef {
   const long = (s: unknown): boolean => typeof s === 'string' && s.trim().length > MAX_NAME
   if (typeof v === 'string' && v.trim()) {
@@ -376,6 +388,35 @@ function shadowOf(v: unknown): Shadow | undefined {
   const color = hexColor(s.color ?? '#00000040')
   if (!color) throw new OpError('shadow color must be like #rrggbb or #rrggbbaa')
   return { x: coord('shadow x', s.x ?? 0), y: coord('shadow y', s.y ?? 0), blur: size('shadow blur', s.blur ?? 0, 0), color }
+}
+
+const RADIUS_MESSAGE = 'radius must be a number or four numbers: top left, top right, bottom right, bottom left'
+
+/** A corner radius from an op: a number, four numbers or "a b c d", each 0 or more and held to MAX_SIZE (R16). */
+function radiiOf(v: unknown): [number, number, number, number] {
+  const parts = typeof v === 'string' && v.trim() ? v.trim().split(/[\s,]+/) : Array.isArray(v) ? v : [v]
+  const ok = (x: unknown) => (typeof x === 'number' && Number.isFinite(x)) || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)))
+  if ((parts.length !== 1 && parts.length !== 4) || (Array.isArray(v) && parts.length !== 4) || !parts.every(ok)) throw new OpError(RADIUS_MESSAGE)
+  const r = parts.map(x => size('radius', x, 0))
+  return (r.length === 1 ? [r[0], r[0], r[0], r[0]] : r) as [number, number, number, number]
+}
+
+/**
+ * Mirrors a layer in place in its parent's space (R23): its scaleX (axis x) or scaleY (axis y) and its rotation are
+ * negated, and its box moves so its center lands at `2 * about - center` along that axis. A group's children move
+ * with it (shift); its own negated scale mirrors them. Done twice with the same `about`, it gives the layer back.
+ */
+export function mirrored(l: Layer, axis: 'x' | 'y', about: number): void {
+  const b = boxOf(l)
+  if (axis === 'x') {
+    shift(l, 2 * (about - (b.x + b.w / 2)), 0)
+    l.scaleX = 0 - fin(l.scaleX, 1)
+  } else {
+    shift(l, 0, 2 * (about - (b.y + b.h / 2)))
+    l.scaleY = 0 - fin(l.scaleY, 1)
+  }
+  // 0 - r keeps an upright layer at 0 rather than -0
+  l.rotation = 0 - fin(l.rotation, 0)
 }
 
 /** A layer's start and end in seconds (nothing else is kept), the start at or before the end. */
@@ -498,9 +539,20 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         break
       case 'strokeWidth':
       case 'blur':
-      case 'radius':
         L[key] = size(key, v, 0)
         break
+      case 'radius': {
+        // four equal corners are one radius, as 1a wrote it; corners that differ are radii, and radius goes (R16)
+        const r = radiiOf(v)
+        if (r.every(x => x === r[0])) {
+          l.radius = r[0]
+          delete l.radii
+        } else {
+          l.radii = r
+          delete l.radius
+        }
+        break
+      }
       case 'letterSpacing':
       case 'lineHeight': {
         const n = key === 'lineHeight' ? size(key, v, 0) : within(key, v, MAX_SIZE)
@@ -568,12 +620,12 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       }
       case 'weight': {
         const n = number('weight', v, 1, 1000)
-        runs(r => (r.font = { ...r.font, weight: n }))
+        runs(r => (r.font = otherFace(r.font, { weight: n })))
         break
       }
       case 'italic': {
         const style = bool('italic', v) ? 'italic' : 'normal'
-        runs(r => (r.font = { ...r.font, style }))
+        runs(r => (r.font = otherFace(r.font, { style })))
         break
       }
       case 'color': {

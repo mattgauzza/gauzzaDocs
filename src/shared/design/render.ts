@@ -1,6 +1,8 @@
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
+import { pathToString } from './path'
+import { cornerRadii, rectSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
@@ -682,8 +684,10 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
   }
   switch (l.type) {
     case 'rect': {
-      const r = Math.min(Math.max(0, fin(l.radius, 0)), b.w / 2, b.h / 2)
-      return `<rect ${boxAttrs(b)}${r > 0 ? ` rx="${n(r)}" ry="${n(r)}"` : ''}${t()}${fill}${stroke}/>`
+      // one radius draws as a rect, as 1a drew it; corners that differ as a path through the same outline booleans use
+      const r = cornerRadii(l)
+      if (!uniform(r)) return `<path d="${pathToString(rectSegs(l))}"${t()}${fill}${stroke}/>`
+      return `<rect ${boxAttrs(b)}${r[0] > 0 ? ` rx="${n(r[0])}" ry="${n(r[0])}"` : ''}${t()}${fill}${stroke}/>`
     }
     case 'ellipse':
       return `<ellipse cx="${n(b.x + b.w / 2)}" cy="${n(b.y + b.h / 2)}" rx="${n(b.w / 2)}" ry="${n(b.h / 2)}"${t()}${fill}${stroke}/>`

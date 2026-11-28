@@ -5,6 +5,8 @@ import { DOMParser } from '@xmldom/xmldom'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
 import { connectorPath, designToSvg, layerToSvg } from '../src/shared/design/render'
+import { cornerRadii } from '../src/shared/design/shapes'
+import { cleanSvg } from '../src/shared/design/svgClean'
 import { cleanText, layoutText, num, textReport } from '../src/shared/design/text'
 import type { Component, Design, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
 
@@ -524,4 +526,35 @@ test('a picture is encoded once however many times its design is drawn, and the 
   assert.equal(imageEncodes.calls - before, 1)
   // exports always carry the picture itself
   assert.ok(designToSvg(d, d.artboards[0].id, { fonts, assets, mode: 'export', imageUrl: () => 'blob:no' }).includes('data:image/png;base64,'))
+})
+
+test('cornerRadii: radii win over radius, a negative one reads as 0, and too big shrink together to fit the box', () => {
+  const r = (extra: Partial<Layer>) => cornerRadii(rect('r', 'R', { ...box(0, 0, 100, 50), ...extra }))
+  assert.deepEqual(r({ radii: [10, 20, 30, 40] }), [10, 20, 30, 40])
+  // the top's two corners want 120 of 100 px and the sides 60 of 50: one factor, 50 / 60, for all four
+  assert.deepEqual(r({ radii: [60, 60, 0, 0] }), [50, 50, 0, 0])
+  assert.deepEqual(r({ radius: 80 }), [25, 25, 25, 25])
+  assert.deepEqual(r({ radius: 8, radii: [-4, 4, 4, 4] }), [0, 4, 4, 4])
+  assert.deepEqual(r({}), [0, 0, 0, 0])
+})
+
+test('a uniform radius draws rx and ry; per-corner radii draw a path that survives cleanSvg in every mode', async () => {
+  const d = designOf(rect('u', 'Uniform', { radius: 8 }), rect('p', 'Corners', { ...box(200, 10, 100, 50), radii: [8, 8, 0, 0] }))
+  const fonts = await fontsOf(d)
+  for (const mode of ['raster', 'export'] as const) {
+    const svg = designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode })
+    assert.match(svg, /<rect [^>]*rx="8" ry="8"/, mode)
+    const doc = parse(svg)
+    const paths = Array.from(doc.getElementsByTagName('path'))
+    assert.equal(paths.length, 1, `${mode}: one path for the rect with corners`)
+    const rects = Array.from(doc.getElementsByTagName('rect')).filter(e => e.getAttribute('rx'))
+    assert.equal(rects.length, 1, `${mode}: only the uniform rect has rx`)
+    // it starts where the top left curve ends, 8 px in along the top, and runs clockwise
+    assert.match(paths[0].getAttribute('d') ?? '', /^M208 10/)
+    if (mode === 'export') {
+      const clean = cleanSvg(svg)
+      assert.ok(clean.svg.includes(paths[0].getAttribute('d')!), 'cleanSvg keeps the path')
+      assert.deepEqual(clean.removed, [])
+    }
+  }
 })

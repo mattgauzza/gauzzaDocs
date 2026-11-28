@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
-import { booleanPaths } from '../src/shared/design/boolean'
+import { booleanPaths, outlineOf } from '../src/shared/design/boolean'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
 import { parsePath, withoutArcs } from '../src/shared/design/path'
@@ -279,6 +279,26 @@ test('mask groups siblings with the bottom one as the mask, and unmask releases 
   await assert.rejects(applyDesignOp(f.file, { op: 'mask', layers: ['Photo'] }, services), {
     message: 'Pick two or more layers: the bottom one becomes the mask.'
   })
+})
+
+test('outlineOf rounds each corner by its own radius, as the renderer draws it', async () => {
+  const { file, services } = await fresh()
+  const f = await run(file, services, { op: 'add', type: 'rect', props: { name: 'R', x: 0, y: 0, width: 100, height: 100, radius: [50, 0, 0, 0] } })
+  const board = f.file.design.artboards[0]
+  const d = outlineOf(f.file.design, board, byId(f.file, f.result.ids[0]), services.fonts)
+  const shape = { d, x: 0, y: 0 } as PathLayer
+  assert.equal(await inside(shape, 5, 5), false, 'the round top left corner')
+  assert.equal(await inside(shape, 95, 5), true, 'the square top right corner')
+  assert.equal(await inside(shape, 5, 95), true, 'the square bottom left corner')
+  // a union with a shape that only meets it keeps the round corner
+  const u = await run(
+    f.file, services,
+    { op: 'add', type: 'rect', props: { name: 'S', x: 100, y: 0, width: 50, height: 50 } },
+    { op: 'boolean', layers: ['R', 'S'], operation: 'union' }
+  )
+  const out = byId(u.file, u.result.id) as PathLayer
+  assert.equal(await inside(out, 5, 5), false)
+  assert.equal(await inside(out, 120, 20), true)
 })
 
 test('history names the ops in plain words', () => {

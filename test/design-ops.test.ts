@@ -10,6 +10,7 @@ import { describeOps } from '../src/shared/history/describe'
 import { applyDesignOp, designOps } from '../src/shared/ops/design'
 import { isReadOp } from '../src/shared/ops/readOps'
 import type { AgentOp, FilePayload } from '../src/shared/types'
+import { corners, placeAll } from '../src/renderer/src/design/selection'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const fontsOf = (d: Design): Promise<FontSource> => fontsFor(d, {}, async () => liberation, liberation)
@@ -1184,4 +1185,128 @@ test('style rename moves the layers that use it, and refuses a name already take
 
 test('component ops are described as changed components', () => {
   assert.equal(describeOps(['component'], 'design'), 'Changed components')
+})
+
+// ---------- corner radius per corner (R16) ----------
+
+test('radius takes a number, four numbers or "a b c d": four equal ones store radius, others radii', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(file, services, { op: 'add', type: 'rect', props: { name: 'R', width: 100, height: 50 } })
+  const set = async (from: DesignFile, radius: unknown) => (await run(from, services, { op: 'set', layer: 'R', props: { radius } })).file
+  const four = byName(await set(f, [8, 8, 8, 8]), 'R')
+  assert.equal(four.radius, 8)
+  assert.ok(!('radii' in four))
+  const top = await set(f, [8, 8, 0, 0])
+  assert.deepEqual(byName(top, 'R').radii, [8, 8, 0, 0])
+  assert.ok(!('radius' in byName(top, 'R')))
+  const typed = byName(await set(f, '8 8 0 0'), 'R')
+  assert.deepEqual(typed.radii, [8, 8, 0, 0])
+  assert.ok(!('radius' in typed))
+  const back = byName(await set(top, 4), 'R')
+  assert.equal(back.radius, 4)
+  assert.ok(!('radii' in back))
+  const message = 'radius must be a number or four numbers: top left, top right, bottom right, bottom left'
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'R', props: { radius: [1, 2, 3] } }, services), { message })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'R', props: { radius: '1 2 x 4' } }, services), { message })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'R', props: { radius: { tl: 1 } } }, services), { message })
+  // held to what reading keeps, as every size is, and never below 0 (as a single radius)
+  assert.deepEqual(byName(await set(f, [0, 1e9, 0, 0]), 'R').radii, [0, 100000, 0, 0])
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'R', props: { radius: [-1, 0, 0, 0] } }, services), { message: 'radius must be 0 or more' })
+  await assert.rejects(applyDesignOp(f, { op: 'set', layer: 'R', props: { radius: -1 } }, services), { message: 'radius must be 0 or more' })
+})
+
+test('a new weight or italic lets go of the packed face, so the new face is drawn and packed', async () => {
+  const { file, services } = await fresh()
+  const run1 = { text: 'Hi', size: 24, font: { family: 'Arial', weight: 400, style: 'normal' as const, postscript: 'ArialMT', asset: 'assets/regular.ttf' } }
+  file.design.artboards[0].layers = [{ ...plainRect('T', 0, 0, 100, 40), type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [run1] } as Layer]
+  const bold = (await run(file, services, { op: 'set', layer: 'T', props: { weight: 700 } })).file
+  assert.deepEqual((layers(bold)[0] as any).runs[0].font, { family: 'Arial', weight: 700, style: 'normal' })
+  const italic = (await run(file, services, { op: 'set', layer: 'T', props: { italic: true } })).file
+  assert.deepEqual((layers(italic)[0] as any).runs[0].font, { family: 'Arial', weight: 400, style: 'italic' })
+  // the same weight again keeps the face it has
+  const same = (await run(file, services, { op: 'set', layer: 'T', props: { weight: 400, italic: false } })).file
+  assert.deepEqual((layers(same)[0] as any).runs[0].font, run1.font)
+})
+
+// ---------- flip (R23) ----------
+
+const plainRect = (id: string, x: number, y: number, w: number, h: number, more: Partial<Layer> = {}): Layer =>
+  ({ id, name: id, type: 'rect', visible: true, locked: false, opacity: 1, blend: 'normal', x, y, width: w, height: h, rotation: 0, scaleX: 1, scaleY: 1, ...more }) as Layer
+
+async function withLayers(...ls: Layer[]) {
+  const { file, services } = await fresh()
+  file.design.artboards[0].layers = ls
+  return { file, services }
+}
+
+test('flip mirrors several layers about the middle of their bounds, and flipping again gives the design back', async () => {
+  const { file, services } = await withLayers(plainRect('A', 0, 0, 100, 50), plainRect('B', 200, 0, 100, 50))
+  const once = await run(file, services, { op: 'flip', layers: ['A', 'B'], axis: 'x' })
+  const [a, b] = layers(once.file)
+  assert.deepEqual([a.x, b.x], [200, 0])
+  assert.deepEqual([a.scaleX, b.scaleX], [-1, -1])
+  assert.deepEqual([a.scaleY, a.y, a.rotation], [1, 0, 0])
+  assert.deepEqual(once.result, { ids: ['A', 'B'] })
+  assert.equal(once.summary, 'flipped 2 layers')
+  const twice = await run(once.file, services, { op: 'flip', layers: ['A', 'B'], axis: 'x' })
+  assert.deepEqual(twice.file.design, file.design)
+  const down = await run(file, services, { op: 'flip', layers: 'A', axis: 'y' })
+  assert.deepEqual([layers(down.file)[0].scaleY, layers(down.file)[0].scaleX, layers(down.file)[0].y], [-1, 1, 0])
+  assert.equal(down.summary, 'flipped A')
+  await assert.rejects(applyDesignOp(file, { op: 'flip', layers: ['A'], axis: 'z' }, services), { message: 'axis must be x or y' })
+})
+
+test('a rotated layer flips in place: rotation and scale negate and its drawn corners mirror across its center', async () => {
+  const { file, services } = await withLayers(plainRect('R', 100, 100, 120, 40, { rotation: 30 }))
+  const { file: f } = await run(file, services, { op: 'flip', layers: ['R'], axis: 'x' })
+  const r = layers(f)[0]
+  assert.deepEqual([r.rotation, r.scaleX, r.scaleY], [-30, -1, 1])
+  assert.deepEqual(box(r), { x: 100, y: 100, width: 120, height: 40 })
+  const before = corners(placeAll(file.design.artboards[0].layers)[0])
+  const after = corners(placeAll(f.design.artboards[0].layers)[0])
+  const cx = 160
+  for (const [x, y] of after) {
+    assert.ok(before.some(([bx, by]) => Math.abs(2 * cx - bx - x) < 0.01 && Math.abs(by - y) < 0.01), `${x},${y} mirrors an old corner`)
+  }
+  const back = await run(f, services, { op: 'flip', layers: ['R'], axis: 'x' })
+  assert.deepEqual(back.file.design, file.design)
+})
+
+test('a layer in a rotated group flips along the group\'s axes, keeping its box', async () => {
+  const group = { ...plainRect('G', 0, 0, 200, 200, { rotation: 45 }), type: 'group', children: [plainRect('R', 50, 50, 100, 50)] } as Layer
+  const { file, services } = await withLayers(group)
+  const { file: f } = await run(file, services, { op: 'flip', layers: ['R'], axis: 'x' })
+  const g = layers(f)[0] as Layer & { type: 'group' }
+  assert.deepEqual(box(g.children[0]), { x: 50, y: 50, width: 100, height: 50 })
+  assert.equal(g.children[0].scaleX, -1)
+  assert.deepEqual([g.rotation, g.scaleX, box(g)], [45, 1, { x: 0, y: 0, width: 200, height: 200 }])
+  // a group flipped alone keeps its place: its own scale mirrors what it holds, and its children don't change
+  const whole = await run(file, services, { op: 'flip', layers: ['G'], axis: 'y' })
+  const wg = layers(whole.file)[0] as Layer & { type: 'group' }
+  assert.deepEqual([wg.rotation, wg.scaleY, box(wg)], [-45, -1, { x: 0, y: 0, width: 200, height: 200 }])
+  assert.deepEqual(wg.children, (group as Layer & { type: 'group' }).children)
+  // flipped with a layer beside it, the group moves to its mirrored place and its children move with it
+  const { file: two } = await withLayers(structuredClone(group), plainRect('S', 300, 0, 100, 100))
+  const both = await run(two, services, { op: 'flip', layers: ['G', 'S'], axis: 'x' })
+  const [mg, ms] = layers(both.file) as [Layer & { type: 'group' }, Layer]
+  assert.deepEqual([mg.x, mg.children[0].x, ms.x], [200, 250, 0])
+})
+
+test('flip leaves connectors to follow their ends, refuses only connectors and pins a diagram node', async () => {
+  const { file, services } = await withLayers(plainRect('A', 0, 0, 100, 50), plainRect('B', 200, 0, 100, 50))
+  file.design.artboards[0].diagrams = [
+    { name: 'D', direction: 'right', spacing: 40, nodeComponent: '', nodes: [{ id: 'a', layer: 'A' }, { id: 'b', layer: 'B' }], links: [], containers: [] }
+  ]
+  const { file: f, result } = await run(file, services, { op: 'add', type: 'connector', props: { name: 'Link', from: 'A', to: 'B' } })
+  const link = result.ids[0]
+  const r = await run(f, services, { op: 'flip', layers: ['A', link], axis: 'x' })
+  assert.deepEqual(r.result, { ids: ['A'], note: "Connectors follow the layers they join, so they weren't flipped." })
+  const c = all(r.file).find(l => l.id === link)!
+  assert.deepEqual([c.scaleX, c.rotation], [1, 0])
+  assert.equal(r.file.design.artboards[0].diagrams![0].nodes[0].pinned, true)
+  assert.ok(!r.file.design.artboards[0].diagrams![0].nodes[1].pinned)
+  await assert.rejects(applyDesignOp(f, { op: 'flip', layers: [link], axis: 'x' }, services), {
+    message: 'Pick a layer to flip. Connectors follow the layers they join.'
+  })
+  assert.equal(describeOps(['flip'], 'design'), 'Flipped layers')
 })

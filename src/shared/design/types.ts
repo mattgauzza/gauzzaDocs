@@ -16,6 +16,8 @@ interface Base {
   id: string; name: string; visible: boolean; locked: boolean; opacity: number; blend: BlendMode
   x: number; y: number; width: number; height: number; rotation: number; scaleX: number; scaleY: number
   fill?: Paint | null; stroke?: Paint | null; strokeWidth?: number; dash?: number[]; radius?: number
+  /** a rect's corners when they differ: top left, top right, bottom right, bottom left; wins over radius (R16) */
+  radii?: [number, number, number, number]
   shadow?: Shadow; blur?: number; timing?: Timing
 }
 export type Layer =

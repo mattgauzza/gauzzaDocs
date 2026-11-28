@@ -4,6 +4,7 @@ import type { FontSource } from './fonts'
 import { boxOf, fin } from './geometry'
 import { IDENTITY, type Matrix, type Seg, mul, parsePath, pathToString, transformPath, translate, withoutArcs } from './path'
 import { storedGlyphs } from './render'
+import { rectSegs } from './shapes'
 import { textOutlines, textRuns } from './text'
 import type { Artboard, Design, Layer } from './types'
 
@@ -118,18 +119,6 @@ export function outerMatrix(board: Artboard, l: Layer): Matrix {
   return find(board.layers, IDENTITY) ?? IDENTITY
 }
 
-/** A rect's outline, its corners rounded by its radius as the renderer rounds them. */
-function rectSegs(l: Layer): Seg[] {
-  const { x, y, w, h } = boxOf(l)
-  const r = Math.min(Math.max(0, fin(l.radius, 0)), w / 2, h / 2)
-  if (!(r > 0)) return [{ c: 'M', v: [x, y] }, { c: 'L', v: [x + w, y] }, { c: 'L', v: [x + w, y + h] }, { c: 'L', v: [x, y + h] }, { c: 'Z', v: [] }]
-  const arc = (ex: number, ey: number): Seg => ({ c: 'A', v: [r, r, 0, 0, 1, ex, ey] })
-  return [
-    { c: 'M', v: [x + r, y] }, { c: 'L', v: [x + w - r, y] }, arc(x + w, y + r), { c: 'L', v: [x + w, y + h - r] }, arc(x + w - r, y + h),
-    { c: 'L', v: [x + r, y + h] }, arc(x, y + h - r), { c: 'L', v: [x, y + r] }, arc(x + r, y), { c: 'Z', v: [] }
-  ]
-}
-
 function ellipseSegs(l: Layer): Seg[] {
   const { x, y, w, h } = boxOf(l)
   const [rx, ry, cy] = [w / 2, h / 2, y + h / 2]
@@ -138,8 +127,9 @@ function ellipseSegs(l: Layer): Seg[] {
 
 /**
  * A layer's filled area as absolute artboard path data, with its own and its groups' rotation and scale baked in:
- * a rect (corner radius included), an ellipse, a path (nonzero) or text (its glyph outlines, or the outlines stored
- * for a font that's missing, as the renderer draws them). Anything else can't be combined.
+ * a rect (each corner rounded by its own radius, as cornerRadii gives them), an ellipse, a path (nonzero) or text (its
+ * glyph outlines, or the outlines stored for a font that's missing, as the renderer draws them). Anything else can't be
+ * combined.
  */
 export function outlineOf(_design: Design, board: Artboard, l: Layer, fonts: FontSource): string {
   let segs: Seg[]

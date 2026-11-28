@@ -46,7 +46,7 @@ const propOptions = (c: Command) =>
     .option('--text <text>', 'text (text layers)')
     .option('--font <family>', 'font family (text layers)')
     .option('--size <px>', 'font size (text layers)')
-    .option('--radius <px>', 'corner radius (rectangles)')
+    .option('--radius <px>', 'corner radius (rectangles): one number, or four for top left, top right, bottom right and bottom left ("8 8 0 0")')
     .option('--image <path>', 'a PNG, JPEG, GIF or WebP file to show (image layers)')
     .option('--props <json>', 'any other properties as a JSON object ("-" = stdin, "@file"), e.g. {"opacity":0.5}')
 
@@ -141,7 +141,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, duplicate, artboard, ' +
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, duplicate, artboard, ' +
         'style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
@@ -284,6 +284,21 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   ).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'distribute', layers: o.layers, axis: o.axis, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Spaced ${idsOf(r)} evenly.`)
+  })
+
+  liveOptions(
+    layersOption(
+      onArtboard(
+        d
+          .command('flip <file>')
+          .description('mirror layers in place: x flips them horizontally, y vertically. Flipping again puts them back')
+          .requiredOption('--axis <axis>', 'x (horizontal) or y (vertical)')
+      )
+    )
+  ).action(async (file: string, o) => {
+    if (o.axis !== 'x' && o.axis !== 'y') throw new Error('--axis must be x or y')
+    const r = (await ctx.run(design(file), { op: 'flip', layers: o.layers, axis: o.axis, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => said(r, `Flipped ${idsOf(r)}.`))
   })
 
   liveOptions(
