@@ -4,6 +4,7 @@ import { fin } from '../../../shared/design/geometry'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { designPrintHtml } from '../../../shared/design/print'
 import { type Downgrade, designToSvg } from '../../../shared/design/render'
+import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
@@ -15,6 +16,8 @@ import { stepZoom } from '../shell/zoom'
 import { Canvas, type Drawn, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Props } from './Props'
+import { READY, Tools } from './ToolStrip'
+import { type Tool, TOOL_KEYS } from './tools'
 import { rasterize, thumbnailSize } from './raster'
 import { trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
@@ -35,6 +38,10 @@ import './design.css'
 const ZOOMS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4]
 /** Changes of one kind (a run of arrow nudges, a color being picked) closer together than this are one undo step. */
 const MERGE_MS = 1000
+/** The picture types the picker offers. */
+const PICTURE_FILES = 'image/png,image/jpeg,image/gif,image/webp'
+/** How much of a picture file its header needs, to know its size. */
+const PICTURE_HEAD = 1024 * 1024
 /** How far Ctrl+D puts a copy from its layer. */
 const COPY_OFFSET = 10
 /** Screen pixels around and between artboards, and the height of a name above one. */
@@ -149,6 +156,9 @@ export default function DesignEditor(props: EditorProps) {
     // the shell builds its menus again only for a new handle, and the check mark has changed
     if (handleRef.current) props.setHandle((handleRef.current = { ...handleRef.current }))
   }
+  const [tool, setToolState] = useState<Tool>('select')
+  const toolRef = useRef<Tool>('select')
+  const pictureInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
   const msgTimer = useRef(0)
   const say = (m: string) => {
@@ -378,6 +388,43 @@ export default function DesignEditor(props: EditorProps) {
     if (b) walk(b.layers, l => s.ids.includes(l.id) && out.push(l))
     return out
   }
+  // ---------- tools ----------
+  /** Picks a tool. The picture tool opens the file picker instead, and text and pen wait for their own work. */
+  const setTool = (t: Tool) => {
+    if (t === 'image') return pictureInput.current?.click()
+    if (!READY.includes(t)) return
+    toolRef.current = t
+    setToolState(t)
+  }
+  /**
+   * Places a picture file at the middle of the artboard in view, as one layer: refused when the file is too big, before
+   * it's read; scaled down to fit the artboard (never up) when it's larger, going by the size in its header.
+   */
+  const placePicture = async (f: File) => {
+    if (f.size > MAX_IMAGE_FILE) return say(IMAGE_FILE_TOO_LARGE)
+    const b = boardOf(selRef.current.board) ?? fileRef.current.design.artboards[0]
+    if (!b) return
+    try {
+      const data = await new Promise<string>((ok, no) => {
+        const r = new FileReader()
+        r.onload = () => ok(String(r.result))
+        r.onerror = () => no(new Error(`Can't read ${f.name}.`))
+        r.readAsDataURL(f)
+      })
+      const info = imageInfo(new Uint8Array(await f.slice(0, PICTURE_HEAD).arrayBuffer()))
+      const props: Record<string, unknown> = { data }
+      if (info) {
+        const k = Math.min(1, b.width / info.width, b.height / info.height)
+        const [w, h] = [r2(info.width * k), r2(info.height * k)]
+        Object.assign(props, { width: w, height: h, x: r2((b.width - w) / 2), y: r2((b.height - h) / 2) })
+      }
+      const r = await userOps(b.id, [{ op: 'add', type: 'image', props }])
+      const ids = idsIn(r)
+      if (ids.length) select({ board: b.id, ids, scope: null })
+    } catch (e) {
+      say((e as Error)?.message || String(e))
+    }
+  }
   /** Selects what a comment points at, and shows it. */
   const showAnchor = (a: CommentAnchor) => {
     const boards = fileRef.current.design.artboards
@@ -515,11 +562,13 @@ export default function DesignEditor(props: EditorProps) {
         else if (here && key === 'g') run = e.shiftKey ? L.ungroup : L.group
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
         else if (here && key === 'a' && !e.shiftKey) run = L.selectAll
+        else if (here && key === 'k' && e.shiftKey) run = () => L.setTool('image')
       } else if (here && !mod && !e.altKey) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
         const step = e.shiftKey ? 10 : 1
-        if (key === 'escape') run = s.ids.length || s.scope ? L.escape : null
+        if (key === 'escape') run = toolRef.current !== 'select' ? () => L.setTool('select') : s.ids.length || s.scope ? L.escape : null
+        else if (!e.shiftKey && TOOL_KEYS[key]) run = () => L.setTool(TOOL_KEYS[key])
         else if (!s.ids.length) run = null
         else if (key === 'delete' || key === 'backspace') run = L.remove
         else if (key === 'arrowleft') run = () => L.nudge(-step, 0)
@@ -556,13 +605,20 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
-  const menus = (): Partial<Record<'Edit' | 'View', MenuItem[]>> => ({
+  const menus = (): Partial<Record<'Edit' | 'View' | 'Insert', MenuItem[]>> => ({
     Edit: [
       { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
       { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
       { label: '', sep: true },
       { label: 'Group', shortcut: 'Ctrl+G', run: () => void live.current.group() },
       { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', run: () => void live.current.ungroup() }
+    ],
+    Insert: [
+      { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
+      { label: 'Ellipse', shortcut: 'O', run: () => live.current.setTool('ellipse') },
+      { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
+      { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
+      { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
     ],
     View: [
       { label: 'Zoom in', run: () => zoomBy(1) },
@@ -572,8 +628,8 @@ export default function DesignEditor(props: EditorProps) {
       { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
     ]
   })
-  const live = useRef({ agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml })
-  live.current = { agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml }
+  const live = useRef({ agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool })
+  live.current = { agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool }
 
   useEffect(() => {
     let gone = false
@@ -668,6 +724,19 @@ export default function DesignEditor(props: EditorProps) {
         <button className="tb" title="Zoom in" onClick={() => zoomBy(1)}>
           <Glyph d={P.in} />
         </button>
+        <span className="tb-sep" />
+        <Tools tool={tool} onTool={setTool} />
+        <input
+          ref={pictureInput}
+          type="file"
+          accept={PICTURE_FILES}
+          hidden
+          onChange={e => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (f) void placePicture(f)
+          }}
+        />
       </div>
       {notes.length > 0 && (
         <div className="de-notes" role="status">
@@ -725,6 +794,9 @@ export default function DesignEditor(props: EditorProps) {
               reveal={reveal}
               active={props.active}
               snap={snapOn}
+              tool={tool}
+              onTool={setTool}
+              onSay={say}
               scroller={scroller}
               onSelect={select}
               onOps={userOps}

@@ -101,3 +101,13 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-overrides { margin: 0; padding-left: 18px; font-size: 12px; }
 .de-overrides li { margin: 2px 0; }
 .de-props .btn { align-self: flex-start; }
+
+/* the tool strip, and the pointer for the tool in hand */
+.de-tools { display: inline-flex; align-items: center; gap: 2px; }
+.de-tool-off { opacity: .45; cursor: default; }
+.de-tool-off:hover:not(:disabled) { background: transparent; }
+.de-row.tool-rect, .de-row.tool-ellipse, .de-row.tool-line, .de-row.tool-connector, .de-row.tool-eyedropper { cursor: crosshair; }
+.de-row.tool-hand { cursor: grab; }
+.de-row.tool-hand.panning { cursor: grabbing; }
+/* the outline of what a tool is drawing */
+.de-draft { fill: rgba(26, 115, 232, .12); stroke: #1a73e8; stroke-width: 1.5; stroke-dasharray: 4 3; }

@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, fin } from '../../../shared/design/geometry'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
-import type { Artboard, Design, DesignFile, Layer } from '../../../shared/design/types'
+import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
-  HANDLES, type Handle, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
+  HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
+import { type Tool, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -35,6 +36,12 @@ interface Props {
   active: boolean
   /** View > Snap to layers: moves and resizes catch on the artboard and other layers (Ctrl held skips it). */
   snap: boolean
+  /** The tool in hand: select (the default) or one that draws, connects, picks a color or pans. */
+  tool: Tool
+  /** Asks for another tool (every shape drawn returns to select). */
+  onTool(tool: Tool): void
+  /** Shows the person a short message. */
+  onSay(message: string): void
   scroller: React.RefObject<HTMLDivElement | null>
   onSelect(sel: Sel): void
   /** Applies ops the person made on one artboard as one undo step; settles once they're in. */
@@ -95,6 +102,31 @@ function moveProps(l: Layer, [dx, dy]: Point): Record<string, number> {
   return props
 }
 
+/** The layers a fill can be set on (and so can be picked from). */
+const FILLED = ['rect', 'ellipse', 'path', 'text']
+const CONNECT_HINT = 'Drop on another layer to connect them.'
+const PICK_HINT = 'Select a layer first, then pick its color from another.'
+
+/** The ids an add op's result names. */
+const idsOf = (r: unknown): string[] => {
+  const ids = (r as { ids?: unknown } | null)?.ids
+  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []
+}
+
+/** The outline of a shape `shapeFromDrag` drew, on the artboard (through `m`, the group it goes into, if any). */
+function outline(shape: { type: string; props: Record<string, unknown> }, m: Matrix | null): Point[] {
+  const [x, y, w, h] = ['x', 'y', 'width', 'height'].map(k => Number(shape.props[k]))
+  const map = (q: Point): Point => (m ? apply(m, q) : q)
+  if (shape.type === 'line') return shape.props.scaleY === -1 ? [map([x, y + h]), map([x + w, y])] : [map([x, y]), map([x + w, y + h])]
+  if (shape.type === 'ellipse') {
+    return Array.from({ length: 48 }, (_, i) => {
+      const t = (i / 48) * 2 * Math.PI
+      return map([x + w / 2 + (w / 2) * Math.cos(t), y + h / 2 + (h / 2) * Math.sin(t)])
+    })
+  }
+  return [map([x, y]), map([x + w, y]), map([x + w, y + h]), map([x, y + h])]
+}
+
 /** A drag's preview: the design as its op will make it, the artboard it changes, and which drag set it. */
 interface Preview { board: string; design: Design; n: number }
 
@@ -122,6 +154,10 @@ export function Canvas(p: Props) {
   const [box, setBox] = useState<Box | null>(null)
   /** The snap guides of the drag under way. */
   const [guides, setGuides] = useState<{ board: string; lines: Guide[] } | null>(null)
+  /** The shape a drawing tool is drawing, as an outline on its artboard. */
+  const [draft, setDraft] = useState<{ board: string; pts: Point[]; closed: boolean } | null>(null)
+  /** The connector being dragged out: where it starts, the pointer, and the layer it would join. */
+  const [link, setLink] = useState<{ board: string; from: Point; to: Point; target: Placed | null } | null>(null)
   const [space, setSpace] = useState(false)
   const spaceRef = useRef(false)
   const [panning, setPanning] = useState(false)
@@ -190,6 +226,8 @@ export function Canvas(p: Props) {
   const track = (move: (e: PointerEvent) => void, up: (e: PointerEvent) => void, abort: () => void) => {
     stopDrag.current?.()
     const off = () => {
+      setDraft(null)
+      setLink(null)
       window.removeEventListener('pointermove', mv)
       window.removeEventListener('pointerup', u)
       window.removeEventListener('pointercancel', stop)
@@ -435,15 +473,132 @@ export function Canvas(p: Props) {
     )
   }
 
+  /** Drawing a rectangle, ellipse or line: the outline follows the drag, and release adds it as one layer. */
+  const startDraw = (e: React.PointerEvent, board: string, kind: 'rect' | 'ellipse' | 'line') => {
+    const b = boardOf(board)
+    if (!b) return
+    e.preventDefault()
+    const P = pr.current
+    // it goes into the group that was entered, with its box in that group's space
+    const scope = board === P.sel.board ? P.sel.scope : null
+    const group = scope ? committed(board).get(scope) : undefined
+    const m = group?.layer.type === 'group' ? group.matrix : null
+    const inv = m ? invert(m) : null
+    const parent = inv && group ? group.layer.id : null
+    const toParent = (q: Point): Point => (inv ? apply(inv, q) : q)
+    const targets = snapTargets(b, new Set())
+    const catches = (ev: { ctrlKey: boolean }) => pr.current.snap && !ev.ctrlKey
+    const tol = () => SNAP / pr.current.zoom
+    const raw = toBoard(board, e.clientX, e.clientY)
+    const first = catches(e) ? snapPoint(raw, targets, tol()).pt : raw
+    let shape: { type: string; props: Record<string, unknown> } | null = null
+    track(
+      ev => {
+        if (!shape && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
+        let now = toBoard(board, ev.clientX, ev.clientY)
+        if (catches(ev)) now = snapPoint(now, targets, tol()).pt
+        shape = shapeFromDrag(kind, first, now, { shift: ev.shiftKey, alt: ev.altKey }, toParent)
+        const pts = outline(shape, m)
+        setDraft({ board, pts, closed: kind !== 'line' })
+        if (!catches(ev)) return setGuides(null)
+        // guides for the ends dragged (the corner of the drawn shape nearest each), and only where it sits on a line
+        const span = boundsOf(pts)
+        const ends: Point[] = kind === 'line' ? pts : [[span.x, span.y], [span.x + span.w, span.y], [span.x + span.w, span.y + span.h], [span.x, span.y + span.h]]
+        const nearest = (to: Point) => ends.reduce((a, c) => (Math.hypot(c[0] - to[0], c[1] - to[1]) < Math.hypot(a[0] - to[0], a[1] - to[1]) ? c : a))
+        const lines = [first, now].flatMap(q => dragGuides(nearest(q), { x: true, y: true }, span, targets))
+        setGuides(lines.length ? { board, lines } : null)
+      },
+      () => {
+        const drawn = shape ?? shapeFromDrag(kind, raw, raw, { shift: false, alt: false }, toParent)
+        P.onTool('select')
+        const op: AgentOp = { op: 'add', type: drawn.type, props: drawn.props, ...(parent ? { parent } : {}) }
+        void pr.current.onOps(board, [op]).then(r => {
+          const ids = idsOf(r)
+          if (ids.length) pr.current.onSelect({ board, ids, scope: parent })
+        })
+      },
+      () => {}
+    )
+  }
+
+  /** The connector tool: press on a layer, drag, release on another to join them. */
+  const startConnect = (e: React.PointerEvent, board: string) => {
+    const b = boardOf(board)
+    if (!b) return
+    e.preventDefault()
+    const P = pr.current
+    const scope = board === P.sel.board ? P.sel.scope : null
+    const placed = committed(board)
+    const pick = (cx: number, cy: number): Placed | null => {
+      const h = hitTest(b, toBoard(board, cx, cy), { scope, tolerance: REACH / pr.current.zoom })
+      const at = h && h.type !== 'connector' ? placed.get(h.id) : undefined
+      return at ?? null
+    }
+    const from = pick(e.clientX, e.clientY)
+    const centre = (q: Placed): Point => apply(q.matrix, [q.box.x + q.box.w / 2, q.box.y + q.box.h / 2])
+    track(
+      ev => {
+        if (!from) return
+        const t = pick(ev.clientX, ev.clientY)
+        setLink({ board, from: centre(from), to: toBoard(board, ev.clientX, ev.clientY), target: t && t.layer.id !== from.layer.id ? t : null })
+      },
+      ev => {
+        const to = pick(ev.clientX, ev.clientY)
+        if (!from || !to || to.layer.id === from.layer.id) return pr.current.onSay(CONNECT_HINT)
+        P.onTool('select')
+        const op: AgentOp = { op: 'add', type: 'connector', props: { from: from.layer.id, to: to.layer.id, route: 'orthogonal', arrow: 'end' } }
+        void pr.current.onOps(board, [op]).then(r => {
+          const ids = idsOf(r)
+          if (ids.length) pr.current.onSelect({ board, ids, scope: null })
+        })
+      },
+      () => {}
+    )
+  }
+
+  /** The eyedropper: the selected layers take the fill of the topmost layer under the pointer, as one change. */
+  const eyedrop = (e: React.PointerEvent, board: string) => {
+    const P = pr.current
+    e.preventDefault()
+    const ids = P.sel.ids
+    if (!ids.length) return P.onSay(PICK_HINT)
+    const b = boardOf(board)
+    if (!b || !boardAt(e.clientX, e.clientY)) return
+    const pt = toBoard(board, e.clientX, e.clientY)
+    const reach = REACH / P.zoom
+    // the layer itself, not the group holding it
+    let hit = hitTest(b, pt, { tolerance: reach })
+    while (hit?.type === 'group') {
+      const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach })
+      if (!inner || inner.id === hit.id) break
+      hit = inner
+    }
+    const fill = (hit as { fill?: Paint | null } | null)?.fill ?? (hit?.type === 'text' ? hit.runs[0]?.color : null)
+    if (!hit || !fill) return P.onSay(hit ? 'That layer has no fill to pick.' : 'Click a layer to pick its color.')
+    const placed = committed(P.sel.board)
+    const ops: AgentOp[] = ids
+      .map(id => placed.get(id))
+      .filter((x): x is Placed => !!x && !x.locked && FILLED.includes(x.layer.type) && !x.ancestors.some(a => ids.includes(a.id)))
+      .map(x => ({ op: 'set', layer: x.layer.id, props: { fill: structuredClone(fill) } }))
+    if (!ops.length) return P.onSay("Those layers don't take a fill.")
+    P.onTool('select')
+    void P.onOps(P.sel.board, ops)
+  }
+
   const onPointerDown = (e: React.PointerEvent) => {
     const P = pr.current
-    if (e.button === 1 || (e.button === 0 && spaceRef.current)) return pan(e)
+    if (e.button === 1 || (e.button === 0 && (spaceRef.current || P.tool === 'hand'))) return pan(e)
     if (e.button !== 0) return
     P.scroller.current?.focus({ preventScroll: true })
     const over = boardAt(e.clientX, e.clientY)
     const board = over ?? P.sel.board
     const b = boardOf(board)
     if (!b) return
+    if (P.tool === 'rect' || P.tool === 'ellipse' || P.tool === 'line') return startDraw(e, board, P.tool)
+    if (P.tool === 'connector') return startConnect(e, board)
+    if (P.tool === 'eyedropper') return eyedrop(e, board)
+    // (text and pen draw nothing yet)
+    if (P.tool !== 'select') return
     const same = board === P.sel.board
     const scope = same ? P.sel.scope : null
     const current = same ? P.sel.ids : []
@@ -474,6 +629,7 @@ export function Canvas(p: Props) {
   // A double-click on a group enters it, selecting the layer inside under the pointer.
   const onDoubleClick = (e: React.MouseEvent) => {
     const P = pr.current
+    if (P.tool !== 'select') return
     const over = boardAt(e.clientX, e.clientY)
     const b = over ? boardOf(over) : undefined
     if (!over || !b) return
@@ -486,7 +642,7 @@ export function Canvas(p: Props) {
     P.onSelect({ board: over, ids: inner && inner.id !== hit.id ? [inner.id] : [], scope: hit.id })
   }
 
-  const cls = `de-row${space ? ' panning-ready' : ''}${panning ? ' panning' : ''}`
+  const cls = `de-row tool-${p.tool}${space ? ' panning-ready' : ''}${panning ? ' panning' : ''}`
   return (
     <div
       className={cls}
@@ -556,6 +712,18 @@ export function Canvas(p: Props) {
                       <line key={i} className="de-guide" y1={g.at * z} y2={g.at * z} x1={g.from * z} x2={g.to * z} />
                     )
                   )}
+                {draft?.board === a.id &&
+                  (draft.closed ? (
+                    <polygon className="de-draft" points={pts(draft.pts, z)} />
+                  ) : (
+                    <polyline className="de-draft" points={pts(draft.pts, z)} />
+                  ))}
+                {link?.board === a.id && (
+                  <>
+                    {link.target && <polygon className="de-sel" points={pts(corners(link.target), z)} />}
+                    <line className="de-draft" x1={link.from[0] * z} y1={link.from[1] * z} x2={link.to[0] * z} y2={link.to[1] * z} />
+                  </>
+                )}
                 {one &&
                   handles &&
                   HANDLES.map(k => (
