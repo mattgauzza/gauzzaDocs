@@ -103,10 +103,10 @@ function RecentView(props: {
     .sort((a, b) => b.mtime - a.mtime)
 
   const templates: { kind: Kind; ext?: string; label: string; art: React.JSX.Element }[] = [
-    { kind: 'doc', label: 'Blank document', art: <div className="tpl-art doc"><span className="plus"><Icon name="plus" size={56} /></span></div> },
-    { kind: 'sheet', label: 'Blank spreadsheet', art: <div className="tpl-art sheet"><span className="plus"><Icon name="plus" size={56} /></span></div> },
-    { kind: 'slides', label: 'Blank presentation', art: <div className="tpl-art slides"><span className="plus" style={{ color: '#f4b400' }}><Icon name="plus" size={56} /></span></div> },
-    { kind: 'design', label: 'Blank design', art: <div className="tpl-art design"><span className="plus" style={{ color: '#7b5cf0' }}><Icon name="plus" size={56} /></span></div> },
+    { kind: 'doc', label: 'Blank document', art: <div className="tpl-art doc"><span className="plus"><Icon name="docPage" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
+    { kind: 'sheet', label: 'Blank spreadsheet', art: <div className="tpl-art sheet"><span className="plus"><Icon name="table" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
+    { kind: 'slides', label: 'Blank presentation', art: <div className="tpl-art slides"><span className="plus" style={{ color: '#f4b400' }}><Icon name="presentation" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
+    { kind: 'design', label: 'Blank design', art: <div className="tpl-art design"><span className="plus" style={{ color: '#7b5cf0' }}><Icon name="brush" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
     { kind: 'doc', ext: 'md', label: 'Markdown doc', art: <div className="tpl-art md"><b>M↓</b></div> },
     { kind: 'doc', ext: 'docx', label: 'Word document', art: <div className="tpl-art docx"><b>W</b></div> },
     { kind: 'text', label: 'Text or code', art: <div className="tpl-art code"><b>{'{ }'}</b></div> }
