@@ -1058,10 +1058,11 @@ const guideAt = (v: unknown): number => Math.round(coord('at', v) * 100) / 100 +
 
 /**
  * Changes `board`'s ruler guides as a guide op says (add, move, remove or clear), in place, and gives the index of the
- * guide added, moved or removed, or null when nothing changed (clearing none). The list goes when it's left empty, so
- * an artboard without guides is written as before. The canvas previews a guide drag with this, on a copy.
+ * guide added, moved or removed and whether anything changed (a guide moved to where it is, or clearing none, changes
+ * nothing). The list goes when it's left empty, so an artboard without guides is written as before. The canvas
+ * previews a guide drag with this, on a copy.
  */
-export function changeGuides(board: Artboard, op: AgentOp): number | null {
+export function changeGuides(board: Artboard, op: AgentOp): { index: number; changed: boolean } {
   const action = oneOf('action', op.action, ['add', 'move', 'remove', 'clear'] as const)
   const list: RulerGuide[] = board.guides ? [...board.guides] : []
   const index = (): number => {
@@ -1077,26 +1078,27 @@ export function changeGuides(board: Artboard, op: AgentOp): number | null {
     at = list.length - 1
   } else if (action === 'move') {
     at = index()
-    list[at] = { ...list[at], at: guideAt(op.at) }
+    const to = guideAt(op.at)
+    if (list[at].at === to) return { index: at, changed: false }
+    list[at] = { ...list[at], at: to }
   } else if (action === 'remove') {
     at = index()
     list.splice(at, 1)
   } else {
-    if (!list.length) return null
+    if (!list.length) return { index: 0, changed: false }
     list.length = 0
     at = 0
   }
   if (list.length) board.guides = list
   else delete board.guides
-  return at
+  return { index: at, changed: true }
 }
 
 /** The artboard's ruler guides (R25): add, move, remove or clear, one step each. */
 function guideOp(d: Draft, op: AgentOp): unknown {
   const board = boardOf(d, op)
-  const index = changeGuides(board, op)
-  if (index === null) return {}
-  d.changes.push({ verb: 'changed guides', names: [] })
+  const { index, changed } = changeGuides(board, op)
+  if (changed) d.changes.push({ verb: 'changed guides', names: [] })
   return op.action === 'clear' ? {} : { index }
 }
 
@@ -1118,20 +1120,28 @@ function trackOf(key: 'columns' | 'rows', v: unknown): GridTrack {
   }
 }
 
+/** Whether two layout grids say the same, whatever order their keys were written in. */
+function sameGrid(a: LayoutGrid | undefined, b: LayoutGrid | undefined): boolean {
+  const norm = (g: LayoutGrid | undefined): string =>
+    JSON.stringify(g, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v)) ?? ''
+  return norm(a) === norm(b)
+}
+
 /**
  * The artboard's layout grid (R25), merged over the one it has: each part given replaces that part, and null (or
- * "none") takes it away. `none: true` removes the grid. A grid left with no size, columns or rows is refused, since it
- * would draw nothing.
+ * "none") takes it away. `none: true`, on its own, removes the grid. A grid left with no size, columns or rows is
+ * refused, since it would draw nothing, and one that comes out as it was records no change.
  */
 function gridOp(d: Draft, op: AgentOp): unknown {
   const board = boardOf(d, op)
+  const given = (['size', 'columns', 'rows', 'color'] as const).filter(k => op[k] !== undefined)
   if (op.none === true) {
+    if (given.length) throw new OpError('Use none on its own to turn the grid off.')
     if (!board.grid) return {}
     delete board.grid
     d.changes.push({ verb: 'changed the layout grid', names: [] })
     return {}
   }
-  const given = (['size', 'columns', 'rows', 'color'] as const).filter(k => op[k] !== undefined)
   if (!given.length) throw new OpError('"grid" needs size, columns, rows, color or none')
   const grid: LayoutGrid = { ...board.grid }
   for (const k of given) {
@@ -1145,6 +1155,7 @@ function gridOp(d: Draft, op: AgentOp): unknown {
     } else grid[k] = trackOf(k, v)
   }
   if (grid.size === undefined && !grid.columns && !grid.rows) throw new OpError('A layout grid needs a size, columns or rows.')
+  if (sameGrid(grid, board.grid)) return { grid: board.grid }
   board.grid = grid
   d.changes.push({ verb: 'changed the layout grid', names: [] })
   return { grid }

@@ -1,5 +1,18 @@
 // The rulers' ticks (R25): where they fall on the screen and the px they stand for. Pure.
 
+/** Screen px the pointer must travel before a press on a guide moves it, as for a layer move. */
+export const GUIDE_DEAD_ZONE = 3
+
+/**
+ * Where a guide at `at` goes when dragged from `start` to `now` (artboard px along its axis): by the whole px moved, so a
+ * fraction it had survives, as a layer move keeps its own. null while the drag hasn't `started` and the pointer has
+ * travelled less than 3 screen px (`travel`): a press with a little jitter changes nothing.
+ */
+export function guideMoveAt(at: number, start: number, now: number, travel: number, started: boolean): number | null {
+  if (!started && travel < GUIDE_DEAD_ZONE) return null
+  return Math.round((at + Math.round(now - start)) * 100) / 100 + 0
+}
+
 /** A major tick is at least this many screen px from the next. */
 const MAJOR_PX = 50
 /** Minor ticks show only this far apart or more. */

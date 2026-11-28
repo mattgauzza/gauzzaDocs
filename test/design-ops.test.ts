@@ -1853,3 +1853,19 @@ test('read names guides and the layout grid on the artboard line', async () => {
   assert.deepEqual(json.artboards[0].guides, [{ axis: 'x', at: 10 }, { axis: 'y', at: 10 }])
   assert.deepEqual(json.artboards[0].grid, h.design.artboards[0].grid)
 })
+
+test('a guide moved to where it is and a grid set to what it is record no step, and none mixed with parts is refused', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(file, services, { op: 'guide', action: 'add', axis: 'x', at: 100.37 }, { op: 'grid', columns: '12,20,40', size: 8 })
+  const same = await applyDesignOp(f, { op: 'guide', action: 'move', index: 0, at: 100.37 }, services)
+  assert.equal(same.file, undefined)
+  assert.deepEqual(same.result, { index: 0 })
+  const grid = await applyDesignOp(f, { op: 'grid', size: 8, columns: { count: 12, gutter: 20, margin: 40 } }, services)
+  assert.equal(grid.file, undefined)
+  assert.equal(grid.summary, 'no changes')
+  await assert.rejects(applyDesignOp(f, { op: 'grid', none: true, size: 8 }, services), { message: 'Use none on its own to turn the grid off.' })
+  const none = await applyDesignOp(f, { op: 'grid', none: true }, services)
+  assert.deepEqual(none.result, {})
+  // none again: nothing to take away
+  assert.equal((await applyDesignOp(none.file!, { op: 'grid', none: true }, services)).file, undefined)
+})

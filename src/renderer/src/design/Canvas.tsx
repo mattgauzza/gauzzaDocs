@@ -20,6 +20,7 @@ import {
 import { partAt } from './parts'
 import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
+import { guideMoveAt } from './rulers'
 import { type Guide, type Targets, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
 import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
@@ -167,7 +168,11 @@ function outline(shape: { type: string; props: Record<string, unknown> }, m: Mat
 }
 
 /** A drag's preview: the design as its op will make it, the artboard it changes, and which drag set it. */
-interface Preview { board: string; design: Design; n: number }
+interface Preview {
+  board: string; design: Design; n: number
+  /** only the editor aids changed (a guide dragged): the overlay draws it, and the artboard isn't drawn again */
+  aidsOnly?: boolean
+}
 
 /**
  * How the canvas shows one text session (textSession.ts holds the session itself): its preview's number, where its
@@ -215,7 +220,7 @@ export function Canvas(p: Props) {
   /** Ends the drag under way without applying it. */
   const stopDrag = useRef<(() => void) | null>(null)
   /** A preview waiting for the next frame: each one redraws a whole artboard, so a drag draws at most one a frame. */
-  const pending = useRef<{ n: number; board: string; build: () => Design | null } | null>(null)
+  const pending = useRef<{ n: number; board: string; build: () => Design | null; aidsOnly?: boolean } | null>(null)
   const frame = useRef(0)
   const [box, setBox] = useState<Box | null>(null)
   /** The snap guides of the drag under way. */
@@ -260,7 +265,7 @@ export function Canvas(p: Props) {
     return m
   }, [design])
   const previewSvg = useMemo(
-    () => (shown ? designToSvg(shown.design, shown.board, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster' }) : ''),
+    () => (shown && !shown.aidsOnly ? designToSvg(shown.design, shown.board, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster' }) : ''),
     [shown]
   )
   const placedRef = useRef(placedBy)
@@ -303,11 +308,14 @@ export function Canvas(p: Props) {
     const job = pending.current
     pending.current = null
     const design = job?.build()
-    if (job && design) setPreview({ board: job.board, design, n: job.n })
+    if (job && design) setPreview({ board: job.board, design, n: job.n, ...(job.aidsOnly ? { aidsOnly: true } : {}) })
   }
-  /** Shows drag n's preview of `board` on the next frame (the newest asked for wins). */
-  const showPreview = (n: number, board: string, build: () => Design | null) => {
-    pending.current = { n, board, build }
+  /**
+   * Shows drag n's preview of `board` on the next frame (the newest asked for wins). `aidsOnly`: only guides change, so
+   * the artboard keeps its drawing and only the overlay follows.
+   */
+  const showPreview = (n: number, board: string, build: () => Design | null, aidsOnly = false) => {
+    pending.current = { n, board, build, aidsOnly }
     if (!frame.current) frame.current = requestAnimationFrame(drawPending)
   }
   /** Drops drag n's preview, and only its own: a newer drag's stays. */
@@ -750,7 +758,9 @@ export function Canvas(p: Props) {
   /**
    * A guide drag on `board`: a new one along `axis` out of a ruler (`index` null), or guide `index` moved. The guide
    * follows the pointer while it's on the artboard, caught by the artboard's and layers' edges and centers (and the grid
-   * when shown) unless Ctrl is held, and in whole pixels where it catches nothing. Released on the artboard, a new guide
+   * when shown) unless Ctrl is held. Where it catches nothing, a new guide lands on a whole pixel and a moved one moves by
+   * whole pixels (so a fraction it had survives), only once the pointer passes the 3 px dead zone: a press with a little
+   * jitter changes nothing. Released on the artboard, a new guide
    * is added and a moved one moves; released off it or over a ruler, a moved one is removed and a new one is dropped.
    * One op, one undo step; Escape changes nothing.
    */
@@ -766,6 +776,10 @@ export function Canvas(p: Props) {
     pr.current.scroller.current?.focus({ preventScroll: true })
     const n = ++drags.current
     const targets = snapTargets(b, new Set(), { grid: pr.current.grid })
+    const along = (pt: Point): number => (axis === 'x' ? pt[0] : pt[1])
+    const start = along(toBoard(board, e.clientX, e.clientY))
+    // a moved guide waits for the pointer to travel past the dead zone, as a layer move does
+    let started = index === null
     const opFor = (to: number | 'off'): AgentOp =>
       index === null ? { op: 'guide', action: 'add', axis, at: to } : to === 'off' ? { op: 'guide', action: 'remove', index } : { op: 'guide', action: 'move', index, at: to }
     // where it's going: a place on the artboard, off it, or nowhere yet
@@ -773,23 +787,29 @@ export function Canvas(p: Props) {
     guideDrag.current = true
     track(
       ev => {
+        const now = along(toBoard(board, ev.clientX, ev.clientY))
+        if (!started) {
+          if (guideMoveAt(was!.at, start, now, Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY), false) === null) return
+          started = true
+        }
         if (!overBoard(board, ev.clientX, ev.clientY)) {
           to = index === null ? null : 'off'
           if (to === null) return dropPreview(n)
         } else {
-          let pt = toBoard(board, ev.clientX, ev.clientY)
-          let caught = false
+          // a new guide goes where the pointer is; a moved one by the whole px moved, so a fraction it had survives
+          const free = index === null ? Math.round(now) : guideMoveAt(was!.at, start, now, 0, true)!
+          let caught: number | null = null
           if (pr.current.snap && !ev.ctrlKey) {
-            const r = snapPoint(pt, targets, SNAP / pr.current.zoom)
-            caught = r.guides.some(g => g.axis === axis)
-            pt = r.pt
+            const raw = index === null ? now : was!.at + (now - start)
+            const q: Point = axis === 'x' ? [raw, 0] : [0, raw]
+            const r = snapPoint(q, targets, SNAP / pr.current.zoom)
+            if (r.guides.some(g => g.axis === axis)) caught = along(r.pt)
           }
-          // exactly on what it caught, else in whole pixels, as a move goes
-          const v = axis === 'x' ? pt[0] : pt[1]
-          to = (caught ? Math.round(v * 100) / 100 : Math.round(v)) + 0
+          // exactly on what it caught, else in whole pixels
+          to = caught === null ? free : Math.round(caught * 100) / 100 + 0
         }
         const op = opFor(to)
-        showPreview(n, board, () => withGuides(board, op))
+        showPreview(n, board, () => withGuides(board, op), true)
       },
       () => {
         guideDrag.current = false
@@ -1497,7 +1517,7 @@ export function Canvas(p: Props) {
                   className={`de-board${a.background ? '' : ' clear'}`}
                   data-artboard={a.id}
                   // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
-                  dangerouslySetInnerHTML={{ __html: shown?.board === a.id ? previewSvg : svg }}
+                  dangerouslySetInnerHTML={{ __html: shown?.board === a.id && !shown.aidsOnly ? previewSvg : svg }}
                 />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>

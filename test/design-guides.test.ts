@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Artboard, LayoutGrid } from '../src/shared/design/types'
 import { gridLines } from '../src/renderer/src/design/grid'
-import { rulerTicks } from '../src/renderer/src/design/rulers'
+import { guideMoveAt, rulerTicks } from '../src/renderer/src/design/rulers'
 
 // The layout grid's lines and the rulers' ticks: pure, the grid in artboard coordinates and the ticks on the screen.
 
@@ -63,4 +63,12 @@ test('ticks follow the origin, so values count from the artboard and run negativ
   const t = rulerTicks(2, 300, 0, 400).filter(x => x.major)
   // 2x zoom: a major step of 50 is 100 px; the artboard's 0 is 300 px along
   assert.deepEqual(t.map(x => [x.at, x.value]), [[0, -150], [100, -100], [200, -50], [300, 0], [400, 50]])
+})
+
+test('a press with 1 px of jitter on a guide at 100.37 changes nothing, and a 10 px drag gives 110.37', () => {
+  assert.equal(guideMoveAt(100.37, 500, 501, 1, false), null)
+  assert.equal(guideMoveAt(100.37, 500, 510, 10, false), 110.37)
+  // once started, small moves count, by whole px
+  assert.equal(guideMoveAt(100.37, 500, 501.4, 1, true), 101.37)
+  assert.equal(guideMoveAt(100.37, 500, 500.2, 0.2, true), 100.37)
 })
