@@ -172,10 +172,12 @@ const EMU_PER_PX = 9525
 const unXml = (s: string) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 const toXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const DRAWING = /<w:drawing\b[\s\S]*?<\/w:drawing>/g
+/** Text boxes, shapes, charts and SmartArt are drawings too, but they never become an <img>. */
+const isPicture = (drawing: string) => /<pic:pic\b/.test(drawing) && /\br:embed="/.test(drawing)
 
 /** Each picture's alt text and width in pixels, in document order (wp:docPr descr, wp:extent cx). */
 export function imageFacts(documentXml: string): { alt: string; width: number }[] {
-  return (documentXml.match(DRAWING) || []).map((d) => {
+  return (documentXml.match(DRAWING) || []).filter(isPicture).map((d) => {
     const cx = Number(d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/)?.[1] || 0)
     return { alt: unXml(d.match(/<wp:docPr\b[^>]*\bdescr="([^"]*)"/)?.[1] || ''), width: Math.round(cx / EMU_PER_PX) }
   })
@@ -183,6 +185,8 @@ export function imageFacts(documentXml: string): { alt: string; width: number }[
 
 /** Sets alt and width on the nth <img> that lacks them (mammoth keeps alt only sometimes, and never the width). */
 export function withImageFacts(html: string, facts: { alt: string; width: number }[]): string {
+  // Pairing is by position, so a count mismatch means some picture was skipped: a missing alt beats a wrong one.
+  if ((html.match(/<img\b/g) || []).length !== facts.length) return html
   let n = 0
   return html.replace(/<img\b([^>]*?)(\s*\/?)>/g, (m, attrs: string, end: string) => {
     const f = facts[n++]
@@ -205,14 +209,17 @@ function htmlImageFacts(html: string): { alt: string; width: number }[] {
 }
 
 /** html-to-docx puts alt text only on pic:cNvPr, where Word ignores it. Sets wp:docPr descr (and the width when wrong). */
-async function patchImageFacts(bytes: Buffer, html: string): Promise<Buffer> {
+export async function patchImageFacts(bytes: Buffer, html: string): Promise<Buffer> {
   const want = htmlImageFacts(html)
   if (!want.some((f) => f.alt || f.width)) return bytes
   const zip = await loadZip(bytes)
   const docXml = await zip.file('word/document.xml')?.async('string')
   if (!docXml) return bytes
+  // Pairing is by position: if html-to-docx dropped or added a picture, patch nothing rather than the wrong ones.
+  if ((docXml.match(DRAWING) || []).filter(isPicture).length !== want.length) return bytes
   let n = 0
   const patched = docXml.replace(DRAWING, (d) => {
+    if (!isPicture(d)) return d
     const f = want[n++]
     if (!f) return d
     if (f.alt) {
@@ -221,7 +228,7 @@ async function patchImageFacts(bytes: Buffer, html: string): Promise<Buffer> {
         `<wp:docPr${/\bdescr="/.test(a) ? a.replace(/\bdescr="[^"]*"/, `descr="${descr}"`) : `${a} descr="${descr}"`}${end}>`)
     }
     const ext = d.match(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/)
-    if (f.width && ext) {
+    if (f.width && ext && Number(ext[1]) > 0) {
       const cx = f.width * EMU_PER_PX
       if (Number(ext[1]) !== cx) {
         const cy = Math.round((Number(ext[2]) * cx) / Number(ext[1]))

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import JSZip from 'jszip'
-import { backupPath, docBytes, loadDoc, saveDoc } from '../src/core/formats/doc'
+import { backupPath, docBytes, imageFacts, loadDoc, patchImageFacts, saveDoc, withImageFacts } from '../src/core/formats/doc'
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 const HTML = [
@@ -73,6 +73,35 @@ test('docx: headers and tracked changes make it lossy, and the first save keeps 
   assert.equal(fs.readFileSync(backupPath(file), 'utf8'), 'keep me')
   assert.equal((await loadDoc(file)).lossy, false)
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+const docXmlOf = async (bytes: Buffer) => (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string')
+
+test('imageFacts skips drawings that are not pictures, so later pictures keep their own facts', () => {
+  const box = '<w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="Box" descr="not a picture"/><a:graphic><a:graphicData><wps:wsp/></a:graphicData></a:graphic></wp:inline></w:drawing>'
+  const pic = '<w:drawing><wp:inline><wp:extent cx="1905000" cy="952500"/><wp:docPr id="2" name="P" descr="Real &amp; true"/><a:graphic><a:graphicData><pic:pic><a:blip r:embed="rId5"/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>'
+  const facts = imageFacts(`<w:body>${box}${pic}</w:body>`)
+  assert.deepEqual(facts, [{ alt: 'Real & true', width: 200 }])
+  assert.equal(withImageFacts('<p><img src="x" /></p>', facts), '<p><img src="x" alt="Real &amp; true" width="200" /></p>')
+  // A count mismatch on the read side adds nothing.
+  assert.equal(withImageFacts('<p><img src="x" /><img src="y" /></p>', facts), '<p><img src="x" /><img src="y" /></p>')
+})
+
+test('patchImageFacts leaves descr alone when the picture counts differ', async () => {
+  const file = 'a.docx'
+  const bytes = await docBytes(file, `<p><img src="${PNG}"></p>`)
+  const out = await patchImageFacts(bytes, `<p><img src="${PNG}" alt="One"><img src="${PNG}" alt="Two"></p>`)
+  assert.equal(await docXmlOf(out), await docXmlOf(bytes))
+  assert.ok(!/descr="(One|Two)"/.test(await docXmlOf(out)))
+})
+
+test('patchImageFacts corrects a wrong extent and scales the height', async () => {
+  const bytes = await docBytes('a.docx', `<p><img src="${PNG}"></p>`)
+  assert.match(await docXmlOf(bytes), /<wp:extent cx="9525" cy="9525"/)
+  const xml = await docXmlOf(await patchImageFacts(bytes, `<p><img src="${PNG}" alt="Wide" width="200"></p>`))
+  assert.match(xml, /<wp:extent cx="1905000" cy="1905000"/)
+  assert.match(xml, /<a:ext cx="1905000" cy="1905000"/)
+  assert.match(xml, /<wp:docPr[^>]*descr="Wide"/)
 })
 
 test('a picture keeps its alt text and width through .docx', async () => {
