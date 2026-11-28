@@ -6,6 +6,7 @@ import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { StylePick } from './Library'
+import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
 
 const BLENDS: BlendMode[] = [
@@ -38,8 +39,15 @@ function useFamilies(): string[] | null {
  * The panel keys its fields by layer, so a field always commits to the layer it was opened on, even when the selection
  * moves on before it lets go.
  */
-function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; label: string; className?: string }) {
+function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; label: string; className?: string; focus?: number }) {
   const [draft, setDraft] = useState<string | null>(null)
+  const el = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  // a new `focus` number takes the focus with the text selected (a double-click on an instance's text)
+  useEffect(() => {
+    if (p.focus === undefined) return
+    el.current?.focus()
+    el.current?.select()
+  }, [p.focus])
   const live = useRef({ draft, value: p.value, onCommit: p.onCommit })
   live.current = { draft, value: p.value, onCommit: p.onCommit }
   const done = () => {
@@ -50,6 +58,7 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
   }
   useEffect(() => () => done(), [])
   const props = {
+    ref: el,
     className: p.className,
     'aria-label': p.label,
     value: draft ?? p.value,
@@ -103,6 +112,7 @@ function PaintRow(p: { design: Design; label: string; paint: Paint | null | unde
   const c = colorOf(p.design, p.paint)
   const note = p.paint?.type === 'style' ? `Style ${p.paint.ref}` : p.paint?.type === 'linear' || p.paint?.type === 'radial' ? 'Gradient' : ''
   return (
+    <>
     <div className="de-prop-row">
       <label className="de-check">
         <input type="checkbox" checked={!!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
@@ -112,6 +122,12 @@ function PaintRow(p: { design: Design; label: string; paint: Paint | null | unde
       <StylePick design={p.design} paint={p.paint} label={p.label} onPick={v => p.onPaint(v)} />
       {note && p.paint?.type !== 'style' && <span className="muted de-note" title={note}>{note}</span>}
     </div>
+    {p.paint?.type === 'style' && (
+      <span className="muted de-note de-style-note" title="Picking a plain color here takes this layer off the style">
+        {`Style: ${p.paint.ref}`}
+      </span>
+    )}
+    </>
   )
 }
 
@@ -133,6 +149,10 @@ interface Props {
   onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
   /** Combines the selected shapes into one (a boolean). */
   onCombine?(op: BooleanOp): void
+  /** Writes one part's override on an instance as one undo step (`live` changes to the same thing share one). */
+  onPart?(instance: string, part: string, props: Record<string, unknown>, live?: boolean): void
+  /** A double-click on an instance's text asks for this part's field (null: the first text part); `n` is new each time. */
+  focusPart?: { instance: string; part: string | null; n: number } | null
   /** Shown below the layer's properties (the library of styles and components). */
   children?: React.ReactNode
 }
@@ -168,14 +188,14 @@ export function Props(p: Props) {
             </div>
           </section>
         )}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} />}
+        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} onPart={p.onPart} focusPart={p.focusPart} />}
         {p.children}
       </div>
     </aside>
   )
 }
 
-function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer; onSet: Props['onSet'] }) {
+function LayerProps({ design, layer: l, onSet, onPart, focusPart }: { design: Design; layer: Layer; onSet: Props['onSet']; onPart: Props['onPart']; focusPart: Props['focusPart'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
   const fams = useFamilies()
   const text = l.type === 'text' ? l : null
@@ -185,6 +205,11 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
   const names = new Map<string, string>()
   if (comp?.root) walk([comp.root], x => names.set(x.id, x.name))
   const overrides = l.type === 'instance' ? Object.entries(l.overrides ?? {}) : []
+  const parts = l.type === 'instance' ? partsOf(design, l) : []
+  const ask = focusPart && focusPart.instance === l.id ? focusPart : null
+  const askedFor = ask ? (ask.part ?? parts.find(x => x.text !== null)?.id ?? null) : null
+  /** Clears one field of a part's override, through the same whole-set the Reset overrides button uses. */
+  const clear = (part: string, field: 'text' | 'fill') => l.type === 'instance' && set({ overrides: withoutOverride(l.overrides ?? {}, part, field) })
   return (
     <>
       <section>
@@ -261,6 +286,20 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
         <section>
           <h4>Component</h4>
           <p className="de-line">{comp?.name ?? 'Missing component'}</p>
+          {parts.length > 0 && onPart && (
+            <div className="de-parts">
+              {parts.map(x => (
+                <PartRow
+                  key={x.id}
+                  part={x}
+                  focus={ask && askedFor === x.id ? ask.n : undefined}
+                  onText={v => onPart(l.id, x.id, { text: v })}
+                  onFill={(v, live) => onPart(l.id, x.id, { fill: v }, live)}
+                  onClear={f => clear(x.id, f)}
+                />
+              ))}
+            </div>
+          )}
           {overrides.length ? (
             <ul className="de-overrides">
               {overrides.map(([id, o]) => (
@@ -278,5 +317,36 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
         </section>
       )}
     </>
+  )
+}
+
+/** One part of an instance: its text field and fill color, each with Reset once this instance changed it. */
+function PartRow(p: { part: Part; focus?: number; onText(v: string): void; onFill(v: string, live?: boolean): void; onClear(field: 'text' | 'fill'): void }) {
+  const { part: x } = p
+  return (
+    <div className="de-part">
+      <b className="de-part-name" title={x.name}>{x.name}</b>
+      {x.text !== null && (
+        <div className="de-prop-row">
+          <Field className="de-part-text" label={`${x.name} text`} value={x.text} focus={p.focus} onCommit={p.onText} />
+          {x.textChanged && (
+            <button className="btn sm" aria-label={`Reset ${x.name} text`} title="Back to the component's text" onClick={() => p.onClear('text')}>
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+      {x.fill !== null && (
+        <div className="de-prop-row">
+          <span className="de-label">Fill</span>
+          <input type="color" aria-label={`${x.name} fill`} value={six(x.fill)} onChange={e => p.onFill(keepAlpha(e.target.value, x.fill), true)} />
+          {x.fillChanged && (
+            <button className="btn sm" aria-label={`Reset ${x.name} fill`} title="Back to the component's color" onClick={() => p.onClear('fill')}>
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }

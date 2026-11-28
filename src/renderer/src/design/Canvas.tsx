@@ -13,8 +13,9 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, mapAnchors, moveAnchor, moveHandle, pathSegs, toLayerPath
+  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, mapAnchors, moveAnchor, moveHandle, pathSegs, penPress, toLayerPath
 } from './pen'
+import { partAt } from './parts'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
 import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
@@ -56,6 +57,8 @@ interface Props {
   onOps(board: string, ops: AgentOp[]): Promise<unknown>
   /** The editor's text sessions: the canvas starts them, shows them and feeds them what's typed. */
   texts: TextSessions
+  /** A double-click on an instance: its panel focuses this part's text field (null: the first text part). */
+  onPart?(instance: string, part: string | null): void
 }
 
 /** Screen pixels around the pointer that still count as on a layer (thin lines). */
@@ -724,7 +727,7 @@ export function Canvas(p: Props) {
    * Finishes the pen path: one add (closed when asked), or nothing with fewer than two anchors. Back to the select tool
    * with the new path selected (unless another tool was picked, which is what finished it).
    */
-  const finishPen = (closed: boolean) => {
+  const finishPen = (closed: boolean, keepTool = false) => {
     const s = penRef.current
     if (!s) return
     penRef.current = null
@@ -733,7 +736,7 @@ export function Canvas(p: Props) {
     const op = penOp(s, closed)
     if (!op) return dropPreview(s.n)
     const P = pr.current
-    if (P.tool === 'pen') P.onTool('select')
+    if (P.tool === 'pen' && !keepTool) P.onTool('select')
     // the preview stays until the op is in, so the path never blinks out for a frame
     void P.onOps(s.board, [op]).then(r => {
       const ids = idsOf(r)
@@ -746,7 +749,7 @@ export function Canvas(p: Props) {
     if (!b) return
     e.preventDefault()
     const P = pr.current
-    if (penRef.current && penRef.current.board !== board) finishPen(false)
+    if (penPress(penRef.current, board) === 'switch') finishPen(false, true)
     let s = penRef.current
     if (!s) {
       // it goes into the group that was entered, mapped by that group's inverse
@@ -887,8 +890,10 @@ export function Canvas(p: Props) {
       const t = e.target as HTMLElement | null
       if (nodeDrag.current || e.altKey || e.ctrlKey || e.metaKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '')))) return
       if (e.key === 'Escape') setNodes(null)
-      else if ((e.key === 'Delete' || e.key === 'Backspace') && nodesRef.current?.sel) deleteNode()
-      else return
+      else if (e.key === 'Delete' || e.key === 'Backspace') {
+        // with no point chosen the key does nothing: it must not fall through to deleting the whole layer
+        if (nodesRef.current?.sel) deleteNode()
+      } else return
       e.preventDefault()
       e.stopImmediatePropagation()
     }
@@ -1244,6 +1249,14 @@ export function Canvas(p: Props) {
     const hit = hitTest(b, pt, { scope, tolerance: reach })
     if (hit?.type === 'text') return startEdit(over, { id: hit.id }, pt)
     if (hit?.type === 'path') return startNodes(over, hit.id)
+    if (hit?.type === 'instance') {
+      // no editing inside instances in 1b: the instance is chosen and the panel's field for the part under the pointer opens
+      P.onSelect({ board: over, ids: [hit.id], scope })
+      const q = committed(over).get(hit.id)
+      const inv = q ? invert(q.matrix) : null
+      const part = inv ? partAt(P.file.design, hit as Layer & { type: 'instance' }, apply(inv, pt)) : null
+      return P.onPart?.(hit.id, part?.id ?? null)
+    }
     if (hit?.type !== 'group') return
     const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach })
     P.onSelect({ board: over, ids: inner && inner.id !== hit.id ? [inner.id] : [], scope: hit.id })

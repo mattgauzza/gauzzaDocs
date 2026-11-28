@@ -168,3 +168,12 @@ export function isSmooth(p: Anchor): boolean {
   const scale = Math.hypot(ax, ay) * Math.hypot(bx, by)
   return scale > 0 && Math.abs(ax * by - ay * bx) <= 1e-3 * scale && ax * bx + ay * by < 0
 }
+
+/**
+ * What a pen press does: with no path under way it starts one; on the artboard the path is on it adds an anchor; on
+ * another artboard it finishes that path and starts a new one at the press (Ruling 13), keeping the pen.
+ */
+export function penPress(under: { board: string } | null, board: string): 'start' | 'add' | 'switch' {
+  if (!under) return 'start'
+  return under.board === board ? 'add' : 'switch'
+}

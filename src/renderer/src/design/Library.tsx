@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import type { Design, Layer, Paint } from '../../../shared/design/types'
@@ -64,6 +64,48 @@ export function StylePick(p: { design: Design; paint: Paint | null | undefined; 
         </option>
       ))}
     </select>
+  )
+}
+
+/**
+ * A swatch that is a color input: dragging in the picker shows live, and the color is committed once when the picker
+ * lets go (the native change event), so one change is one undo step.
+ */
+function SwatchPick(p: { color: string; label: string; onCommit(color: string): void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const el = useRef<HTMLInputElement>(null)
+  const live = useRef({ draft, color: p.color, onCommit: p.onCommit })
+  live.current = { draft, color: p.color, onCommit: p.onCommit }
+  useEffect(() => {
+    const node = el.current
+    if (!node) return
+    const done = () => {
+      const { draft: d, color, onCommit } = live.current
+      live.current.draft = null
+      setDraft(null)
+      if (d && d.toLowerCase() !== color.toLowerCase()) onCommit(d)
+    }
+    node.addEventListener('change', done)
+    node.addEventListener('blur', done)
+    return () => {
+      node.removeEventListener('change', done)
+      node.removeEventListener('blur', done)
+    }
+  }, [])
+  const six = /^#[0-9a-f]{6}/i.test(p.color) ? p.color.slice(0, 7) : '#000000'
+  return (
+    <input
+      ref={el}
+      type="color"
+      className="de-swatch-pick"
+      aria-label={p.label}
+      title="Change this style's color"
+      value={draft ?? six}
+      onChange={e => {
+        live.current.draft = e.target.value
+        setDraft(e.target.value)
+      }}
+    />
   )
 }
 
@@ -170,15 +212,14 @@ export function Library(p: LibraryProps) {
         {!colors.length && <p className="de-line muted">No color styles yet</p>}
         {colors.map(c => (
           <div className="de-lib-row" key={c.name}>
+            <SwatchPick color={c.color} label={`Color of ${c.name}`} onCommit={color => p.run([{ op: 'style', color: { name: c.name, color } }])} />
             <Named
               value={c.name}
               label="Style name"
               title={paintable.length ? `Paint the selection with ${c.name}` : 'Select a shape or text to paint it with this style'}
               onClick={() => paintable.length && apply(c.name)}
               onCommit={to => p.run([{ op: 'style', rename: { from: c.name, to } }])}
-            >
-              <i className="de-swatch" style={{ background: c.color }} />
-            </Named>
+            />
             <button className="de-x" aria-label={`Delete style ${c.name}`} title="Delete this style" onClick={() => p.run([{ op: 'style', remove: c.name }])}>
               &times;
             </button>
@@ -216,15 +257,17 @@ export function Library(p: LibraryProps) {
         {comps.map(c => {
           const n = counts.get(c.id) ?? 0
           return (
-            <div className="de-lib-row" key={c.id}>
+            <div className="de-lib-row wrap" key={c.id}>
               <Named value={c.name} label="Component name" onCommit={name => p.run([{ op: 'component', action: 'rename', component: c.id, name }])} />
-              <span className="muted de-note">{n === 1 ? '1 instance' : `${n} instances`}</span>
-              <button className="btn sm" title="Put an instance on the artboard in view" onClick={() => p.onPlace(c.id)}>
-                Place
-              </button>
               <button className="de-x" aria-label={`Delete component ${c.name}`} title="Delete this component" onClick={() => p.run([{ op: 'component', action: 'delete', component: c.id }])}>
                 &times;
               </button>
+              <div className="de-lib-sub">
+                <span className="muted de-note">{n === 1 ? '1 instance' : `${n} instances`}</span>
+                <button className="btn sm" title="Put an instance on the artboard in view" onClick={() => p.onPlace(c.id)}>
+                  Place
+                </button>
+              </div>
             </div>
           )
         })}

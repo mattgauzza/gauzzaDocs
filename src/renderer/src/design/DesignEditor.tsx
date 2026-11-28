@@ -152,6 +152,12 @@ export default function DesignEditor(props: EditorProps) {
   }
   const [flash, setFlash] = useState<{ ids: string[]; n: number } | null>(null)
   const [reveal, setReveal] = useState(0)
+  /** A double-click on an instance's text: the panel focuses that part's field. */
+  const [focusPart, setFocusPart] = useState<{ instance: string; part: string | null; n: number } | null>(null)
+  // it asks once: when the selection moves off that instance the request is forgotten
+  useEffect(() => {
+    setFocusPart(f => (f && !(sel.ids.length === 1 && sel.ids[0] === f.instance) ? null : f))
+  }, [sel])
   const handleRef = useRef<EditorHandle | null>(null)
   const [, redraw] = useState(0)
   const toggleSnap = () => {
@@ -923,6 +929,7 @@ export default function DesignEditor(props: EditorProps) {
               onSelect={select}
               onOps={userOps}
               texts={texts}
+              onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
             />
           )}
         </div>
@@ -933,6 +940,10 @@ export default function DesignEditor(props: EditorProps) {
             board && void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined)
           }
           onCombine={op => void combine(op)}
+          focusPart={focusPart}
+          onPart={(instance, part, props, liveChange) =>
+            board && void userOps(board.id, [{ op: 'set', layer: instance, part, props }], liveChange ? `part:${instance}:${part}:${Object.keys(props).join(',')}` : undefined)
+          }
         >
           <Library
             design={file.design}

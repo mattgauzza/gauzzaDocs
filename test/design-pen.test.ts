@@ -5,7 +5,7 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, toLayerPath
+  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, penPress, toLayerPath
 } from '../src/renderer/src/design/pen'
 import { apply, ownMatrix } from '../src/renderer/src/design/selection'
 import { TextSessions } from '../src/renderer/src/design/textSession'
@@ -272,4 +272,10 @@ test('ending the text sessions ends the other canvas sessions too, and a listene
   off()
   await texts.end()
   assert.equal(ended, 2)
+})
+
+test('a pen press on another artboard finishes the path under way and starts a new one there', () => {
+  assert.equal(penPress(null, 'a'), 'start')
+  assert.equal(penPress({ board: 'a' }, 'a'), 'add')
+  assert.equal(penPress({ board: 'a' }, 'b'), 'switch')
 })
