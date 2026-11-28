@@ -16,7 +16,6 @@ import {
 import {
   bakPath,
   canonicalPath,
-  getObject,
   hashesUsedElsewhere,
   historyKey,
   indexPath,
@@ -25,8 +24,10 @@ import {
   listHistoryEntries,
   logPath,
   objectPath,
+  objectsOf,
   readIndex,
   renameRetrySync,
+  versionBytes,
   withLock,
   withLocks,
   writeAtomic,
@@ -51,7 +52,7 @@ function find(file: string, n: number): { idx: HistoryIndex; version: HistoryVer
 /** The exact bytes of a stored version. */
 export async function showVersion(file: string, n: number): Promise<Uint8Array> {
   const { version } = find(file, n)
-  const bytes = await getObject(version.hash)
+  const bytes = await versionBytes(version)
   if (!bytes) throw new Error(`Version ${n} of ${file} can't be read: its stored content is missing or damaged.`)
   return bytes
 }
@@ -109,7 +110,7 @@ export async function forgetHistory(file: string): Promise<string[]> {
     const mine = new Set<string>()
     for (const f of [indexPath(key), bakPath(key)]) {
       try {
-        for (const v of (JSON.parse(fs.readFileSync(f, 'utf8')) as HistoryIndex).versions ?? []) mine.add(v.hash)
+        for (const v of (JSON.parse(fs.readFileSync(f, 'utf8')) as HistoryIndex).versions ?? []) for (const o of objectsOf(v)) mine.add(o)
       } catch {
         /* missing or unreadable: nothing known to delete from it */
       }
@@ -219,7 +220,7 @@ export async function restoreVersion(
     if (await flushPendingLocked(file))
       throw new Error(`Version history can't keep the earlier saves of ${file} right now, so it can't restore yet. Try again in a moment.`)
     const { version } = find(file, n)
-    const stored = await getObject(version.hash)
+    const stored = await versionBytes(version)
     if (!stored) throw new Error(`Version ${n} of ${file} can't be read: its stored content is missing or damaged.`)
 
     const tooBig = `${file} is over 32 MB, so its current content can't be kept. Restore anyway with discardCurrent.`

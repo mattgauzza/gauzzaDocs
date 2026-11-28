@@ -5,6 +5,7 @@ import zlib from 'node:zlib'
 import { threadId } from 'node:worker_threads'
 import type { Author, HistoryIndex, HistoryVersion } from '../../shared/types'
 import { DEFAULT_EXCLUDE as DEFAULT_EXCLUDE_LIST, HOME, getSettings, samePath } from '../paths'
+import { joinZip, splitZip } from './split'
 
 export type { Author, HistoryIndex, HistoryVersion }
 
@@ -204,6 +205,74 @@ export async function storeObject(bytes: Uint8Array, ext: string): Promise<{ has
 }
 
 export const putObject = async (bytes: Uint8Array, ext: string): Promise<string> => (await storeObject(bytes, ext)).hash
+
+type Split = NonNullable<HistoryVersion['split']>
+/** A split as an index holds it, or null when it isn't one we can trust (then the version reads as unsplit). */
+const splitOf = (v: HistoryVersion): Split | null => {
+  const s = (v as { split?: unknown }).split as Split | undefined
+  return s && typeof s === 'object' && typeof s.thin === 'string' && Array.isArray(s.cuts) ? s : null
+}
+
+/**
+ * Every object a version uses: `[hash]`, or for a split version its thin part and each cut. Every reference count
+ * (cleanup, forget, a fold's drop) goes through here, so an object any version uses is never deleted.
+ */
+export function objectsOf(v: HistoryVersion): string[] {
+  const s = splitOf(v)
+  return s ? [s.thin, ...s.cuts.map(c => c?.hash)].filter((h): h is string => typeof h === 'string') : [v.hash]
+}
+
+/** The object a version's record made for it (what a fold may drop): its thin part when split, else `hash`. */
+export const mainObject = (v: HistoryVersion): string => splitOf(v)?.thin ?? v.hash
+
+/**
+ * Stores a file's bytes as a version's objects. A .gdesign with big assets stored as they are is split (splitZip):
+ * each asset is its own object (storeObject, so fonts are gzipped and pictures kept as they are) and is kept once
+ * however many versions hold it; the rest is the thin object. The split is only used once joining it back gives the
+ * exact bytes. `stored` is what storing the main object (mainObject) did, for the fold's drop.
+ */
+export async function storeVersion(
+  bytes: Uint8Array,
+  ext: string,
+): Promise<{ hash: string; split?: Split; stored: { hash: string; created: boolean; stamp?: ObjectStamp } }> {
+  const hash = sha256(bytes)
+  const kind = ext.replace(/^\./, '').toLowerCase()
+  const parts = kind === 'gdesign' ? splitZip(bytes) : null
+  if (parts && sha256(joinZip(parts.thin, parts.cuts)) === hash) {
+    const cuts: Split['cuts'] = []
+    for (const c of parts.cuts) cuts.push({ at: c.at, hash: (await storeObject(c.bytes, c.ext)).hash, size: c.size }) // the cuts exist before the thin part
+    const thin = await storeObject(parts.thin, kind)
+    return { hash, split: { thin: thin.hash, cuts }, stored: { hash: thin.hash, created: thin.created, stamp: thin.stamp } }
+  }
+  const whole = await storeObject(bytes, ext)
+  return { hash, stored: { hash: whole.hash, created: whole.created, stamp: whole.stamp } }
+}
+
+/**
+ * The exact bytes of a version: its object, or its parts joined. Null when anything is missing or damaged, or when
+ * the joined file is not the one recorded (its SHA-256 is checked against `hash`).
+ */
+export async function versionBytes(v: HistoryVersion): Promise<Uint8Array | null> {
+  const s = splitOf(v)
+  if (!s) return getObject(v.hash)
+  if (!isHash(s.thin)) return null
+  const thin = await getObject(s.thin)
+  if (!thin) return null
+  const cuts: { at: number; bytes: Uint8Array }[] = []
+  for (const c of s.cuts) {
+    if (!c || !isHash(c.hash) || typeof c.at !== 'number') return null
+    const bytes = await getObject(c.hash)
+    if (!bytes || bytes.byteLength !== c.size) return null
+    cuts.push({ at: c.at, bytes })
+  }
+  let whole: Uint8Array
+  try {
+    whole = joinZip(thin, cuts)
+  } catch {
+    return null
+  }
+  return sha256(whole) === v.hash ? whole : null
+}
 
 /**
  * Where a fold moves an object aside while it judges whether it may delete it (dropReplaced in record.ts): next to the
@@ -546,8 +615,9 @@ export function listHistoryEntries(): { key: string; path: string }[] {
 }
 
 /**
- * Hashes used by every history except `key`'s (index and .bak of each; every history when `key` is left out). Null
- * when anything cannot be read with certainty: the caller must then keep every object.
+ * Objects used by every history except `key`'s (index and .bak of each; every history when `key` is left out), each
+ * version's objectsOf, so a split version's parts count. Null when anything cannot be read with certainty: the caller
+ * must then keep every object.
  */
 export function hashesUsedElsewhere(key?: string): Set<string> | null {
   let names: string[]
@@ -563,7 +633,7 @@ export function hashesUsedElsewhere(key?: string): Set<string> | null {
     try {
       const idx = parseIndex(path.join(FILES_DIR, n))
       if (idx === null) return null // corrupt: cannot tell what it uses
-      for (const v of idx?.versions ?? []) used.add(v.hash)
+      for (const v of idx?.versions ?? []) for (const o of objectsOf(v)) used.add(o)
     } catch {
       return null
     }

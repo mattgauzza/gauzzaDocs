@@ -16,11 +16,13 @@ import {
   isHash,
   listHistoryPaths,
   logPath,
+  mainObject,
   objectPath,
+  objectsOf,
   putBack,
   readIndex,
   renameRetrySync,
-  storeObject,
+  storeVersion,
   withLock,
   volumeReachable,
   writeAtomic,
@@ -139,7 +141,8 @@ function defaultSummary(authors: Author[], extra?: { baseline?: boolean }) {
 const lastStored = new Map<string, { hash: string; created: boolean; stamp?: ObjectStamp }>()
 
 /**
- * After a fold replaced the latest version's object, deletes that object right away when only this file used it and
+ * After a fold replaced the latest version's object (its main object: the thin part of a split one, whose cuts are
+ * never dropped here, cleanup's 24 hour rule covers them), deletes that object right away when only this file used it and
  * nothing touched it since this file wrote it. Every autosave would otherwise leave a whole copy of the file on disk
  * for a day, outside the size cap. Caller holds the file's lock and has written the new index.
  * No other history can use the object while its inode and mtime both still equal the stamp this file's record took
@@ -152,7 +155,7 @@ const lastStored = new Map<string, { hash: string; created: boolean; stamp?: Obj
 async function dropReplaced(key: string, idx: HistoryIndex, replaced: string, seen: { hash: string; created: boolean; stamp?: ObjectStamp } | undefined) {
   try {
     if (!isHash(replaced) || seen?.hash !== replaced || !seen.created || !seen.stamp) return // no stamp: inodes cannot be trusted here
-    if (idx.versions.some(v => v.hash === replaced)) return // an earlier version of this file has the same content
+    if (idx.versions.some(v => objectsOf(v).includes(replaced))) return // a version of this file still uses it (same content, or a part of one)
     await writeAtomic(bakPath(key), fs.readFileSync(indexPath(key))) // the .bak must not point at it either
     const obj = objectPath(replaced)
     const aside = asidePath(replaced)
@@ -205,7 +208,8 @@ export async function recordVersion(
   if (latest && latest.hash === hash) return null
   const now = extra?.at ?? Date.now()
   const seen = lastStored.get(key)
-  lastStored.set(key, await storeObject(bytes, path.extname(file))) // the object exists before any index points at it
+  const stored = await storeVersion(bytes, path.extname(file)) // the objects exist before any index points at them
+  lastStored.set(key, stored.stored)
   const canFold =
     !noFold &&
     !!latest &&
@@ -221,8 +225,10 @@ export async function recordVersion(
   let version: HistoryVersion
   let replaced: string | null = null
   if (canFold && latest) {
-    replaced = latest.hash
+    replaced = mainObject(latest)
     Object.assign(latest, { at: now, hash, size: stat.size, mtime: stat.mtime, summary: ctx.summary ?? latest.summary })
+    if (stored.split) latest.split = stored.split
+    else delete latest.split
     version = latest
   } else {
     version = {
@@ -235,6 +241,7 @@ export async function recordVersion(
       authors: ctx.authors.map(a => ({ ...a })),
       summary: ctx.summary ?? defaultSummary(ctx.authors, extra),
     }
+    if (stored.split) version.split = stored.split
     if (extra?.baseline) version.baseline = true
     if (extra?.beforeRestore) version.beforeRestore = true
     if (extra?.restoredFrom !== undefined) version.restoredFrom = extra.restoredFrom

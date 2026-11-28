@@ -221,7 +221,14 @@ export interface HistoryVersion {
   n: number
   firstAt: number
   at: number
+  /** SHA-256 of the whole file, split or not: every "same content" check compares this. */
   hash: string
+  /**
+   * Set when the file is stored in parts (a .gdesign's big assets kept once across versions): then no object is named
+   * `hash`, and the file is the `thin` object with each cut's bytes put back at `at` (offsets in the whole file,
+   * ascending). Indexes written before this have no split: their `hash` is the object.
+   */
+  split?: { thin: string; cuts: { at: number; hash: string; size: number }[] }
   size: number
   mtime: number
   authors: Author[]

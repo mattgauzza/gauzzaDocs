@@ -7,6 +7,7 @@ import {
   bakPath,
   isDropped,
   logPath,
+  objectsOf,
   recoverDroppedObjects,
   withLock,
   writeAtomic,
@@ -104,7 +105,7 @@ function scan(): Scan {
     // An index that was listed has vanished (a move or removal in progress; its .bak may lack the latest version), or nothing is left.
     // A key listed with only a .bak is a settled state, not a race.
     if (idx === undefined && (listedJson.has(key) || bak === undefined)) out.unstable = true
-    for (const i of [idx, bak]) for (const v of i?.versions ?? []) out.refs.add(v.hash)
+    for (const i of [idx, bak]) for (const v of i?.versions ?? []) for (const o of objectsOf(v)) out.refs.add(o)
     if (idx) out.json.set(key, idx)
     else if (bak) out.bakOnly.set(key, bak)
   }
@@ -307,11 +308,11 @@ export async function cleanupHistory(now: number, capBytes: number): Promise<Cle
     const refs = new Map<string, Set<string>>()
     const all = new Set<string>()
     for (const key of first.json.keys()) {
-      const hs = new Set(planned(key).map(v => v.hash))
+      const hs = new Set(planned(key).flatMap(objectsOf))
       refs.set(key, hs)
       for (const h of hs) all.add(h)
     }
-    for (const idx of first.bakOnly.values()) for (const v of idx.versions) all.add(v.hash)
+    for (const idx of first.bakOnly.values()) for (const v of idx.versions) for (const o of objectsOf(v)) all.add(o)
     let total = 0
     for (const [h, s] of sizes) if (all.has(h) || recent.has(h)) total += s
     return { total, refs }
