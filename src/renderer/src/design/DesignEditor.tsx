@@ -17,7 +17,7 @@ import { Canvas, type Drawn, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Props } from './Props'
 import { READY, Tools } from './ToolStrip'
-import { type Tool, TOOL_KEYS } from './tools'
+import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
 import { trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
@@ -397,12 +397,16 @@ export default function DesignEditor(props: EditorProps) {
     setToolState(t)
   }
   /**
-   * Places a picture file at the middle of the artboard in view, as one layer: refused when the file is too big, before
-   * it's read; scaled down to fit the artboard (never up) when it's larger, going by the size in its header.
+   * Places a picture file at the middle of the artboard in view (the one drawn under the middle of the canvas, else the
+   * one showing most, else the selected one), as one layer: refused when the file is too big, before it's read; scaled
+   * down to fit the artboard (never up) when it's larger. Its size comes from its header, else from decoding it.
    */
   const placePicture = async (f: File) => {
     if (f.size > MAX_IMAGE_FILE) return say(IMAGE_FILE_TOO_LARGE)
-    const b = boardOf(selRef.current.board) ?? fileRef.current.design.artboards[0]
+    const view = scroller.current?.getBoundingClientRect()
+    const drawn = [...(scroller.current?.querySelectorAll<HTMLElement>('.de-board-area[data-board]') ?? [])].map(el => ({ id: el.dataset.board!, rect: el.getBoundingClientRect() }))
+    const id = view ? boardInView(drawn, view, selRef.current.board) : null
+    const b = boardOf(id ?? selRef.current.board) ?? fileRef.current.design.artboards[0]
     if (!b) return
     try {
       const data = await new Promise<string>((ok, no) => {
@@ -411,13 +415,14 @@ export default function DesignEditor(props: EditorProps) {
         r.onerror = () => no(new Error(`Can't read ${f.name}.`))
         r.readAsDataURL(f)
       })
-      const info = imageInfo(new Uint8Array(await f.slice(0, PICTURE_HEAD).arrayBuffer()))
-      const props: Record<string, unknown> = { data }
-      if (info) {
-        const k = Math.min(1, b.width / info.width, b.height / info.height)
-        const [w, h] = [r2(info.width * k), r2(info.height * k)]
-        Object.assign(props, { width: w, height: h, x: r2((b.width - w) / 2), y: r2((b.height - h) / 2) })
+      let info: { width: number; height: number } | null = imageInfo(new Uint8Array(await f.slice(0, PICTURE_HEAD).arrayBuffer()))
+      if (!info) {
+        // a header we can't read: decode it for its size (or give it a default one; the op refuses what isn't a picture)
+        info = await createImageBitmap(f).then(m => (m.close(), { width: m.width, height: m.height }), () => ({ width: 200, height: 200 }))
       }
+      const k = Math.min(1, b.width / Math.max(1, info.width), b.height / Math.max(1, info.height))
+      const [w, h] = [r2(info.width * k), r2(info.height * k)]
+      const props: Record<string, unknown> = { data, width: w, height: h, x: r2((b.width - w) / 2), y: r2((b.height - h) / 2) }
       const r = await userOps(b.id, [{ op: 'add', type: 'image', props }])
       const ids = idsIn(r)
       if (ids.length) select({ board: b.id, ids, scope: null })

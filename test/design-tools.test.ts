@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { TOOL_KEYS, TOOL_LABELS, type Tool, shapeFromDrag } from '../src/renderer/src/design/tools'
-import { apply, invert } from '../src/renderer/src/design/selection'
+import type { Point } from '../src/shared/design/geometry'
+import { newDesign } from '../src/shared/design/model'
+import type { Layer } from '../src/shared/design/types'
+import { applyDesignOp } from '../src/shared/ops/design'
+import { TOOL_KEYS, TOOL_LABELS, type Tool, boardInView, parentSpace, shapeFromDrag } from '../src/renderer/src/design/tools'
+import { corners, placeAll } from '../src/renderer/src/design/selection'
 
 // The drawing tools' pure part: which key picks which tool, and the shape a drag (or a click) draws.
 
@@ -87,15 +91,60 @@ test('coordinates are rounded to 0.01', () => {
   assert.deepEqual(box(s), [10.12, 10.99, 100.43, 49.46])
 })
 
-test('inside a group turned 90 degrees the box is in the group space', () => {
-  // a group turned a quarter about its center (50,50): its outer matrix is that rotation
-  const r = (90 * Math.PI) / 180
-  const [cos, sin] = [Math.cos(r), Math.sin(r)]
-  const m: [number, number, number, number, number, number] = [cos, sin, -sin, cos, 50 - (cos * 50 - sin * 50), 50 - (sin * 50 + cos * 50)]
-  const inv = invert(m)!
-  // on screen a 40 wide, 20 tall drag; in the group's space that is 20 wide and 40 tall
-  const s = shapeFromDrag('rect', [30, 40], [70, 60], none, p => apply(inv, p))
-  assert.deepEqual(box(s).map(v => Math.round((v as number) * 100) / 100), [40, 30, 20, 40])
+// the whole way: place the layers, derive the group's space, draw, add it with its parent through the op, place again
+const layerBase = { visible: true, locked: false, opacity: 1, blend: 'normal' as const, rotation: 0, scaleX: 1, scaleY: 1 }
+async function drawnInside(tool: 'rect' | 'ellipse' | 'line', turn: Partial<Layer>, from: Point, to: Point) {
+  const design = newDesign('instagram')
+  const kid = { ...layerBase, id: 'kid', name: 'kid', type: 'rect', x: 100, y: 100, width: 200, height: 100, fill: { type: 'color', color: '#cccccc' } } as Layer
+  const g = { ...layerBase, ...turn, id: 'g', name: 'g', type: 'group', x: 100, y: 100, width: 200, height: 100, children: [kid] } as Layer
+  design.artboards[0].layers = [g]
+  const file = { design, assets: {} }
+  const board = file.design.artboards[0]
+  const entered = placeAll(board.layers, board).find(p => p.layer.id === 'g')
+  const { parent, toParent } = parentSpace(entered)
+  const shape = shapeFromDrag(tool, from, to, none, toParent)
+  const r = await applyDesignOp(file, { op: 'add', artboard: board.id, type: shape.type, props: shape.props, ...(parent ? { parent } : {}) }, {})
+  const after = r.file!.design.artboards[0]
+  const id = (r.result as { ids: string[] }).ids[0]
+  const placed = placeAll(after.layers, after).find(p => p.layer.id === id)!
+  assert.deepEqual(placed.ancestors.map(a => a.id), ['g'])
+  return corners(placed)
+}
+const near = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05
+
+test('a rectangle drawn inside a group turned 90 degrees lands on the drag points', async () => {
+  const [from, to]: [Point, Point] = [[170, 90], [230, 160]]
+  const c = await drawnInside('rect', { rotation: 90 }, from, to)
+  assert.ok(c.some(p => near(p, from)), `${c} has no corner at ${from}`)
+  assert.ok(c.some(p => near(p, to)), `${c} has no corner at ${to}`)
+})
+
+test('a rectangle drawn inside a group turned 30 degrees and scaled lands on the drag points', async () => {
+  const [from, to]: [Point, Point] = [[160, 120], [260, 190]]
+  const c = await drawnInside('rect', { rotation: 30, scaleX: 1.5, scaleY: 0.8 }, from, to)
+  assert.ok(c.some(p => near(p, from)), `${c} has no corner at ${from}`)
+  assert.ok(c.some(p => near(p, to)), `${c} has no corner at ${to}`)
+})
+
+test('a line drawn inside a turned and scaled group runs from the start to the end of the drag', async () => {
+  const [from, to]: [Point, Point] = [[160, 120], [260, 90]]
+  const c = await drawnInside('line', { rotation: 30, scaleX: 1.5, scaleY: 0.8 }, from, to)
+  assert.ok(c.some(p => near(p, from)) && c.some(p => near(p, to)))
+})
+
+test('the artboard in view covers the middle of the viewport, else shows the most, else is the selected one', () => {
+  const view = { left: 0, top: 0, right: 100, bottom: 100 }
+  const a = { id: 'a', rect: { left: -300, top: 0, right: 60, bottom: 100 } }
+  const b = { id: 'b', rect: { left: 80, top: 0, right: 400, bottom: 100 } }
+  assert.equal(boardInView([a, b], view, 'b'), 'a') // the middle (50,50) is on a
+  // nothing covers the middle (50,50): b shows 45 across, a 40
+  assert.equal(boardInView([{ id: 'a', rect: { left: -300, top: 0, right: 40, bottom: 100 } }, { id: 'b', rect: { left: 55, top: 0, right: 400, bottom: 100 } }], view, 'a'), 'b')
+  const c = { id: 'c', rect: { left: 70, top: 0, right: 500, bottom: 100 } }
+  assert.equal(boardInView([{ id: 'a', rect: { left: -300, top: 0, right: 40, bottom: 100 } }, c], view, 'c'), 'a') // 40 shown vs 30
+  const away = { left: 500, top: 500, right: 600, bottom: 600 }
+  assert.equal(boardInView([{ id: 'a', rect: away }, { id: 'b', rect: away }], view, 'b'), 'b')
+  assert.equal(boardInView([{ id: 'a', rect: away }], view, 'zzz'), 'a')
+  assert.equal(boardInView([], view, null), null)
 })
 
 test('the keys and labels', () => {

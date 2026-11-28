@@ -3,6 +3,7 @@ import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, fin } from '../../../shared/design/geometry'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
+import { applyDesignOp } from '../../../shared/ops/design'
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
@@ -10,7 +11,7 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
-import { type Tool, shapeFromDrag } from './tools'
+import { type Tool, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -481,11 +482,31 @@ export function Canvas(p: Props) {
     const P = pr.current
     // it goes into the group that was entered, with its box in that group's space
     const scope = board === P.sel.board ? P.sel.scope : null
-    const group = scope ? committed(board).get(scope) : undefined
-    const m = group?.layer.type === 'group' ? group.matrix : null
-    const inv = m ? invert(m) : null
-    const parent = inv && group ? group.layer.id : null
-    const toParent = (q: Point): Point => (inv ? apply(inv, q) : q)
+    const { parent, matrix: m, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
+    const n = ++drags.current
+    const addOf = (s: { type: string; props: Record<string, unknown> }): AgentOp => ({ op: 'add', type: s.type, props: s.props, ...(parent ? { parent } : {}) })
+    // The preview is the design as the add op itself makes it (applied to a copy), one at a time, the newest asked for last.
+    let over = false
+    let busy = false
+    let queued: AgentOp | null = null
+    const render = async (op: AgentOp): Promise<void> => {
+      busy = true
+      try {
+        const r = await applyDesignOp(pr.current.file, { ...op, artboard: board }, { fonts: pr.current.fonts })
+        const d = r.file?.design
+        if (d && !over) showPreview(n, board, () => d)
+      } catch {
+        // nothing to draw: the add says why when it's applied
+      }
+      busy = false
+      const next = queued
+      queued = null
+      if (next && !over) void render(next)
+    }
+    const request = (op: AgentOp) => {
+      if (busy) queued = op
+      else void render(op)
+    }
     const targets = snapTargets(b, new Set())
     const catches = (ev: { ctrlKey: boolean }) => pr.current.snap && !ev.ctrlKey
     const tol = () => SNAP / pr.current.zoom
@@ -500,6 +521,7 @@ export function Canvas(p: Props) {
         shape = shapeFromDrag(kind, first, now, { shift: ev.shiftKey, alt: ev.altKey }, toParent)
         const pts = outline(shape, m)
         setDraft({ board, pts, closed: kind !== 'line' })
+        request(addOf(shape))
         if (!catches(ev)) return setGuides(null)
         // guides for the ends dragged (the corner of the drawn shape nearest each), and only where it sits on a line
         const span = boundsOf(pts)
@@ -510,14 +532,18 @@ export function Canvas(p: Props) {
       },
       () => {
         const drawn = shape ?? shapeFromDrag(kind, raw, raw, { shift: false, alt: false }, toParent)
+        over = true
         P.onTool('select')
-        const op: AgentOp = { op: 'add', type: drawn.type, props: drawn.props, ...(parent ? { parent } : {}) }
-        void pr.current.onOps(board, [op]).then(r => {
+        // the preview stays until the op is in, so the shape never blinks out for a frame
+        void pr.current.onOps(board, [addOf(drawn)]).then(r => {
           const ids = idsOf(r)
           if (ids.length) pr.current.onSelect({ board, ids, scope: parent })
-        })
+        }).finally(() => dropPreview(n))
       },
-      () => {}
+      () => {
+        over = true
+        dropPreview(n)
+      }
     )
   }
 

@@ -1,4 +1,5 @@
 import type { Point } from '../../../shared/design/geometry'
+import { type Matrix, type Placed, apply, invert } from './selection'
 
 // The design editor's drawing tools: their keys and labels, and the shape a drag draws. Pure.
 
@@ -81,4 +82,39 @@ export function shapeFromDrag(
     box = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)]
   }
   return { type: tool, props: { x: r2(box[0]), y: r2(box[1]), width: r2(box[2]), height: r2(box[3]), fill: SHAPE_FILL } }
+}
+
+/**
+ * Where a shape drawn inside the entered group goes: its id (the add op's `parent`) and `toParent`, which maps artboard
+ * points into the space the group's children are placed in (the inverse of the group's own matrix, as drawn). With no
+ * group, or one that can't be inverted (scaled to nothing), it's the artboard itself.
+ */
+export function parentSpace(group: Placed | null | undefined): { parent: string | null; matrix: Matrix | null; toParent: (p: Point) => Point } {
+  const inv = group?.layer.type === 'group' ? invert(group.matrix) : null
+  if (!group || !inv) return { parent: null, matrix: null, toParent: p => p }
+  return { parent: group.layer.id, matrix: group.matrix, toParent: p => apply(inv, p) }
+}
+
+/** An axis-aligned rectangle on the screen. */
+export interface Rect { left: number; top: number; right: number; bottom: number }
+
+/**
+ * The artboard "in view": the one whose drawn rectangle covers the middle of the viewport; failing that the one with the
+ * most of itself showing; failing that the `selected` one, else the first. null when there are none.
+ */
+export function boardInView(boards: { id: string; rect: Rect }[], view: Rect, selected: string | null): string | null {
+  if (!boards.length) return null
+  const cx = (view.left + view.right) / 2
+  const cy = (view.top + view.bottom) / 2
+  const at = boards.find(b => cx >= b.rect.left && cx <= b.rect.right && cy >= b.rect.top && cy <= b.rect.bottom)
+  if (at) return at.id
+  let best: { id: string; area: number } | null = null
+  for (const b of boards) {
+    const w = Math.min(b.rect.right, view.right) - Math.max(b.rect.left, view.left)
+    const h = Math.min(b.rect.bottom, view.bottom) - Math.max(b.rect.top, view.top)
+    const area = w > 0 && h > 0 ? w * h : 0
+    if (area > 0 && (!best || area > best.area)) best = { id: b.id, area }
+  }
+  if (best) return best.id
+  return boards.find(b => b.id === selected)?.id ?? boards[0].id
 }
