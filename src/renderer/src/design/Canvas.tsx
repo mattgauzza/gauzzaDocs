@@ -6,8 +6,8 @@ import type { Artboard, Design, DesignFile, Layer } from '../../../shared/design
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
-  HANDLES, type Handle, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, placeAll, resizeBox,
-  resizeProps, rotateHandle, rotationFor
+  HANDLES, type Handle, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
+  placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import { type Guide, snapBox, snapPoint, snapTargets } from './snap'
 
@@ -346,6 +346,7 @@ export function Canvas(p: Props) {
     const grip = handlePoints(target)[k]
     const b = boardOf(board)
     const targets = b ? snapTargets(b, new Set([l.id])) : null
+    const held = boundsOf(corners(target))
     const onX = k.includes('e') || k.includes('w')
     const onY = k.includes('n') || k.includes('s')
     // only what changed (the undo step names it: "set width on Logo"); point text becomes box text at the new size
@@ -353,14 +354,22 @@ export function Canvas(p: Props) {
     track(
       ev => {
         let now = toBoard(board, ev.clientX, ev.clientY)
-        if (targets && pr.current.snap && !ev.ctrlKey) {
+        const live = targets && pr.current.snap && !ev.ctrlKey ? targets : null
+        if (live) {
           const at: Point = [grip[0] + now[0] - start[0], grip[1] + now[1] - start[1]]
-          const r = snapPoint(at, targets, SNAP / pr.current.zoom)
-          const lines = r.guides.filter(g => (g.axis === 'x' ? onX : onY))
+          const r = snapPoint(at, live, SNAP / pr.current.zoom, held)
+          const gx = onX && r.guides.some(g => g.axis === 'x')
+          const gy = onY && r.guides.some(g => g.axis === 'y')
+          now = [now[0] + (gx ? r.pt[0] - at[0] : 0), now[1] + (gy ? r.pt[1] - at[1] : 0)]
+        }
+        const nb = resizeBox(l, k, from, apply(inv, now), ev.shiftKey)
+        // guides come from the shape as it will be drawn, and only for lines it touches (Shift can pull the handle off)
+        if (live) {
+          const drawn = boundsOf(corners({ ...target, matrix: multiply(target.outer, ownMatrix({ ...l, x: nb.x, y: nb.y, width: nb.w, height: nb.h })), box: nb }))
+          const lines = snapBox(drawn, live, 0.01).guides.filter(g => (g.axis === 'x' ? onX : onY))
           setGuides(lines.length ? { board, lines } : null)
-          now = [now[0] + (lines.some(g => g.axis === 'x') ? r.pt[0] - at[0] : 0), now[1] + (lines.some(g => g.axis === 'y') ? r.pt[1] - at[1] : 0)]
         } else setGuides(null)
-        const next = resizeProps(l, resizeBox(l, k, from, apply(inv, now), ev.shiftKey))
+        const next = resizeProps(l, nb)
         props = next
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])))
       },

@@ -82,8 +82,18 @@ export function snapBox(box: Box, t: Targets, tolerance: number): { dx: number; 
   return { dx, dy, guides }
 }
 
-/** `snapBox` for one point (a dragged handle): each coordinate goes to the nearest target line within `tolerance`. */
-export function snapPoint(pt: Point, t: Targets, tolerance: number): { pt: Point; guides: Guide[] } {
-  const r = snapBox({ x: pt[0], y: pt[1], w: 0, h: 0 }, t, tolerance)
-  return { pt: [pt[0] + r.dx, pt[1] + r.dy], guides: r.guides }
+/**
+ * `snapBox` for one point (a dragged handle): each coordinate goes to the nearest target line within `tolerance`. A
+ * guide spans `span` (the drawn shape the point belongs to, artboard coordinates) and every target box on the line; with
+ * no `span` it spans only the point and those boxes.
+ */
+export function snapPoint(pt: Point, t: Targets, tolerance: number, span?: Box): { pt: Point; guides: Guide[] } {
+  const sx = nearest([pt[0]], t.xs, tolerance)
+  const sy = nearest([pt[1]], t.ys, tolerance)
+  const out: Point = [pt[0] + (sx?.shift ?? 0), pt[1] + (sy?.shift ?? 0)]
+  const own = span ?? { x: out[0], y: out[1], w: 0, h: 0 }
+  const guides: Guide[] = []
+  if (sx) guides.push(guideFor('x', sx.at, own, t))
+  if (sy) guides.push(guideFor('y', sy.at, own, t))
+  return { pt: out, guides }
 }

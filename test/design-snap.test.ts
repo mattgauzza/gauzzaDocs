@@ -64,6 +64,30 @@ test('a box snaps on both axes at once and reports two guides spanning what shar
   assert.deepEqual([x.at, x.from, x.to], [300, 180, 280])
 })
 
+test('a point snapped with a span gets a guide along the whole shape', () => {
+  const t = snapTargets(board(), new Set())
+  const span = box(450, 100, 50, 80) // the shape being resized: its right edge is the handle, at 497
+  const s = snapPoint([497, 140], t, 6, span)
+  assert.equal(s.pt[0], 500)
+  const x = s.guides.find(g => g.axis === 'x')!
+  assert.deepEqual([x.at, x.from, x.to], [500, 100, 180])
+})
+
+test('with a target layer the span guide covers the shape and the target', () => {
+  const t = snapTargets(board(rect('other', 300, 300, 80, 80)), new Set())
+  const s = snapPoint([302, 140], t, 6, box(150, 100, 150, 80))
+  const x = s.guides.find(g => g.axis === 'x')!
+  assert.deepEqual([x.at, x.from, x.to], [300, 100, 380])
+})
+
+test('the tolerance is inclusive at exactly 6 and off just past it', () => {
+  const t = snapTargets(board(), new Set())
+  assert.equal(snapPoint([494, 50], t, 6).pt[0], 500)
+  assert.equal(snapPoint([493.99, 50], t, 6).pt[0], 493.99)
+  assert.equal(snapBox(box(394, 20), t, 6).dx, 6)
+  assert.equal(snapBox(box(393.99, 20), t, 6).dx, 0)
+})
+
 test('a point snaps to the nearest line on each axis', () => {
   const t = snapTargets(board(rect('other', 300, 200, 80, 80)), new Set())
   const s = snapPoint([302, 100], t, 6)
