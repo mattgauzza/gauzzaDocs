@@ -141,8 +141,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, copy-style, duplicate, guide, grid, artboard, ' +
-        'style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
+        'artboard, style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -299,6 +299,25 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     if (o.axis !== 'x' && o.axis !== 'y') throw new Error('--axis must be x or y')
     const r = (await ctx.run(design(file), { op: 'flip', layers: o.layers, axis: o.axis, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => said(r, `Flipped ${idsOf(r)}.`))
+  })
+
+  liveOptions(
+    layerOption(
+      onArtboard(
+        d
+          .command('text-path <file>')
+          .description(
+            'put text along the outline of a rectangle, ellipse or path. It stays text you can edit, and the shape goes ' +
+              'unless --keep. Change it later with set --props \'{"onPath":{...}}\''
+          )
+          .option('--text <text>', 'the text (default: Text along a path)')
+          .option('--keep', 'keep the shape under the text')
+      )
+    )
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'textPath', layer: o.layer, text: o.text, keep: o.keep ? true : undefined, artboard: o.artboard }
+    const r = (await ctx.run(design(file), op, o)) as Ids
+    ctx.out(r, () => `Put the text along a path as ${r.id}.`)
   })
 
   liveOptions(

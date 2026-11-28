@@ -431,6 +431,21 @@ export default function DesignEditor(props: EditorProps) {
     const r = await userOps(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
+  /** A text layer the canvas is asked to edit, all of its text selected (numbered, so each ask starts one session). */
+  const [editRequest, setEditRequest] = useState<{ board: string; id: string; n: number } | null>(null)
+  // counts every ask, never reset (the canvas skips an `n` it has already seen)
+  const editAsks = useRef(0)
+  // once a session starts the ask is done, so a canvas drawn afresh never starts it again
+  useEffect(() => texts.listen(({ type }) => type === 'start' && setEditRequest(null)), [texts])
+  /** Text along the one selected rect, ellipse or path, in its place (R28), then edited with all of its text selected. */
+  const textOnPath = async () => {
+    const { board, layers } = tops()
+    const one = layers.length === 1 ? layers[0].layer : null
+    if (!one || (one.type !== 'rect' && one.type !== 'ellipse' && one.type !== 'path')) return say('Select one rectangle, ellipse or path to put text on.')
+    const r = await userOps(board, [{ op: 'textPath', layer: one.id }])
+    const id = r ? idsIn(r)[0] : undefined
+    if (id) setEditRequest({ board, id, n: ++editAsks.current })
+  }
   /** The selected layers that aren't locked, as ids: locked layers stay where they are, as they do for a drag or nudge. */
   const movable = (layers: Placed[]): string[] => layers.filter(p => !p.locked).map(p => p.layer.id)
   /** The selected layers mirrored in place, horizontally (x) or vertically (y), as one undo step. */
@@ -809,6 +824,8 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Flip horizontal', shortcut: 'Shift+H', run: () => live.current.flip('x') },
         { label: 'Flip vertical', shortcut: 'Shift+V', run: () => live.current.flip('y') },
         { label: '', sep: true },
+        { label: 'Put text on path', run: () => void live.current.textOnPath() },
+        { label: '', sep: true },
         { label: 'Create component', shortcut: 'Ctrl+Alt+K', run: () => void live.current.createComponent() },
         { label: 'Detach instance', shortcut: 'Ctrl+Alt+B', run: () => void live.current.detach() }
       ],
@@ -828,11 +845,11 @@ export default function DesignEditor(props: EditorProps) {
   }
   const live = useRef({
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath
   })
   live.current = {
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath
   }
 
   useEffect(() => {
@@ -1016,6 +1033,7 @@ export default function DesignEditor(props: EditorProps) {
                 texts={texts}
                 onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
                 panelEdit={panelEdit}
+                editRequest={editRequest}
               />
             )}
           </div>

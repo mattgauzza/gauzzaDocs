@@ -80,6 +80,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     component: 'Changed components',
     flip: 'Flipped layers',
     pasteStyle: 'Pasted a style',
+    textPath: 'Put text on a path',
     guide: 'Changed guides',
     grid: 'Changed the layout grid',
     apply: 'Changed the design',

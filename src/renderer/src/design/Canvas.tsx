@@ -22,7 +22,7 @@ import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
 import { type Gap, type Guide, type Targets, dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
-import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
+import { type CaretStop, caretLine, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
@@ -73,6 +73,8 @@ interface Props {
   onPart?(instance: string, part: string | null): void
   /** A gesture in the properties panel under way: drawn as a preview, as a drag here is. */
   panelEdit?: PanelEdit | null
+  /** A text layer to edit, all of its text selected, once it's in the design (each new `n` starts one session). */
+  editRequest?: { board: string; id: string; n: number } | null
 }
 
 /** Props the panel is previewing on layers of one artboard (a gradient stop dragged), before any op is applied. */
@@ -1180,6 +1182,14 @@ export function Canvas(p: Props) {
   }, [editN])
   // Switching tools or tabs ends the session.
   useEffect(() => endEdit(), [p.tool, p.active])
+  // The editor asked to edit a layer (Put text on path): once it's in the design, a session starts with its text selected.
+  const editAsked = useRef(0)
+  useEffect(() => {
+    const r = p.editRequest
+    if (!r || r.n === editAsked.current || !committed(r.board).get(r.id)) return
+    editAsked.current = r.n
+    startEdit(r.board, { id: r.id }, 'all')
+  }, [p.editRequest, p.file])
   // The design changed under a session (an agent's op on another layer): its preview is worked out again on it.
   useEffect(() => {
     const s = cur()
@@ -1425,11 +1435,23 @@ export function Canvas(p: Props) {
     if (c.s === c.e) {
       if (!stops.length) return null
       const s = stopFor(stops, c.s, edit?.line)
-      const [p0, p1] = [at(s.x, s.y), at(s.x, s.y + s.height)]
+      // square to the path for text along one (R28)
+      const [a, b] = caretLine(s)
+      const [p0, p1] = [at(a[0], a[1]), at(b[0], b[1])]
       // keyed by where it is, so it starts each blink showing
       return <line key={`c${c.s}:${s.line}`} className="de-caret" x1={p0[0] * z} y1={p0[1] * z} x2={p1[0] * z} y2={p1[1] * z} />
     }
     const out: React.ReactNode[] = []
+    if (stops.some(s => s.angle !== undefined)) {
+      // along a path: a band between each two stops in the selection, following the path (R28)
+      const on = stops.filter(s => s.index >= c.s && s.index <= c.e)
+      for (let i = 1; i < on.length; i++) {
+        const [a0, a1] = caretLine(on[i - 1])
+        const [b0, b1] = caretLine(on[i])
+        out.push(<polygon key={i} className="de-text-sel" points={pts([at(...a0), at(...b0), at(...b1), at(...a1)], z)} />)
+      }
+      return out
+    }
     const lines = new Set(stops.map(s => s.line))
     for (const line of lines) {
       const on = stops.filter(s => s.line === line && s.index >= c.s && s.index <= c.e)

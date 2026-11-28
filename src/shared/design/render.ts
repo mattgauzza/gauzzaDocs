@@ -2,13 +2,14 @@ import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
-import { pathToString, transformPath, translate } from './path'
+import { parsePath, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
-  type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, outlineEstimate, runSize, shownText, textPaths, textRuns
+  type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathPlacement, runSize, shownText,
+  textPaths, textRuns
 } from './text'
 import type { Artboard, Component, Design, Layer, Override, Paint, TextLayer, TextRun } from './types'
 
@@ -530,15 +531,32 @@ function transformOf(l: Layer): string {
 /** Where a text layer's glyphs can reach: its box plus every span's ink (point text and overflow go past the box). */
 function textExtent(fonts: FontSource, l: TextLayer, overrideText?: string): Box {
   const runs = textRuns(l, overrideText)
-  let b = boxOf(l)
+  const box = boxOf(l)
+  let b = box
+  const ink = (run: TextRun) => {
+    const size = runSize(run)
+    const font = fonts.get(run.font).font
+    const k = size / (font?.unitsPerEm || 1000)
+    // overhangs past the advance and accents above the ascent
+    return { asc: fin(font?.ascent, 800) * k, desc: Math.abs(fin(font?.descent, -200)) * k, pad: size / 4 }
+  }
+  if (onPathOf(l)) {
+    // each grapheme along the path: its ink box turned with it about its origin (R28)
+    for (const g of pathPlacement(l, fonts, overrideText).graphemes) {
+      if (!g.drawn) continue
+      const { asc, desc, pad } = ink(runs[g.run])
+      const a = (g.angle * Math.PI) / 180
+      const [cos, sin] = [Math.cos(a), Math.sin(a)]
+      const pts: Point[] = ([[-pad, -asc - pad], [g.width + pad, -asc - pad], [g.width + pad, desc + pad], [-pad, desc + pad]] as Point[]).map(
+        ([x, y]) => [box.x + g.x + x * cos - y * sin, box.y + g.y + x * sin + y * cos]
+      )
+      b = union(b, boundsOf(pts))
+    }
+    return b
+  }
   for (const line of layoutText(l, fonts, overrideText).lines) {
     for (const s of line.spans) {
-      const size = runSize(runs[s.run])
-      const font = fonts.get(runs[s.run].font).font
-      const k = size / (font?.unitsPerEm || 1000)
-      const asc = fin(font?.ascent, 800) * k
-      const desc = Math.abs(fin(font?.descent, -200)) * k
-      const pad = size / 4 // overhangs past the advance and accents above the ascent
+      const { asc, desc, pad } = ink(runs[s.run])
       b = union(b, { x: s.x - pad, y: line.y - asc - pad, w: s.width + 2 * pad, h: asc + desc + 2 * pad })
     }
   }
@@ -858,6 +876,24 @@ function textSvg(ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrid
     if (r.font?.style === 'italic') s += ' font-style="italic"'
     if (fin(r.letterSpacing, 0)) s += ` letter-spacing="${n(fin(r.letterSpacing, 0))}"`
     return s + fillOf(i)
+  }
+  const path = onPathOf(l)
+  if (path) {
+    // text along a path stays text on a path for Inkscape and Illustrator: the first subpath, moved to the box, in
+    // defs, and a textPath pointing at it, one tspan per run on one line (R28). Glyph advances there are the reader's.
+    const segs = parsePath(path.d)
+    const second = segs.findIndex((s, i) => i > 0 && s.c === 'M')
+    const first = second < 0 ? segs : segs.slice(0, second)
+    const id = nextId(ctx, 't', key)
+    addDef(ctx, `<path id="${id}" d="${pathToString(b.x || b.y ? transformPath(first, translate(b.x, b.y)) : first)}"/>`)
+    const at =
+      l.align === 'center' ? ' startOffset="50%"' : l.align === 'right' ? ' startOffset="100%"'
+        : fin(path.offset, 0) ? ` startOffset="${n(fin(path.offset, 0))}"` : ''
+    const anchor = l.align === 'center' ? ' text-anchor="middle"' : l.align === 'right' ? ' text-anchor="end"' : ''
+    const spans = runs
+      .map((r, i) => (r.text ? `<tspan${style(i)}>${esc(shownText(r, r.text.replace(/\n/g, ' ')))}</tspan>` : ''))
+      .join('')
+    return `<text xml:space="preserve"${anchor}${stroke}><textPath xlink:href="#${id}"${at}>${spans}</textPath></text>`
   }
   const lines = layoutText(l, fonts, overrideText).lines.map(line => {
     const at = `x="${n(line.x)}" y="${n(line.y)}"`

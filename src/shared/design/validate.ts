@@ -1,5 +1,5 @@
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
-import { closedPath } from './path'
+import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
 import type { Design, Layer, Override, Paint } from './types'
 
@@ -475,7 +475,9 @@ const KNOWN: Record<string, Set<string>> = {
   // arrow on lines and paths, and a path's shape (R21, R22): more keys 0.2.0 keeps as unknown, so it opens these files
   rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(`${BASE_KEYS} arrow`),
   path: keys(`${BASE_KEYS} d strokeAlign arrow shape`),
-  text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont`),
+  // onPath: text along a path (R28), a key 0.2.0 keeps as unknown (it draws such text as plain point text)
+  text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont onPath`),
+  onPath: keys('d offset'),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
   group: keys(`${BASE_KEYS} children clip`),
   instance: keys(`${BASE_KEYS} component overrides`),
@@ -1085,6 +1087,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
       out.valign = r.oneOf(raw.valign, ['top', 'middle', 'bottom'] as const, 'top', 'vertical alignment')
       r.optBool(out, 'outlines')
       r.optBool(out, 'missingFont')
+      if (out.onPath !== undefined) textOnPath(out, r)
       if (out.glyphs !== undefined && typeof out.glyphs !== 'string') {
         r.note('stored glyphs that were not text (dropped)')
         delete out.glyphs
@@ -1257,6 +1260,27 @@ function reserve(r: Reader, v: unknown): void {
       if (typeof x.id === 'string' && ID.test(x.id)) r.reserved.add(x.id)
       for (const k of ['artboards', 'layers', 'children', 'components', 'root'] as const) if (k in x) stack.push(x[k])
     }
+  }
+}
+
+/**
+ * Text along a path (R28): path data (text that parses as a path, else the whole of it is dropped with a note, and the
+ * layer is point text as it was) and an offset held to a coordinate's range. Text on a path is point text, so box mode
+ * is read as point.
+ */
+function textOnPath(out: Obj, r: Reader): void {
+  const v = out.onPath
+  if (!isObj(v) || typeof v.d !== 'string' || !parsePath(v.d).length) {
+    r.note('text along a path whose path data was not path data (dropped)')
+    delete out.onPath
+    return
+  }
+  const p = kept(v, 'onPath', r)
+  r.optNum(p, 'offset', -MAX_COORD, MAX_COORD)
+  out.onPath = p
+  if (out.mode !== 'point') {
+    r.note('text along a path in box mode (read as point text)')
+    out.mode = 'point'
   }
 }
 

@@ -1,6 +1,6 @@
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Point, boxOf } from '../../../shared/design/geometry'
-import { glyphStarts, graphemes, layoutText, textRuns, textWidth } from '../../../shared/design/text'
+import { glyphStarts, graphemes, layoutText, onPathOf, pathPlacement, runSize, textRuns, textWidth } from '../../../shared/design/text'
 import type { TextLayer, TextRun } from '../../../shared/design/types'
 
 // Editing text on the canvas: where the caret can stand, and what typing does to a layer's runs. Pure (no DOM).
@@ -8,9 +8,51 @@ import type { TextLayer, TextRun } from '../../../shared/design/types'
 
 /**
  * A place the caret can stand, in the layer box's coordinates (0, 0 is the box's top left). `index` counts UTF-16 units
- * of the plain text (the runs' text joined); `y` is the top of the visual line and `height` the line's height.
+ * of the plain text (the runs' text joined); `y` is the top of the visual line and `height` the line's height. Along a
+ * path (R28) `x` and `y` are the point on the path, on the baseline, and `angle` is the path's heading there in degrees:
+ * the caret stands square to it (caretLine).
  */
-export interface CaretStop { index: number; line: number; x: number; y: number; height: number }
+export interface CaretStop { index: number; line: number; x: number; y: number; height: number; angle?: number }
+
+/** How far a caret along a path reaches above the baseline, as a share of its height (the rest is below). */
+const ABOVE = 0.75
+
+/**
+ * The caret at a stop as a line in the layer box: from the top of the line to its bottom, or along a path from above
+ * the baseline to below it, square to the path.
+ */
+export function caretLine(s: CaretStop): [[number, number], [number, number]] {
+  if (s.angle === undefined) return [[s.x, s.y], [s.x, s.y + s.height]]
+  const a = (s.angle * Math.PI) / 180
+  // "up" from a glyph turned by the path's heading
+  const [ux, uy] = [Math.sin(a), -Math.cos(a)]
+  const [above, below] = [s.height * ABOVE, s.height * (1 - ABOVE)]
+  return [[s.x + ux * above, s.y + uy * above], [s.x - ux * below, s.y - uy * below]]
+}
+
+/**
+ * Stops along a path (R28): one before each typed grapheme, where its first shown glyph starts, and one at the end of
+ * the text. A grapheme past an end of the path stands at that end. Every stop is on line 0, its height the line's.
+ */
+function pathStops(layer: TextLayer, fonts: FontSource): CaretStop[] {
+  const runs = textRuns(layer)
+  const p = pathPlacement(layer, fonts)
+  const big = runs.reduce((a, r) => Math.max(a, runSize(r) * (Number.isFinite(r.lineHeight) ? (r.lineHeight as number) : 1.2)), 0)
+  const stops: CaretStop[] = []
+  let last = -1
+  for (const g of p.graphemes) {
+    if (g.index === last) continue // the second glyph of what one typed grapheme grew into (all caps)
+    last = g.index
+    stops.push({ index: g.index, line: 0, x: g.x, y: g.y, height: big, angle: g.angle })
+  }
+  // the end: where the last grapheme ends, or the start when there's no text
+  const total = plainText(runs).length
+  const endAt = p.start + p.width
+  const length = p.measure?.length ?? 0
+  const pt = p.measure ? p.measure.at(Math.min(length, Math.max(0, endAt))) : { x: 0, y: 0, angle: 0 }
+  stops.push({ index: total, line: 0, x: pt.x, y: pt.y, height: big, angle: pt.angle })
+  return stops
+}
 
 /** The plain text a layer's runs hold, which caret indexes count in. */
 export const plainText = (runs: TextRun[]): string => runs.map(r => r.text).join('')
@@ -22,6 +64,7 @@ export const plainText = (runs: TextRun[]): string => runs.map(r => r.text).join
  * start share an index: stopFor shows it at the start of the next.
  */
 export function caretStops(layer: TextLayer, fonts: FontSource): CaretStop[] {
+  if (onPathOf(layer)) return pathStops(layer, fonts)
   const runs = textRuns(layer)
   const plain = plainText(runs)
   const starts: number[] = []
@@ -86,8 +129,17 @@ export function stopFor(stops: CaretStop[], index: number, line?: number | null)
   return before ?? { index: 0, line: 0, x: 0, y: 0, height: 0 }
 }
 
-/** The stop nearest `pt`: on the nearest line, then nearest in x. */
+/** The stop nearest `pt`: on the nearest line, then nearest in x. Along a path (R28), simply the nearest stop. */
 export function nearestStop(stops: CaretStop[], pt: Point): CaretStop | null {
+  if (stops.some(s => s.angle !== undefined)) {
+    let near: CaretStop | null = null
+    let d = Infinity
+    for (const s of stops) {
+      const e = Math.hypot(s.x - pt[0], s.y - pt[1])
+      if (e < d) [near, d] = [s, e]
+    }
+    return near
+  }
   let best: CaretStop | null = null
   let bestDy = Infinity
   for (const s of stops) {

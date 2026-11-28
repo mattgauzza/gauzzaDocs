@@ -113,6 +113,7 @@ function colorOf(design: Design, paint: Paint | null | undefined): string | null
 }
 /** What text with no color of its own draws in. */
 const BLACK: Paint = { type: 'color', color: '#000000' }
+const NOT_ON_PATH = 'Not drawn on text along a path'
 const six = (c: string | null) => (c && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7) : '#000000')
 /** The picked color, keeping the old one's transparency (a color input has none). */
 const keepAlpha = (picked: string, old: string | null) => (old && old.length === 9 ? picked + old.slice(7) : picked)
@@ -537,6 +538,8 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
   const fams = useFamilies()
   const text = l.type === 'text' ? l : null
   const run = text?.runs?.[0]
+  // text along a path (R28)
+  const onPath = !!text?.onPath
   const family = run?.font?.family ?? ''
   const comp = l.type === 'instance' ? design.components?.find(c => c.id === l.component) : undefined
   const names = new Map<string, string>()
@@ -685,12 +688,13 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
               <input type="checkbox" checked={run?.font?.style === 'italic'} onChange={e => set({ italic: e.target.checked })} />
               Italic
             </label>
-            <label className="de-check de-grid-check">
-              <input type="checkbox" checked={run?.underline === true} onChange={e => set({ underline: e.target.checked })} />
+            {/* underline and strikethrough aren't drawn along a path (R28) */}
+            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined}>
+              <input type="checkbox" disabled={onPath} checked={run?.underline === true} onChange={e => set({ underline: e.target.checked })} />
               Underline
             </label>
-            <label className="de-check de-grid-check">
-              <input type="checkbox" checked={run?.strike === true} onChange={e => set({ strike: e.target.checked })} />
+            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined}>
+              <input type="checkbox" disabled={onPath} checked={run?.strike === true} onChange={e => set({ strike: e.target.checked })} />
               Strikethrough
             </label>
             <label className="de-check de-grid-check">
@@ -719,14 +723,32 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
             </label>
             <Num label="Letter spacing" suffix="px" value={fin(run?.letterSpacing, 0)} onCommit={v => set({ letterSpacing: v })} />
             <Num label="Line height" value={fin(run?.lineHeight, 1.2)} onCommit={v => set({ lineHeight: v })} />
-            <label className="de-num" title="Box text wraps in its width; point text grows to fit its lines">
-              <span>Box or point</span>
-              <select aria-label="Box or point" value={text.mode || 'box'} onChange={e => set({ mode: e.target.value })}>
-                <option value="box">Box</option>
-                <option value="point">Point</option>
-              </select>
-            </label>
+            {!onPath && (
+              <label className="de-num" title="Box text wraps in its width; point text grows to fit its lines">
+                <span>Box or point</span>
+                <select aria-label="Box or point" value={text.mode || 'box'} onChange={e => set({ mode: e.target.value })}>
+                  <option value="box">Box</option>
+                  <option value="point">Point</option>
+                </select>
+              </label>
+            )}
           </div>
+          {onPath && (
+            <>
+              <p className="de-line">Along a path</p>
+              <div className="de-grid">
+                <Num
+                  label="Offset"
+                  suffix="px"
+                  value={fin(text.onPath?.offset, 0)}
+                  onCommit={v => set({ onPath: { offset: v } })}
+                />
+                <button type="button" className="btn sm" title="Make it point text on one line again" onClick={() => set({ onPath: 'none' })}>
+                  Take it off the path
+                </button>
+              </div>
+            </>
+          )}
         </section>
       )}
       <Effects layer={l} set={set} />

@@ -3,7 +3,7 @@ import { boxOf } from './geometry'
 import { parsePath, pathBounds } from './path'
 import { fontKey } from '../pdf/fontNames'
 import { sharedAssetName } from './sha256'
-import { OutlinesTooLong, layoutText, textPaths } from './text'
+import { OutlinesTooLong, textOverflows, textPaths } from './text'
 import type { Design, DesignFile, FontRef, Layer, TextLayer, TextRun } from './types'
 import { pastZipLimit } from './validate'
 
@@ -49,9 +49,11 @@ const sameRun = (a: TextRun, b: TextRun): boolean =>
   a.letterSpacing === b.letterSpacing && a.lineHeight === b.lineHeight && !a.underline === !b.underline && !a.strike === !b.strike &&
   !a.caps === !b.caps
 
-/** Whether what a layer's outlines depend on changed: its runs, how they lay out, or its box's size. */
+/** Whether what a layer's outlines depend on changed: its runs, how they lay out, its box's size or its path. */
 function changed(was: TextLayer, now: TextLayer): boolean {
   if (was.mode !== now.mode || was.align !== now.align || was.valign !== now.valign || was.width !== now.width || was.height !== now.height) return true
+  // the path text runs along (R28)
+  if (was.onPath?.d !== now.onPath?.d || was.onPath?.offset !== now.onPath?.offset) return true
   if (!Array.isArray(was.runs) || !Array.isArray(now.runs) || was.runs.length !== now.runs.length) return true
   return now.runs.some((r, i) => !sameRun(was.runs[i], r))
 }
@@ -236,6 +238,6 @@ export function textFlags(
   if (gone && typeof layer.glyphs === 'string' && layer.glyphs) {
     const b = layer.mode === 'box' ? pathBounds(parsePath(layer.glyphs)) : null
     overflow = !!b && b.y + b.h > boxOf(layer).h + 0.5
-  } else overflow = layoutText(layer, fonts).overflow
+  } else overflow = textOverflows(layer, fonts)
   return { missingFont, overflow }
 }

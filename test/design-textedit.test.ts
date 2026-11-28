@@ -185,3 +185,25 @@ test('all caps in wrapped box text wraps by the shown width, and caret stops cro
     assert.ok(Math.abs(on.at(-1)!.x - lay.lines[line].width) < 1e-6 || line < lay.lines.length - 1, `line ${line} end`)
   }
 })
+
+// ---------- text along a path (Task 12h, R28) ----------
+
+test('text along a path: a stop before each letter and at the end, on the path and turned with it', async () => {
+  const layer = text('p', [{ text: 'Hi', font: LIB, size: 20 }], { mode: 'point', width: 0, height: 100, onPath: { d: 'M0 0L0 100' } })
+  const fonts = await fontsOf(layer)
+  const stops = caretStops(layer, fonts)
+  assert.equal(stops.length, 3)
+  assert.deepEqual(stops.map(s => s.index), [0, 1, 2])
+  for (const s of stops) {
+    assert.ok(Math.abs(s.x) < 1e-9, `x ${s.x}`)
+    assert.equal(s.angle, 90)
+  }
+  assert.ok(stops[0].y < stops[1].y && stops[1].y < stops[2].y, stops.map(s => s.y).join(' '))
+  // a point beside the i picks the nearer stop
+  const mid = (stops[1].y + stops[2].y) / 2
+  assert.equal(caretAt(stops, [12, mid - 1]), 1)
+  assert.equal(caretAt(stops, [12, mid + 1]), 2)
+  // up and down go to the start and the end
+  assert.equal(caretMove(stops, 1, 'up'), 0)
+  assert.equal(caretMove(stops, 1, 'down'), 2)
+})

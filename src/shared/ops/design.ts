@@ -2,16 +2,16 @@ import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '..
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
-import { apply, invert, mul, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
+import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
-import { defaultShape, shapePath } from '../design/shapes'
+import { defaultShape, shapePath, shapeSegs } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import type { FontSource } from '../design/fonts'
 import type {
-  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextRun
+  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer, TextRun
 } from '../design/types'
 import {
   LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, layerCount, limitsOf, pastLimit, pastZipLimit,
@@ -20,8 +20,8 @@ import {
 import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, propsOf, refit, shift, shortName,
-  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, upTo, fitConnectors, writeProps
+  hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, propsOf, refit, shift, shortName,
+  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { OpError, type OpHandler, type OpServices, str } from './types'
@@ -69,6 +69,10 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 shadows, blur, radius, font, size, weight, italic, letterSpacing,
  *                                                 lineHeight, underline, strike, caps)
  *                                                 onto the layers, each taking the keys its type has
+ *   textPath { layer, text?, keep? }            -> { id }: text along the outline of a rect, ellipse or path (its
+ *                                                 first subpath), as a new text layer above it with its box, rotation
+ *                                                 and scale: Arial 24 px, "Text along a path" unless `text` is given.
+ *                                                 The shape goes unless `keep` (R28)
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
  *   guide { action: add, axis: x|y, at } -> { index }    { action: move, index, at }    { action: remove, index }
@@ -152,7 +156,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'guide', 'grid', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -203,6 +207,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return flipOp(d, op)
     case 'pasteStyle':
       return pasteStyleOp(d, op)
+    case 'textPath':
+      return textPathOp(d, op)
     case 'guide':
       return guideOp(d, op)
     case 'grid':
@@ -428,7 +434,7 @@ function exportOp(d: Draft, op: AgentOp): unknown {
 
 /**
  * `id  name  type  x,y wxh`, then where they apply the text in quotes, the component, the timing in seconds and flags
- * (missing font, overflow, hidden, locked).
+ * (along a path, missing font, overflow, hidden, locked).
  */
 function layerLine(d: Draft, l: Layer): string {
   const one = (s: string) => cleanText(String(s ?? '')).replace(/\s*[\r\n]+\s*/g, ' ')
@@ -437,6 +443,7 @@ function layerLine(d: Draft, l: Layer): string {
   if (l.type === 'text') {
     const all = one(l.runs.map(r => r.text).join(''))
     line += `  "${all.length > 60 ? all.slice(0, 57) + '...' : all}"`
+    if (l.onPath) flags.push('along a path')
     const fonts = d.services.fonts
     if (fonts) {
       const report = textFlags(l, fonts, d.services.installed ? { installed: d.services.installed } : undefined)
@@ -542,15 +549,6 @@ function addOp(d: Draft, op: AgentOp): unknown {
   refit(board, new Set([layer!.id]))
   d.changes.push({ verb: 'added', names: [layer!.name] })
   return { ids: [layer!.id] }
-}
-
-/** A path's box in its own coordinates: from 0,0 to the far edge of what it draws. */
-function pathBox(dpath: string): Box {
-  const segs = parsePath(dpath)
-  if (!segs.length) throw new OpError('d must be SVG path data')
-  const b = pathBounds(segs)
-  // sizes are clamped as everywhere else (the data draws where it is, whatever the box says)
-  return { x: 0, y: 0, w: b ? Math.min(MAX_SIZE, Math.max(0, b.x + b.w)) : 0, h: b ? Math.min(MAX_SIZE, Math.max(0, b.y + b.h)) : 0 }
 }
 
 function setOp(d: Draft, op: AgentOp): unknown {
@@ -941,6 +939,42 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   refit(board, new Set(onto.map(l => l.id)))
   d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
   return { ids: onto.map(l => l.id) }
+}
+
+/**
+ * Puts text along a shape's outline (R28): a new text layer above a rect, ellipse or path, in the same parent, with its
+ * box, rotation and scale, running along the shape's outline (its first subpath, in the box) from where that starts. The
+ * text is `text`, or "Text along a path", in the default font at 24 px. The shape is deleted (with any connector left
+ * joining nothing) unless `keep`.
+ */
+function textPathOp(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  const shape = layerOn(board, op.layer)
+  const segs = shape.type === 'rect' || shape.type === 'ellipse' || shape.type === 'path' ? shapeSegs(shape) : null
+  if (!segs) throw new OpError('Text goes along a rectangle, an ellipse or a path.')
+  const b = boxOf(shape)
+  const second = segs.findIndex((s, i) => i > 0 && s.c === 'M')
+  const first = second < 0 ? segs : segs.slice(0, second)
+  const path = pathToString(transformPath(first, translate(-b.x, -b.y)))
+  if (!pathMeasure(path)) throw new OpError(`${named(shape.name)} has no length to put text along.`)
+  const words = op.text === undefined ? 'Text along a path' : textOf('text', op.text)
+  if (!words.trim()) throw new OpError('Text along a path needs some text.')
+  const keep = op.keep === undefined ? false : op.keep === true || op.keep === 'true' ? true : op.keep === false || op.keep === 'false' ? false : null
+  if (keep === null) throw new OpError('keep must be true or false')
+  const layer: TextLayer = {
+    id: newId(d.taken), name: nextName(board, 'Text'), visible: shape.visible, locked: false, opacity: 1, blend: 'normal',
+    x: b.x, y: b.y, width: b.w, height: b.h, rotation: fin(shape.rotation, 0), scaleX: fin(shape.scaleX, 1), scaleY: fin(shape.scaleY, 1),
+    type: 'text', mode: 'point', align: 'left', valign: 'top', runs: [{ text: words, font: DEFAULT_FONT, size: 24 }], onPath: { d: path }
+  }
+  const at = locate(board, shape.id)
+  at.list.splice(at.index + 1, 0, layer)
+  if (!keep) {
+    at.list.splice(at.index, 1)
+    dropDangling(board, new Set([shape.id]))
+  }
+  refit(board, new Set([layer.id]))
+  d.changes.push({ verb: 'put text along', names: [shape.name] })
+  return { id: layer.id }
 }
 
 /**

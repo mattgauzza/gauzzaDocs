@@ -69,7 +69,7 @@ edit, or a whole `apply` batch, is one undo step.
   again to fill the box, the first point at the top middle; a path with no shape needs a `kind`, and "none" takes the
   shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
   new width or height scales `d` and keeps the shape; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
-  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
+  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only
@@ -105,6 +105,11 @@ edit, or a whole `apply` batch, is one undo step.
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
   take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
   `style`
+- `textPath { layer, text?, keep? }` -> `{ id }` puts text along the outline of a rect, ellipse or path (its first
+  subpath, from where it starts: an ellipse's left end, clockwise; a rect's top left corner), as a new text layer just
+  above it with its box, rotation and scale, in Arial 24 px. The text is `text`, or "Text along a path". It stays text
+  you can edit, and `onPath` changes it later. The shape goes unless `keep`. Anything else is refused ("Text goes along
+  a rectangle, an ellipse or a path."). `read` flags it "along a path"
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side

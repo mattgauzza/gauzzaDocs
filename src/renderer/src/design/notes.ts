@@ -1,6 +1,6 @@
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf } from '../../../shared/design/geometry'
-import { cleanText, layoutText } from '../../../shared/design/text'
+import { cleanText, onPathOf, textOverflows } from '../../../shared/design/text'
 import type { Design, Layer } from '../../../shared/design/types'
 import { type Matrix, apply, placeAll } from './selection'
 
@@ -33,9 +33,14 @@ export function designNotes(design: Design, fonts: FontSource): string[] {
     for (const p of placeAll(board.layers, board)) {
       if (p.hidden) continue
       const l = p.layer
-      if (l.type === 'text' && layoutText(l, fonts).overflow) {
+      if (l.type === 'text' && textOverflows(l, fonts)) {
         const text = oneLine((l.runs ?? []).map(r => r?.text ?? '').join(''))
-        notes.push(`${where}: the text "${clip(text)}" in ${named(l)} doesn't fit its box and runs past it.`)
+        // text along a path that's longer than the path stops at its end (R28)
+        notes.push(
+          onPathOf(l)
+            ? `${where}: the text "${clip(text)}" in ${named(l)} is longer than its path, so the end doesn't show.`
+            : `${where}: the text "${clip(text)}" in ${named(l)} doesn't fit its box and runs past it.`
+        )
       }
       if (p.ancestors.length) continue
       const b = outline(p.box, p.matrix)

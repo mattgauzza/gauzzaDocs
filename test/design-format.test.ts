@@ -843,7 +843,9 @@ const NEW_KEYS: [kind: string, key: string][] = [
   ['run', 'caps'],
   // ruler guides and the layout grid on an artboard (Task 12f, R25)
   ['artboard', 'guides'],
-  ['artboard', 'grid']
+  ['artboard', 'grid'],
+  // text along a path (Task 12h, R28)
+  ['text', 'onPath']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -1078,4 +1080,30 @@ test('validateDesign repairs underline written as text and drops caps that is no
   assert.equal(run.caps, undefined)
   assert.ok(notes.some(n => /underline/.test(n)), notes.join('; '))
   assert.ok(notes.some(n => /caps/.test(n)), notes.join('; '))
+})
+
+test('validateDesign keeps text along a path, and drops one whose data is not text with a note (R28)', () => {
+  const textOf = (onPath: unknown, mode = 'point') => ({
+    ...rrect('t1', 'T'), type: 'text', mode, align: 'left', valign: 'top', onPath,
+    runs: [{ text: 'hi', font: { family: 'Arial', weight: 400, style: 'normal' }, size: 20 }]
+  })
+  const read = (onPath: unknown, mode?: string) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([textOf(onPath, mode)]), notes).artboards[0].layers[0] as any, notes }
+  }
+  const kept = read({ d: 'M0 0L100 0', offset: 4 })
+  assert.deepEqual(kept.l.onPath, { d: 'M0 0L100 0', offset: 4 })
+  assert.deepEqual(kept.notes, [])
+  const bad = read({ d: 5 })
+  assert.equal(bad.l.onPath, undefined)
+  assert.equal(bad.l.mode, 'point')
+  assert.ok(bad.notes.some(n => /path/.test(n)), bad.notes.join('; '))
+  // an offset written as text is read as a number; one that isn't a number goes
+  assert.deepEqual(read({ d: 'M0 0L1 0', offset: '3' }).l.onPath, { d: 'M0 0L1 0', offset: 3 })
+  assert.deepEqual(read({ d: 'M0 0L1 0', offset: 'far' }).l.onPath, { d: 'M0 0L1 0' })
+  // text along a path is point text
+  const box = read({ d: 'M0 0L1 0' }, 'box')
+  assert.equal(box.l.mode, 'point')
+  assert.ok(box.notes.some(n => /point text/.test(n)), box.notes.join('; '))
+  assert.equal(read('M0 0').l.onPath, undefined)
 })

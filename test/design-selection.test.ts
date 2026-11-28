@@ -189,6 +189,11 @@ test('resizing point text makes it box text at the dragged width, and the op kee
 
   // box text and other layers keep their mode: a width alone
   assert.deepEqual(resizeProps(box, resizeBox(box, 'e', [400, 150], [420, 150], false)), { width: 320 })
+
+  // text along a path stays point text: its path scales with the box (R28)
+  const along = { ...point, width: 200, height: 0, onPath: { d: 'M0 0L200 0' } }
+  const ap = resizeProps(along, resizeBox(along, 'e', [300, 100], [400, 100], false))
+  assert.deepEqual(ap, { width: 300 })
 })
 
 const placedOf = (b: Artboard, id: string) => placeAll(b.layers, b).find(p => p.layer.id === id)!

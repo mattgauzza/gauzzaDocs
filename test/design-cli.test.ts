@@ -112,6 +112,25 @@ test('flip --axis y mirrors layers, a bad axis is refused, and set --radius take
   assert.equal(r.radius, undefined)
 })
 
+test('text-path puts text along a circle, and --props onPath takes it off again', async () => {
+  const file = newDesign('Round')
+  ok(['design', 'add', file, '--type', 'ellipse', '--name', 'Circle', '--x', '100', '--y', '100', '--w', '300', '--h', '300'])
+  const out = ok(['design', 'text-path', file, '--layer', 'Circle', '--text', 'Round we go'])
+  const lines = layerLines(file)
+  assert.equal(lines.length, 1)
+  const id = idOf(lines[0])
+  assert.match(out, new RegExp(id))
+  assert.match(lines[0], /text {2}.*"Round we go"/)
+  assert.match(lines[0], /along a path/)
+  const [t] = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers as any[]
+  assert.match(t.onPath.d, /^M0 150/)
+  ok(['design', 'set', file, '--layer', id, '--props', '{"onPath":"none"}'])
+  assert.doesNotMatch(layerLines(file)[0], /along a path/)
+  const bad = gdocs(['design', 'text-path', file, '--layer', id])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /Text goes along a rectangle, an ellipse or a path\./)
+})
+
 test('design guide adds, moves, removes and clears guides, and refuses an axis it does not know', async () => {
   const file = newDesign('Guides')
   const boardOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0]

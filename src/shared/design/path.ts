@@ -461,6 +461,110 @@ export function pathBounds(segs: Seg[]): Box | null {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
+/** A point along a path and the way it heads there, in degrees (0 is +x, 90 is +y, down the page). */
+export interface PathPoint { x: number; y: number; angle: number }
+/** A path measured along its length: how long it is, and the point `s` px along it. */
+export interface PathMeasure { length: number; at(s: number): PathPoint }
+
+/** Curves are cut into lines that stray at most this far (px) from them. */
+const FLATNESS = 0.1
+/** Most lines one curve is cut into, so a huge curve can't make millions. */
+const MOST_PIECES = 1000
+
+/**
+ * The first subpath of path data measured along its length (text along a path, R28): arcs as cubic curves, curves cut
+ * into lines that stray at most 0.1 px, a closing Z back to its start. `at` gives the point `s` px along it (`s` held to
+ * the path) and its heading there, taken from the curve's own tangent at the ends of each line and turned smoothly
+ * between them, so a glyph on a curve sits square to it. Null for a path that draws no length.
+ */
+export function pathMeasure(d: string): PathMeasure | null {
+  const segs = withoutArcs(parsePath(d))
+  // each line: where it starts and ends, how far along it starts, its length, and the heading at each end
+  const lines: { x0: number; y0: number; x1: number; y1: number; s: number; len: number; a0: number; a1: number }[] = []
+  let total = 0
+  let cx = 0
+  let cy = 0
+  let sx = 0
+  let sy = 0
+  const deg = (dx: number, dy: number): number => (Math.atan2(dy, dx) * 180) / Math.PI
+  const push = (x1: number, y1: number, a0: number, a1: number) => {
+    const len = Math.hypot(x1 - cx, y1 - cy)
+    if (len > 0) {
+      lines.push({ x0: cx, y0: cy, x1, y1, s: total, len, a0, a1 })
+      total += len
+    }
+    ;[cx, cy] = [x1, y1]
+  }
+  /** A curve's heading at t, from its derivative (the chord when the derivative has no length, at a cusp). */
+  const curve = (pts: number[], t: number, chord: number): number => {
+    const u = 1 - t
+    let dx: number
+    let dy: number
+    if (pts.length === 8) {
+      dx = 3 * u * u * (pts[2] - pts[0]) + 6 * u * t * (pts[4] - pts[2]) + 3 * t * t * (pts[6] - pts[4])
+      dy = 3 * u * u * (pts[3] - pts[1]) + 6 * u * t * (pts[5] - pts[3]) + 3 * t * t * (pts[7] - pts[5])
+    } else {
+      dx = 2 * u * (pts[2] - pts[0]) + 2 * t * (pts[4] - pts[2])
+      dy = 2 * u * (pts[3] - pts[1]) + 2 * t * (pts[5] - pts[3])
+    }
+    return Math.hypot(dx, dy) > 1e-9 ? deg(dx, dy) : chord
+  }
+  let started = false
+  for (const s of segs) {
+    if (s.c === 'M') {
+      if (started) break // only the first subpath
+      started = true
+      ;[cx, cy, sx, sy] = [s.v[0], s.v[1], s.v[0], s.v[1]]
+    } else if (s.c === 'L' || s.c === 'Z') {
+      const [x, y] = s.c === 'L' ? [s.v[0], s.v[1]] : [sx, sy]
+      const a = deg(x - cx, y - cy)
+      push(x, y, a, a)
+      if (s.c === 'Z') break
+    } else if (s.c === 'C' || s.c === 'Q') {
+      const pts = [cx, cy, ...s.v]
+      const cubic = s.c === 'C'
+      // the most a piece can stray: 3/4 (cubic) or 1/4 (quadratic) of the largest second difference over n squared
+      const dd = (i: number) => Math.hypot(pts[i] - 2 * pts[i + 2] + pts[i + 4], pts[i + 1] - 2 * pts[i + 3] + pts[i + 5])
+      const m = cubic ? 0.75 * Math.max(dd(0), dd(2)) : 0.25 * dd(0)
+      const n = Math.min(MOST_PIECES, Math.max(1, Math.ceil(Math.sqrt(m / FLATNESS))))
+      const chord = deg(pts[pts.length - 2] - cx, pts[pts.length - 1] - cy)
+      let prev = curve(pts, 0, chord)
+      for (let k = 1; k <= n; k++) {
+        const t = k / n
+        const x = cubic ? cubicAt(t, pts[0], pts[2], pts[4], pts[6]) : quadAt(t, pts[0], pts[2], pts[4])
+        const y = cubic ? cubicAt(t, pts[1], pts[3], pts[5], pts[7]) : quadAt(t, pts[1], pts[3], pts[5])
+        const next = curve(pts, t, chord)
+        push(x, y, prev, next)
+        prev = next
+      }
+    }
+  }
+  if (!lines.length || !(total > 0) || !Number.isFinite(total)) return null
+  return {
+    length: total,
+    at(s: number): PathPoint {
+      const at = Math.min(total, Math.max(0, Number.isFinite(s) ? s : 0))
+      // the line holding s: the last one starting at or before it
+      let lo = 0
+      let hi = lines.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1
+        if (lines[mid].s <= at) lo = mid
+        else hi = mid - 1
+      }
+      const ln = lines[lo]
+      const t = Math.min(1, Math.max(0, (at - ln.s) / ln.len))
+      let turn = ln.a1 - ln.a0
+      if (turn > 180) turn -= 360
+      else if (turn < -180) turn += 360
+      let angle = ln.a0 + turn * t
+      if (angle > 180) angle -= 360
+      else if (angle <= -180) angle += 360
+      return { x: ln.x0 + (ln.x1 - ln.x0) * t + 0, y: ln.y0 + (ln.y1 - ln.y0) * t + 0, angle: angle + 0 }
+    }
+  }
+}
+
 /** Path data with three decimals. */
 export function pathToString(segs: Seg[]): string {
   return segs.map(s => s.c + s.v.map((v, i) => (s.c === 'A' && (i === 3 || i === 4) ? (v ? '1' : '0') : num(v, 3))).join(' ')).join('')

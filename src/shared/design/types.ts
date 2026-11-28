@@ -33,6 +33,8 @@ interface Base {
 }
 /** A polygon's or star's maker: `count` sides or points, and a star's inner radius over its outer (R22). `d` is made from it. */
 export interface ShapeSpec { kind: 'polygon' | 'star'; count: number; ratio?: number }
+/** The path a text layer runs along (R28): path data in the layer box's coordinates, and where left text starts on it. */
+export interface TextOnPath { d: string; offset?: number }
 /** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
 export type Arrow = 'none' | 'start' | 'end' | 'both'
 export type Layer =
@@ -43,6 +45,11 @@ export type Layer =
   | (Base & {
       type: 'text'; runs: TextRun[]; mode: 'box' | 'point'; align: 'left' | 'center' | 'right' | 'justify'
       valign: 'top' | 'middle' | 'bottom'; outlines?: boolean; glyphs?: string; missingFont?: boolean
+      /**
+       * Text along a path (R28): `d` in the layer box's coordinates, as a path layer keeps it, and the box is the path's.
+       * Point text only, one line, along the first subpath; `offset` (px) is where left text starts.
+       */
+      onPath?: TextOnPath
     })
   | (Base & { type: 'image' | 'paint'; asset: string; fit?: 'fill' | 'contain' | 'cover' })
   | (Base & { type: 'group'; children: Layer[]; clip?: boolean }) // clip: the first child masks the rest

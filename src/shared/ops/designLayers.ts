@@ -6,7 +6,7 @@ import { sharedAssetName } from '../design/sha256'
 import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
 import type {
-  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextRun, Timing
+  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
 } from '../design/types'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
@@ -181,7 +181,10 @@ export function shift(l: Layer, dx: number, dy: number): void {
   })
 }
 
-/** Resizes a layer to w x h from its top left. A group's children scale with it; a path's data scales to its box. */
+/**
+ * Resizes a layer to w x h from its top left. A group's children scale with it; a path's data, and the path text runs
+ * along, scale to its box.
+ */
 export function resize(l: Layer, w: number, h: number): void {
   const b = boxOf(l)
   const sx = b.w ? w / b.w : 1
@@ -194,6 +197,10 @@ export function resize(l: Layer, w: number, h: number): void {
     x.y = b.y + (nb.y - b.y) * sy
     if (x.type === 'path' && (nw !== nb.w || nh !== nb.h)) {
       x.d = pathToString(transformPath(parsePath(x.d), scaleMatrix(nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1)))
+    }
+    // text along a path: its path scales with its box, as a path layer's data does (R28)
+    if (x.type === 'text' && x.onPath && typeof x.onPath.d === 'string' && (nw !== nb.w || nh !== nb.h)) {
+      x.onPath = { ...x.onPath, d: pathToString(transformPath(parsePath(x.onPath.d), scaleMatrix(nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1))) }
     }
     if (x.type === 'connector' && Array.isArray(x.points)) {
       x.points = x.points.map(([px, py]) => [b.x + (px - b.x) * sx, b.y + (py - b.y) * sy] as [number, number])
@@ -219,7 +226,7 @@ const BY_TYPE: Record<string, string[]> = {
   ellipse: ['strokeAlign'],
   line: ['arrow'],
   path: ['d', 'strokeAlign', 'arrow', 'shape'],
-  text: TEXT_PROPS,
+  text: [...TEXT_PROPS, 'onPath'],
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
   group: ['clip'],
@@ -821,6 +828,9 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       case 'mode':
         L.mode = oneOf('mode', v, ['box', 'point'] as const)
         break
+      case 'onPath':
+        if (l.type === 'text') writeOnPath(l, v)
+        break
       case 'data': {
         // an image comes in at its own size, or keeps its shape when only one side is given
         const img = imageAsset(doc, v)
@@ -882,6 +892,8 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
     if (l.type !== 'instance') throw new OpError('Only an instance has overrides')
     L.overrides = overridesOf(doc, componentOf(doc, l.component), props.overrides)
   }
+  // text along a path is point text, one line (R28); reading would make it point text, so box is refused
+  if (l.type === 'text' && l.onPath && l.mode === 'box') throw new OpError(ON_PATH_POINT)
   if (l.type === 'path' && props.d !== undefined) {
     // new data that already fills the size it's given in the same set (a node edit: data and its box) isn't scaled to the old box
     const b = pathBounds(parsePath(l.d))
@@ -896,6 +908,45 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
+}
+
+const ON_PATH_POINT = "Text along a path is point text, so it can't be box text."
+
+/** A path's box in its own coordinates: from 0,0 to the far edge of what it draws. */
+export function pathBox(dpath: string, key = 'd'): Box {
+  const segs = parsePath(dpath)
+  if (!segs.length) throw new OpError(`${key} must be SVG path data`)
+  const b = pathBounds(segs)
+  // sizes are clamped as everywhere else (the data draws where it is, whatever the box says)
+  return { x: 0, y: 0, w: b ? Math.min(MAX_SIZE, Math.max(0, b.x + b.w)) : 0, h: b ? Math.min(MAX_SIZE, Math.max(0, b.y + b.h)) : 0 }
+}
+
+/**
+ * Puts text along a path, or takes it off (R28). `{ d, offset? }` makes it point text whose box is the path's (from 0,0
+ * to the far edge of what it draws, as a path layer's); an offset given alone moves text already on a path. `none` (or
+ * null) takes it off, and the text is fitted as point text again.
+ */
+function writeOnPath(l: TextLayer, v: unknown): void {
+  if (v === null || v === 'none') {
+    // text on a path is already point text, so it stays point text, fitted to its line after the loop
+    delete l.onPath
+    return
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('onPath must be an object like { "d": "M0 0L200 0" }, or none')
+  const given = v as Record<string, unknown>
+  if (given.d === undefined && !l.onPath) throw new OpError('onPath needs d (SVG path data in the box)')
+  const next: TextOnPath = { d: l.onPath?.d ?? '' }
+  if (given.d !== undefined) {
+    if (typeof given.d !== 'string') throw new OpError('onPath d must be SVG path data')
+    const b = pathBox(given.d, 'onPath d')
+    next.d = given.d.trim()
+    l.width = b.w
+    l.height = b.h
+  }
+  const offset = given.offset === undefined ? l.onPath?.offset : given.offset === null ? undefined : coord('onPath offset', given.offset)
+  if (offset) next.offset = offset
+  l.onPath = next
+  l.mode = 'point'
 }
 
 /**
@@ -931,10 +982,13 @@ function writeShape(l: Layer, v: unknown): void {
 }
 
 /**
- * Point text takes the size of its lines; box text keeps its width and, when no height was given, takes the height its
- * lines need. Measured with the design's fonts when there are any, else estimated.
+ * Point text takes the size of its lines (text along a path keeps its path's box); box text keeps its width and, when
+ * no height was given, takes the height its lines need. Measured with the design's fonts when there are any, else
+ * estimated.
  */
 function fitText(doc: DesignDoc, l: TextLayer, props: Record<string, unknown>): void {
+  // text along a path keeps the path's box, whatever its text (R28)
+  if (l.onPath) return
   const point = l.mode === 'point'
   if (!point && (props.height !== undefined || (!TEXT_PROPS.some(k => k in props) && props.width === undefined))) return
   let width: number

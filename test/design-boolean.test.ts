@@ -350,3 +350,18 @@ test('an underlined text combines with its rule: wider than the glyph alone (R27
   }
   assert.ok(width('Rule') > width('Plain') + 1)
 })
+
+test('text along a path combines as it is drawn: down a vertical path it is taller than wide (R28)', async () => {
+  const { file, services } = await fresh()
+  const r = await run(
+    file, services,
+    { op: 'add', type: 'text', props: { name: 'T', x: 0, y: 0, text: 'Hello', size: 20, onPath: { d: 'M0 0L0 200' } } }
+  )
+  const l = all(r.file)[0]
+  const segs = withoutArcs(parsePath(outlineOf(r.file.design, r.file.design.artboards[0], l, services.fonts)))
+  const xs = segs.flatMap(s => s.v.filter((_, i) => i % 2 === 0))
+  const ys = segs.flatMap(s => s.v.filter((_, i) => i % 2 === 1))
+  const w = Math.max(...xs) - Math.min(...xs)
+  const h = Math.max(...ys) - Math.min(...ys)
+  assert.ok(h > w * 2, `${w} x ${h}`)
+})
