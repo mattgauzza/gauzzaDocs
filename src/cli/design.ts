@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
+import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
 import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
 import { DEFAULT_FONT, list, upTo } from '../shared/ops/designLayers'
@@ -142,7 +143,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     .command('design')
     .description(
       'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
-        'artboard, style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
+        'artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -595,7 +596,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
         .usage('[options] <file> [spec]\n       gdocs design diagram tidy <file> --name <name> [--unpin]')
         .description(
           'draw a diagram, laid out for you, from lines or JSON ("-" = stdin, "@file"; default: stdin). Lines: ' +
-            '"node <id>: <label> [in <box>]", "box <id>: <label>", "<from> -> <to> [: <label>]" and "direction down". ' +
+            '"node <id>: <label> [in <box>] [icon <name>]", "box <id>: <label>", "<from> -> <to> [: <label>]" and "direction down". ' +
             'The same name again redraws it. "diagram tidy <file>" lays it out again around nodes moved by hand'
         )
         .option('--name <name>', 'the diagram\'s name (or a "diagram <name>" line)')
@@ -616,6 +617,14 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const r = (await ctx.run(file, op, o)) as DiagramResult
     ctx.out(r, () => diagramText(r))
   })
+
+  // The icons a diagram node can show: the same list as the icons op, which needs no design to read it.
+  d.command('icons')
+    .description('list the icons a diagram node can show ("node <id>: <label> icon <name>"), one per line')
+    .action(() => {
+      const icons = Object.keys(ICONS)
+      ctx.out({ icons }, () => icons.join('\n'))
+    })
 
   // ---------- export ----------
   liveOptions(

@@ -79,7 +79,7 @@ edit, or a whole `apply` batch, is one undo step.
   align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
-  and sets its text, fill, stroke, visible or image for that instance only
+  and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
 - `delete { layer, allArtboards? }` -> `{ ids }` (connectors left joining nothing go too)
 - `move { layer, to: "front" | "back" | "forward" | "backward" | { parent, index? }, allArtboards? }` -> `{ ids }`
   (`parent` "" is the top of the artboard; `index` 0 is the back)
@@ -144,10 +144,14 @@ edit, or a whole `apply` batch, is one undo step.
   as one SVG layer the size of its view box instead, for SVG too big to turn into layers ("This SVG is too large to
   convert."); it keeps the import limits of 5 MB and 50,000 elements. `svg { get: layer | true }` -> `{ svg }`
 - `diagram { name?, spec | text }` -> `{ id, nodes, links, containers, note? }` lays a diagram out for you. `text` has one
-  item per line: `node <id>: <label> [in <box>]`, `box <id>: <label> [in <box>]`, `<from> -> <to> [: <label>]`,
-  `diagram <name>` and `direction right|down|left|up`. `spec` is `{ name, direction?, spacing?, nodes: [{ id, label,
-  in? }], links: [{ from, to, label? }], containers?: [{ id, label, in? }] }`. `nodes` and `containers` map spec ids to
-  layer ids. The same name again redraws that diagram
+  item per line: `node <id>: <label> [in <box>] [icon <name>]`, `box <id>: <label> [in <box>]`,
+  `<from> -> <to> [: <label>]`, `diagram <name>` and `direction right|down|left|up`. `spec` is `{ name, direction?,
+  spacing?, nodes: [{ id, label, in?, icon? }], links: [{ from, to, label? }], containers?: [{ id, label, in? }] }`.
+  `nodes` and `containers` map spec ids to layer ids. The same name again redraws that diagram. An icon is one of the
+  built-in Lucide icons `icons` lists; any other name fails and lists some. A node with an icon is 36 px wider and draws
+  the "Diagram node with icon" component, its icon set by its override of the Icon path's `d`. A layout that takes over
+  30 seconds is stopped ("Laying out this diagram took over 30 seconds, so it was stopped.")
+- `icons` -> `{ icons }`: the names of the icons a diagram node can show (`gdocs design icons`)
 - `tidy { diagram?, unpin? }` -> the same: lays a diagram out again around nodes moved by hand (`unpin` moves them too)
 - `apply { ops }` -> `{ results }`: up to 1,000 ops in order as one step; the first failure stops it with
   "op <n>: <message>" and changes nothing

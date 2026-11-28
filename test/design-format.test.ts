@@ -847,7 +847,9 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // text along a path (Task 12h, R28)
   ['text', 'onPath'],
   // text as outlines, the logo preset's default (Task 15)
-  ['design', 'textAsOutlines']
+  ['design', 'textAsOutlines'],
+  // a path part's data on an instance, a diagram node's icon (Task 16, R9)
+  ['override', 'd']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {

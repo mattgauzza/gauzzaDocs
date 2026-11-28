@@ -481,14 +481,21 @@ function timingOf(v: unknown): Timing | undefined {
 }
 
 /** What an instance can override on one of its parts, read from an op's props. */
-export const OVERRIDE_PROPS = ['text', 'fill', 'stroke', 'visible', 'data', 'asset']
+export const OVERRIDE_PROPS = ['text', 'fill', 'stroke', 'visible', 'data', 'asset', 'd']
 
-/** One part's override from props (text, fill, stroke, visible, and an image as data or asset), on top of `o`. */
-export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Override = {}): Override {
+/**
+ * One part's override from props (text, fill, stroke, visible, an image as data or asset, and a path part's data d),
+ * on top of `o`. `part` is the component's layer it's for: d is refused on any other kind of layer.
+ */
+export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Override = {}, part?: Layer): Override {
   const out: Override = { ...o }
   for (const [k, v] of Object.entries(props)) {
-    if (!OVERRIDE_PROPS.includes(k)) throw new OpError('An instance can override text, fill, stroke, visible and image of its parts')
-    if (k === 'text') out.text = text('text', v)
+    if (!OVERRIDE_PROPS.includes(k)) throw new OpError('An instance can override text, fill, stroke, visible and image of its parts, and the path data (d) of a path part')
+    if (k === 'd') {
+      if (part && part.type !== 'path') throw new OpError('Only a path part can override d')
+      if (typeof v !== 'string' || !parsePath(v).length) throw new OpError('d must be SVG path data')
+      out.d = v.trim()
+    } else if (k === 'text') out.text = text('text', v)
     else if (k === 'fill' || k === 'stroke') {
       const p = paintOf(doc, k, v)
       if (p) out[k] = p
@@ -506,13 +513,13 @@ export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Ov
  */
 function overridesOf(doc: DesignDoc, comp: Component, v: unknown): Record<string, Override> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('overrides must be an object keyed by inner layer id')
-  const inner = new Set<string>()
-  if (comp.root) walk([comp.root], l => inner.add(l.id))
+  const inner = new Map<string, Layer>()
+  if (comp.root) walk([comp.root], l => inner.set(l.id, l))
   const out = Object.create(null) as Record<string, Override>
   for (const [id, o] of Object.entries(v as Record<string, unknown>)) {
     if (!inner.has(id)) throw new OpError(`No layer ${id} in component ${comp.name}.`)
     if (!o || typeof o !== 'object' || Array.isArray(o)) throw new OpError(`The override for ${id} must be an object`)
-    out[id] = overrideOf(doc, o as Record<string, unknown>)
+    out[id] = overrideOf(doc, o as Record<string, unknown>, {}, inner.get(id))
   }
   return out
 }

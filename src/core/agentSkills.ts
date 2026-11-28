@@ -246,14 +246,15 @@ echo '[{"op":"add","type":"rect","props":{"name":"Card","x":80,"y":600,"w":920,"
 
 Draw diagrams with diagram, not by hand. Give the nodes, boxes and links one per line; it sizes the boxes, lays them
 out and routes the links. Run it again with the same name to change the diagram. After the person moves nodes by hand,
-\`diagram tidy\` lays the rest out around them:
+\`diagram tidy\` lays the rest out around them. End a node's line with icon <name> to show one of the built-in icons
+beside its label (\`gdocs design icons\` lists them):
 
 \`\`\`
 gdocs new design "Signup flow" --size letter --dir .
 gdocs design diagram "Signup flow.gdesign" --name Signup - <<'EOF'
 direction down
-node form: Sign up form
-node check: Check email
+node form: Sign up form icon user
+node check: Check email icon mail
 node done: Welcome
 form -> check
 check -> done: verified

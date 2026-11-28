@@ -273,7 +273,8 @@ const OUTLINE_PER_GLYPH = 500
 
 /**
  * The object that holds `k` itself: the layer, or for a layer an instance draws with an override (made over it by
- * withOverride, which never sets markup, path data or glyphs), the layer under it. Null when nothing does.
+ * withOverride, which never sets markup or glyphs), the layer under it, unless the override sets the path data itself
+ * (then the override's own object holds it). Null when nothing does.
  */
 function holderOf(l: object, k: string): object | null {
   for (let o: object | null = l; o; o = Object.getPrototypeOf(o)) if (has(o, k)) return o
@@ -366,7 +367,8 @@ const overrideSig = (o: Override | undefined): string =>
   o
     ? JSON.stringify([
         typeof o.text === 'string' ? o.text : null, paintSig(o.fill), paintSig(o.stroke),
-        typeof o.visible === 'boolean' ? o.visible : null, typeof o.asset === 'string' ? o.asset : null
+        typeof o.visible === 'boolean' ? o.visible : null, typeof o.asset === 'string' ? o.asset : null,
+        typeof o.d === 'string' ? o.d : null
       ])
     : ''
 
@@ -684,6 +686,8 @@ function withOverride(l: Layer, o: Override | undefined): Layer {
   if (o.stroke !== undefined) out.stroke = o.stroke
   if (typeof o.visible === 'boolean') out.visible = o.visible
   if (typeof o.asset === 'string' && (l.type === 'image' || l.type === 'paint')) out.asset = o.asset
+  // a path part's own data, as a diagram node's icon draws (R9)
+  if (typeof o.d === 'string' && l.type === 'path') (out as Layer & { type: 'path' }).d = o.d
   return out
 }
 

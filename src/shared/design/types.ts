@@ -60,7 +60,8 @@ export type Layer =
     })
   | (Base & { type: 'svg'; svg: string }) // cleaned SVG the converter couldn't map
 export interface End { layer: string; side?: 'auto' | 'top' | 'right' | 'bottom' | 'left' }
-export interface Override { text?: string; fill?: Paint; stroke?: Paint; visible?: boolean; asset?: string }
+/** What an instance changes on one of its component's layers. `d` is a path layer's data (a diagram node's icon, R9). */
+export interface Override { text?: string; fill?: Paint; stroke?: Paint; visible?: boolean; asset?: string; d?: string }
 export interface Component { id: string; name: string; root: Layer & { type: 'group' } }
 export interface Styles { colors: { name: string; color: string }[]; text: { name: string; run: Omit<TextRun, 'text'> }[] }
 export interface Diagram {

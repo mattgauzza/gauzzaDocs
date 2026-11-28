@@ -345,6 +345,7 @@ function overrideWords(o: Override): string {
   if (o.stroke) parts.push('stroke')
   if (o.visible !== undefined) parts.push(o.visible ? 'shown' : 'hidden')
   if (o.asset) parts.push('image')
+  if (typeof o.d === 'string') parts.push('shape')
   return list(parts)
 }
 

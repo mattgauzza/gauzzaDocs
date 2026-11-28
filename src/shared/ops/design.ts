@@ -5,12 +5,13 @@ import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers,
 import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
-import { defaultShape, shapePath, textOutline } from '../design/shapes'
+import { closedPath, defaultShape, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import { type FontSource, embeddableFace } from '../design/fonts'
+import { ICONS } from '../design/icons'
 import type {
   Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
   TextRun
@@ -35,6 +36,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 `id  name  type  x,y wxh  "text"  flags`, indented by depth
  *   read { format: "text", allArtboards? }      -> { content }: the same as plain lines (every artboard's with allArtboards)
  *   info                                        -> { artboards, layers }: how many of each
+ *   icons                                       -> { icons }: the names of the icons a diagram node can show (R9)
  *   export { format?: "svg"|"png", width?, scale?, plan? } -> { svg, artboard, width, height, drawn, leftOut? }: the
  *                                                 artboard as an SVG file (no fonts embedded); width sizes the root
  *                                                 and keeps the view box. png: drawn as the editor draws it, sized to
@@ -94,9 +96,11 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
  *     spec: { name, direction?: right|down|left|up, spacing?, nodes: [{ id, label, in?, icon? }],
  *     links: [{ from, to, label? }], containers?: [{ id, label, in? }] } (or its JSON); text: one item per line,
- *     "node <id>: <label> [in <box>]", "box <id>: <label> [in <box>]" or "<from> -> <to> [: <label>]". `id` is the
- *     diagram's group; nodes and containers map spec ids to layer ids, links follow the spec's order. The same name
- *     again updates that diagram by spec id.
+ *     "node <id>: <label> [in <box>] [icon <name>]", "box <id>: <label> [in <box>]" or "<from> -> <to> [: <label>]".
+ *     An icon is one of the built-in Lucide icons (the icons op lists them): its node draws "Diagram node with icon",
+ *     the icon set by the node's override of the Icon path's d (R9). `id` is the diagram's group; nodes and
+ *     containers map spec ids to layer ids, links follow the spec's order. The same name again updates that diagram
+ *     by spec id.
  *   tidy { diagram?, unpin? }                   -> the same: lays a diagram out again around the nodes moved by hand
  *     (set or move pins a node); with unpin, every node is laid out again
  *   apply { ops }                               -> { results }
@@ -161,7 +165,7 @@ interface Change { verb: string; names: string[]; what?: string }
 type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
-  'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
+  'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
   'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'apply'
 ]
 
@@ -171,6 +175,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return readOp(d, op)
     case 'info':
       return infoOp(d)
+    case 'icons':
+      return { icons: Object.keys(ICONS) }
     case 'export':
       return exportOp(d, op)
     case 'add':
@@ -676,7 +682,7 @@ function setPart(d: Draft, layer: Layer, op: AgentOp): string[] {
   const raw = op.props
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) throw new OpError('"set" needs props (what to change)')
   const props = raw as Record<string, unknown>
-  const o: Override = overrideOf(d, props, layer.overrides?.[inner.id])
+  const o: Override = overrideOf(d, props, layer.overrides?.[inner.id], inner)
   ;(layer as InstanceLayer).overrides = { ...(layer.overrides ?? {}), [inner.id]: o }
   return [...new Set(Object.keys(props).map(k => (k === 'data' || k === 'asset' ? 'image' : k)))]
 }
@@ -1560,6 +1566,12 @@ function detachInstance(d: Draft, op: AgentOp): unknown {
     if (o.stroke !== undefined) l.stroke = structuredClone(o.stroke)
     if (typeof o.visible === 'boolean') l.visible = o.visible
     if (typeof o.asset === 'string' && (l.type === 'image' || l.type === 'paint')) l.asset = o.asset
+    if (typeof o.d === 'string' && l.type === 'path') {
+      // the path is its own shape now: no polygon or star to remake it from, and no inside or outside on an open one
+      l.d = o.d
+      delete l.shape
+      if ((l.strokeAlign === 'inside' || l.strokeAlign === 'outside') && !closedPath(l.d)) delete l.strokeAlign
+    }
     if (typeof o.text === 'string' && l.type === 'text') {
       l.runs = l.runs.slice(0, 1).map(r => ({ ...r, text: o.text as string }))
       delete l.glyphs

@@ -493,7 +493,8 @@ const KNOWN: Record<string, Set<string>> = {
   stylePaint: keys('type ref'),
   gradient: keys('type stops angle'),
   stop: keys('offset color'),
-  override: keys('text fill stroke visible asset'),
+  // d: a path part's data (a diagram node's icon, R9), a key 0.2.0 keeps as unknown
+  override: keys('text fill stroke visible asset d'),
   end: keys('layer side'),
   // inner and spread (R17): 0.2.0 keeps them on a shadow as unknown keys
   shadow: keys('x y blur color inner spread'),
@@ -1512,6 +1513,11 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
       if (out.asset !== undefined && typeof out.asset !== 'string') {
         r.note('an override image that was not text (dropped)')
         delete out.asset
+      }
+      // a path's data (a diagram node's icon): text, as a path layer's own d is (a key 0.2.0 keeps as unknown)
+      if (out.d !== undefined && typeof out.d !== 'string') {
+        r.note('override path data that was not text (dropped)')
+        delete out.d
       }
       overrides[inner] = out as Override
     }
