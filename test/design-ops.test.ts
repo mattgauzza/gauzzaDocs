@@ -945,3 +945,34 @@ test('isReadOp: reads for every kind and svg with get; svg imports and edits are
   assert.equal(isReadOp({ op: 'svg', svg: '<svg/>' }), false)
   for (const op of ['add', 'set', 'delete', 'apply', 'diagram', 'tidy', 'style', 'write', 'save']) assert.equal(isReadOp({ op }), false, op)
 })
+
+test('a connector box follows its ends after they move, resize or rotate (so svg --get is not cropped)', async () => {
+  const { file, services } = await fresh()
+  const setup = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'A', x: 100, y: 100, width: 100, height: 60 } },
+    { op: 'add', type: 'rect', props: { name: 'B', x: 400, y: 100, width: 100, height: 60 } },
+    { op: 'add', type: 'connector', props: { name: 'Link', from: 'A', to: 'B', route: 'orthogonal' } })
+  const link = (f: DesignFile) => byName(f, 'Link')
+  const far = await run(setup.file, services, { op: 'set', layer: 'B', props: { x: 600, y: 700 } })
+  // the same connector made fresh after the move
+  const fresh2 = await run(far.file, services, { op: 'add', type: 'connector', props: { name: 'Fresh', from: 'A', to: 'B', route: 'orthogonal' } })
+  assert.deepEqual(box(link(far.file)), box(byName(fresh2.file, 'Fresh')))
+  assert.ok(link(far.file).height > 500, 'the box reaches the far end')
+  // the exported svg of the connector alone is sized to the whole route, and its route isn't clipped
+  const got = (await applyDesignOp(far.file, { op: 'svg', get: 'Link' }, services)).result as { svg: string }
+  const w = Number(/width="([\d.]+)"/.exec(got.svg)![1])
+  const h = Number(/height="([\d.]+)"/.exec(got.svg)![1])
+  const pts = /points="([^"]+)"/.exec(got.svg)![1].split(' ').map(p => p.split(',').map(Number))
+  const at = link(far.file)
+  assert.ok(pts.every(([px, py]) => px - at.x >= -0.01 && py - at.y >= -0.01 && px - at.x <= w + 0.01 && py - at.y <= h + 0.01), `route ${JSON.stringify(pts)} fits ${w}x${h}`)
+  // resize, rotate and reorder keep the same promise
+  for (const op of [
+    { op: 'set', layer: 'B', props: { width: 300, height: 200 } },
+    { op: 'set', layer: 'A', props: { x: 0, y: 900, rotation: 30 } },
+    { op: 'move', layer: 'A', to: 'front' }
+  ] as AgentOp[]) {
+    const r = await run(far.file, services, op)
+    const again = await run(r.file, services, { op: 'add', type: 'connector', props: { name: 'Check', from: 'A', to: 'B', route: 'orthogonal' } })
+    assert.deepEqual(box(link(r.file)), box(byName(again.file, 'Check')), JSON.stringify(op))
+  }
+})

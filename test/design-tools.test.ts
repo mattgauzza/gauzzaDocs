@@ -4,7 +4,7 @@ import type { Point } from '../src/shared/design/geometry'
 import { newDesign } from '../src/shared/design/model'
 import type { Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { TOOL_KEYS, TOOL_LABELS, type Tool, boardInView, parentSpace, shapeFromDrag } from '../src/renderer/src/design/tools'
+import { TOOLS, TOOL_KEYS, TOOL_LABELS, type Tool, boardInView, handlesFor, parentSpace, shapeFromDrag } from '../src/renderer/src/design/tools'
 import { corners, placeAll } from '../src/renderer/src/design/selection'
 
 // The drawing tools' pure part: which key picks which tool, and the shape a drag (or a click) draws.
@@ -154,4 +154,9 @@ test('the keys and labels', () => {
   assert.equal(TOOL_LABELS.rect, 'Rectangle (R)')
   assert.equal(TOOL_LABELS.image, 'Picture (Ctrl+Shift+K)')
   assert.equal(Object.keys(TOOL_LABELS).length, 10)
+})
+
+test('only the select tool shows resize and rotate handles and takes a press on an artboard label', () => {
+  assert.equal(handlesFor('select'), true)
+  for (const t of TOOLS.filter(t => t !== 'select')) assert.equal(handlesFor(t), false, t)
 })

@@ -1,4 +1,4 @@
-import { type Box, boxOf, fin, transformedBounds, union } from '../design/geometry'
+import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { walk } from '../design/model'
 import { parsePath, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { sharedAssetName } from '../design/sha256'
@@ -141,6 +141,31 @@ export function refit(board: Artboard, ids: Set<string>): void {
   }
   go(board.layers)
 }
+
+/**
+ * Fits every connector's box to the route it draws (the renderer's connectorPath: its own points, or between its ends),
+ * so the box stays right after an end moves, resizes, rotates or goes, and a single-layer export (svg get) isn't cut
+ * off. A connector with an end missing draws nothing and keeps its box. The route's size is held to what reading keeps.
+ */
+export function fitConnectors(design: Design): void {
+  const fit = (layers: Layer[], artboard: Artboard): void => {
+    const index = layerIndex(layers)
+    walk(layers, l => {
+      if (l.type !== 'connector') return
+      const pts = connectorPath(design, artboard, l, index)
+      if (pts.length < 2) return
+      const b = pointsBounds(pts)
+      const next = {
+        x: Math.min(MAX_COORD, Math.max(-MAX_COORD, b.x)), y: Math.min(MAX_COORD, Math.max(-MAX_COORD, b.y)),
+        width: Math.min(MAX_SIZE, b.w), height: Math.min(MAX_SIZE, b.h)
+      }
+      if (next.x !== l.x || next.y !== l.y || next.width !== l.width || next.height !== l.height) Object.assign(l, next)
+    })
+  }
+  for (const a of design.artboards) fit(a.layers, a)
+  for (const c of design.components ?? []) if (c.root) fit([c.root], EMPTY_ARTBOARD)
+}
+const EMPTY_ARTBOARD: Artboard = { id: '', name: '', width: 0, height: 0, background: null, layers: [] }
 
 /** Moves a layer and everything in it. Groups hold their children in artboard coordinates, so they move too. */
 export function shift(l: Layer, dx: number, dy: number): void {

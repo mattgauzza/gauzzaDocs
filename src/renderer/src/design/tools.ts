@@ -26,6 +26,12 @@ export const TOOL_LABELS: Record<Tool, string> = {
   hand: 'Hand (H)'
 }
 
+/**
+ * Whether the selection's resize and rotate handles show (and an artboard's label takes a press) with this tool in hand.
+ * Only the select tool uses them; every other tool gets the press, so it draws, pans or picks instead.
+ */
+export const handlesFor = (tool: Tool): boolean => tool === 'select'
+
 /** The size of a shape made by a click, and the length of a line. */
 const CLICK_SIZE = 100
 const SHAPE_FILL = '#d9d9d9'

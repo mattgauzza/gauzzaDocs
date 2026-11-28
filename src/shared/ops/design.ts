@@ -15,7 +15,7 @@ import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   hexColor, hits, layerOn, list, locate, nameOf, nextName, number, oneOf, overrideOf, paintOf, propsOf, refit, shift, shortName, upTo,
-  writeProps
+  fitConnectors, writeProps
 } from './designLayers'
 import { OpError, type OpHandler, type OpServices, str } from './types'
 
@@ -71,6 +71,8 @@ export async function applyDesignOp(
   const result = await runOp(draft, op)
   const summary = describe(draft.changes)
   if (!draft.changes.length) return { result, summary }
+  // connectors draw from their ends, so their boxes follow wherever the ends went
+  fitConnectors(draft.design)
   // the fonts the op's text brought in travel with the design (packed, or as outlines): part of this one step
   await keepFonts(draft, file, services)
   // never make a design reading would refuse or repair: past any of its limits, the file couldn't be opened once saved

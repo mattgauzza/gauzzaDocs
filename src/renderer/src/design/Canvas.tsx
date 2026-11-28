@@ -11,7 +11,7 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
-import { type Tool, parentSpace, shapeFromDrag } from './tools'
+import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -683,7 +683,7 @@ export function Canvas(p: Props) {
         const h = a.height * z
         const placed = placedBy.get(a.id)
         const chosen = p.sel.board === a.id ? p.sel.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
-        const one = chosen.length === 1 && !chosen[0].locked && chosen[0].layer.type !== 'connector' ? chosen[0] : null
+        const one = handlesFor(p.tool) && chosen.length === 1 && !chosen[0].locked && chosen[0].layer.type !== 'connector' ? chosen[0] : null
         const scope = p.sel.board === a.id && p.sel.scope ? placed?.get(p.sel.scope) : undefined
         const flashed = p.flash ? p.flash.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
         const handles = one ? handlePoints(one) : null
@@ -694,7 +694,7 @@ export function Canvas(p: Props) {
               className="de-board-name"
               title={`${a.name}  ${a.width} x ${a.height}`}
               onPointerDown={e => {
-                if (e.button !== 0) return
+                if (e.button !== 0 || !handlesFor(p.tool)) return
                 e.stopPropagation()
                 p.onSelect({ board: a.id, ids: [], scope: null })
               }}
