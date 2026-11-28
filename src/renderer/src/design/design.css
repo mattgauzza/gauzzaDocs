@@ -40,6 +40,7 @@
 .de-rotate:active { cursor: grabbing; }
 .de-rotate line { stroke: #1a73e8; stroke-width: 1.5; pointer-events: none; }
 .de-rotate circle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; }
+.de-guide { stroke: #e5258b; stroke-width: 1; pointer-events: none; }
 .de-flash { fill: var(--agent); stroke: var(--agent); stroke-width: 3; animation: de-flash 1.8s ease-out forwards; }
 @keyframes de-flash { from { fill-opacity: .3; stroke-opacity: 1; } to { fill-opacity: 0; stroke-opacity: 0; } }
 .de-marquee { position: absolute; border: 1px solid #1a73e8; background: rgba(26, 115, 232, .08); pointer-events: none; }

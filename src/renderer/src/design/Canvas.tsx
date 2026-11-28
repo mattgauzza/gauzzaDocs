@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FontSource } from '../../../shared/design/fonts'
-import { type Box, type Point, fin } from '../../../shared/design/geometry'
+import { type Box, type Point, boundsOf, fin } from '../../../shared/design/geometry'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import type { Artboard, Design, DesignFile, Layer } from '../../../shared/design/types'
 import { writeProps } from '../../../shared/ops/designLayers'
@@ -9,6 +9,7 @@ import {
   HANDLES, type Handle, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, placeAll, resizeBox,
   resizeProps, rotateHandle, rotationFor
 } from './selection'
+import { type Guide, snapBox, snapPoint, snapTargets } from './snap'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -32,6 +33,8 @@ interface Props {
   /** Bumped to scroll the selection into view. */
   reveal: number
   active: boolean
+  /** View > Snap to layers: moves and resizes catch on the artboard and other layers (Ctrl held skips it). */
+  snap: boolean
   scroller: React.RefObject<HTMLDivElement | null>
   onSelect(sel: Sel): void
   /** Applies ops the person made on one artboard as one undo step; settles once they're in. */
@@ -41,6 +44,8 @@ interface Props {
 /** Screen pixels around the pointer that still count as on a layer (thin lines). */
 const REACH = 4
 const HANDLE = 8
+/** Screen pixels within which a drag catches on a snap line. */
+const SNAP = 6
 const pts = (ps: Point[], z: number) => ps.map(p => `${p[0] * z},${p[1] * z}`).join(' ')
 
 /**
@@ -115,6 +120,8 @@ export function Canvas(p: Props) {
   const pending = useRef<{ n: number; board: string; build: () => Design | null } | null>(null)
   const frame = useRef(0)
   const [box, setBox] = useState<Box | null>(null)
+  /** The snap guides of the drag under way. */
+  const [guides, setGuides] = useState<{ board: string; lines: Guide[] } | null>(null)
   const [space, setSpace] = useState(false)
   const spaceRef = useRef(false)
   const [panning, setPanning] = useState(false)
@@ -192,11 +199,13 @@ export function Canvas(p: Props) {
     }
     const stop = () => {
       off()
+      setGuides(null)
       abort()
     }
     const mv = (e: PointerEvent) => (e.buttons === 0 ? stop() : move(e))
     const u = (e: PointerEvent) => {
       off()
+      setGuides(null)
       up(e)
     }
     const key = (e: KeyboardEvent) => {
@@ -287,12 +296,25 @@ export function Canvas(p: Props) {
     const start = toBoard(board, e.clientX, e.clientY)
     let deltas: Point[] | null = null
     const edits = (ds: Point[]) => new Map(movers.map((m, i) => [m.layer.id, moveProps(m.layer, ds[i])]))
+    // what the moving layers catch on, and where they sit as a whole (as drawn) when the drag starts
+    const b = boardOf(board)
+    const targets = b ? snapTargets(b, new Set(movers.map(m => m.layer.id))) : null
+    const held = boundsOf(movers.flatMap(m => corners(m)))
     track(
       ev => {
         if (!deltas && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
-        const now = toBoard(board, ev.clientX, ev.clientY)
+        let now = toBoard(board, ev.clientX, ev.clientY)
+        let fine = false
+        if (targets && pr.current.snap && !ev.ctrlKey) {
+          const r = snapBox({ ...held, x: held.x + now[0] - start[0], y: held.y + now[1] - start[1] }, targets, SNAP / pr.current.zoom)
+          setGuides(r.guides.length ? { board, lines: r.guides } : null)
+          // the axis that caught moves exactly onto the line; the other keeps moving in whole pixels
+          fine = r.guides.length > 0
+          now = [r.guides.some(g => g.axis === 'x') ? now[0] + r.dx : start[0] + Math.round(now[0] - start[0]),
+            r.guides.some(g => g.axis === 'y') ? now[1] + r.dy : start[1] + Math.round(now[1] - start[1])]
+        } else setGuides(null)
         // in each layer's own parent space, so a layer inside a turned group follows the pointer
-        const ds = movers.map(m => deltaIn(m.outer, start, now).map(Math.round) as Point)
+        const ds = movers.map(m => deltaIn(m.outer, start, now).map(fine ? v => Math.round(v * 100) / 100 : Math.round) as Point)
         deltas = ds
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)))
       },
@@ -318,12 +340,27 @@ export function Canvas(p: Props) {
     if (!inv) return
     const l = target.layer
     const n = ++drags.current
-    const from = apply(inv, toBoard(board, e.clientX, e.clientY))
+    const start = toBoard(board, e.clientX, e.clientY)
+    const from = apply(inv, start)
+    // the dragged handle's snap: where it sits, and what it catches on (a side handle only moves one way)
+    const grip = handlePoints(target)[k]
+    const b = boardOf(board)
+    const targets = b ? snapTargets(b, new Set([l.id])) : null
+    const onX = k.includes('e') || k.includes('w')
+    const onY = k.includes('n') || k.includes('s')
     // only what changed (the undo step names it: "set width on Logo"); point text becomes box text at the new size
     let props: Record<string, unknown> = {}
     track(
       ev => {
-        const next = resizeProps(l, resizeBox(l, k, from, apply(inv, toBoard(board, ev.clientX, ev.clientY)), ev.shiftKey))
+        let now = toBoard(board, ev.clientX, ev.clientY)
+        if (targets && pr.current.snap && !ev.ctrlKey) {
+          const at: Point = [grip[0] + now[0] - start[0], grip[1] + now[1] - start[1]]
+          const r = snapPoint(at, targets, SNAP / pr.current.zoom)
+          const lines = r.guides.filter(g => (g.axis === 'x' ? onX : onY))
+          setGuides(lines.length ? { board, lines } : null)
+          now = [now[0] + (lines.some(g => g.axis === 'x') ? r.pt[0] - at[0] : 0), now[1] + (lines.some(g => g.axis === 'y') ? r.pt[1] - at[1] : 0)]
+        } else setGuides(null)
+        const next = resizeProps(l, resizeBox(l, k, from, apply(inv, now), ev.shiftKey))
         props = next
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])))
       },
@@ -502,6 +539,14 @@ export function Canvas(p: Props) {
                 {chosen.map(c => (
                   <polygon key={c.layer.id} className={`de-sel${c.locked ? ' locked' : ''}`} points={pts(corners(c), z)} />
                 ))}
+                {guides?.board === a.id &&
+                  guides.lines.map((g, i) =>
+                    g.axis === 'x' ? (
+                      <line key={i} className="de-guide" x1={g.at * z} x2={g.at * z} y1={g.from * z} y2={g.to * z} />
+                    ) : (
+                      <line key={i} className="de-guide" y1={g.at * z} y2={g.at * z} x1={g.from * z} x2={g.to * z} />
+                    )
+                  )}
                 {one &&
                   handles &&
                   HANDLES.map(k => (

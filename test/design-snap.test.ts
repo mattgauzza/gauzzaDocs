@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { Artboard, Layer } from '../src/shared/design/types'
+import { snapBox, snapPoint, snapTargets } from '../src/renderer/src/design/snap'
+
+// Snapping to the artboard and to other layers: pure, in artboard coordinates.
+
+const base = { visible: true, locked: false, opacity: 1, blend: 'normal' as const, rotation: 0, scaleX: 1, scaleY: 1 }
+const rect = (id: string, x: number, y: number, w: number, h: number, more: Partial<Layer> = {}): Layer =>
+  ({ ...base, id, name: id, type: 'rect', x, y, width: w, height: h, fill: { type: 'color', color: '#cccccc' }, ...more }) as Layer
+const group = (id: string, children: Layer[], x: number, y: number, w: number, h: number, more: Partial<Layer> = {}): Layer =>
+  ({ ...base, id, name: id, type: 'group', x, y, width: w, height: h, children, ...more }) as Layer
+const board = (...layers: Layer[]): Artboard => ({ id: 'ab', name: 'Board', width: 1000, height: 600, background: null, layers })
+const box = (x: number, y: number, w = 100, h = 100) => ({ x, y, w, h })
+
+test('a box near the artboard center snaps its center to it, with a guide', () => {
+  const t = snapTargets(board(), new Set())
+  const s = snapBox(box(447, 20), t, 6) // center at 497
+  assert.equal(s.dx, 3)
+  assert.equal(s.dy, 0)
+  assert.deepEqual(s.guides.map(g => [g.axis, g.at]), [['x', 500]])
+})
+
+test('a box snaps to another layer only within the tolerance', () => {
+  const t = snapTargets(board(rect('other', 300, 200, 80, 80)), new Set())
+  // the right edge at 292 is 8 from the other layer's left edge at 300
+  assert.deepEqual(snapBox(box(192, 400), t, 6), { dx: 0, dy: 0, guides: [] })
+  const near = snapBox(box(195, 400), t, 6) // 5 px
+  assert.equal(near.dx, 5)
+  assert.equal(near.guides[0].at, 300)
+})
+
+test('a layer inside a rotated group is a target by its rotated bounds', () => {
+  // a 100 x 100 square centered at 200,200 inside a group turned 45 degrees: its bounds reach 70.7 either side
+  const g = group('g', [rect('in', 150, 150, 100, 100)], 150, 150, 100, 100, { rotation: 45 })
+  const t = snapTargets(board(g), new Set())
+  const left = 200 - 100 / Math.SQRT2
+  assert.ok(t.xs.some(x => Math.abs(x - left) < 1e-6))
+  assert.ok(t.boxes.some(b => Math.abs(b.x - left) < 1e-6 && Math.abs(b.w - 100 * Math.SQRT2) < 1e-6))
+})
+
+test('skip leaves out the moving layer and its children, and the groups holding it', () => {
+  const moving = group('moving', [rect('kid', 710, 10, 30, 30)], 700, 0, 100, 100)
+  const outer = group('outer', [rect('leaf', 810, 10, 30, 30), moving], 700, 0, 150, 100)
+  const t = snapTargets(board(outer, rect('stay', 400, 400, 50, 50)), new Set(['moving']))
+  assert.deepEqual(t.boxes.map(b => b.x).sort((a, b) => a - b), [400, 810])
+  assert.ok(!t.xs.includes(700) && !t.xs.includes(710))
+})
+
+test('hidden layers are not targets', () => {
+  const t = snapTargets(board(rect('gone', 300, 200, 80, 80, { visible: false })), new Set())
+  assert.equal(t.boxes.length, 0)
+})
+
+test('a box snaps on both axes at once and reports two guides spanning what shares the line', () => {
+  const t = snapTargets(board(rect('other', 300, 200, 80, 80)), new Set())
+  // right edge 303 to 300 (dx -3), bottom 283 to 280 (dy -3)
+  const s = snapBox(box(203, 183), t, 6)
+  assert.equal(s.dx, -3)
+  assert.equal(s.dy, -3)
+  assert.deepEqual(s.guides.map(g => g.axis).sort(), ['x', 'y'])
+  const x = s.guides.find(g => g.axis === 'x')!
+  // the snapped box runs y 180..280 and the other layer y 200..280
+  assert.deepEqual([x.at, x.from, x.to], [300, 180, 280])
+})
+
+test('a point snaps to the nearest line on each axis', () => {
+  const t = snapTargets(board(rect('other', 300, 200, 80, 80)), new Set())
+  const s = snapPoint([302, 100], t, 6)
+  assert.deepEqual(s.pt, [300, 100])
+  assert.equal(s.guides.length, 1)
+  assert.deepEqual(snapPoint([310, 100], t, 6).pt, [310, 100])
+})

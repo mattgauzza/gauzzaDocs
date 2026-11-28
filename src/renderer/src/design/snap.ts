@@ -1,0 +1,89 @@
+import { type Box, type Point, boundsOf } from '../../../shared/design/geometry'
+import type { Artboard } from '../../../shared/design/types'
+import { corners, placeAll } from './selection'
+
+// Snapping for the design canvas: what a dragged box or point catches on, and the guides that show it. Pure, in artboard
+// coordinates.
+
+/** A guide line: `axis: 'x'` is a vertical line at x = `at`, running from y = `from` to `to` (and the other way round). */
+export interface Guide { axis: 'x' | 'y'; at: number; from: number; to: number }
+/** What can be snapped to: lines (the artboard's and every layer's edges and centers) and the layers' bounds. */
+export interface Targets { xs: number[]; ys: number[]; boxes: Box[] }
+
+/** Lines this close count as the same line (the arithmetic of rotated bounds leaves dust). */
+const SAME = 1e-6
+
+const lines = (a: number, size: number): number[] => [a, a + size / 2, a + size]
+
+/**
+ * The artboard's left, center and right (xs) and top, middle and bottom (ys), and every visible layer's bounds, as drawn
+ * (through its groups), with their edges and centers. Layers in `skip` (what's being dragged), what they hold and the
+ * groups holding them are left out, so a layer never snaps to itself.
+ */
+export function snapTargets(board: Artboard, skip: Set<string>): Targets {
+  const xs = lines(0, board.width)
+  const ys = lines(0, board.height)
+  const boxes: Box[] = []
+  const placed = placeAll(board.layers, board)
+  const holders = new Set<string>()
+  for (const p of placed) if (skip.has(p.layer.id)) for (const a of p.ancestors) holders.add(a.id)
+  for (const p of placed) {
+    if (p.hidden || skip.has(p.layer.id) || holders.has(p.layer.id) || p.ancestors.some(a => skip.has(a.id))) continue
+    const b = boundsOf(corners(p))
+    if (![b.x, b.y, b.w, b.h].every(Number.isFinite)) continue
+    boxes.push(b)
+    xs.push(...lines(b.x, b.w))
+    ys.push(...lines(b.y, b.h))
+  }
+  return { xs, ys, boxes }
+}
+
+/** The shift that brings the nearest of `have` onto the nearest of `lines`, within `tolerance`; null when none is near. */
+function nearest(have: number[], on: number[], tolerance: number): { shift: number; at: number } | null {
+  let best: { shift: number; at: number } | null = null
+  for (const h of have) {
+    for (const t of on) {
+      const d = t - h
+      if (Math.abs(d) <= tolerance && (!best || Math.abs(d) < Math.abs(best.shift) - SAME)) best = { shift: d, at: t }
+    }
+  }
+  return best
+}
+
+/** A guide along x or y = `at`, from the snapped `box` and every target box with an edge or center on that line. */
+function guideFor(axis: 'x' | 'y', at: number, box: Box, t: Targets): Guide {
+  const [lo, size] = axis === 'x' ? [box.y, box.h] : [box.x, box.w]
+  let from = lo
+  let to = lo + size
+  for (const b of t.boxes) {
+    const on = axis === 'x' ? lines(b.x, b.w) : lines(b.y, b.h)
+    if (!on.some(v => Math.abs(v - at) < SAME)) continue
+    const [l, s] = axis === 'x' ? [b.y, b.h] : [b.x, b.w]
+    from = Math.min(from, l)
+    to = Math.max(to, l + s)
+  }
+  return { axis, at, from, to }
+}
+
+/**
+ * How far to shift `box` so its left, center or right (top, middle or bottom) lands on the nearest target line within
+ * `tolerance`, per axis, and the guides to show for what it caught. A guide spans the snapped box and every box sharing
+ * that line.
+ */
+export function snapBox(box: Box, t: Targets, tolerance: number): { dx: number; dy: number; guides: Guide[] } {
+  const sx = nearest(lines(box.x, box.w), t.xs, tolerance)
+  const sy = nearest(lines(box.y, box.h), t.ys, tolerance)
+  const dx = sx?.shift ?? 0
+  const dy = sy?.shift ?? 0
+  const moved = { x: box.x + dx, y: box.y + dy, w: box.w, h: box.h }
+  const guides: Guide[] = []
+  if (sx) guides.push(guideFor('x', sx.at, moved, t))
+  if (sy) guides.push(guideFor('y', sy.at, moved, t))
+  return { dx, dy, guides }
+}
+
+/** `snapBox` for one point (a dragged handle): each coordinate goes to the nearest target line within `tolerance`. */
+export function snapPoint(pt: Point, t: Targets, tolerance: number): { pt: Point; guides: Guide[] } {
+  const r = snapBox({ x: pt[0], y: pt[1], w: 0, h: 0 }, t, tolerance)
+  return { pt: [pt[0] + r.dx, pt[1] + r.dy], guides: r.guides }
+}

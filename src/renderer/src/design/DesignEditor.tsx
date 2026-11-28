@@ -80,6 +80,8 @@ function fitZoom(design: Design, width: number, height: number): number {
 
 /** Numbers each editor, so the ids its canvas draws are its own (two tabs can hold copies of one design). */
 let editors = 0
+/** View > Snap to layers: on until switched off, kept for the session and shared by every open design. */
+let snapOn = true
 
 const fontKey = (r: FontRef) => `${r.family.toLowerCase()}|${r.weight}|${r.style}|${r.postscript ?? ''}`
 
@@ -139,6 +141,14 @@ export default function DesignEditor(props: EditorProps) {
   }
   const [flash, setFlash] = useState<{ ids: string[]; n: number } | null>(null)
   const [reveal, setReveal] = useState(0)
+  const handleRef = useRef<EditorHandle | null>(null)
+  const [, redraw] = useState(0)
+  const toggleSnap = () => {
+    snapOn = !snapOn
+    redraw(n => n + 1)
+    // the shell builds its menus again only for a new handle, and the check mark has changed
+    if (handleRef.current) props.setHandle((handleRef.current = { ...handleRef.current }))
+  }
   const [msg, setMsg] = useState('')
   const msgTimer = useRef(0)
   const say = (m: string) => {
@@ -557,7 +567,9 @@ export default function DesignEditor(props: EditorProps) {
     View: [
       { label: 'Zoom in', run: () => zoomBy(1) },
       { label: 'Zoom out', run: () => zoomBy(-1) },
-      { label: 'Fit artboards', run: fit }
+      { label: 'Fit artboards', run: fit },
+      { label: '', sep: true },
+      { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
     ]
   })
   const live = useRef({ agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml })
@@ -610,7 +622,9 @@ export default function DesignEditor(props: EditorProps) {
         setFailed(msg)
       })
       .finally(() => {
-        if (!gone) props.setHandle(handle)
+        if (gone) return
+        handleRef.current = handle
+        props.setHandle(handle)
       })
       .then(() => {
         // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
@@ -710,6 +724,7 @@ export default function DesignEditor(props: EditorProps) {
               flash={flash}
               reveal={reveal}
               active={props.active}
+              snap={snapOn}
               scroller={scroller}
               onSelect={select}
               onOps={userOps}
