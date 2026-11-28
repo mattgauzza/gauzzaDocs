@@ -1112,3 +1112,16 @@ test('text as outlines draws the rule as a rectangle subpath', async () => {
   assert.ok(withRule.startsWith(without), 'the rule follows the glyphs')
   assert.equal(parsePath(withRule).filter(s => s.c === 'M').length, parsePath(without).filter(s => s.c === 'M').length + 1)
 })
+
+test('guides and a layout grid never draw: an artboard exports byte for byte what it does without them (R25)', async () => {
+  const plain = designOf(rect('r1', 'Card'), text('t1', 'Hello'))
+  const aided = structuredClone(plain)
+  aided.artboards[0].guides = [{ axis: 'x', at: 100 }, { axis: 'y', at: 540 }]
+  aided.artboards[0].grid = { size: 8, columns: { count: 12, gutter: 20, margin: 40 }, rows: { count: 4, gutter: 10, margin: 0 }, color: '#ff00001a' }
+  const fonts = await fontsOf(plain)
+  for (const mode of ['export', 'raster'] as const) {
+    const a = designToSvg(plain, plain.artboards[0].id, { fonts, assets: {}, mode })
+    const b = designToSvg(aided, aided.artboards[0].id, { fonts, assets: {}, mode })
+    assert.equal(b, a, `${mode} draws the same`)
+  }
+})

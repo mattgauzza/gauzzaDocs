@@ -112,6 +112,42 @@ test('flip --axis y mirrors layers, a bad axis is refused, and set --radius take
   assert.equal(r.radius, undefined)
 })
 
+test('design guide adds, moves, removes and clears guides, and refuses an axis it does not know', async () => {
+  const file = newDesign('Guides')
+  const boardOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0]
+  assert.match(ok(['design', 'guide', file, '--add', 'y:50']), /Added guide 0\./)
+  assert.deepEqual((await boardOf()).guides, [{ axis: 'y', at: 50 }])
+  ok(['design', 'guide', file, '--add', 'x:100'])
+  assert.match(ok(['design', 'guide', file, '--move', '1:120']), /Moved guide 1\./)
+  assert.deepEqual((await boardOf()).guides, [{ axis: 'y', at: 50 }, { axis: 'x', at: 120 }])
+  assert.match(ok(['design', 'read', file]), /1000x1000, 2 guides/)
+  assert.match(ok(['design', 'guide', file, '--remove', '0']), /Removed guide 0\./)
+  assert.deepEqual((await boardOf()).guides, [{ axis: 'x', at: 120 }])
+  assert.match(ok(['design', 'guide', file, '--clear']), /Cleared the guides\./)
+  assert.equal((await boardOf()).guides, undefined)
+  const bad = gdocs(['design', 'guide', file, '--add', 'q:1'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--add takes x:<px> or y:<px>/)
+  const none = gdocs(['design', 'guide', file])
+  assert.notEqual(none.code, 0)
+  assert.match(none.stderr, /Give one of --add, --move, --remove or --clear/)
+})
+
+test('design grid --columns 4,10,0 stores 4 columns, and --none takes the grid away', async () => {
+  const file = newDesign('Grid')
+  const gridOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].grid
+  assert.match(ok(['design', 'grid', file, '--columns', '4,10,0']), /Set the layout grid\./)
+  assert.deepEqual(await gridOf(), { columns: { count: 4, gutter: 10, margin: 0 } })
+  ok(['design', 'grid', file, '--size', '8', '--rows', '2', '--color', '#0000ff22'])
+  assert.deepEqual(await gridOf(), { columns: { count: 4, gutter: 10, margin: 0 }, size: 8, rows: { count: 2, gutter: 0, margin: 0 }, color: '#0000ff22' })
+  assert.match(ok(['design', 'read', file]), /1000x1000, 8 px grid, grid 4 columns and 2 rows/)
+  const bad = gdocs(['design', 'grid', file, '--columns', 'four'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--columns takes <count>,<gutter>,<margin>/)
+  assert.match(ok(['design', 'grid', file, '--none']), /Removed the layout grid\./)
+  assert.equal(await gridOf(), undefined)
+})
+
 test('copy-style --from Red --layers Blue gives Blue the look of Red, and --style takes properties as JSON', async () => {
   const file = newDesign('Style')
   ok(['design', 'add', file, '--type', 'rect', '--name', 'Red', '--fill', '#ff0000', '--props', '{"shadows":[{"y":4,"blur":8},{"inner":true,"y":2,"blur":4}]}'])

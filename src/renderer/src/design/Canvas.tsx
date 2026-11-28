@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
@@ -6,7 +7,7 @@ import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
-import { applyDesignOp } from '../../../shared/ops/design'
+import { applyDesignOp, changeGuides } from '../../../shared/ops/design'
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
@@ -17,7 +18,9 @@ import {
   type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, mapAnchors, moveAnchor, moveHandle, pathSegs, penPress, toLayerPath
 } from './pen'
 import { partAt } from './parts'
-import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
+import { GRID_COLOR, gridLines } from './grid'
+import { Rulers } from './RulerBars'
+import { type Guide, type Targets, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
 import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
@@ -46,6 +49,13 @@ interface Props {
   active: boolean
   /** View > Snap to layers: moves and resizes catch on the artboard and other layers (Ctrl held skips it). */
   snap: boolean
+  /** View > Rulers: where the rulers go (beside the canvas), or null while they're off. */
+  rulers: HTMLElement | null
+  /** View > Guides and View > Layout grid: shown (and caught on when snapping) or hidden, for the session (R25). */
+  guides: boolean
+  grid: boolean
+  /** A guide was dragged out of a ruler while guides were hidden: they're shown again, so it doesn't vanish. */
+  onShowGuides?(): void
   /** The tool in hand: select (the default) or one that draws, connects, picks a color or pans. */
   tool: Tool
   /** Asks for another tool (every shape drawn returns to select). */
@@ -73,6 +83,13 @@ const HANDLE = 8
 /** Screen pixels within which a drag catches on a snap line. */
 const SNAP = 6
 const pts = (ps: Point[], z: number) => ps.map(p => `${p[0] * z},${p[1] * z}`).join(' ')
+/** A square layout grid's lines every `size` px across a `w` x `h` artboard, as one path in screen px. */
+const squareLines = (size: number, w: number, h: number, z: number): string => {
+  const out: string[] = []
+  for (let x = 0; x <= w + 1e-9; x += size) out.push(`M${x * z} 0V${h * z}`)
+  for (let y = 0; y <= h + 1e-9; y += size) out.push(`M0 ${y * z}H${w * z}`)
+  return out.join('')
+}
 
 /**
  * The design as it would be with `set` given these props on these layers, written by the op's own code
@@ -262,6 +279,8 @@ export function Canvas(p: Props) {
     return new Map(a ? placeAll(a.layers, a).map(x => [x.layer.id, x]) : [])
   }
   const boardOf = (id: string): Artboard | undefined => pr.current.file.design.artboards.find(a => a.id === id)
+  /** What a drag catches on: the artboard and other layers, and the guides and layout grid while they're shown (R25). */
+  const targetsOf = (b: Artboard, skip: Set<string>): Targets => snapTargets(b, skip, { guides: pr.current.guides, grid: pr.current.grid })
   const boardAt = (cx: number, cy: number): string | null => {
     for (const [id, el] of boardEls.current) {
       const r = el.getBoundingClientRect()
@@ -471,7 +490,7 @@ export function Canvas(p: Props) {
     const edits = (ds: Point[]) => new Map(movers.map((m, i) => [m.layer.id, moveProps(m.layer, ds[i])]))
     // what the moving layers catch on, and where they sit as a whole (as drawn) when the drag starts
     const b = boardOf(board)
-    const targets = b ? snapTargets(b, new Set(movers.map(m => m.layer.id))) : null
+    const targets = b ? targetsOf(b, new Set(movers.map(m => m.layer.id))) : null
     const held = boundsOf(movers.flatMap(m => corners(m)))
     track(
       ev => {
@@ -518,7 +537,7 @@ export function Canvas(p: Props) {
     // the dragged handle's snap: where it sits, and what it catches on (a side handle only moves one way)
     const grip = handlePoints(target)[k]
     const b = boardOf(board)
-    const targets = b ? snapTargets(b, new Set([l.id])) : null
+    const targets = b ? targetsOf(b, new Set([l.id])) : null
     const held = boundsOf(corners(target))
     const onX = k.includes('e') || k.includes('w')
     const onY = k.includes('n') || k.includes('s')
@@ -622,7 +641,7 @@ export function Canvas(p: Props) {
     // The preview is the design as the add op itself makes it (applied to a copy).
     const preview = addPreview(n, board)
     const request = preview.request
-    const targets = snapTargets(b, new Set())
+    const targets = targetsOf(b, new Set())
     const catches = (ev: { ctrlKey: boolean }) => pr.current.snap && !ev.ctrlKey
     const tol = () => SNAP / pr.current.zoom
     const raw = toBoard(board, e.clientX, e.clientY)
@@ -694,6 +713,98 @@ export function Canvas(p: Props) {
         })
       },
       () => {}
+    )
+  }
+
+  // ---------- ruler guides (R25): dragged out of a ruler, moved by dragging, removed by dragging off ----------
+  /** Whether the pointer is over a ruler. */
+  const overRuler = (cx: number, cy: number): boolean =>
+    [...(pr.current.rulers?.querySelectorAll('.de-ruler') ?? [])].some(el => {
+      const r = el.getBoundingClientRect()
+      return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom
+    })
+  /** Whether the pointer is on the artboard `board` as drawn, and not over a ruler. */
+  const overBoard = (board: string, cx: number, cy: number): boolean => {
+    const r = boardEls.current.get(board)?.getBoundingClientRect()
+    return !!r && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom && !overRuler(cx, cy)
+  }
+  /** The design with a guide op done to `board`'s guides by the op's own code (on a copy); null when it would refuse. */
+  const withGuides = (board: string, op: AgentOp): Design | null => {
+    const d = pr.current.file.design
+    try {
+      return {
+        ...d,
+        artboards: d.artboards.map(a => {
+          if (a.id !== board) return a
+          const copy = { ...a }
+          changeGuides(copy, op)
+          return copy
+        })
+      }
+    } catch {
+      return null
+    }
+  }
+  /** Whether a guide drag is under way (it cancels when the editor's sessions end, so an undo can't renumber it). */
+  const guideDrag = useRef(false)
+  /**
+   * A guide drag on `board`: a new one along `axis` out of a ruler (`index` null), or guide `index` moved. The guide
+   * follows the pointer while it's on the artboard, caught by the artboard's and layers' edges and centers (and the grid
+   * when shown) unless Ctrl is held, and in whole pixels where it catches nothing. Released on the artboard, a new guide
+   * is added and a moved one moves; released off it or over a ruler, a moved one is removed and a new one is dropped.
+   * One op, one undo step; Escape changes nothing.
+   */
+  const startGuide = (e: React.PointerEvent, board: string, axis: 'x' | 'y', index: number | null) => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    const b = boardOf(board)
+    const was = index === null ? undefined : b?.guides?.[index]
+    if (!b || (index !== null && !was)) return
+    e.preventDefault()
+    // a press here ends a text session or a pen path, as a press on the canvas does
+    endEdit()
+    pr.current.scroller.current?.focus({ preventScroll: true })
+    const n = ++drags.current
+    const targets = snapTargets(b, new Set(), { grid: pr.current.grid })
+    const opFor = (to: number | 'off'): AgentOp =>
+      index === null ? { op: 'guide', action: 'add', axis, at: to } : to === 'off' ? { op: 'guide', action: 'remove', index } : { op: 'guide', action: 'move', index, at: to }
+    // where it's going: a place on the artboard, off it, or nowhere yet
+    let to: number | 'off' | null = null
+    guideDrag.current = true
+    track(
+      ev => {
+        if (!overBoard(board, ev.clientX, ev.clientY)) {
+          to = index === null ? null : 'off'
+          if (to === null) return dropPreview(n)
+        } else {
+          let pt = toBoard(board, ev.clientX, ev.clientY)
+          let caught = false
+          if (pr.current.snap && !ev.ctrlKey) {
+            const r = snapPoint(pt, targets, SNAP / pr.current.zoom)
+            caught = r.guides.some(g => g.axis === axis)
+            pt = r.pt
+          }
+          // exactly on what it caught, else in whole pixels, as a move goes
+          const v = axis === 'x' ? pt[0] : pt[1]
+          to = (caught ? Math.round(v * 100) / 100 : Math.round(v)) + 0
+        }
+        const op = opFor(to)
+        showPreview(n, board, () => withGuides(board, op))
+      },
+      () => {
+        guideDrag.current = false
+        drawPending()
+        // a guide changed under the drag (an agent's op) is left as it is now
+        const now = index === null ? undefined : boardOf(board)?.guides?.[index]
+        const changed = index !== null && (!now || now.axis !== was!.axis || now.at !== was!.at)
+        if (to === null || changed || (index !== null && to === was!.at)) return dropPreview(n)
+        if (index === null && !pr.current.guides) pr.current.onShowGuides?.()
+        void pr.current.onOps(board, [opFor(to)]).finally(() => dropPreview(n))
+      },
+      () => {
+        guideDrag.current = false
+        dropPreview(n)
+      }
     )
   }
 
@@ -781,7 +892,7 @@ export function Canvas(p: Props) {
     const raw = toBoard(board, e.clientX, e.clientY)
     const first = session.anchors[0]
     if (first && session.anchors.length >= 2 && Math.hypot((raw[0] - first.x) * P.zoom, (raw[1] - first.y) * P.zoom) <= HANDLE) return finishPen(true)
-    const targets = snapTargets(b, new Set())
+    const targets = targetsOf(b, new Set())
     const snapped = (ev: { ctrlKey: boolean }, pt: Point): Point => (pr.current.snap && !ev.ctrlKey ? snapPoint(pt, targets, SNAP / pr.current.zoom).pt : pt)
     const at = snapped(e, raw)
     const i = session.anchors.length
@@ -844,7 +955,7 @@ export function Canvas(p: Props) {
     const grabbed = part === 'anchor' ? ([subs[s].anchors[i].x, subs[s].anchors[i].y] as Point) : subs[s].anchors[i][part]
     if (!grabbed) return
     const held = apply(q.matrix, grabbed)
-    const targets = snapTargets(b, new Set([l.id]))
+    const targets = targetsOf(b, new Set([l.id]))
     let props: Record<string, unknown> | null = null
     nodeDrag.current = true
     track(
@@ -897,7 +1008,7 @@ export function Canvas(p: Props) {
   // of a point: they hang on the text sessions' end, so every command that flushes them flushes these.
   const endOthers = useRef(() => {})
   endOthers.current = () => {
-    if (nodeDrag.current) stopDrag.current?.()
+    if (nodeDrag.current || guideDrag.current) stopDrag.current?.()
     finishPen(false)
   }
   useEffect(() => p.texts.onEnd(() => endOthers.current()), [p.texts])
@@ -1348,6 +1459,14 @@ export function Canvas(p: Props) {
         const flashed = p.flash ? p.flash.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
         const handles = one ? handlePoints(one) : null
         const rot = one ? rotateHandle(one, z) : null
+        // the editor aids (R25), as drawn now (a guide drag's preview too); only this overlay ever draws them
+        const aided = design.artboards.find(x => x.id === a.id) ?? a
+        const grid = p.grid && aided.grid ? aided.grid : null
+        const bands = grid ? gridLines(aided).bands : []
+        const tint = grid?.color ?? GRID_COLOR
+        const square = grid?.size && grid.size * z >= 4 ? squareLines(grid.size, a.width, a.height, z) : ''
+        const shownGuides = p.guides ? aided.guides ?? [] : []
+        const grab = !edit && !nodes && handlesFor(p.tool)
         return (
           <figure key={a.id} className={`de-board-wrap${p.sel.board === a.id ? ' current' : ''}`} style={{ width: w }}>
             <figcaption
@@ -1382,6 +1501,33 @@ export function Canvas(p: Props) {
                 />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>
+                {grid && (
+                  <g className="de-lgrid">
+                    {bands.map((r, i) => (
+                      <rect key={i} x={r.x * z} y={r.y * z} width={r.w * z} height={r.h * z} fill={tint} />
+                    ))}
+                    {square && <path d={square} stroke={tint} />}
+                  </g>
+                )}
+                {shownGuides.map((g, i) => {
+                  const [x1, y1, x2, y2] = g.axis === 'x' ? [g.at * z, 0, g.at * z, h] : [0, g.at * z, w, g.at * z]
+                  return (
+                    <g key={`guide${i}`} className="de-rguide-g">
+                      <line className="de-rguide" x1={x1} y1={y1} x2={x2} y2={y2} />
+                      {grab && (
+                        <line
+                          className="de-rguide-hit"
+                          x1={x1}
+                          y1={y1}
+                          x2={x2}
+                          y2={y2}
+                          style={{ cursor: g.axis === 'x' ? 'col-resize' : 'row-resize' }}
+                          onPointerDown={e => startGuide(e, a.id, g.axis, i)}
+                        />
+                      )}
+                    </g>
+                  )
+                })}
                 {scope && <polygon className="de-scope" points={pts(corners(scope), z)} />}
                 {p.flash?.ids.includes(a.id) && <rect key={`b${p.flash.n}`} className="de-flash" width={w} height={h} />}
                 {flashed.map(f => (
@@ -1507,6 +1653,18 @@ export function Canvas(p: Props) {
         )
       })}
       {box && <div className="de-marquee" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
+      {p.rulers &&
+        createPortal(
+          <Rulers
+            scroller={p.scroller}
+            zoom={z}
+            boardEls={() => boardEls.current}
+            selected={p.sel.board}
+            layout={p.boards}
+            onPress={(e, axis, board) => startGuide(e, board, axis, null)}
+          />,
+          p.rulers
+        )}
     </div>
   )
 }

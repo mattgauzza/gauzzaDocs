@@ -41,6 +41,24 @@
 .de-rotate line { stroke: #1a73e8; stroke-width: 1.5; pointer-events: none; }
 .de-rotate circle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; }
 .de-guide { stroke: #e5258b; stroke-width: 1; pointer-events: none; }
+/* ruler guides and the layout grid (R25): editor aids, drawn only here and never by designToSvg */
+.de-lgrid path { fill: none; stroke-width: 1; }
+.de-rguide { stroke: #00a2d6; stroke-width: 1; pointer-events: none; }
+.de-rguide-hit { stroke: transparent; stroke-width: 7; pointer-events: stroke; }
+.de-rguide-g:hover .de-rguide { stroke-width: 2; }
+
+/* the rulers, along the top and left of the canvas, which leaves them a strip on each side */
+.de-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+.de-stage.rulers .de-canvas { margin: 20px 0 0 20px; }
+.de-rulers { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.de-ruler, .de-ruler-corner { position: absolute; left: 0; top: 0; display: block; background: var(--surface); }
+.de-ruler { pointer-events: auto; user-select: none; }
+.de-ruler-top { border-bottom: 1px solid var(--line); box-sizing: border-box; cursor: row-resize; }
+.de-ruler-left { border-right: 1px solid var(--line); box-sizing: border-box; cursor: col-resize; }
+.de-ruler-corner { border: solid var(--line); border-width: 0 1px 1px 0; box-sizing: border-box; }
+.de-ruler-board { fill: var(--bg); }
+.de-ruler-tick { stroke: var(--muted); stroke-width: 1; shape-rendering: crispEdges; }
+.de-ruler-label { fill: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
 .de-flash { fill: var(--agent); stroke: var(--agent); stroke-width: 3; animation: de-flash 1.8s ease-out forwards; }
 @keyframes de-flash { from { fill-opacity: .3; stroke-opacity: 1; } to { fill-opacity: 0; stroke-opacity: 0; } }
 .de-marquee { position: absolute; border: 1px solid #1a73e8; background: rgba(26, 115, 232, .08); pointer-events: none; }

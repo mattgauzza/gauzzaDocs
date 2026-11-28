@@ -7,7 +7,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign, newId, resolveLayer, walk } from '../src/shared/design/model'
 import { type Downgrade, designToSvg } from '../src/shared/design/render'
 import type { Design, DesignFile, Layer } from '../src/shared/design/types'
-import { validateDesign } from '../src/shared/design/validate'
+import { pastLimit, validateDesign } from '../src/shared/design/validate'
 import { applyDesignOp } from '../src/shared/ops/design'
 
 const base = {
@@ -840,7 +840,10 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // underline, strikethrough and all caps on a text run (Task 12e, R27)
   ['run', 'underline'],
   ['run', 'strike'],
-  ['run', 'caps']
+  ['run', 'caps'],
+  // ruler guides and the layout grid on an artboard (Task 12f, R25)
+  ['artboard', 'guides'],
+  ['artboard', 'grid']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -849,6 +852,59 @@ test('new keys are ones 0.2.0 keeps', () => {
     // a key 0.2.0 doesn't check is kept as it is and written back (within the unknown bounds)
     assert.ok(!KNOWN_020[kind].includes(key), `0.2.0 already checks ${kind}.${key}, so it would repair it as its own`)
   }
+})
+
+/** A raw design whose one artboard also holds `more` (guides, a grid). */
+const boardWith = (more: Record<string, unknown>): any => {
+  const d = rawDesign([])
+  Object.assign(d.artboards[0], more)
+  return d
+}
+
+test('validateDesign keeps guides, drops one that is not well formed and cuts past 1,000', () => {
+  const read = (guides: unknown) => {
+    const notes: string[] = []
+    const a = validateDesign(boardWith({ guides }), notes).artboards[0]
+    return { a, notes }
+  }
+  const kept = read([{ axis: 'x', at: 100 }, { axis: 'y', at: '20.5' }])
+  assert.deepEqual(kept.a.guides, [{ axis: 'x', at: 100 }, { axis: 'y', at: 20.5 }])
+  const bad = read([{ axis: 'z', at: 4 }, { axis: 'x', at: 1e12 }, { axis: 'y' }])
+  assert.deepEqual(bad.a.guides, [{ axis: 'x', at: 1e7 }])
+  assert.ok(bad.notes.some(n => /a guide that was not well formed \(dropped\)/.test(n)), bad.notes.join('; '))
+  const many = read(Array.from({ length: 1200 }, (_, i) => ({ axis: 'x', at: i })))
+  assert.equal(many.a.guides!.length, 1000)
+  assert.ok(many.notes.some(n => /more than 1,000 guides/.test(n)), many.notes.join('; '))
+  const notList = read('lots')
+  assert.ok(!('guides' in notList.a))
+  assert.ok(notList.notes.some(n => /guides that were not a list/.test(n)))
+  // the limit check counts a list reading would cut
+  assert.equal(pastLimit(boardWith({ guides: Array.from({ length: 1001 }, () => ({ axis: 'x', at: 0 })) }))?.message, 'An artboard can have at most 1,000 guides.')
+  assert.equal(pastLimit(boardWith({ guides: Array.from({ length: 1000 }, () => ({ axis: 'x', at: 0 })) })), null)
+})
+
+test('validateDesign keeps a layout grid, drops a track with a count of 0 and holds the rest to their ranges', () => {
+  const read = (grid: unknown) => {
+    const notes: string[] = []
+    const a = validateDesign(boardWith({ grid }), notes).artboards[0]
+    return { a, notes }
+  }
+  const good = { size: 8, columns: { count: 12, gutter: 20, margin: 40 }, rows: { count: 3, gutter: 0, margin: 0 }, color: '#ff00001a' }
+  const kept = read(good)
+  assert.deepEqual(kept.a.grid, good)
+  assert.deepEqual(kept.notes, [])
+  const zero = read({ columns: { count: 0, gutter: 20, margin: 40 }, rows: { count: 2, gutter: 10, margin: 0 } })
+  assert.deepEqual(zero.a.grid, { rows: { count: 2, gutter: 10, margin: 0 } })
+  assert.ok(zero.notes.some(n => /a layout grid count that was not a whole number from 1 to 1,000 \(dropped\)/.test(n)), zero.notes.join('; '))
+  const big = read({ columns: { count: 5000, gutter: -3, margin: 1e9 }, size: 4000, color: 'pink' })
+  assert.deepEqual(big.a.grid, { columns: { count: 1000, gutter: 0, margin: 1e5 }, size: 1000 })
+  assert.ok(big.notes.some(n => /more than 1,000 columns or rows \(cut to 1,000\)/.test(n)), big.notes.join('; '))
+  assert.ok(big.notes.some(n => /color/.test(n)), big.notes.join('; '))
+  // nothing left to draw drops the grid
+  const empty = read({ columns: { count: 0 } })
+  assert.ok(!('grid' in empty.a))
+  assert.ok(!('grid' in read(7).a))
+  assert.equal(pastLimit(boardWith({ grid: { rows: { count: 1001, gutter: 0, margin: 0 } } }))?.message, 'A layout grid can have at most 1,000 columns or rows.')
 })
 
 test('validateDesign keeps per-corner radii, repairs text to numbers and drops a list that is not four numbers', () => {

@@ -1774,3 +1774,82 @@ test('pasting the style of a plain text takes the underline, strike and caps off
   const run0 = (byName(r.file, 'Marked') as any).runs[0]
   assert.ok(!('underline' in run0) && !('strike' in run0) && !('caps' in run0), JSON.stringify(run0))
 })
+
+test('guide add, move and remove are one step each and leave no guides behind (R25)', async () => {
+  const { file, services } = await fresh()
+  const add = await applyDesignOp(file, { op: 'guide', action: 'add', axis: 'x', at: 100 }, services)
+  assert.deepEqual(add.result, { index: 0 })
+  assert.equal(add.summary, 'changed guides')
+  assert.deepEqual(add.file!.design.artboards[0].guides, [{ axis: 'x', at: 100 }])
+  const move = await applyDesignOp(add.file!, { op: 'guide', action: 'move', index: 0, at: 120.456 }, services)
+  assert.equal(move.summary, 'changed guides')
+  assert.deepEqual(move.file!.design.artboards[0].guides, [{ axis: 'x', at: 120.46 }], 'rounded to 0.01')
+  const remove = await applyDesignOp(move.file!, { op: 'guide', action: 'remove', index: 0 }, services)
+  assert.equal(remove.summary, 'changed guides')
+  assert.ok(!('guides' in remove.file!.design.artboards[0]), 'no list left behind')
+  assert.equal(describeOps(['guide'], 'design'), 'Changed guides')
+  assert.equal(describeOps(['grid'], 'design'), 'Changed the layout grid')
+})
+
+test('guide clamps like a coordinate, refuses a bad axis or index, and clear takes them all', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'guide', action: 'add', axis: 'y', at: 1e9 },
+    { op: 'guide', action: 'add', axis: 'x', at: '-40' }
+  )
+  assert.deepEqual(f.design.artboards[0].guides, [{ axis: 'y', at: 1e7 }, { axis: 'x', at: -40 }])
+  await assert.rejects(applyDesignOp(f, { op: 'guide', action: 'add', axis: 'z', at: 1 }, services), /axis must be x or y/)
+  await assert.rejects(applyDesignOp(f, { op: 'guide', action: 'move', index: 2, at: 1 }, services), { message: 'No guide 2. This artboard has 2 guides, numbered from 0.' })
+  await assert.rejects(applyDesignOp(f, { op: 'guide', action: 'spin' }, services), /action must be add, move, remove or clear/)
+  const cleared = await applyDesignOp(f, { op: 'guide', action: 'clear' }, services)
+  assert.ok(!('guides' in cleared.file!.design.artboards[0]))
+  // clearing none changes nothing
+  assert.equal((await applyDesignOp(cleared.file!, { op: 'guide', action: 'clear' }, services)).file, undefined)
+})
+
+test('a 1,001st guide is refused in reading\'s words', async () => {
+  const { file, services } = await fresh()
+  file.design.artboards[0].guides = Array.from({ length: 1000 }, (_, i) => ({ axis: 'x' as const, at: i }))
+  await assert.rejects(applyDesignOp(file, { op: 'guide', action: 'add', axis: 'y', at: 5 }, services), { message: 'An artboard can have at most 1,000 guides.' })
+  // what it already holds isn't held against it
+  const moved = await applyDesignOp(file, { op: 'guide', action: 'move', index: 0, at: 5 }, services)
+  assert.equal(moved.file!.design.artboards[0].guides![0].at, 5)
+})
+
+test('grid stores columns, rows and a square size, and none takes it away', async () => {
+  const { file, services } = await fresh()
+  const cols = await applyDesignOp(file, { op: 'grid', columns: { count: 12, gutter: 20, margin: 40 } }, services)
+  assert.deepEqual(cols.file!.design.artboards[0].grid, { columns: { count: 12, gutter: 20, margin: 40 } })
+  assert.equal(cols.summary, 'changed the layout grid')
+  // merged over what's there; text "count,gutter,margin" works too, and gutter and margin default to 0
+  const more = await run(cols.file!, services, { op: 'grid', rows: '3', size: 8, color: '#00FF0033' })
+  assert.deepEqual(more.file.design.artboards[0].grid, { columns: { count: 12, gutter: 20, margin: 40 }, rows: { count: 3, gutter: 0, margin: 0 }, size: 8, color: '#00ff0033' })
+  const none = await applyDesignOp(more.file, { op: 'grid', none: true }, services)
+  assert.ok(!('grid' in none.file!.design.artboards[0]))
+  await assert.rejects(applyDesignOp(file, { op: 'grid', size: 0 }, services), /size must be 1 or more/)
+  await assert.rejects(applyDesignOp(file, { op: 'grid', size: 1001 }, services), /size must be 1000 or less/)
+  await assert.rejects(applyDesignOp(file, { op: 'grid', columns: { count: 1001 } }, services), { message: 'A layout grid can have at most 1,000 columns or rows.' })
+  await assert.rejects(applyDesignOp(file, { op: 'grid', columns: { count: 0 } }, services), /columns count must be a whole number from 1 to 1,000/)
+  await assert.rejects(applyDesignOp(file, { op: 'grid', rows: { count: 2, gutter: -1 } }, services), /rows gutter must be 0 or more/)
+  await assert.rejects(applyDesignOp(file, { op: 'grid', color: 'red' }, services), /color must be a hex color/)
+  await assert.rejects(applyDesignOp(file, { op: 'grid' }, services), /"grid" needs size, columns, rows, color or none/)
+  // a color alone has nothing to tint
+  await assert.rejects(applyDesignOp(file, { op: 'grid', color: '#ff0000' }, services), /A layout grid needs a size, columns or rows/)
+})
+
+test('read names guides and the layout grid on the artboard line', async () => {
+  const { file, services } = await fresh()
+  const text = async (f: DesignFile) => ((await applyDesignOp(f, { op: 'read', format: 'text' }, services)).result as { content: string }).content.split('\n')[1]
+  assert.match(await text(file), /1080x1080$/)
+  const { file: f } = await run(file, services, { op: 'guide', action: 'add', axis: 'x', at: 10 }, { op: 'grid', columns: { count: 12, gutter: 20, margin: 40 } })
+  assert.match(await text(f), /1080x1080, 1 guide, grid 12 columns$/)
+  const { file: g } = await run(f, services, { op: 'guide', action: 'add', axis: 'y', at: 10 }, { op: 'grid', none: true }, { op: 'grid', size: 8 })
+  assert.match(await text(g), /1080x1080, 2 guides, 8 px grid$/)
+  const { file: h } = await run(g, services, { op: 'grid', rows: { count: 1 }, columns: { count: 2 } })
+  assert.match(await text(h), /, 8 px grid, grid 2 columns and 1 row$/)
+  // --json lists the guides with their numbers' order, and the grid
+  const json = (await applyDesignOp(h, { op: 'read' }, services)).result as { artboards: { guides?: unknown; grid?: unknown }[] }
+  assert.deepEqual(json.artboards[0].guides, [{ axis: 'x', at: 10 }, { axis: 'y', at: 10 }])
+  assert.deepEqual(json.artboards[0].grid, h.design.artboards[0].grid)
+})

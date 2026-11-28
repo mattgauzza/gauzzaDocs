@@ -1,5 +1,6 @@
 import { type Box, type Point, boundsOf } from '../../../shared/design/geometry'
 import type { Artboard } from '../../../shared/design/types'
+import { gridLines } from './grid'
 import { corners, placeAll } from './selection'
 
 // Snapping for the design canvas: what a dragged box or point catches on, and the guides that show it. Pure, in artboard
@@ -15,14 +16,24 @@ const SAME = 1e-6
 
 const lines = (a: number, size: number): number[] => [a, a + size / 2, a + size]
 
+/** Which editor aids count as snap targets: the ones shown (View > Guides, View > Layout grid). */
+export interface SnapAids { guides?: boolean; grid?: boolean }
+
 /**
  * The artboard's left, center and right (xs) and top, middle and bottom (ys), and every visible layer's bounds, as drawn
  * (through its groups), with their edges and centers. Layers in `skip` (what's being dragged), what they hold and the
- * groups holding them are left out, so a layer never snaps to itself.
+ * groups holding them are left out, so a layer never snaps to itself. With `opts.guides` the artboard's ruler guides
+ * join the lines, and with `opts.grid` its layout grid's lines and column and row edges (R25); neither unless asked.
  */
-export function snapTargets(board: Artboard, skip: Set<string>): Targets {
+export function snapTargets(board: Artboard, skip: Set<string>, opts: SnapAids = {}): Targets {
   const xs = lines(0, board.width)
   const ys = lines(0, board.height)
+  if (opts.guides) for (const g of board.guides ?? []) (g.axis === 'x' ? xs : ys).push(g.at)
+  if (opts.grid) {
+    const g = gridLines(board)
+    xs.push(...g.xs)
+    ys.push(...g.ys)
+  }
   const boxes: Box[] = []
   const placed = placeAll(board.layers, board)
   const holders = new Set<string>()

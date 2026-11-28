@@ -141,7 +141,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, copy-style, duplicate, artboard, ' +
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, copy-style, duplicate, guide, grid, artboard, ' +
         'style, component, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
@@ -341,6 +341,69 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   ).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'duplicate', layer: o.layer, dx: o.dx, dy: o.dy, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Made copy ${idsOf(r)}.`)
+  })
+
+  // ---------- guides and the layout grid (editor aids: they show on the canvas, never in an export) ----------
+  liveOptions(
+    onArtboard(
+      d
+        .command('guide <file>')
+        .description('add, move or remove ruler guides on an artboard. read --json lists them, numbered from 0. Guides show only in the editor')
+        .option('--add <axis:px>', 'a guide: x:<px> is a vertical line that far from the left, y:<px> a horizontal one that far down')
+        .option('--move <index:px>', 'move a guide, like 0:120')
+        .option('--remove <index>', 'remove a guide')
+        .option('--clear', 'remove every guide')
+    )
+  ).action(async (file: string, o) => {
+    const given = ['add', 'move', 'remove', 'clear'].filter(k => o[k] !== undefined)
+    if (given.length !== 1) throw new Error('Give one of --add, --move, --remove or --clear')
+    let op: AgentOp
+    if (o.add !== undefined) {
+      const m = /^\s*([xy])\s*:\s*(-?[\d.]+)\s*$/i.exec(String(o.add))
+      if (!m || !Number.isFinite(Number(m[2]))) throw new Error('--add takes x:<px> or y:<px>, like x:100')
+      op = { op: 'guide', action: 'add', axis: m[1].toLowerCase(), at: Number(m[2]) }
+    } else if (o.move !== undefined) {
+      const m = /^\s*(\d+)\s*:\s*(-?[\d.]+)\s*$/.exec(String(o.move))
+      if (!m || !Number.isFinite(Number(m[2]))) throw new Error('--move takes <index>:<px>, like 0:120')
+      op = { op: 'guide', action: 'move', index: Number(m[1]), at: Number(m[2]) }
+    } else if (o.remove !== undefined) op = { op: 'guide', action: 'remove', index: o.remove }
+    else op = { op: 'guide', action: 'clear' }
+    const r = (await ctx.run(design(file), { ...op, artboard: o.artboard }, o)) as { index?: number }
+    const index = op.index ?? r.index
+    const done = { add: `Added guide ${index}.`, move: `Moved guide ${index}.`, remove: `Removed guide ${index}.`, clear: 'Cleared the guides.' }
+    ctx.out(r, () => done[op.action as keyof typeof done])
+  })
+
+  /** Columns or rows as "count,gutter,margin" (gutter and margin may be left off). */
+  const track = (flag: string, v: unknown): { count: number; gutter: number; margin: number } => {
+    const parts = String(v).split(',').map(s => s.trim())
+    const nums = parts.map(Number)
+    if (parts.length > 3 || parts.some(s => s === '') || !nums.every(Number.isFinite)) throw new Error(`${flag} takes <count>,<gutter>,<margin>, like 12,20,40`)
+    return { count: nums[0], gutter: nums[1] ?? 0, margin: nums[2] ?? 0 }
+  }
+  liveOptions(
+    onArtboard(
+      d
+        .command('grid <file>')
+        .description("set an artboard's layout grid. What you leave out stays as it was. The grid shows only in the editor")
+        .option('--size <px>', 'square grid lines this far apart, 1 to 1000')
+        .option('--columns <count,gutter,margin>', 'columns, like 12,20,40: how many, the gap between them and the space at each side')
+        .option('--rows <count,gutter,margin>', 'rows, as columns')
+        .option('--color <hex>', 'the tint, like #ff00001a (the default)')
+        .option('--none', 'remove the layout grid')
+    )
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'grid', artboard: o.artboard }
+    if (o.none) op.none = true
+    else {
+      if (o.size !== undefined) op.size = o.size
+      if (o.columns !== undefined) op.columns = track('--columns', o.columns)
+      if (o.rows !== undefined) op.rows = track('--rows', o.rows)
+      if (o.color !== undefined) op.color = o.color
+      if (Object.keys(op).length === 2) throw new Error('Give --size, --columns, --rows, --color or --none')
+    }
+    const r = await ctx.run(design(file), op, o)
+    ctx.out(r, () => (o.none ? 'Removed the layout grid.' : 'Set the layout grid.'))
   })
 
   // ---------- artboards ----------

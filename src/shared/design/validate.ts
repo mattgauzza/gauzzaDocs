@@ -31,6 +31,11 @@ export const MAX_POINTS = 10_000
 export const MAX_SHADOWS = 8
 /** A polygon's or star's sides or points (R22). */
 export const MAX_SHAPE_COUNT = 100
+/** Most guides on one artboard, and columns or rows in one layout grid (R25); reading cuts past them. */
+export const MAX_GUIDES = 1000
+export const MAX_TRACKS = 1000
+/** A layout grid's square size, in px. */
+export const MAX_GRID_SIZE = 1000
 /** An id: letters, digits, _ and -, at most 64 of them. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i
@@ -98,7 +103,9 @@ export const TOO_LONG = {
   dash: `A dash can have at most ${count(MAX_DASH)} lengths.`,
   points: `A connector can have at most ${count(MAX_POINTS)} points.`,
   shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`,
-  shape: `shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`
+  shape: `shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`,
+  guides: `An artboard can have at most ${count(MAX_GUIDES)} guides.`,
+  tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`
 }
 
 // The zip itself: reading refuses one past these before it opens design.json (core/formats/design.ts).
@@ -133,13 +140,15 @@ interface Usage {
   /**
    * How many values reading would drop or cut: svg layers over 5 MB, names and connector labels over 1,000
    * characters, gradients over 256 stops, dashes over 1,000 lengths, connectors over 10,000 points, layer boxes
-   * over 100,000 px per side and layers with more than 8 shadows, and shapes with a count reading would round or clamp
+   * over 100,000 px per side and layers with more than 8 shadows, and shapes with a count reading would round or clamp,
+   * artboards with more than 1,000 guides and layout grids with more than 1,000 columns or rows
    */
   bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
+  guides: number; tracks: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -249,6 +258,8 @@ function usageOf(design: Design): Usage {
     for (const side of [a.width, a.height]) if (typeof side === 'number' && side > u.side) u.side = side
     if (longName(a.name)) u.names++
     if (manyStops(a.background)) u.stops++
+    if (Array.isArray(a.guides) && a.guides.length > MAX_GUIDES) u.guides++
+    if (isObj(a.grid)) for (const t of [a.grid.columns, a.grid.rows]) if (isObj(t) && typeof t.count === 'number' && t.count > MAX_TRACKS) u.tracks++
     for (const d of list(a.diagrams)) if (isObj(d) && longName(d.name)) u.names++
     if (Array.isArray(a.layers)) measure(u, a.layers)
   }
@@ -299,7 +310,9 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'dashes', most: 0, message: TOO_LONG.dash },
   { key: 'points', most: 0, message: TOO_LONG.points },
   { key: 'shadows', most: 0, message: TOO_LONG.shadows },
-  { key: 'shapes', most: 0, message: TOO_LONG.shape }
+  { key: 'shapes', most: 0, message: TOO_LONG.shape },
+  { key: 'guides', most: 0, message: TOO_LONG.guides },
+  { key: 'tracks', most: 0, message: TOO_LONG.tracks }
 ]
 
 /**
@@ -309,7 +322,8 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
  * which reading refuses as damage (`reason`, in its words); and in a sentence of its own (`message`, reading's words
  * where it says one): an artboard over 8192 px, an svg layer over 5 MB, and anything reading would cut, drop or clamp
  * (a name or label over 1,000 characters, a gradient over 256 stops, a dash over 1,000 lengths, a connector over
- * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows, a shape count that isn't a whole number from 3 to 100). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
+ * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows, a shape count that isn't a whole number from 3 to 100, an artboard with more than
+ * 1,000 guides, a layout grid with more than 1,000 columns or rows). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
  * `design` takes more of it than `before` did, so an op that doesn't make a design worse (a delete, say) is never
  * refused for what it already was.
  */
@@ -450,7 +464,11 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
  */
 const KNOWN: Record<string, Set<string>> = {
   design: keys('format id artboards components styles kit thumbnailStale'),
-  artboard: keys('id name width height background layers animation diagrams'),
+  // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
+  artboard: keys('id name width height background layers animation diagrams guides grid'),
+  guide: keys('axis at'),
+  layoutGrid: keys('size columns rows color'),
+  gridTrack: keys('count gutter margin'),
   component: keys('id name root'),
   // radii: per-corner radius (R16), a key 0.2.0 doesn't check, so an older build keeps it as it is
   // strokeAlign: border alignment (R18), on the shapes that have an inside, also new to 0.2.0
@@ -1242,6 +1260,94 @@ function reserve(r: Reader, v: unknown): void {
   }
 }
 
+/**
+ * An artboard's ruler guides (R25): the first 1,000 (cut with a note), each an axis x or y and a number held to a
+ * coordinate's range; one that isn't is dropped with a note, and so is a list with none left.
+ */
+function guides(out: Obj, r: Reader): void {
+  const v = out.guides
+  if (!Array.isArray(v)) {
+    r.note('guides that were not a list (dropped)')
+    delete out.guides
+    return
+  }
+  if (v.length > MAX_GUIDES) r.note(`an artboard with more than ${count(MAX_GUIDES)} guides (cut to ${count(MAX_GUIDES)})`)
+  const list: Obj[] = []
+  for (const g of v.slice(0, MAX_GUIDES)) {
+    const at = isObj(g) ? r.number(g.at, 'a guide') : undefined
+    if (!isObj(g) || (g.axis !== 'x' && g.axis !== 'y') || at === undefined) {
+      r.note('a guide that was not well formed (dropped)')
+      continue
+    }
+    list.push({ ...kept(g, 'guide', r), axis: g.axis, at: clamp(at, -MAX_COORD, MAX_COORD) })
+  }
+  if (list.length) out.guides = list
+  else {
+    if (!v.length) r.note('an empty list of guides (dropped)')
+    delete out.guides
+  }
+}
+
+/** A layout grid's columns or rows: a whole count from 1 to 1,000 (cut past it; dropped below 1), gutter and margin 0 to 1e5. */
+function gridTrack(v: unknown, r: Reader): Obj | undefined {
+  const n = isObj(v) ? r.number(v.count, 'a layout grid count') : undefined
+  if (!isObj(v) || n === undefined || Math.round(n) < 1) {
+    r.note(`a layout grid count that was not a whole number from 1 to ${count(MAX_TRACKS)} (dropped)`)
+    return undefined
+  }
+  let c = Math.round(n)
+  if (c !== n) r.note('a layout grid count that was not a whole number (rounded)')
+  if (c > MAX_TRACKS) {
+    r.note(`a layout grid with more than ${count(MAX_TRACKS)} columns or rows (cut to ${count(MAX_TRACKS)})`)
+    c = MAX_TRACKS
+  }
+  const out = kept(v, 'gridTrack', r)
+  out.count = c
+  out.gutter = r.num(v, 'gutter', 0, 0, MAX_SIZE)
+  out.margin = r.num(v, 'margin', 0, 0, MAX_SIZE)
+  return out
+}
+
+/**
+ * An artboard's layout grid (R25): a square size from 1 to 1,000, columns and rows (gridTrack) and a color; a part
+ * that isn't one is dropped with a note, and so is a grid with nothing left to draw.
+ */
+function layoutGrid(out: Obj, r: Reader): void {
+  const v = out.grid
+  if (!isObj(v)) {
+    r.note('a layout grid that was not well formed (dropped)')
+    delete out.grid
+    return
+  }
+  const g = kept(v, 'layoutGrid', r)
+  if (g.size !== undefined) {
+    const size = r.number(g.size, 'a layout grid size')
+    if (size === undefined) {
+      r.note('a layout grid size that was not a number (dropped)')
+      delete g.size
+    } else {
+      g.size = clamp(size, 1, MAX_GRID_SIZE)
+      if (g.size !== size) r.note(`a layout grid size outside 1 to ${count(MAX_GRID_SIZE)} (set to ${g.size})`)
+    }
+  }
+  for (const k of ['columns', 'rows'] as const) {
+    if (g[k] === undefined) continue
+    const t = gridTrack(g[k], r)
+    if (t) g[k] = t
+    else delete g[k]
+  }
+  if (g.color !== undefined && !isColor(g.color)) {
+    r.note('a layout grid color that was not a hex color (dropped)')
+    delete g.color
+  }
+  if (g.size === undefined && g.columns === undefined && g.rows === undefined) {
+    r.note('a layout grid with nothing to draw (dropped)')
+    delete out.grid
+    return
+  }
+  out.grid = g
+}
+
 function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; scope: Scope }[]): Obj {
   if (!isObj(a)) damaged('an artboard is not an object')
   const out = kept(a, 'artboard', r)
@@ -1279,6 +1385,8 @@ function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; sc
     }
   }
   if (out.diagrams !== undefined) pending.push({ board: out, raw: out.diagrams, scope })
+  if (out.guides !== undefined) guides(out, r)
+  if (out.grid !== undefined) layoutGrid(out, r)
   return out
 }
 

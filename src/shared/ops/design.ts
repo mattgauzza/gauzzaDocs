@@ -10,9 +10,12 @@ import { importSvg, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import type { FontSource } from '../design/fonts'
-import type { Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, Layer, Override, Paint, TextRun } from '../design/types'
+import type {
+  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextRun
+} from '../design/types'
 import {
-  LIMIT, MAX_LAYERS, MAX_SVG_MARKUP, type Past, SVG_LAYERS_FULL, layerCount, limitsOf, pastLimit, pastZipLimit, svgMarkupIn, svgMarkupOf
+  LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, layerCount, limitsOf, pastLimit, pastZipLimit,
+  svgMarkupIn, svgMarkupOf
 } from '../design/validate'
 import type { AgentOp } from '../types'
 import {
@@ -68,6 +71,14 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 onto the layers, each taking the keys its type has
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
+ *   guide { action: add, axis: x|y, at } -> { index }    { action: move, index, at }    { action: remove, index }
+ *                                               { action: clear }: the artboard's ruler guides (R25), numbered from 0
+ *                                                 in the order added; `at` is held like a coordinate, to 0.01
+ *   grid { size?, columns?, rows?, color?, none? } -> { grid }: the artboard's layout grid, merged over the one there
+ *                                                 (null takes a part away); size 1 to 1,000, columns and rows
+ *                                                 { count 1 to 1,000, gutter?, margin? } or "count,gutter,margin",
+ *                                                 color hex (#ff00001a when left out); none: true removes it.
+ *                                                 Guides and the grid are editor aids: nothing draws them but the canvas
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
  *   svg { svg, name?, parent?, index?, x?, y? } -> { id, removed, kept }      svg { get: layer | true } -> { svg }
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
@@ -141,7 +152,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'guide', 'grid', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -192,6 +203,10 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return flipOp(d, op)
     case 'pasteStyle':
       return pasteStyleOp(d, op)
+    case 'guide':
+      return guideOp(d, op)
+    case 'grid':
+      return gridOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -305,11 +320,13 @@ function readOp(d: Draft, op: AgentOp): unknown {
   }
   const styles = { colors: d.design.styles?.colors ?? [], text: d.design.styles?.text ?? [] }
   const components = (d.design.components ?? []).map(c => ({ id: c.id, name: c.name }))
-  const artboards = d.design.artboards.map(a => ({ id: a.id, name: a.name, width: a.width, height: a.height }))
+  const artboards = d.design.artboards.map(a => ({
+    id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {})
+  }))
   if (str(op, 'format') !== 'text') {
     return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components }
   }
-  const out: string[] = ['Artboards:', ...artboards.map(a => `  ${a.id}  ${a.name}  ${fmt(a.width)}x${fmt(a.height)}`)]
+  const out: string[] = ['Artboards:', ...d.design.artboards.map(a => `  ${a.id}  ${a.name}  ${fmt(a.width)}x${fmt(a.height)}${aidsOf(a)}`)]
   for (const b of op.allArtboards === true ? d.design.artboards : [board]) {
     const lines = linesOf(b)
     out.push(`Layers on ${b.name}:`, ...(lines.length ? lines.map(x => '  ' + x) : ['  (none)']))
@@ -1020,6 +1037,117 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
     d.changes.push({ verb: `deleted artboard ${named(board.name)}`, names: [] })
   }
   return { id: board.id }
+}
+
+/** How many of something: "1 guide", "3 guides". */
+const counted = (n: number, one: string): string => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`
+
+/** What an artboard line says of its guides and layout grid: ", 3 guides, 8 px grid, grid 12 columns" (R25). */
+function aidsOf(a: Artboard): string {
+  const parts: string[] = []
+  if (a.guides?.length) parts.push(counted(a.guides.length, 'guide'))
+  const g = a.grid
+  if (g?.size !== undefined) parts.push(`${fmt(g.size)} px grid`)
+  const tracks = [g?.columns && counted(g.columns.count, 'column'), g?.rows && counted(g.rows.count, 'row')].filter(Boolean)
+  if (tracks.length) parts.push(`grid ${tracks.join(' and ')}`)
+  return parts.map(p => `, ${p}`).join('')
+}
+
+/** A guide's place: held like a coordinate and rounded to 0.01. */
+const guideAt = (v: unknown): number => Math.round(coord('at', v) * 100) / 100 + 0
+
+/**
+ * Changes `board`'s ruler guides as a guide op says (add, move, remove or clear), in place, and gives the index of the
+ * guide added, moved or removed, or null when nothing changed (clearing none). The list goes when it's left empty, so
+ * an artboard without guides is written as before. The canvas previews a guide drag with this, on a copy.
+ */
+export function changeGuides(board: Artboard, op: AgentOp): number | null {
+  const action = oneOf('action', op.action, ['add', 'move', 'remove', 'clear'] as const)
+  const list: RulerGuide[] = board.guides ? [...board.guides] : []
+  const index = (): number => {
+    const i = number('index', op.index)
+    if (!Number.isInteger(i) || i < 0 || i >= list.length) {
+      throw new OpError(`No guide ${op.index}. This artboard has ${counted(list.length, 'guide')}${list.length ? ', numbered from 0' : ''}.`)
+    }
+    return i
+  }
+  let at: number
+  if (action === 'add') {
+    list.push({ axis: oneOf('axis', op.axis, ['x', 'y'] as const), at: guideAt(op.at) })
+    at = list.length - 1
+  } else if (action === 'move') {
+    at = index()
+    list[at] = { ...list[at], at: guideAt(op.at) }
+  } else if (action === 'remove') {
+    at = index()
+    list.splice(at, 1)
+  } else {
+    if (!list.length) return null
+    list.length = 0
+    at = 0
+  }
+  if (list.length) board.guides = list
+  else delete board.guides
+  return at
+}
+
+/** The artboard's ruler guides (R25): add, move, remove or clear, one step each. */
+function guideOp(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  const index = changeGuides(board, op)
+  if (index === null) return {}
+  d.changes.push({ verb: 'changed guides', names: [] })
+  return op.action === 'clear' ? {} : { index }
+}
+
+/** Columns or rows as the grid op takes them: `{ count, gutter?, margin? }` or "count,gutter,margin". */
+function trackOf(key: 'columns' | 'rows', v: unknown): GridTrack {
+  let o: Record<string, unknown>
+  if (typeof v === 'string' || typeof v === 'number') {
+    const [count, gutter, margin] = String(v).split(',').map(s => s.trim())
+    o = { count, gutter: gutter || 0, margin: margin || 0 }
+  } else if (v && typeof v === 'object' && !Array.isArray(v)) o = v as Record<string, unknown>
+  else throw new OpError(`${key} must be { count, gutter?, margin? } or "count,gutter,margin"`)
+  const count = number(`${key} count`, o.count)
+  if (Number.isInteger(count) && count > MAX_TRACKS) throw new OpError(TOO_LONG.tracks)
+  if (!Number.isInteger(count) || count < 1) throw new OpError(`${key} count must be a whole number from 1 to ${MAX_TRACKS.toLocaleString('en-US')}`)
+  return {
+    count,
+    gutter: number(`${key} gutter`, o.gutter ?? 0, 0, MAX_SIZE),
+    margin: number(`${key} margin`, o.margin ?? 0, 0, MAX_SIZE)
+  }
+}
+
+/**
+ * The artboard's layout grid (R25), merged over the one it has: each part given replaces that part, and null (or
+ * "none") takes it away. `none: true` removes the grid. A grid left with no size, columns or rows is refused, since it
+ * would draw nothing.
+ */
+function gridOp(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  if (op.none === true) {
+    if (!board.grid) return {}
+    delete board.grid
+    d.changes.push({ verb: 'changed the layout grid', names: [] })
+    return {}
+  }
+  const given = (['size', 'columns', 'rows', 'color'] as const).filter(k => op[k] !== undefined)
+  if (!given.length) throw new OpError('"grid" needs size, columns, rows, color or none')
+  const grid: LayoutGrid = { ...board.grid }
+  for (const k of given) {
+    const v = op[k]
+    if (v === null || v === 'none') delete grid[k]
+    else if (k === 'size') grid.size = number('size', v, 1, MAX_GRID_SIZE)
+    else if (k === 'color') {
+      const c = hexColor(v)
+      if (!c) throw new OpError('color must be a hex color, like #ff00001a')
+      grid.color = c
+    } else grid[k] = trackOf(k, v)
+  }
+  if (grid.size === undefined && !grid.columns && !grid.rows) throw new OpError('A layout grid needs a size, columns or rows.')
+  board.grid = grid
+  d.changes.push({ verb: 'changed the layout grid', names: [] })
+  return { grid }
 }
 
 function styleOp(d: Draft, op: AgentOp): unknown {

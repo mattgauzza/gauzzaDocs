@@ -108,6 +108,16 @@ edit, or a whole `apply` batch, is one undo step.
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side
+- `guide { action: "add", axis: "x" | "y", at }` -> `{ index }`, `{ action: "move", index, at }` -> `{ index }`,
+  `{ action: "remove", index }` -> `{ index }`, `{ action: "clear" }`: the artboard's ruler guides, at most 1,000. x is a
+  vertical line `at` px from the left, y a horizontal one `at` px down; `at` is rounded to 0.01. They're numbered from
+  0 in the order they were added (`read` lists them in `artboards` as `guides`, and the text artboard line ends with
+  ", 3 guides"). Guides help the person line things up on the canvas; nothing else draws them, not even an export
+- `grid { size?, columns?, rows?, color?, none? }` -> `{ grid }`: the artboard's layout grid, merged over the one it
+  has. `size` (1 to 1,000) draws square lines that far apart; `columns` and `rows` are `{ count, gutter?, margin? }` or
+  "count,gutter,margin" (count 1 to 1,000, gutter and margin in px), sharing what's left between the margins equally;
+  `color` is the tint (`#ff00001a` when left out). null takes one part away and `none: true` the whole grid. The
+  artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
 - `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
   (a rename moves every layer that uses the style to the new name)
 - `svg { svg, name?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning it

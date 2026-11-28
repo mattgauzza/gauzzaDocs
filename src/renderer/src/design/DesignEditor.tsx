@@ -91,6 +91,8 @@ function fitZoom(design: Design, width: number, height: number): number {
 let editors = 0
 /** View > Snap to layers: on until switched off, kept for the session and shared by every open design. */
 let snapOn = true
+/** View > Rulers (off until switched on), Guides and Layout grid (on until switched off): for the session, as snapping (R25). */
+const view = { rulers: false, guides: true, grid: true }
 
 const fontKey = (r: FontRef) => `${r.family.toLowerCase()}|${r.weight}|${r.style}|${r.postscript ?? ''}`
 
@@ -166,12 +168,23 @@ export default function DesignEditor(props: EditorProps) {
   }, [sel])
   const handleRef = useRef<EditorHandle | null>(null)
   const [, redraw] = useState(0)
-  const toggleSnap = () => {
-    snapOn = !snapOn
+  /** The menus' check marks changed: the shell builds its menus again only for a new handle. */
+  const remenu = () => {
     redraw(n => n + 1)
-    // the shell builds its menus again only for a new handle, and the check mark has changed
     if (handleRef.current) props.setHandle((handleRef.current = { ...handleRef.current }))
   }
+  const toggleSnap = () => {
+    snapOn = !snapOn
+    remenu()
+  }
+  /** View > Rulers, Guides or Layout grid on or off: no design changes, so nothing is ended or undone. */
+  const toggleView = (k: keyof typeof view, on = !view[k]) => {
+    if (view[k] === on) return
+    view[k] = on
+    remenu()
+  }
+  /** Where the rulers go while they're on: beside the canvas, over the strips it leaves for them. */
+  const [rulerHost, setRulerHost] = useState<HTMLDivElement | null>(null)
   const [tool, setToolState] = useState<Tool>('select')
   const toolRef = useRef<Tool>('select')
   const pictureInput = useRef<HTMLInputElement>(null)
@@ -700,6 +713,8 @@ export default function DesignEditor(props: EditorProps) {
         else if (here && key === 'k' && e.shiftKey) run = () => L.setTool('image')
         // the 7 key by its place, as in Illustrator (a layout may type another character there)
         else if (here && e.code === 'Digit7' && !e.shiftKey) run = () => void L.mask()
+        // the 4 key by its place too: Shift turns it into another character on most layouts
+        else if (here && e.code === 'Digit4' && e.shiftKey) run = () => L.toggleView('grid')
       } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'Digit7') {
         run = L.unmask
       } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyK') {
@@ -716,6 +731,7 @@ export default function DesignEditor(props: EditorProps) {
         const step = e.shiftKey ? 10 : 1
         if (key === 'escape') run = toolRef.current !== 'select' ? () => L.setTool('select') : s.ids.length || s.scope ? L.escape : null
         else if (!e.shiftKey && TOOL_KEYS[key]) run = () => L.setTool(TOOL_KEYS[key])
+        else if (e.shiftKey && e.code === 'KeyR') run = () => L.toggleView('rulers')
         else if (!s.ids.length) run = null
         else if (key === 'delete' || key === 'backspace') run = L.remove
         // by the key's place, as the 7 of the mask keys is
@@ -801,6 +817,10 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Zoom out', run: () => zoomBy(-1) },
         { label: 'Fit artboards', run: fit },
         { label: '', sep: true },
+        { label: 'Rulers', shortcut: 'Shift+R', checked: view.rulers, run: () => live.current.toggleView('rulers') },
+        { label: 'Guides', checked: view.guides, run: () => live.current.toggleView('guides') },
+        { label: 'Layout grid', shortcut: 'Ctrl+Shift+4', checked: view.grid, run: () => live.current.toggleView('grid') },
+        { label: '', sep: true },
         { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
       ]
     }
@@ -808,11 +828,11 @@ export default function DesignEditor(props: EditorProps) {
   }
   const live = useRef({
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView
   })
   live.current = {
     agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView
   }
 
   useEffect(() => {
@@ -961,37 +981,44 @@ export default function DesignEditor(props: EditorProps) {
             onMove={(id, parent, index) => void userOps(board.id, [{ op: 'move', layer: id, to: { parent, index } }])}
           />
         )}
-        <div className="de-canvas" ref={scroller} tabIndex={-1}>
-          {failed ? (
-            <div className="editor-placeholder">{failed}</div>
-          ) : !drawn || !fonts ? (
-            <div className="editor-placeholder">Loading fonts</div>
-          ) : (
-            <Canvas
-              file={file}
-              fonts={fonts}
-              draw={draw}
-              boards={drawn.boards}
-              zoom={z}
-              ready={zoom !== null}
-              pad={PAD}
-              gap={GAP}
-              sel={sel}
-              flash={flash}
-              reveal={reveal}
-              active={props.active}
-              snap={snapOn}
-              tool={tool}
-              onTool={setTool}
-              onSay={say}
-              scroller={scroller}
-              onSelect={select}
-              onOps={userOps}
-              texts={texts}
-              onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
-              panelEdit={panelEdit}
-            />
-          )}
+        <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>
+          {view.rulers && <div className="de-rulers" ref={setRulerHost} />}
+          <div className="de-canvas" ref={scroller} tabIndex={-1}>
+            {failed ? (
+              <div className="editor-placeholder">{failed}</div>
+            ) : !drawn || !fonts ? (
+              <div className="editor-placeholder">Loading fonts</div>
+            ) : (
+              <Canvas
+                file={file}
+                fonts={fonts}
+                draw={draw}
+                boards={drawn.boards}
+                zoom={z}
+                ready={zoom !== null}
+                pad={PAD}
+                gap={GAP}
+                sel={sel}
+                flash={flash}
+                reveal={reveal}
+                active={props.active}
+                snap={snapOn}
+                rulers={view.rulers ? rulerHost : null}
+                guides={view.guides}
+                grid={view.grid}
+                onShowGuides={() => toggleView('guides', true)}
+                tool={tool}
+                onTool={setTool}
+                onSay={say}
+                scroller={scroller}
+                onSelect={select}
+                onOps={userOps}
+                texts={texts}
+                onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
+                panelEdit={panelEdit}
+              />
+            )}
+          </div>
         </div>
         <Props
           design={file.design}

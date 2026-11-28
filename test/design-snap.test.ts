@@ -114,3 +114,27 @@ test('a point snaps to the nearest line on each axis', () => {
   assert.equal(s.guides.length, 1)
   assert.deepEqual(snapPoint([310, 100], t, 6).pt, [310, 100])
 })
+
+test('a box catches on a guide when guides are shown, and not when they are hidden', () => {
+  const b: Artboard = { ...board(), guides: [{ axis: 'x', at: 100 }, { axis: 'y', at: 333 }] }
+  // x 98: 2 px from the guide at 100 (and far from the artboard's lines)
+  const shown = snapBox(box(98, 330), snapTargets(b, new Set(), { guides: true }), 6)
+  assert.equal(shown.dx, 2)
+  assert.equal(shown.dy, 3)
+  assert.deepEqual(shown.guides.map(g => [g.axis, g.at]), [['x', 100], ['y', 333]])
+  const hidden = snapBox(box(98, 330), snapTargets(b, new Set(), { guides: false }), 6)
+  assert.deepEqual([hidden.dx, hidden.dy], [0, 0])
+  assert.equal(snapBox(box(98, 330), snapTargets(b, new Set()), 6).dx, 0, 'left out unless asked for')
+})
+
+test('a box edge 3 px from a layout grid column edge snaps to it when the grid is shown', () => {
+  // 4 columns, 20 gutter, 40 margin on 1000: columns 215 wide, edges at 40, 255, 275, 490, 510, 725, 745, 960
+  const b: Artboard = { ...board(), grid: { columns: { count: 4, gutter: 20, margin: 40 } } }
+  const s = snapBox(box(258, 200, 50, 50), snapTargets(b, new Set(), { grid: true }), 6)
+  assert.equal(s.dx, -3)
+  assert.equal(s.guides[0].at, 255)
+  assert.equal(snapBox(box(258, 200, 50, 50), snapTargets(b, new Set(), { grid: false }), 6).dx, 0)
+  // a square grid's lines catch too
+  const sq: Artboard = { ...board(), grid: { size: 64 } }
+  assert.deepEqual(snapPoint([130, 7], snapTargets(sq, new Set(), { grid: true }), 6).pt, [128, 7])
+})

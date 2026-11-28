@@ -64,9 +64,18 @@ export interface Diagram {
   links: { from: string; to: string; layer: string; label?: string }[]
   containers: { id: string; layer: string; in?: string }[]
 }
+/** A ruler guide (R25): `axis: 'x'` is a vertical line at x = `at`, in artboard coordinates. An editor aid, never drawn. */
+export interface RulerGuide { axis: 'x' | 'y'; at: number }
+/** Columns or rows of a layout grid: `count` of them between `margin`s, `gutter` apart, sharing what's left equally. */
+export interface GridTrack { count: number; gutter: number; margin: number }
+/** A layout grid (R25): square lines every `size` px, columns and rows, tinted `color` (#ff00001a when left out). */
+export interface LayoutGrid { size?: number; columns?: GridTrack; rows?: GridTrack; color?: string }
 export interface Artboard {
   id: string; name: string; width: number; height: number; background: Paint | null
   layers: Layer[]; animation?: { duration: number; fps: number; loop: boolean }; diagrams?: Diagram[]
+  /** ruler guides, at most 1,000 (R25): keys 0.2.0 keeps as unknown; only the canvas overlay draws them */
+  guides?: RulerGuide[]
+  grid?: LayoutGrid
 }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles

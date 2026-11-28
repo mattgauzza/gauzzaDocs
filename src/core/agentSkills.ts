@@ -195,6 +195,11 @@ drawn, so the text stays as typed. A run in a runs list can set them too.
 Give layers the look of another with copy-style. Each one takes what its kind has, so text takes the color, font and
 size but not a radius: \`gdocs design copy-style post.gdesign --from Card --layers Card2,Card3\`.
 
+Guides and a layout grid help the person line things up on the canvas. They show only in the editor and never in an
+export, so to line layers up yourself use align and distribute. Add them when the person asks:
+\`gdocs design guide post.gdesign --add x:540\` or \`gdocs design grid post.gdesign --columns 12,20,40\` (12 columns, 20 px
+apart, 40 px from each side). read lists the guides with --json, numbered from 0, for --move 0:600 and --remove 0.
+
 Group related layers, so they move and line up together:
 
 \`\`\`
