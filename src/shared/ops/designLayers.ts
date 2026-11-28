@@ -561,7 +561,8 @@ export function styleKeysFor(type: string): string[] {
  * A layer's style as props `set` takes (STYLE_KEYS, the ones its type has): what it leaves out at its default is given
  * as that default (no stroke as "none", no shadows as an empty list), so pasting it makes another layer look the same.
  * A paint is #hex, style:<name>, "none" or a gradient; with `resolve`, a color style becomes its color, for a design
- * that may not have that style. Text's letter spacing and line height are given only when its first run sets them.
+ * that may not have that style. Text's letter spacing is always given (0 when its first run sets none); its line
+ * height only when the run sets one.
  */
 export function styleProps(design: Design, l: Layer, opts: { resolve: boolean }): Record<string, unknown> {
   const paint = (p: Paint | null | undefined): unknown => {
@@ -594,7 +595,9 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
     out.size = run.size
     out.weight = run.font.weight
     out.italic = run.font.style === 'italic'
-    if (typeof run.letterSpacing === 'number') out.letterSpacing = run.letterSpacing
+    // letter spacing left out is 0, so it's always given; line height has no value meaning "left out", so it's given
+    // only when the run sets one
+    out.letterSpacing = fin(run.letterSpacing, 0)
     if (typeof run.lineHeight === 'number') out.lineHeight = run.lineHeight
   }
   return out

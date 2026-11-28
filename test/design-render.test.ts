@@ -688,6 +688,22 @@ test('a 1a layer with one shadow draws exactly the filter it drew before several
   assert.match(svg, /filter="url\(#f-r1-1\)"/)
 })
 
+test('a 1a group with its own shadow and plain children draws exactly the filter it drew before', async () => {
+  const kid = (id: string, x: number, more: Partial<Layer> = {}) => rect(id, id, { ...box(x, 20, 100, 50), ...more })
+  const g = {
+    ...base, ...box(10, 20, 260, 50), id: 'g1', name: 'G', type: 'group', shadow: { x: 2, y: 3, blur: 4, color: '#00000080' },
+    children: [kid('k1', 10), kid('k2', 170, { stroke: { type: 'color', color: '#000000' }, strokeWidth: 6 })]
+  } as Layer
+  // captured from this commit's parent (b178702)
+  assert.equal(
+    filterOf(await drawn(g)),
+    '<filter id="f-g1-1" filterUnits="userSpaceOnUse" x="-9" y="-5" width="304" height="100" color-interpolation-filters="sRGB">' +
+      '<feGaussianBlur in="SourceAlpha" stdDeviation="2"/><feOffset dx="2" dy="3" result="o"/>' +
+      '<feFlood flood-color="#000000" flood-opacity="0.502"/><feComposite in2="o" operator="in" result="s"/>' +
+      '<feMerge result="m"><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+  )
+})
+
 test('several shadows, spread and inner shadows draw in one filter that survives cleanSvg', async () => {
   const two = await drawn(rect('r1', 'R', { shadows: [drop(), drop({ y: 12, blur: 24 })] }))
   assert.equal(filterOf(two).match(/<feOffset /g)?.length, 2)

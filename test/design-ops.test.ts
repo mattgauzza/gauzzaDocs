@@ -1483,3 +1483,57 @@ test('the style clipboard keeps style references for the same design and colors 
   assert.deepEqual(byName(pasted.file, 'E').fill, { type: 'color', color: '#1a73e8' })
   clearStyle()
 })
+
+test('a pasted style keeps a color style only where the design has it, whatever its id (Ruling 18)', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'style', color: 'Brand=#1a73e8' },
+    { op: 'add', type: 'rect', props: { name: 'B', fill: 'style:Brand', stroke: '#000000' } },
+    { op: 'add', type: 'ellipse', props: { name: 'E' } }
+  )
+  clearStyle()
+  copyStyle(f.design, byName(f, 'B'))
+  // the target has the style: the reference stays
+  assert.equal(styleToPaste(f.design)?.fill, 'style:Brand')
+  assert.equal(styleToPaste(f.design)?.stroke, '#000000')
+  // renamed between copy and paste, in the same design: its color, and the paste goes through
+  const renamed = (await run(f, services, { op: 'style', rename: { from: 'Brand', to: 'Blue' } })).file
+  const style = styleToPaste(renamed.design)!
+  assert.equal(style.fill, '#1a73e8')
+  const pasted = await run(renamed, services, { op: 'pasteStyle', layers: ['E'], style })
+  assert.deepEqual(byName(pasted.file, 'E').fill, { type: 'color', color: '#1a73e8' })
+  // a copy of the file with the same id, without the style: its color
+  const twin = structuredClone(f.design)
+  twin.styles.colors = []
+  assert.equal(twin.id, f.design.id)
+  assert.equal(styleToPaste(twin)?.fill, '#1a73e8')
+  // the source already pointed at a style its design lacks: no color to give, so the fill isn't pasted
+  const dangling = structuredClone(f.design)
+  const b = dangling.artboards[0].layers.find(l => l.name === 'B')!
+  b.fill = { type: 'style', ref: 'Gone' }
+  copyStyle(dangling, b)
+  const held = styleToPaste(dangling)!
+  assert.equal('fill' in held, false)
+  assert.equal(held.stroke, '#000000')
+  clearStyle()
+})
+
+test('pasted text always takes letter spacing, and a paste no layer can take is refused', async () => {
+  const { file, services } = await fresh()
+  const { file: f } = await run(
+    file, services,
+    { op: 'add', type: 'text', props: { name: 'Spaced', text: 'Wide', letterSpacing: 4 } },
+    { op: 'add', type: 'text', props: { name: 'Plain', text: 'Tight' } },
+    { op: 'add', type: 'group', props: { name: 'G' } },
+    { op: 'add', type: 'rect', props: { name: 'R' } }
+  )
+  assert.equal(styleProps(f.design, byName(f, 'Plain'), { resolve: false }).letterSpacing, 0)
+  const back = byName((await run(f, services, { op: 'pasteStyle', from: 'Plain', layers: ['Spaced'] })).file, 'Spaced')
+  assert.ok(back.type === 'text' && back.runs.every(r => r.letterSpacing === 0))
+  // a group takes no fill, so only the rect is written
+  const some = await run(f, services, { op: 'pasteStyle', layers: ['G', 'R'], style: { fill: '#ff0000' } })
+  assert.deepEqual(some.result.ids, [byName(f, 'R').id])
+  assert.equal(some.summary, 'pasted a style onto R')
+  await assert.rejects(applyDesignOp(f, { op: 'pasteStyle', layers: ['G'], style: { fill: '#ff0000' } }, services), { message: 'None of these layers take that style.' })
+})

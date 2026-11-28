@@ -90,8 +90,11 @@ edit, or a whole `apply` batch, is one undo step.
   horizontally" or "flipped vertically"
 - `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
   `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, opacity, blend, shadows, blur, radius, and
-  for text font, size, weight, italic, letterSpacing and lineHeight (a text's color is its fill). Each layer takes only
-  what its type has, so a radius never reaches an ellipse. Give one of `from` or `style`
+  for text font, size, weight, italic, letterSpacing and lineHeight (a text's color is its fill). From a layer,
+  letterSpacing is always copied (0 when it sets none) but lineHeight only when its text sets one, so text without
+  one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
+  take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
+  `style`
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side

@@ -873,7 +873,8 @@ function flipOp(d: Draft, op: AgentOp): unknown {
 /**
  * Pastes a style onto layers (R24): the look of `from` (a layer on this artboard) or `style` (props, STYLE_KEYS only).
  * Each layer takes the keys its type has, through writeProps, so a rect's radius never reaches an ellipse and text
- * takes a fill as its color. The layer the style comes from is left as it is.
+ * takes a fill as its color. The layer the style comes from is left as it is, and so is a layer that takes none of
+ * the style's keys; when no layer takes any, it's refused.
  */
 function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   const given = (v: unknown) => v !== undefined && v !== null && v !== ''
@@ -894,15 +895,16 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
     style = s as Record<string, unknown>
     for (const k of Object.keys(style)) if (!STYLE_KEYS.includes(k)) throw new OpError(`A style doesn't take "${k}". It takes: ${STYLE_KEYS.join(', ')}`)
   }
-  const onto = layers.filter(l => l !== source)
-  if (!onto.length) throw new OpError('Pick layers to paste the style onto.')
-  for (const l of onto) {
-    const takes = styleKeysFor(l.type)
-    // in STYLE_KEYS order, whatever order the style was given in, so a font comes before its weight
-    const props: Record<string, unknown> = {}
-    for (const k of takes) if (k in style) props[k] = style[k]
-    if (Object.keys(props).length) writeProps(d, board, l, props)
-  }
+  const others = layers.filter(l => l !== source)
+  if (!others.length) throw new OpError('Pick layers to paste the style onto.')
+  // each layer with the keys its type takes, in STYLE_KEYS order whatever order the style came in (a font before its
+  // weight); a layer that takes none of them is left out
+  const writes = others
+    .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style).map(k => [k, style[k]])) }))
+    .filter(w => Object.keys(w.props).length)
+  if (!writes.length) throw new OpError('None of these layers take that style.')
+  for (const w of writes) writeProps(d, board, w.l, w.props)
+  const onto = writes.map(w => w.l)
   refit(board, new Set(onto.map(l => l.id)))
   d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
   return { ids: onto.map(l => l.id) }

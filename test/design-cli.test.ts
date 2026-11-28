@@ -124,9 +124,13 @@ test('copy-style --from Red --layers Blue gives Blue the look of Red, and --styl
   assert.match(out, new RegExp(`Pasted the style onto ${blue.id}\\.`))
   ok(['design', 'copy-style', file, '--style', '{"opacity":0.5}', '--layers', 'Blue'])
   assert.equal((await layersOf())[1].opacity, 0.5)
-  const both = gdocs(['design', 'copy-style', file, '--layers', 'Blue'])
+  const either = /Give either --from \(a layer\) or --style \(its properties\)/
+  const neither = gdocs(['design', 'copy-style', file, '--layers', 'Blue'])
+  assert.notEqual(neither.code, 0)
+  assert.match(neither.stderr, either)
+  const both = gdocs(['design', 'copy-style', file, '--from', 'Red', '--style', '{"opacity":0.5}', '--layers', 'Blue'])
   assert.notEqual(both.code, 0)
-  assert.match(both.stderr, /Give either --from \(a layer\) or --style \(its properties\)/)
+  assert.match(both.stderr, either)
 })
 
 test('svg --name Mark - with a script inside reports that it removed a script', () => {
