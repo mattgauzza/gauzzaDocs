@@ -9,6 +9,7 @@ import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, imageInfo } from '../../../shared
 import type { Artboard, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
+import { type DesignDoc, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
@@ -17,7 +18,7 @@ import { stepZoom } from '../shell/zoom'
 import { Canvas, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Library } from './Library'
-import { type AlignEdge, Props } from './Props'
+import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
@@ -437,6 +438,59 @@ export default function DesignEditor(props: EditorProps) {
   const editAsks = useRef(0)
   // once a session starts the ask is done, so a canvas drawn afresh never starts it again
   useEffect(() => texts.listen(({ type }) => type === 'start' && setEditRequest(null)), [texts])
+  // the panel shows the selected text's styles while a session goes on (Ruling 24), so it's drawn again as they change
+  // (a caret moving while typing changes nothing it shows, so that alone doesn't draw it again)
+  const [, textChanged] = useState(0)
+  const ranged = useRef(false)
+  useEffect(
+    () =>
+      texts.listen(({ type, session: s }) => {
+        const now = type !== 'end' && s.sel.end > s.sel.start
+        if (type === 'select' && !now && !ranged.current) return
+        ranged.current = now
+        textChanged(n => n + 1)
+      }),
+    [texts]
+  )
+  /**
+   * Styles the text selected in the session under way (Ruling 24). With none selected (a caret, or the session ended as
+   * focus left it) the panel's change goes on the whole layer as one step, as it always has. `refocus`: the text gets
+   * focus back, so typing and Ctrl+B, I and U go on.
+   */
+  const styleText = (board: string, id: string, patch: Record<string, unknown>, refocus?: boolean) => {
+    const style: Record<string, unknown> = { ...patch }
+    if (typeof style.color === 'string') {
+      try {
+        const doc: DesignDoc = { design: fileRef.current.design, assets: fileRef.current.assets, services: {} }
+        style.color = paintOf(doc, 'color', style.color)
+      } catch (e) {
+        return say((e as Error)?.message || String(e))
+      }
+    }
+    if (texts.style(style)) return refocus && texts.focus()
+    void texts.end()
+    void userOps(board, [{ op: 'set', layer: id, props: patch }])
+  }
+  /** A text session's preview names faces the loaded fonts don't cover: they're loaded (one load at a time, the newest kept). */
+  const previewFonts = useRef<{ busy: boolean; next: Design | null }>({ busy: false, next: null })
+  const loadPreviewFonts = (d: Design) => {
+    const built = fontsRef.current?.built
+    if (!built || !newFonts(built, d)) return
+    const q = previewFonts.current
+    q.next = d
+    if (q.busy) return
+    q.busy = true
+    const go = async () => {
+      while (q.next) {
+        const want = q.next
+        q.next = null
+        const had = fontsRef.current?.built
+        if (had && newFonts(had, want)) await loadFonts({ design: want, assets: fileRef.current.assets }).catch(() => {})
+      }
+      q.busy = false
+    }
+    void go()
+  }
   // an ask whose layer is gone (undone before its session started) is dropped, so a redo never starts one out of nowhere
   useEffect(() => {
     if (editRequest && !runsIn(fileRef.current.design, editRequest.board, editRequest.id)) setEditRequest(null)
@@ -933,6 +987,17 @@ export default function DesignEditor(props: EditorProps) {
     walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
     return out
   })() : []
+  // the text a session on the one picked layer has selected, which the panel's text styles go on (Ruling 24)
+  const session = texts.current
+  const textRange: TextRange | null =
+    session && board && session.board === board.id && session.id && !session.fresh && picked.length === 1 && picked[0].id === session.id && session.sel.end > session.sel.start
+      ? {
+          runs: session.runs,
+          start: session.sel.start,
+          end: session.sel.end,
+          apply: (patch, refocus) => styleText(session.board, session.id!, patch, refocus)
+        }
+      : null
   return (
     <div className="de-editor" ref={root}>
       <div className="toolbar de-toolbar">
@@ -1038,6 +1103,7 @@ export default function DesignEditor(props: EditorProps) {
                 onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
                 panelEdit={panelEdit}
                 editRequest={editRequest}
+                onPreviewFonts={loadPreviewFonts}
               />
             )}
           </div>
@@ -1045,7 +1111,10 @@ export default function DesignEditor(props: EditorProps) {
         <Props
           design={file.design}
           layers={picked}
+          textRange={textRange}
           onSet={(ids, p, liveChange) => {
+            // a text session under way goes in first (Ruling 8): focus left it for the panel, but its end may not have run yet
+            if (texts.current) void texts.end()
             // a panel preview stays until its op is in, so the layer never shows its old paint for a frame; the newest
             // preview (shown even if not yet rendered) is the one this set clears
             const done = panelSlot.sending()

@@ -1,7 +1,8 @@
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Point, boxOf } from '../../../shared/design/geometry'
 import { glyphStarts, graphemes, layoutText, onPathOf, pathPlacement, runSize, textRuns, textWidth } from '../../../shared/design/text'
-import type { TextLayer, TextRun } from '../../../shared/design/types'
+import type { FontRef, Paint, TextLayer, TextRun } from '../../../shared/design/types'
+import { otherFace } from '../../../shared/ops/designLayers'
 
 // Editing text on the canvas: where the caret can stand, and what typing does to a layer's runs. Pure (no DOM).
 // Every position comes from layoutText and the font's own shaping, so the caret sits where the next glyph is drawn.
@@ -206,4 +207,164 @@ export function spliceRuns(runs: TextRun[], start: number, end: number, insert: 
   })
   const left = out.filter(r => r.text !== '')
   return left.length ? left : [out[into]]
+}
+
+// ---------- part of a text styled from the canvas (Ruling 24) ----------
+
+/**
+ * A style given to part of a text: what the panel's Weight, Italic, Underline, Strikethrough, All caps and Color set, and
+ * Ctrl+B, I and U toggle. A key left out isn't touched; `color` null takes the run's own color off (the layer's fill
+ * shows), and false takes off underline, strike or caps (no key is left).
+ */
+export interface RangeStyle { weight?: number; italic?: boolean; underline?: boolean; strike?: boolean; caps?: boolean; color?: Paint | null }
+
+/** Each style over a range: on when every character has it, off when none does, mixed otherwise. */
+export type Toggle = 'on' | 'off' | 'mixed'
+export interface RangeState {
+  bold: Toggle; italic: Toggle; underline: Toggle; strike: Toggle; caps: Toggle
+  /** the weight every character has, else null */
+  weight: number | null
+  /** the color every character has (null: none of their own), else undefined */
+  color: Paint | null | undefined
+}
+
+/** Bold is a weight of 600 or more; Ctrl+B sets 700, or 400 to take it off. */
+export const isBold = (r: TextRun): boolean => (r.font?.weight ?? 400) >= 600
+
+/** JSON with an object's keys in order, so two runs written in another key order still compare as the same. */
+const stable = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
+  if (!v || typeof v !== 'object') return JSON.stringify(v)
+  const o = v as Record<string, unknown>
+  const keys = Object.keys(o).filter(k => o[k] !== undefined).sort()
+  return `{${keys.map(k => `${JSON.stringify(k)}:${stable(o[k])}`).join(',')}}`
+}
+/** Whether two runs draw the same apart from their text (false underline, strike or caps is the same as none). */
+const sameStyle = (a: TextRun, b: TextRun): boolean => {
+  const plain = (r: TextRun): string => {
+    const o: Record<string, unknown> = { ...r, text: undefined }
+    for (const k of ['underline', 'strike', 'caps']) if (!o[k]) delete o[k]
+    return stable(o)
+  }
+  return plain(a) === plain(b)
+}
+
+/** A face by family, weight and style, as keepFonts matches a run that names no postscript face. */
+const looseKey = (f: FontRef): string => `${String(f.family ?? '').toLowerCase()}|${f.weight}|${f.style}`
+
+/** One run with a style given. A weight or italic change goes through otherFace, as the panel's whole layer change does. */
+function styleRun(r: TextRun, patch: RangeStyle): TextRun {
+  const out: TextRun = { ...r }
+  if (patch.weight !== undefined || patch.italic !== undefined) {
+    out.font = otherFace(r.font, {
+      ...(patch.weight !== undefined ? { weight: patch.weight } : {}),
+      ...(patch.italic !== undefined ? { style: patch.italic ? ('italic' as const) : ('normal' as const) } : {})
+    })
+  }
+  for (const k of ['underline', 'strike', 'caps'] as const) {
+    if (patch[k] === true) out[k] = true
+    else if (patch[k] === false) delete out[k]
+  }
+  if (patch.color === null) delete out.color
+  else if (patch.color !== undefined) out.color = patch.color
+  return out
+}
+
+/**
+ * `runs` with the plain text from `start` to `end` given `patch`: the runs are split at the ends, the pieces between
+ * them styled, and neighbours that end up the same as a styled piece merged (runs away from the range stay as they
+ * are). A run whose weight or italic changes lets go of its packed face (otherFace) and takes a face these runs already
+ * pack with that family, weight and style, as keepFonts would when the op goes in; with none, the op packs one. An
+ * empty range, or a style every character already has, gives back `runs` itself. Every other field a run holds is
+ * kept, and the runs given aren't changed.
+ */
+export function styleRange(runs: TextRun[], start: number, end: number, patch: RangeStyle): TextRun[] {
+  const total = plainText(runs).length
+  const s = Math.max(0, Math.min(start, total))
+  const e = Math.max(0, Math.min(end, total))
+  if (e <= s || !runs.length) return runs
+  const packed = new Map<string, FontRef>()
+  for (const r of runs) if (r.font?.asset && !packed.has(looseKey(r.font))) packed.set(looseKey(r.font), r.font)
+  const pieces: { run: TextRun; styled: boolean }[] = []
+  let changed = false
+  let at = 0
+  for (const r of runs) {
+    const a = at
+    at += r.text.length
+    // the run before the range, in it and after it
+    const cut = [a, Math.max(a, Math.min(at, s)), Math.max(a, Math.min(at, e)), at]
+    for (let i = 0; i < 3; i++) {
+      if (cut[i + 1] <= cut[i]) continue
+      const text = r.text.slice(cut[i] - a, cut[i + 1] - a)
+      if (i !== 1) {
+        pieces.push({ run: { ...r, text }, styled: false })
+        continue
+      }
+      let run = styleRun({ ...r, text }, patch)
+      if (run.font !== r.font && !run.font.asset && !run.font.postscript) {
+        const face = packed.get(looseKey(run.font))
+        if (face) run = { ...run, font: { ...run.font, asset: face.asset, ...(face.postscript ? { postscript: face.postscript } : {}) } }
+      }
+      if (stable(run) !== stable({ ...r, text })) changed = true
+      pieces.push({ run, styled: true })
+    }
+  }
+  if (!changed) return runs
+  const out: { run: TextRun; styled: boolean }[] = []
+  for (const p of pieces) {
+    const last = out.at(-1)
+    if (last && (last.styled || p.styled) && sameStyle(last.run, p.run)) {
+      last.run = { ...last.run, text: last.run.text + p.run.text }
+      last.styled = true
+    } else out.push({ ...p })
+  }
+  return out.map(p => p.run)
+}
+
+/** The run whose style text typed at `index` takes: the character before it's, or the first run's at the start. */
+export function styleAt(runs: TextRun[], index: number): TextRun {
+  let at = 0
+  for (const r of runs) {
+    if (index > at && index <= at + r.text.length) return r
+    at += r.text.length
+  }
+  return index <= 0 ? runs[0] : runs[runs.length - 1]
+}
+
+/** The runs holding some of the text from `start` to `end` (the run typed text takes when the range is empty). */
+function runsOver(runs: TextRun[], start: number, end: number): TextRun[] {
+  if (end <= start) return runs.length ? [styleAt(runs, start)] : []
+  const over: TextRun[] = []
+  let at = 0
+  for (const r of runs) {
+    if (at < end && at + r.text.length > start) over.push(r)
+    at += r.text.length
+  }
+  return over
+}
+
+/** What the panel shows for the text from `start` to `end`: each style on, off or mixed, and the weight and color all share. */
+export function rangeState(runs: TextRun[], start: number, end: number): RangeState {
+  const over = runsOver(runs, start, end)
+  const toggle = (has: (r: TextRun) => boolean): Toggle => {
+    const n = over.filter(has).length
+    return n === 0 ? 'off' : n === over.length ? 'on' : 'mixed'
+  }
+  const weights = new Set(over.map(r => r.font?.weight ?? 400))
+  const colors = new Set(over.map(r => stable(r.color ?? null)))
+  return {
+    bold: toggle(isBold),
+    italic: toggle(r => r.font?.style === 'italic'),
+    underline: toggle(r => r.underline === true),
+    strike: toggle(r => r.strike === true),
+    caps: toggle(r => r.caps === true),
+    weight: weights.size === 1 ? [...weights][0] : null,
+    color: colors.size === 1 ? (over[0]?.color ?? null) : undefined
+  }
+}
+
+/** What Ctrl+B, I or U do to text in `state`: put the style on unless every character has it already. */
+export function toggleStyle(state: RangeState, key: 'bold' | 'italic' | 'underline'): RangeStyle {
+  const on = state[key] !== 'on'
+  return key === 'bold' ? { weight: on ? 700 : 400 } : { [key]: on }
 }

@@ -348,7 +348,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
  * of them; the op then takes a face of that family, weight and style the design already packs, or packs or outlines
  * the new one, as for any new text (keepFonts). The same face keeps them.
  */
-function otherFace(f: FontRef, change: Partial<Pick<FontRef, 'weight' | 'style'>>): FontRef {
+export function otherFace(f: FontRef, change: Partial<Pick<FontRef, 'weight' | 'style'>>): FontRef {
   const next = { ...f, ...change }
   if (next.weight === f.weight && next.style === f.style) return f
   delete next.asset

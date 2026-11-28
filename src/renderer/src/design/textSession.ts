@@ -1,13 +1,19 @@
 import { walk } from '../../../shared/design/model'
 import type { Design, Layer, TextRun } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
-import { plainText, spliceRuns } from './textEdit'
+import { type RangeStyle, plainText, rangeState, spliceRuns, styleAt, styleRange, toggleStyle } from './textEdit'
 
 // A text editing session's life, apart from the canvas that shows it: start, input, end, an agent's change and flush.
 // No DOM: the editor gives it a host to apply ops through, and the canvas listens for it to start and end.
 
 export const AGENT_CHANGED_TEXT = 'An agent changed this text while you were typing. Your version is kept; undo once to see theirs.'
 export const AGENT_REMOVED_TEXT = "An agent removed this text layer, so your typing wasn't kept."
+
+/**
+ * Marks the panel's controls that style the selected text (Ruling 24): focus going into one doesn't end a text session
+ * that has a selection.
+ */
+export const TEXT_STYLE_ATTR = 'data-text-style'
 
 /** What the editor does for a session. */
 export interface SessionHost {
@@ -42,6 +48,14 @@ export interface TextSession {
   /** the line the caret shows on when its index ends one line and starts the next, and the x Up and Down keep going for */
   line: number | null
   goal: number | null
+  /** the selection in the plain text, start before end (a caret when they're equal), as the canvas last reported it */
+  sel: { start: number; end: number }
+  /**
+   * With a caret, the style Ctrl+B, I or U gave the text typed next at `pendingAt` (Ruling 24): used by the next input
+   * there, and forgotten when the caret moves.
+   */
+  pending: RangeStyle | null
+  pendingAt: number
 }
 
 /** How the text changed from `prev` to `next`, with the caret at `end` after it: the change ends at the caret. */
@@ -72,7 +86,11 @@ export const freshOp = (fresh: Fresh, text: string): AgentOp => ({
 const same = (a: TextRun[], b: TextRun[]): boolean => JSON.stringify(a) === JSON.stringify(b)
 const settled = (p: Promise<unknown>): Promise<void> => p.then(() => {}, () => {})
 
-type Listener = (event: { type: 'start' | 'end'; session: TextSession; done: Promise<void> }) => void
+/**
+ * A session started or ended; `style`: part of its text was styled (its runs changed without typing); `select`: its
+ * selection or its pending style changed.
+ */
+type Listener = (event: { type: 'start' | 'end' | 'style' | 'select'; session: TextSession; done: Promise<void> }) => void
 
 /**
  * The editor's text sessions: one at a time. Ending one applies at most one op (a set of its runs, or a new layer's
@@ -102,7 +120,16 @@ export class TextSessions {
     this.enders.add(f)
     return () => void this.enders.delete(f)
   }
-  private emit(type: 'start' | 'end', session: TextSession, done: Promise<void>): void {
+  /** Gives focus back to the text being edited (the canvas's textarea), after the panel styled part of it. */
+  onFocus(f: () => void): () => void {
+    this.focuser = f
+    return () => void (this.focuser === f && (this.focuser = null))
+  }
+  focus(): void {
+    if (this.current) this.focuser?.()
+  }
+  private focuser: (() => void) | null = null
+  private emit(type: 'start' | 'end' | 'style' | 'select', session: TextSession, done: Promise<void>): void {
     for (const l of [...this.listeners]) l({ type, session, done })
   }
 
@@ -122,7 +149,7 @@ export class TextSessions {
     }
     const s: TextSession = {
       board, n: ++this.n, id, fresh: 'fresh' in target ? target.fresh : null, start, runs: start, text: plainText(start),
-      line: null, goal: null
+      line: null, goal: null, sel: { start: 0, end: 0 }, pending: null, pendingAt: 0
     }
     this.current = s
     this.emit('start', s, Promise.resolve())
@@ -137,11 +164,69 @@ export class TextSessions {
     if (!s.fresh) {
       const c = textChange(s.text, next, end)
       s.runs = spliceRuns(s.runs, c.start, c.end, c.insert)
+      // a style given at the caret goes on what's typed there, once
+      if (s.pending && c.insert && c.start === c.end && c.start === s.pendingAt) s.runs = styleRange(s.runs, c.start, c.start + c.insert.length, s.pending)
     }
+    s.pending = null
     const wasEmpty = !s.text.trim()
     s.text = next
     // the tab has unsaved changes from the first change on (a new layer's once it has text)
     if (s.fresh ? wasEmpty && !!next.trim() : first) this.host.changed()
+    return true
+  }
+
+  /**
+   * The canvas reports the selection (`start` and `end` in either order). A caret moved from where a pending style was
+   * given forgets it.
+   */
+  select(start: number, end: number): void {
+    const s = this.current
+    if (!s) return
+    const sel = { start: Math.min(start, end), end: Math.max(start, end) }
+    const moved = sel.start !== s.sel.start || sel.end !== s.sel.end
+    const forget = !!s.pending && (sel.start !== sel.end || sel.start !== s.pendingAt)
+    if (!moved && !forget) return
+    s.sel = sel
+    if (forget) s.pending = null
+    this.emit('select', s, Promise.resolve())
+  }
+
+  /** Puts the session's new runs in: the tab has changes from the first change on, and the canvas shows them. */
+  private restyle(s: TextSession, runs: TextRun[]): void {
+    if (runs === s.runs) return
+    const first = same(s.runs, s.start)
+    s.runs = runs
+    if (first && !same(s.runs, s.start)) this.host.changed()
+    this.emit('style', s, Promise.resolve())
+  }
+
+  /**
+   * Styles the selected text (Ruling 24): the session stays open with its selection, and its one op at the end holds the
+   * style. False when there's nothing to style here (no session, a caret, or a new layer, which has no runs yet): the
+   * panel then sets the whole layer as it always has.
+   */
+  style(patch: RangeStyle): boolean {
+    const s = this.current
+    if (!s || s.fresh || !s.id || s.sel.end <= s.sel.start) return false
+    this.restyle(s, styleRange(s.runs, s.sel.start, s.sel.end, patch))
+    return true
+  }
+
+  /**
+   * Ctrl+B, I or U: toggles bold, italic or underline on the selection (on unless every character has it), or with a
+   * caret on the text typed next there. False with no session or on a new layer.
+   */
+  toggle(key: 'bold' | 'italic' | 'underline'): boolean {
+    const s = this.current
+    if (!s || s.fresh || !s.id) return false
+    if (s.sel.end > s.sel.start) return this.style(toggleStyle(rangeState(s.runs, s.sel.start, s.sel.end), key))
+    // the caret: the style typed text would take there, with any pending style already given
+    const at = s.sel.start
+    const typed = { ...styleAt(s.runs, at), text: 'x' }
+    const now = s.pending && s.pendingAt === at ? styleRange([typed], 0, 1, s.pending)[0] : typed
+    s.pending = { ...(s.pendingAt === at ? s.pending : null), ...toggleStyle(rangeState([now], 0, 1), key) }
+    s.pendingAt = at
+    this.emit('select', s, Promise.resolve())
     return true
   }
 

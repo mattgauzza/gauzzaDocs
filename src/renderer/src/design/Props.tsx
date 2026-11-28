@@ -3,7 +3,7 @@ import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
-import type { BlendMode, Design, Layer, Override, Paint, Shadow } from '../../../shared/design/types'
+import type { BlendMode, Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
 import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
 import { list } from '../../../shared/ops/designLayers'
@@ -12,6 +12,8 @@ import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, st
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
+import { type Toggle, rangeState } from './textEdit'
+import { TEXT_STYLE_ATTR } from './textSession'
 
 const BLENDS: BlendMode[] = [
   'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
@@ -346,9 +348,27 @@ function overrideWords(o: Override): string {
   return list(parts)
 }
 
+/**
+ * The text a canvas session has selected in the one selected layer (Ruling 24): its runs as typed so far and the
+ * selection. The panel's Weight, Italic, Underline, Strikethrough, All caps and Color show its styles and go on it
+ * (`apply`, with the same props `set` takes); `refocus` gives the text focus back.
+ */
+export interface TextRange { runs: TextRun[]; start: number; end: number; apply(patch: Record<string, unknown>, refocus?: boolean): void }
+
+/** A checkbox that can show mixed (some of the selected text has it). */
+function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void }) {
+  const el = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (el.current) el.current.indeterminate = p.state === 'mixed'
+  })
+  return <input ref={el} type="checkbox" disabled={p.disabled} checked={p.state === 'on'} onChange={e => p.onChange(e.target.checked)} />
+}
+
 interface Props {
   design: Design
   layers: Layer[]
+  /** The text a canvas session has selected in the one selected layer, which the text styles go on; else null. */
+  textRange?: TextRange | null
   /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
   onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
   /**
@@ -455,7 +475,7 @@ export function Props(p: Props) {
           </section>
         )}
         {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {l && <LayerProps key={l.id} design={p.design} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
         {p.layers.length > 0 && p.onAlign && (
           <section>
             <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
@@ -530,7 +550,7 @@ function Choice(p: { label: string; title: string; value: string; options: [stri
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
-function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; layer: Layer; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
+function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
   /** Previews one paint prop on this layer (null: stop). */
   const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })
@@ -543,6 +563,21 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
   // text along a path (R28)
   const onPath = !!text?.onPath
   const family = run?.font?.family ?? ''
+  // text selected in a session: these styles show and set it, not the whole layer (Ruling 24)
+  const part = text && range ? rangeState(range.runs, range.start, range.end) : null
+  const firstOn = (has: boolean): Toggle => (has ? 'on' : 'off')
+  const shows = {
+    italic: part?.italic ?? firstOn(run?.font?.style === 'italic'),
+    underline: part?.underline ?? firstOn(run?.underline === true),
+    strike: part?.strike ?? firstOn(run?.strike === true),
+    caps: part?.caps ?? firstOn(run?.caps === true)
+  }
+  const shownWeight = part ? part.weight : weight
+  /** Sets a text style on the selected text, or on the whole layer. */
+  const setStyle = (props: Record<string, unknown>, refocus = true) => (range ? range.apply(props, refocus) : set(props))
+  // a press on a checkbox keeps focus in the text, so its selection stays and typing goes on
+  const keep = range ? (e: React.MouseEvent) => e.preventDefault() : undefined
+  const mark = { [TEXT_STYLE_ATTR]: '' }
   const comp = l.type === 'instance' ? design.components?.find(c => c.id === l.component) : undefined
   const names = new Map<string, string>()
   if (comp?.root) walk([comp.root], x => names.set(x.id, x.name))
@@ -671,14 +706,29 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
               ))}
             </select>
           </label>
-          {/* the first run's color (or the layer's fill), set on every run */}
-          <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />
+          {/* the first run's color (or the layer's fill), set on every run; or the selected text's */}
+          <div className="de-contents" {...mark}>
+            {part ? (
+              <PaintRow
+                design={design}
+                label="Color"
+                name="Text"
+                optional={false}
+                paint={part.color ?? l.fill ?? BLACK}
+                mixed={part.color === undefined}
+                onPaint={v => setStyle({ color: v }, false)}
+              />
+            ) : (
+              <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />
+            )}
+          </div>
           <div className="de-grid">
             <Num label="Size" value={fin(run?.size, 24)} onCommit={v => set({ size: v })} />
-            <label className="de-num" title="Weight">
+            <label className="de-num" title="Weight" {...mark}>
               <span>Weight</span>
-              <select aria-label="Weight" value={String(weight)} onChange={e => set({ weight: Number(e.target.value) })}>
-                {!WEIGHTS.includes(weight) && <option value={String(weight)}>{weight}</option>}
+              <select aria-label="Weight" value={shownWeight === null ? '' : String(shownWeight)} onChange={e => e.target.value && setStyle({ weight: Number(e.target.value) })}>
+                {shownWeight === null && <option value="">Mixed</option>}
+                {shownWeight !== null && !WEIGHTS.includes(shownWeight) && <option value={String(shownWeight)}>{shownWeight}</option>}
                 {WEIGHTS.map(w => (
                   <option key={w} value={String(w)}>
                     {w}
@@ -686,21 +736,21 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
                 ))}
               </select>
             </label>
-            <label className="de-check de-grid-check">
-              <input type="checkbox" checked={run?.font?.style === 'italic'} onChange={e => set({ italic: e.target.checked })} />
+            <label className="de-check de-grid-check" onMouseDown={keep} {...mark}>
+              <Tri state={shows.italic} onChange={on => setStyle({ italic: on })} />
               Italic
             </label>
             {/* underline and strikethrough aren't drawn along a path (R28) */}
-            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined}>
-              <input type="checkbox" disabled={onPath} checked={run?.underline === true} onChange={e => set({ underline: e.target.checked })} />
+            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined} onMouseDown={keep} {...mark}>
+              <Tri state={shows.underline} disabled={onPath} onChange={on => setStyle({ underline: on })} />
               Underline
             </label>
-            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined}>
-              <input type="checkbox" disabled={onPath} checked={run?.strike === true} onChange={e => set({ strike: e.target.checked })} />
+            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined} onMouseDown={keep} {...mark}>
+              <Tri state={shows.strike} disabled={onPath} onChange={on => setStyle({ strike: on })} />
               Strikethrough
             </label>
-            <label className="de-check de-grid-check">
-              <input type="checkbox" checked={run?.caps === true} onChange={e => set({ caps: e.target.checked })} />
+            <label className="de-check de-grid-check" onMouseDown={keep} {...mark}>
+              <Tri state={shows.caps} onChange={on => setStyle({ caps: on })} />
               All caps
             </label>
             <label className="de-num" title="Align">

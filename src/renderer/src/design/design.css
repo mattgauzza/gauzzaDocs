@@ -117,6 +117,8 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-prop-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .de-grid > .de-prop-row { align-self: end; height: 28px; }
 .de-check { display: flex; align-items: center; gap: 6px; min-width: 70px; }
+/* a wrapper that only marks what it holds (the text style controls, Ruling 24): laid out as if it weren't there */
+.de-contents { display: contents; }
 .de-props input[type='color'] { width: 34px; height: 24px; padding: 0 2px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); cursor: pointer; flex: none; }
 .de-props input[type='color']:disabled { opacity: .4; cursor: default; }
 .de-note { min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

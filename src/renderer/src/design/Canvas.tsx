@@ -23,7 +23,7 @@ import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
 import { type Gap, type Guide, type Targets, dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
 import { type CaretStop, caretLine, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
-import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
+import { type Fresh, TEXT_STYLE_ATTR, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
@@ -75,6 +75,11 @@ interface Props {
   panelEdit?: PanelEdit | null
   /** A text layer to edit, all of its text selected, once it's in the design (each new `n` starts one session). */
   editRequest?: { board: string; id: string; n: number } | null
+  /**
+   * A text session's preview names a face the loaded fonts may not cover (a word made bold or italic): the editor loads
+   * it, and the preview is worked out again once it's in.
+   */
+  onPreviewFonts?(design: Design): void
 }
 
 /** Props the panel is previewing on layers of one artboard (a gradient stop dragged), before any op is applied. */
@@ -1088,6 +1093,8 @@ export function Canvas(p: Props) {
     if (!t || !cur()) return
     const next: Caret = { s: t.selectionStart, e: t.selectionEnd, back: t.selectionDirection === 'backward' }
     setCaret(c => (c && c.s === next.s && c.e === next.e && c.back === next.back ? c : next))
+    // the session keeps it too: the panel styles it, and a caret moved forgets a style given for the next text
+    pr.current.texts.select(next.s, next.e)
   }
   /** Shows the session's text: a set of its runs on the layer, or a new layer's add op, worked out as the op does it. */
   const previewEdit = (s: TextSession) => {
@@ -1096,7 +1103,11 @@ export function Canvas(p: Props) {
     if (!s.fresh) {
       const id = s.id!
       const runs = s.runs
-      return showPreview(v.n, s.board, () => edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]])))
+      return showPreview(v.n, s.board, () => {
+        const d = edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]]))
+        if (d) pr.current.onPreviewFonts?.(d)
+        return d
+      })
     }
     if (v.busy) return void (v.queued = true)
     v.busy = true
@@ -1149,6 +1160,9 @@ export function Canvas(p: Props) {
   useEffect(
     () =>
       p.texts.listen(({ type, session: s, done }) => {
+        // part of the text styled (the panel, Ctrl+B, I or U): shown as typing is
+        if (type === 'style') return previewEdit(s)
+        if (type === 'select') return
         if (type === 'end') {
           const v = views.current.get(s)
           if (v) {
@@ -1190,16 +1204,28 @@ export function Canvas(p: Props) {
     editAsked.current = r.n
     startEdit(r.board, { id: r.id }, 'all')
   }, [p.editRequest, p.file])
-  // The design changed under a session (an agent's op on another layer): its preview is worked out again on it.
+  // The design changed under a session (an agent's op on another layer), or a face its preview names came in: its
+  // preview is worked out again.
   useEffect(() => {
     const s = cur()
     if (s && (s.fresh || s.runs !== s.start)) previewEdit(s)
-  }, [p.file])
+  }, [p.file, p.fonts])
   useEffect(() => {
     if (!editN) return
     const on = () => syncCaret()
     document.addEventListener('selectionchange', on)
-    return () => document.removeEventListener('selectionchange', on)
+    // focus leaving the panel's text style controls (to the page, or another field) is checked as leaving the text is
+    const out = (e: FocusEvent) => {
+      if (e.target !== ta.current && (e.target as Element | null)?.closest?.(`[${TEXT_STYLE_ATTR}]`)) onTextBlur()
+    }
+    document.addEventListener('focusout', out, true)
+    // Ctrl+B, I and U styling the text, and the panel styling it, give focus back to the text here
+    const off = p.texts.onFocus(() => ta.current?.focus({ preventScroll: true }))
+    return () => {
+      document.removeEventListener('selectionchange', on)
+      document.removeEventListener('focusout', out, true)
+      off()
+    }
   }, [editN])
 
   /** Each change to the textarea: the runs take it (a splice where it changed), and the preview shows it. */
@@ -1229,6 +1255,16 @@ export function Canvas(p: Props) {
       pr.current.scroller.current?.focus({ preventScroll: true })
       return
     }
+    // Ctrl+B, I and U: bold, italic and underline on the selection, or on what's typed next at a caret (Ruling 24). They
+    // stop here, so no other editor's keys see them. Text along a path has no underline (R28).
+    const style = { KeyB: 'bold', KeyI: 'italic', KeyU: 'underline' }[ev.code] as 'bold' | 'italic' | 'underline' | undefined
+    if (style && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      const q = editPlaced(s)
+      if (!(style === 'underline' && q?.layer.type === 'text' && q.layer.onPath)) pr.current.texts.toggle(style)
+      return
+    }
     if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       const all = stopsRef.current
       if (!all.length) return
@@ -1252,9 +1288,14 @@ export function Canvas(p: Props) {
   }
   const onTextBlur = () => {
     const s = cur()
-    // focus going elsewhere in the window ends the session; the window losing focus (another app) doesn't
+    // focus going elsewhere in the window ends the session; the window losing focus (another app) doesn't, nor focus
+    // going to the panel's text style controls while text is selected: they style it (Ruling 24)
     window.setTimeout(() => {
-      if (cur() === s && document.activeElement !== ta.current && document.hasFocus()) endEdit()
+      if (!s || cur() !== s || !document.hasFocus()) return
+      const at = document.activeElement
+      if (at === ta.current) return
+      if (s.sel.end > s.sel.start && at?.closest(`[${TEXT_STYLE_ATTR}]`)) return
+      endEdit()
     }, 0)
   }
   /** A press inside the layer being edited places the caret (Shift extends the selection), and a drag selects. */

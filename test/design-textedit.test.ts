@@ -6,7 +6,7 @@ import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import { layoutText } from '../src/shared/design/text'
 import type { Design, FontRef, TextLayer, TextRun } from '../src/shared/design/types'
-import { caretAt, caretMove, caretStops, spliceRuns, stopFor } from '../src/renderer/src/design/textEdit'
+import { caretAt, caretMove, caretStops, rangeState, spliceRuns, stopFor, styleAt, styleRange } from '../src/renderer/src/design/textEdit'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const LIB: FontRef = { family: 'Liberation Sans', weight: 400, style: 'normal' }
@@ -206,4 +206,88 @@ test('text along a path: a stop before each letter and at the end, on the path a
   // up and down go to the start and the end
   assert.equal(caretMove(stops, 1, 'up'), 0)
   assert.equal(caretMove(stops, 1, 'down'), 2)
+})
+
+// ---------- part of a text styled from the canvas (Ruling 24) ----------
+const RED = { type: 'color' as const, color: '#ff0000' }
+const PACKED: FontRef = { family: 'Liberation Sans', weight: 400, style: 'normal', postscript: 'LiberationSans', asset: 'assets/a.ttf' }
+const PACKED_BOLD: FontRef = { family: 'Liberation Sans', weight: 700, style: 'normal', postscript: 'LiberationSans-Bold', asset: 'assets/b.ttf' }
+const show = (runs: TextRun[]) => runs.map(r => [r.text, !!r.underline])
+
+test('styleRange underlines one word in the middle of a run, and only that word', () => {
+  const runs: TextRun[] = [{ text: 'Make this word stand out', font: LIB, size: 32, letterSpacing: 2, color: RED }]
+  const out = styleRange(runs, 10, 14, { underline: true })
+  assert.deepEqual(show(out), [['Make this ', false], ['word', true], [' stand out', false]])
+  // every other field each piece holds is kept, and the runs given aren't changed
+  for (const r of out) assert.deepEqual({ ...r, text: '', underline: undefined }, { ...runs[0], text: '', underline: undefined })
+  assert.equal(runs[0].underline, undefined)
+  assert.equal(runs[0].text, 'Make this word stand out')
+})
+
+test('styleRange across two runs splits both, and taking the style off merges the neighbours back', () => {
+  const runs: TextRun[] = [{ text: 'Hello ', font: LIB, size: 32 }, { text: 'world', font: BOLD, size: 32 }]
+  const out = styleRange(runs, 3, 8, { strike: true })
+  assert.deepEqual(out.map(r => [r.text, r.font.weight, !!r.strike]), [['Hel', 400, false], ['lo ', 400, true], ['wo', 700, true], ['rld', 700, false]])
+  const back = styleRange(out, 3, 8, { strike: false })
+  assert.deepEqual(back, runs, 'identical neighbours merge, and an unset style leaves no key')
+})
+
+test('styleRange on the whole text, an empty range and a style already there', () => {
+  const runs: TextRun[] = [{ text: 'Hello ', font: LIB, size: 32 }, { text: 'world', font: BOLD, size: 32 }]
+  assert.deepEqual(styleRange(runs, 0, 11, { caps: true }), runs.map(r => ({ ...r, caps: true })))
+  assert.equal(styleRange(runs, 4, 4, { caps: true }), runs, 'an empty range does nothing')
+  assert.equal(styleRange(runs, 8, 3, { caps: true }), runs, 'nor does a backward one')
+  const under = styleRange(runs, 0, 11, { underline: true })
+  assert.deepEqual(styleRange(under, 2, 5, { underline: true }), under, 'nothing to change gives the same runs')
+  // past the end is cut to the text
+  assert.deepEqual(show(styleRange(runs, 6, 99, { underline: true })), [['Hello ', false], ['world', true]])
+  // runs an agent split that already match, away from the range, aren't merged
+  const split: TextRun[] = [{ text: 'ab', font: LIB, size: 32 }, { text: 'cd', font: LIB, size: 32 }, { text: 'ef', font: LIB, size: 32 }]
+  assert.deepEqual(styleRange(split, 4, 6, { caps: true }).map(r => r.text), ['ab', 'cd', 'ef'])
+})
+
+test('styleRange sets color, and weight and italic through the face matching the panel uses', () => {
+  const runs: TextRun[] = [{ text: 'one two', font: PACKED, size: 20 }, { text: ' three', font: PACKED_BOLD, size: 20 }]
+  const colored = styleRange(runs, 0, 3, { color: RED })
+  assert.deepEqual(colored[0], { text: 'one', font: PACKED, size: 20, color: RED })
+  assert.deepEqual(styleRange(colored, 0, 3, { color: null })[0], { text: 'one two', font: PACKED, size: 20 })
+  // bold: the packed bold face this text already has is taken, so the new run joins its neighbour
+  const bold = styleRange(runs, 4, 7, { weight: 700 })
+  assert.deepEqual(bold.map(r => r.text), ['one ', 'two three'])
+  assert.deepEqual(bold[1].font, PACKED_BOLD)
+  // italic has no packed face: the run lets go of its asset and postscript name (the op packs one, as keepFonts does)
+  const it = styleRange(runs, 0, 3, { italic: true })
+  assert.deepEqual(it[0].font, { family: 'Liberation Sans', weight: 400, style: 'italic' })
+  // and back to the face it had, merged into its neighbour again
+  assert.deepEqual(styleRange(it, 0, 3, { italic: false }), runs)
+})
+
+test('rangeState says on, off or mixed for each style over a range', () => {
+  const runs: TextRun[] = [
+    { text: 'Hello ', font: LIB, size: 32, underline: true },
+    { text: 'world', font: BOLD, size: 32, underline: true, color: RED }
+  ]
+  const all = rangeState(runs, 0, 11)
+  assert.equal(all.underline, 'on')
+  assert.equal(all.strike, 'off')
+  assert.equal(all.bold, 'mixed')
+  assert.equal(all.weight, null)
+  assert.equal(all.color, undefined, 'colors differ: mixed')
+  const word = rangeState(runs, 7, 9)
+  assert.equal(word.bold, 'on')
+  assert.equal(word.weight, 700)
+  assert.deepEqual(word.color, RED)
+  assert.equal(word.italic, 'off')
+  // only the characters between the ends count
+  assert.equal(rangeState(runs, 6, 11).bold, 'on')
+  assert.equal(rangeState(runs, 5, 7).bold, 'mixed')
+  assert.equal(rangeState(runs, 0, 6).color, null, 'no color of its own: the layer fill')
+})
+
+test('styleAt is the style typed text takes at an index (the character before it)', () => {
+  const runs: TextRun[] = [{ text: 'Hello ', font: LIB, size: 32 }, { text: 'world', font: BOLD, size: 32 }]
+  assert.equal(styleAt(runs, 0).font.weight, 400)
+  assert.equal(styleAt(runs, 6).font.weight, 400)
+  assert.equal(styleAt(runs, 7).font.weight, 700)
+  assert.equal(styleAt(runs, 11).font.weight, 700)
 })

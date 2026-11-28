@@ -229,6 +229,102 @@ test('a new layer left empty adds nothing; one with text is added as one step', 
   assert.equal(ed.past.length, 1)
 })
 
+// ---------- part of a text styled in a session (Ruling 24) ----------
+const shown = (ed: ReturnType<typeof editor>) => runsIn(ed.file.design, ed.board, 't1')!.map(r => [r.text, r.font.weight, !!r.underline])
+
+test('a session that underlines one word then commits gives one op whose runs underline only that word', async () => {
+  const ed = editor()
+  const s = ed.texts.start(ed.board, { id: 't1' })!
+  // a caret styles nothing from the panel (it applies to the whole layer, outside the session)
+  ed.texts.select(2, 2)
+  assert.equal(ed.texts.style({ underline: true }), false)
+  assert.equal(ed.changed, 0)
+  // "world" selected: only it is underlined, the session stays open and keeps its selection
+  ed.texts.select(6, 11)
+  assert.equal(ed.texts.style({ underline: true }), true)
+  assert.equal(ed.texts.current, s)
+  assert.deepEqual(s.sel, { start: 6, end: 11 })
+  assert.equal(ed.changed, 1, 'the tab goes dirty on the first change')
+  assert.equal(ed.applied.length, 0, 'nothing is applied until the session ends')
+  // typing after it still counts as the same session
+  typeAtEnd(ed, '!')
+  assert.equal(ed.changed, 1)
+  await ed.texts.flush()
+  assert.equal(ed.applied.length, 1)
+  assert.equal(ed.past.length, 1)
+  assert.deepEqual(shown(ed), [['Hello ', 400, false], ['world!', 700, true]])
+  // one undo takes the underline and the typing away together
+  await ed.undo()
+  assert.deepEqual(shown(ed), [['Hello ', 400, false], ['world', 700, false]])
+})
+
+test('Ctrl+B, I and U toggle the selection: on unless every character has it already', async () => {
+  const ed = editor()
+  ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.select(3, 8)
+  assert.equal(ed.texts.toggle('bold'), true)
+  assert.deepEqual(ed.texts.current!.runs.map(r => [r.text, r.font.weight]), [['Hel', 400], ['lo world', 700]])
+  ed.texts.select(6, 11)
+  ed.texts.toggle('bold')
+  assert.deepEqual(ed.texts.current!.runs.map(r => [r.text, r.font.weight]), [['Hel', 400], ['lo ', 700], ['world', 400]])
+  ed.texts.toggle('italic')
+  assert.equal(ed.texts.current!.runs.at(-1)!.font.style, 'italic')
+  await ed.texts.flush()
+  assert.equal(ed.applied.length, 1)
+})
+
+test('with a caret, a toggle styles the text typed next only, and moving the caret forgets it', async () => {
+  const ed = editor()
+  const s = ed.texts.start(ed.board, { id: 't1' })!
+  ed.texts.select(5, 5)
+  assert.equal(ed.texts.toggle('underline'), true)
+  assert.equal(ed.changed, 0, 'a style for the next text changes nothing yet')
+  assert.ok(s.pending)
+  // typed at the caret: "X" is underlined, the text around it isn't
+  ed.texts.input('HelloX world', 6)
+  ed.texts.select(6, 6)
+  assert.equal(s.pending, null, 'used once')
+  assert.deepEqual(s.runs.map(r => [r.text, !!r.underline]), [['Hello', false], ['X', true], [' ', false], ['world', false]])
+  // the caret moves away before typing: the pending style goes
+  ed.texts.select(0, 0)
+  ed.texts.toggle('bold')
+  ed.texts.select(2, 2)
+  assert.equal(s.pending, null)
+  ed.texts.input('HeYlloX world', 3)
+  assert.equal(s.runs[0].text, 'HeYllo')
+  assert.equal(s.runs[0].font.weight, 400)
+  // a toggle twice at one caret cancels out
+  ed.texts.select(3, 3)
+  ed.texts.toggle('bold')
+  ed.texts.toggle('bold')
+  ed.texts.input('HeYZlloX world', 4)
+  assert.equal(s.runs[0].text, 'HeYZllo')
+  await ed.texts.flush()
+  assert.equal(ed.applied.length, 1)
+})
+
+test("an agent changing the layer while a word is styled keeps the person's style after the agent's step", async () => {
+  const ed = editor()
+  ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.select(0, 5)
+  ed.texts.style({ underline: true })
+  await ed.agentOp({ op: 'set', layer: 't1', props: { size: 40 } })
+  assert.equal(ed.texts.current, null)
+  assert.deepEqual(ed.said, [AGENT_CHANGED_TEXT])
+  await ed.enqueue(() => {})
+  assert.deepEqual(ed.past.map(x => x.label), ['agent', 'person'])
+  assert.equal(runsIn(ed.file.design, ed.board, 't1')![0].underline, true)
+})
+
+test('a new layer being typed has no runs to style: toggles and styles do nothing', () => {
+  const ed = editor()
+  ed.texts.start(ed.board, { fresh: { props: { x: 0, y: 0, mode: 'point' }, parent: null } })
+  ed.texts.input('Hi', 2)
+  ed.texts.select(0, 2)
+  assert.equal(ed.texts.style({ underline: true }), false)
+  assert.equal(ed.texts.toggle('bold'), false)
+})
+
 test('a session never starts on a layer that is not text', () => {
   const ed = editor()
   assert.equal(ed.texts.start(ed.board, { id: 'nope' }), null)
