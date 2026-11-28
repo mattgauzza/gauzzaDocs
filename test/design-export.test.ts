@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import {
-  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportTargets, type ExportDeps
+  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportTargets, replaceDetail, type ExportDeps
 } from '../src/core/design/export'
 import { insertFormat, insertFormats } from '../src/shared/design/insert'
 import { designZipBytes } from '../src/core/formats/design'
@@ -619,4 +619,14 @@ test('exportTargets lists the files an export would write, drawing nothing', asy
   assert.equal(got.length, 2)
   assert.ok(deps.ops.every(op => op.op === 'export' && op.plan === true), 'only the plan op, nothing drawn')
   assert.deepEqual(fs.readdirSync(out), [], 'nothing written')
+})
+
+test('replaceDetail says one file in the singular and several with the first five names', () => {
+  const at = (n: number): string[] => Array.from({ length: n }, (_, i) => path.join('C:', 'out', `Post ${i + 1}.svg`))
+  assert.equal(replaceDetail(at(1), 'out'), 'Post 1.svg is already in out.')
+  assert.equal(replaceDetail(at(2), 'out'), '2 of them are already in out: Post 1.svg and Post 2.svg.')
+  assert.equal(
+    replaceDetail(at(7), 'out'),
+    '7 of them are already in out: Post 1.svg, Post 2.svg, Post 3.svg, Post 4.svg, Post 5.svg and 2 more.'
+  )
 })

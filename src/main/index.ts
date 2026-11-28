@@ -21,8 +21,7 @@ import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { LOOK_MAX, closeLook, look, rasterize } from './look'
-import { designImage, exportDesign, exportTargets } from '../core/design/export'
-import { upTo } from '../shared/ops/designLayers'
+import { designImage, exportDesign, exportTargets, replaceDetail } from '../core/design/export'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
@@ -551,7 +550,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
       if (there.length) {
         const answer = await dialog.showMessageBox(win!, {
           message: 'Replace these files?',
-          detail: `${there.length} of them are already in ${path.basename(r.filePaths[0])}: ${upTo(there.map(f => path.basename(f)), 5)}.`,
+          detail: replaceDetail(there, path.basename(r.filePaths[0])),
           buttons: ['Replace', 'Cancel'],
           defaultId: 1,
           cancelId: 1

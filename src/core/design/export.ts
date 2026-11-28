@@ -11,7 +11,7 @@ import type { DrawCounts, Downgrade } from '../../shared/design/render'
 import { INSERT_SCALE } from '../../shared/design/insert'
 import { cleanSvg, exportLimits } from '../../shared/design/svgClean'
 import { MAX_PNG_PIXELS, MAX_PNG_SIDE } from '../../shared/ops/design'
-import { list } from '../../shared/ops/designLayers'
+import { list, upTo } from '../../shared/ops/designLayers'
 import type { AgentOp } from '../../shared/types'
 
 export { MAX_PNG_PIXELS, MAX_PNG_SIDE }
@@ -207,6 +207,16 @@ async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
   // names are made once each, in artboard order (nameOf keeps what it has used): so are the targets
   const targets = new Map(boards.map(a => [a.id, target(a)]))
   return { format, given, boards, toFolder, target: (a: { id: string }): string => targets.get(a.id)! }
+}
+
+/**
+ * What the Replace dialog says about files an export would overwrite (`files`: their paths, at least one) in the folder
+ * named `folder`: the one name, or how many and the first five names.
+ */
+export function replaceDetail(files: string[], folder: string): string {
+  const names = files.map(f => path.basename(f))
+  if (names.length === 1) return `${names[0]} is already in ${folder}.`
+  return `${names.length} of them are already in ${folder}: ${upTo(names, 5)}.`
 }
 
 /**
