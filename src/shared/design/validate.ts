@@ -28,6 +28,8 @@ export const MAX_DASH = 1000
 export const MAX_POINTS = 10_000
 /** Most shadows one layer holds (R17); reading keeps the first 8. */
 export const MAX_SHADOWS = 8
+/** A polygon's or star's sides or points (R22). */
+export const MAX_SHAPE_COUNT = 100
 /** An id: letters, digits, _ and -, at most 64 of them. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i
@@ -94,7 +96,8 @@ export const TOO_LONG = {
   stops: `Gradients can have at most ${MAX_STOPS} stops.`,
   dash: `A dash can have at most ${count(MAX_DASH)} lengths.`,
   points: `A connector can have at most ${count(MAX_POINTS)} points.`,
-  shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`
+  shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`,
+  shape: `shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`
 }
 
 // The zip itself: reading refuses one past these before it opens design.json (core/formats/design.ts).
@@ -118,6 +121,9 @@ export const OP_TOO_LARGE = {
   layer: `That would make a layer larger than ${count(MAX_SIZE)} px per side.`
 }
 
+/** Whether a shape's count is one reading keeps as it is: a whole number from 3 to 100. */
+const goodCount = (c: unknown): boolean => typeof c === 'number' && Number.isInteger(c) && c >= 3 && c <= MAX_SHAPE_COUNT
+
 /** What a design takes of each limit reading enforces, measured as reading measures it. */
 interface Usage {
   depth: number; layers: number; components: number; svg: number; side: number
@@ -126,13 +132,13 @@ interface Usage {
   /**
    * How many values reading would drop or cut: svg layers over 5 MB, names and connector labels over 1,000
    * characters, gradients over 256 stops, dashes over 1,000 lengths, connectors over 10,000 points, layer boxes
-   * over 100,000 px per side and layers with more than 8 shadows
+   * over 100,000 px per side and layers with more than 8 shadows, and shapes with a count reading would round or clamp
    */
-  bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number
+  bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -184,6 +190,7 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (manyStops(l.stroke)) u.stops++
     if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
     if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
+    if (l.type === 'path' && isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -290,7 +297,8 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'stops', most: 0, message: TOO_LONG.stops },
   { key: 'dashes', most: 0, message: TOO_LONG.dash },
   { key: 'points', most: 0, message: TOO_LONG.points },
-  { key: 'shadows', most: 0, message: TOO_LONG.shadows }
+  { key: 'shadows', most: 0, message: TOO_LONG.shadows },
+  { key: 'shapes', most: 0, message: TOO_LONG.shape }
 ]
 
 /**
@@ -300,7 +308,7 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
  * which reading refuses as damage (`reason`, in its words); and in a sentence of its own (`message`, reading's words
  * where it says one): an artboard over 8192 px, an svg layer over 5 MB, and anything reading would cut, drop or clamp
  * (a name or label over 1,000 characters, a gradient over 256 stops, a dash over 1,000 lengths, a connector over
- * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
+ * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows, a shape count that isn't a whole number from 3 to 100). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
  * `design` takes more of it than `before` did, so an op that doesn't make a design worse (a delete, say) is never
  * refused for what it already was.
  */
@@ -916,7 +924,6 @@ function radii(out: Obj, r: Reader): void {
 
 export const ARROWS = ['none', 'start', 'end', 'both'] as const
 export const SHAPE_KINDS = ['polygon', 'star'] as const
-export const MAX_SHAPE_COUNT = 100
 
 /**
  * A path's shape (R22): `kind` polygon or star, `count` a whole number from 3 to 100 and a star's `ratio` from 0.01 to 1.
@@ -934,11 +941,23 @@ function shapeSpec(out: Obj, r: Reader): void {
   const fallback = kind === 'star' ? 5 : 3
   const count = r.number(s.count, 'shape count')
   if (count === undefined) r.note(`a shape count that was not a number (set to ${fallback})`)
-  const spec: Obj = { kind, count: count === undefined ? fallback : clamp(Math.round(count), 3, MAX_SHAPE_COUNT) }
+  let kept = count === undefined ? fallback : count
+  if (count !== undefined && !Number.isInteger(count)) {
+    r.note('a shape count that was not a whole number (rounded)')
+    kept = Math.round(count)
+  }
+  if (kept < 3 || kept > MAX_SHAPE_COUNT) {
+    r.note(`a shape count outside 3 to ${MAX_SHAPE_COUNT} (set to ${clamp(kept, 3, MAX_SHAPE_COUNT)})`)
+    kept = clamp(kept, 3, MAX_SHAPE_COUNT)
+  }
+  const spec: Obj = { kind, count: kept }
   if (kind === 'star' && s.ratio !== undefined) {
     const ratio = r.number(s.ratio, 'shape ratio')
     if (ratio === undefined) r.note('a shape ratio that was not a number (dropped)')
-    else spec.ratio = clamp(ratio, 0.01, 1)
+    else {
+      spec.ratio = clamp(ratio, 0.01, 1)
+      if (spec.ratio !== ratio) r.note(`a shape ratio outside 0.01 to 1 (set to ${spec.ratio})`)
+    }
   }
   out.shape = spec
 }

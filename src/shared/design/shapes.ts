@@ -1,6 +1,7 @@
 import { boxOf, fin } from './geometry'
 import { type Seg, parsePath, transformPath, translate } from './path'
 import type { Layer, ShapeSpec } from './types'
+import { MAX_SHAPE_COUNT } from './validate'
 
 // Shape geometry shared by the renderer, booleans and ops, so what's drawn, what's combined and what's clipped agree.
 
@@ -84,6 +85,24 @@ export function shapeSegs(l: Layer): Seg[] | null {
 /** A star's inner radius over its outer when `ratio` is left out: the pentagram's. */
 export const DEFAULT_STAR_RATIO = 0.382
 
+/** A new polygon's (3 sides) or star's (5 points) shape: the one default the tools and the add op both start from. */
+export const defaultShape = (kind: ShapeSpec['kind']): ShapeSpec =>
+  kind === 'star' ? { kind, count: 5, ratio: DEFAULT_STAR_RATIO } : { kind, count: 3 }
+
+/** Whether every subpath of the path data closes, so it has an inside for a border to sit in (and no ends for an arrow). */
+export function closedPath(d: string): boolean {
+  // `open`: the subpath being read has drawn something and not closed yet
+  let open = false
+  let drawn = false
+  for (const s of parsePath(d)) {
+    if (s.c === 'M') {
+      if (open) return false
+    } else if (s.c === 'Z') open = false
+    else open = drawn = true
+  }
+  return drawn && !open
+}
+
 const round2 = (v: number): number => Math.round(v * 100) / 100 + 0
 
 /**
@@ -92,7 +111,7 @@ const round2 = (v: number): number => Math.round(v * 100) / 100 + 0
  * touch all four sides (a triangle in 100x100 is (50,0), (100,100), (0,100)). Coordinates are rounded to 0.01.
  */
 export function shapePath(s: ShapeSpec, w: number, h: number): string {
-  const count = Math.min(100, Math.max(3, Math.round(fin(s.count, 3))))
+  const count = Math.min(MAX_SHAPE_COUNT, Math.max(3, Math.round(fin(s.count, 3))))
   const ratio = Math.min(1, Math.max(0.01, fin(s.ratio, DEFAULT_STAR_RATIO)))
   const total = s.kind === 'star' ? count * 2 : count
   const pts: [number, number][] = []

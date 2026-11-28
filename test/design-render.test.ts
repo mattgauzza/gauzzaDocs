@@ -853,3 +853,23 @@ test('a star takes its inner radius from ratio, and a ratio of 1 is a polygon of
   // coordinates are rounded to 0.01
   for (const [x, y] of verts(d)) assert.equal(Math.round(x * 100) / 100, x), assert.equal(Math.round(y * 100) / 100, y)
 })
+
+test('an arrow on a path with an outside border is drawn unclipped too, and a marker-only path survives cleanSvg', async () => {
+  const p = { ...base, ...box(0, 0, 100, 100), id: 'p1', name: 'P', type: 'path', d: 'M0 0L100 100', fill: null, stroke: ink, strokeWidth: 4, strokeAlign: 'outside', arrow: 'both' } as Layer
+  const svg = await drawn(p)
+  const paths = Array.from(parse(svg).getElementsByTagName('path')).filter(e => e.getAttribute('d') === 'M0 0L100 100')
+  const clipped = paths.filter(e => e.getAttribute('clip-path'))
+  assert.equal(clipped.length, 1)
+  assert.equal(clipped[0].getAttribute('marker-end'), null)
+  const heads = paths.filter(e => e.getAttribute('marker-end'))
+  assert.equal(heads.length, 1)
+  assert.equal(heads[0].getAttribute('clip-path'), null)
+  assert.ok(heads[0].getAttribute('marker-start'))
+  assert.equal(heads[0].getAttribute('stroke'), null)
+  // the unpainted copy that only carries markers is kept by cleanSvg, with its markers
+  const clean = cleanSvg(svg)
+  assert.deepEqual(clean.removed, [])
+  const kept = Array.from(parse(clean.svg).getElementsByTagName('path')).filter(e => e.getAttribute('marker-end') && !e.getAttribute('stroke'))
+  assert.equal(kept.length, 1)
+  assert.equal(clean.svg.split('<marker').length - 1, 2)
+})

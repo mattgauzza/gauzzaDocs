@@ -4,13 +4,13 @@ import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, l
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
 import { apply, invert, mul, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
-import { DEFAULT_STAR_RATIO, shapePath } from '../design/shapes'
+import { defaultShape, shapePath } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import type { FontSource } from '../design/fonts'
-import type { Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, Layer, Override, Paint, ShapeSpec, TextRun } from '../design/types'
+import type { Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, Layer, Override, Paint, TextRun } from '../design/types'
 import {
   LIMIT, MAX_LAYERS, MAX_SVG_MARKUP, type Past, SVG_LAYERS_FULL, layerCount, limitsOf, pastLimit, pastZipLimit, svgMarkupIn, svgMarkupOf
 } from '../design/validate'
@@ -18,7 +18,7 @@ import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, propsOf, refit, shift, shortName,
-  STYLE_KEYS, styleKeysFor, styleProps, upTo, fitConnectors, writeProps
+  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, upTo, fitConnectors, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { OpError, type OpHandler, type OpServices, str } from './types'
@@ -477,7 +477,7 @@ function addOp(d: Draft, op: AgentOp): unknown {
     }
     case 'polygon':
     case 'star': {
-      const shape: ShapeSpec = type === 'star' ? { kind: 'star', count: 5, ratio: DEFAULT_STAR_RATIO } : { kind: 'polygon', count: 3 }
+      const shape = defaultShape(type as 'polygon' | 'star')
       layer = { ...base, type: 'path', d: shapePath(shape, base.width, base.height), shape, fill: grey }
       break
     }
@@ -912,8 +912,8 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   // each layer with the keys its type takes, in STYLE_KEYS order whatever order the style came in (a font before its
   // weight); a layer that takes none of them is left out
   const writes = others
-    // a connector has no start arrow, so a line's leaves its own as it was
-    .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style && !(k === 'arrow' && l.type === 'connector' && style[k] === 'start')).map(k => [k, style[k]])) }))
+    // an arrow only goes where the layer can draw it (styleTakes), so a layer that can't leaves its own as it was
+    .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style && styleTakes(l, k, style[k])).map(k => [k, style[k]])) }))
     .filter(w => Object.keys(w.props).length)
   if (!writes.length) throw new OpError('None of these layers take that style.')
   for (const w of writes) writeProps(d, board, w.l, w.props)

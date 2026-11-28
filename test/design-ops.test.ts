@@ -1666,3 +1666,29 @@ test('pasting a line\'s style gives another line its arrow, and a rect none', as
   assert.equal((byName(pasted.file, 'Co') as any).arrow, 'end')
   assert.equal((byName(pasted.file, 'Dst') as any).arrow, 'start')
 })
+
+test('pasting an arrow goes only where it can be drawn: not onto a closed path, and a connector takes end, both or none', async () => {
+  const stroke = { type: 'color', color: '#000000' }
+  const { file, services } = await withLayers(
+    { ...plainRect('End', 0, 0, 100, 0), type: 'line', stroke, arrow: 'end' } as Layer,
+    { ...plainRect('Plain', 0, 20, 100, 0), type: 'line', stroke } as Layer,
+    { ...plainRect('Dst', 0, 40, 100, 0), type: 'line', stroke } as Layer,
+    { ...plainRect('Old', 0, 60, 10, 10), type: 'path', d: 'M0 0L10 0L5 10Z', arrow: 'both' } as Layer,
+    plainRect('Box', 0, 80, 10, 10),
+    { ...plainRect('Co', 0, 0, 0, 0), type: 'connector', from: { layer: 'Box' }, to: { layer: 'Box' }, route: 'straight', arrow: 'end' } as Layer
+  )
+  const a = await run(file, services, { op: 'add', type: 'polygon' })
+  // an end arrow doesn't reach a polygon, which has no ends (the rest of the style does)
+  const mixed = await run(a.file, services, { op: 'pasteStyle', from: 'End', layers: ['Polygon 1', 'Dst'] })
+  assert.equal('arrow' in byName(mixed.file, 'Polygon 1'), false)
+  assert.equal((byName(mixed.file, 'Dst') as any).arrow, 'end')
+  // none does reach a closed path, so an old arrow can be cleared
+  const cleared = await run(file, services, { op: 'pasteStyle', from: 'Plain', layers: ['Old'] })
+  assert.equal('arrow' in byName(cleared.file, 'Old'), false)
+  // a plain line's none takes a connector's default arrowhead off
+  const bare = await run(file, services, { op: 'pasteStyle', from: 'Plain', layers: ['Co'] })
+  assert.equal((byName(bare.file, 'Co') as any).arrow, 'none')
+  // a connector's end arrow gives a line one
+  const fromCo = await run(file, services, { op: 'pasteStyle', from: 'Co', layers: ['Dst'] })
+  assert.equal((byName(fromCo.file, 'Dst') as any).arrow, 'end')
+})

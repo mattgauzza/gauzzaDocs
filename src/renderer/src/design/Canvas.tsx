@@ -3,7 +3,7 @@ import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
-import { shapePath } from '../../../shared/design/shapes'
+import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
 import { applyDesignOp } from '../../../shared/ops/design'
@@ -144,8 +144,7 @@ function outline(shape: { type: string; props: Record<string, unknown> }, m: Mat
     })
   }
   if (shape.type === 'polygon' || shape.type === 'star') {
-    const own = { kind: shape.type, count: shape.type === 'star' ? 5 : 3 } as const
-    return parsePath(shapePath(own, w, h)).filter(sg => sg.c !== 'Z').map(sg => map([x + sg.v[0], y + sg.v[1]]))
+    return parsePath(shapePath(defaultShape(shape.type), w, h)).filter(sg => sg.c !== 'Z').map(sg => map([x + sg.v[0], y + sg.v[1]]))
   }
   return [map([x, y]), map([x + w, y]), map([x + w, y + h]), map([x, y + h])]
 }

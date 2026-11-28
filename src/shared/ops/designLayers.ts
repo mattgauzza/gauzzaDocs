@@ -1,7 +1,7 @@
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
-import { DEFAULT_STAR_RATIO, shapePath } from '../design/shapes'
+import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
 import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
@@ -559,6 +559,18 @@ export function styleKeysFor(type: string): string[] {
 }
 
 /**
+ * Whether a layer takes a pasted style's `value` for `key` (R21): an arrow is for lines and open paths, so a closed
+ * path takes only none (which clears one it has), and a connector has no start. Every other key goes to any layer that
+ * has it. Pasting decides this per layer, so the value rules live here and nowhere else.
+ */
+export function styleTakes(l: Layer, key: string, value: unknown): boolean {
+  if (key !== 'arrow') return true
+  if (l.type === 'connector') return value !== 'start'
+  if (l.type === 'path' && closedPath(l.d)) return value === 'none'
+  return true
+}
+
+/**
  * A layer's style as props `set` takes (STYLE_KEYS, the ones its type has): what it leaves out at its default is given
  * as that default (no stroke as "none", no shadows as an empty list), so pasting it makes another layer look the same.
  * A paint is #hex, style:<name>, "none" or a gradient; with `resolve`, a color style becomes its color, for a design
@@ -873,7 +885,7 @@ function writeShape(l: Layer, v: unknown): void {
   let count = l.shape?.count ?? (kind === 'star' ? 5 : 3)
   if (given.count !== undefined) {
     const c = typeof given.count === 'string' && given.count.trim() !== '' ? Number(given.count) : given.count
-    if (typeof c !== 'number' || !Number.isInteger(c) || c < 3 || c > MAX_SHAPE_COUNT) throw new OpError(`shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`)
+    if (typeof c !== 'number' || !Number.isInteger(c) || c < 3 || c > MAX_SHAPE_COUNT) throw new OpError(TOO_LONG.shape)
     count = c
   }
   // a ratio is checked whatever the kind, but only a star keeps one

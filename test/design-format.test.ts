@@ -970,3 +970,28 @@ test('a shape on a layer that is not a path is kept as an unknown field, never r
   const l = validateDesign(rawDesign([{ ...rrect('r1'), shape: { kind: 'hexagon' } }]), notes).artboards[0].layers[0] as any
   assert.deepEqual(l.shape, { kind: 'hexagon' })
 })
+
+test('reading a shape count of 500 gives 100 with a note, and a fraction or a ratio out of range is noted too', () => {
+  const pathOf = (shape: unknown) => ({ ...base, id: 'p1', name: 'P', type: 'path', d: 'M50 0L100 100L0 100Z', width: 100, height: 100, shape })
+  const read = (shape: unknown) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([pathOf(shape)]), notes).artboards[0].layers[0] as any, notes }
+  }
+  const big = read({ kind: 'polygon', count: 500 })
+  assert.equal(big.l.shape.count, 100)
+  assert.ok(big.notes.some(n => /shape count outside 3 to 100/.test(n)), big.notes.join('; '))
+  assert.ok(read({ kind: 'polygon', count: 4.6 }).notes.some(n => /not a whole number/.test(n)))
+  assert.ok(read({ kind: 'star', count: 5, ratio: 9 }).notes.some(n => /shape ratio outside 0.01 to 1/.test(n)))
+  assert.deepEqual(read({ kind: 'star', count: 5, ratio: 0.5 }).notes, [])
+})
+
+test('a save refuses a shape count that reading would change, in reading\'s words', async () => {
+  const d = newDesign('instagram')
+  const path = (count: number) =>
+    ({ ...rect('p', 'P'), type: 'path', d: 'M50 0L100 100L0 100Z', shape: { kind: 'polygon', count } }) as unknown as Layer
+  const save = (l: Layer) => designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [l] }] }, assets: {} })
+  for (const count of [500, 2, 4.5]) await assert.rejects(save(path(count)), { message: 'shape count must be a whole number from 3 to 100' }, String(count))
+  const back = await readDesignZip(await save(path(100)))
+  assert.equal(back.notes, undefined)
+  assert.equal((back.design.artboards[0].layers[0] as any).shape.count, 100)
+})

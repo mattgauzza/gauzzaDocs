@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
-import { parsePath } from '../../../shared/design/path'
 import { shadowsOf } from '../../../shared/design/effects'
 import type { BlendMode, Design, Layer, Override, Paint, Shadow } from '../../../shared/design/types'
-import { DEFAULT_STAR_RATIO } from '../../../shared/design/shapes'
+import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
 import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
@@ -525,20 +524,6 @@ function Choice(p: { label: string; title: string; value: string; options: [stri
   )
 }
 
-/** Whether every subpath of the path data closes, so it has an inside for a border to sit in. */
-function closedPath(d: string): boolean {
-  // `open`: the subpath being read has drawn something and not closed yet
-  let open = false
-  let drawn = false
-  for (const s of parsePath(d)) {
-    if (s.c === 'M') {
-      if (open) return false
-    } else if (s.c === 'Z') open = false
-    else open = drawn = true
-  }
-  return drawn && !open
-}
-
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
@@ -619,7 +604,7 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
               <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
             )}
             {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
-            {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
+            {(l.type === 'line' || (l.type === 'path' && (!closedPath(l.d) || (l.arrow ?? 'none') !== 'none'))) && (
               <Choice label="Arrows" title="An arrowhead at the start, the end or both" value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
             )}
           </div>

@@ -783,7 +783,7 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     const border = el(` fill="none"${strokeAttr(ctx, l, key, pb, l.stroke, 1, 2)} clip-path="url(#${clip})"`)
     // the arrowheads reach past the outline, where the clip would cut them: they're drawn by a copy of the path with
     // no paint of its own, outside the clip
-    const heads = hasArrow(l) && l.stroke ? el(` fill="none" stroke-width="${n(fin(l.strokeWidth, 1))}"${markerAttrs(ctx, key, solid(ctx, l.stroke).hex, (l as { arrow?: string }).arrow)}`) : ''
+    const heads = hasArrow(l) && l.stroke ? el(` fill="none" stroke-width="${n(fin(l.strokeWidth, 1))}"${markerAttrs(ctx, key, solid(ctx, l.stroke).hex, l.arrow)}`) : ''
     return fill + border + heads
   }
   const fill = paint ? paintAttr(ctx, l.fill, 'fill', key, pb) : ''
@@ -960,7 +960,7 @@ function markerAttrs(ctx: Ctx, key: string, ink: string, arrow: unknown): string
 }
 
 /** Whether a line or path draws an arrowhead at either end. */
-const hasArrow = (l: Layer): boolean =>
+const hasArrow = (l: Layer): l is Layer & { type: 'line' | 'path'; arrow: 'start' | 'end' | 'both' } =>
   (l.type === 'line' || l.type === 'path') && (l.arrow === 'start' || l.arrow === 'end' || l.arrow === 'both')
 
 function connectorSvg(ctx: Ctx, l: Layer & { type: 'connector' }, key: string, pts: Point[]): string {

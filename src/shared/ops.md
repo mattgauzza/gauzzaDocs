@@ -96,7 +96,9 @@ edit, or a whole `apply` batch, is one undo step.
   follow their ends, so they're left out (noted); only connectors is refused. `read` flags a layer "flipped
   horizontally" or "flipped vertically"
 - `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
-  `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow, opacity, blend, shadows, blur, radius, and
+  `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow (a closed path takes only "none",
+  which clears one; a connector takes end, both or none, so a line's "none" takes a connector's arrowhead off and a
+  line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), opacity, blend, shadows, blur, radius, and
   for text font, size, weight, italic, letterSpacing and lineHeight (a text's color is its fill). From a layer,
   letterSpacing is always copied (0 when it sets none) but lineHeight only when its text sets one, so text without
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
