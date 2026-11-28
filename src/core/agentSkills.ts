@@ -74,7 +74,7 @@ export function detectAgents(opts: { checkPath?: boolean } = {}): AgentTarget[] 
 export function skillText(version: string) {
   return `---
 name: ${SKILL_NAME}
-description: Use when reading, writing or editing the person's documents, spreadsheets, presentations, designs (.gdesign), diagrams, PDFs, Markdown or text files with gauzzaDocs (the gdocs command), when they say a file is open in gauzzaDocs, ask you to work on a doc with them, or mention comments in a doc. Edits land live in the open editor while they watch, and their comments and edits stream back to you.
+description: Use when reading, writing or editing the person's documents, spreadsheets, presentations, designs (.gdesign), diagrams, PDFs, Markdown or text files with gauzzaDocs (the gdocs command), when they say a file is open in gauzzaDocs, ask you to work on a doc with them or mention comments in a doc. Edits land live in the open editor while they watch, and their comments and edits stream back to you.
 ---
 <!-- ${MARKER} ${version}. Reinstalled by the app on update; edit a copy under a different name to customise. -->
 
@@ -196,11 +196,12 @@ Put text around a circle with text-path. Draw the circle, then run text-path on 
 and the circle goes unless you add --keep:
 \`gdocs design add post.gdesign --type ellipse --name Ring --x 340 --y 340 --w 400 --h 400\`
 \`gdocs design text-path post.gdesign --layer Ring --text "Fresh coffee every morning"\`. The text is centered on top
-of the circle (or rectangle), since its path starts at the middle of the bottom and runs clockwise. To start it
-somewhere else, set align to left and give an offset along the path:
-\`gdocs design set post.gdesign --layer Text --props '{"align":"left","onPath":{"offset":40}}'\`. Text longer than its
+of the circle (or rectangle), since its path starts at the middle of the bottom and runs clockwise. text-path prints
+the new text layer's id, so name the text by that. To start it somewhere else, set align to left and give an offset
+along the path:
+\`gdocs design set post.gdesign --layer <id> --props '{"align":"left","onPath":{"offset":40}}'\`. Text longer than its
 path stops at the end and read flags it "overflow". "none" takes it off the path:
-\`gdocs design set post.gdesign --layer Text --props '{"onPath":"none"}'\`.
+\`gdocs design set post.gdesign --layer <id> --props '{"onPath":"none"}'\`.
 
 Give layers the look of another with copy-style. Each one takes what its kind has, so text takes the color, font and
 size but not a radius: \`gdocs design copy-style post.gdesign --from Card --layers Card2,Card3\`.
@@ -313,7 +314,7 @@ it shows the unsaved changes too.
 
 It also prints layout notes when it finds problems: a heading left at the bottom of a page, a mostly empty page, a
 table taller than a page, slide text cut off by its box or something past the slide edge. Fix them: shorten or split
-the content, resize the box, or start a section on a new page with
+the content, resize the box or start a section on a new page with
 \`gdocs doc insert <file> --before "Section heading" --page-break\`. Then look again.
 
 ## Working together through comments
