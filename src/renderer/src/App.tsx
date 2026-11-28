@@ -137,8 +137,6 @@ export default function App() {
   const listenersRef = useRef<Listener[]>([])
   listenersRef.current = listeners
   const [commentsOpen, setCommentsOpen] = useState(false)
-  /** File > Download > Text as outlines as the person set it, by design tab (left out: the design's own setting). */
-  const [designOutlines, setDesignOutlines] = useState<Record<string, boolean>>({})
   const [commentCount, setCommentCount] = useState(0)
   const [draftQuote, setDraftQuote] = useState('')
   const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | undefined>()
@@ -910,7 +908,7 @@ export default function App() {
   /** A design's artboards as SVG or PNG files, or one PDF, with what the format can't hold and any layers left out. */
   const downloadDesign = async (t: Tab, format: 'svg' | 'png' | 'pdf') => {
     try {
-      const r = await api.designDownload(t.path, format, designOutlines[t.id])
+      const r = await api.designDownload(t.path, format)
       if (!r) return
       // `Saved Post.svg; 1 layer was left out. Blend modes may be ...`: no period after a file name, then "; " and the notes
       const notes = [...(r.leftOut ? [`${r.leftOut} ${r.leftOut === 1 ? 'layer was' : 'layers were'} left out.`] : []), ...r.downgrades]
@@ -979,13 +977,11 @@ export default function App() {
       design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf']]
     }
     const sep: MenuItem = { label: '', sep: true }
-    // a design's Text as outlines for SVG and PDF: the design's own setting (on for logos) until the person changes it
-    const outlined = designOutlines[cur.id] ?? h?.textAsOutlines?.() ?? false
+    // a design's Text as outlines setting, for SVG and inserts into documents (a PDF embeds its fonts): saved in the
+    // design and changed by an op, one undo step, after what's under way is finished (cmd)
     const downloads: MenuItem[] = [
       ...exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })),
-      ...(cur.kind === 'design'
-        ? [sep, { label: 'Text as outlines', checked: outlined, run: () => setDesignOutlines(o => ({ ...o, [cur.id]: !outlined })) }]
-        : [])
+      ...(cur.kind === 'design' ? [sep, { label: 'Text as outlines in SVG', checked: !!h?.textAsOutlines?.(), run: cmd('textAsOutlines') }] : [])
     ]
     const file: MenuItem[] = [
       { label: 'New', submenu: [
@@ -1070,7 +1066,7 @@ export default function App() {
       { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') }, { name: 'Tools', items: tools },
       { name: 'Plugins', items: pluginMenu }, { name: 'Help', items: help }
     ]
-  }, [cur, h, plugins, preview, settings, tabs, explorer, designOutlines])
+  }, [cur, h, plugins, preview, settings, tabs, explorer])
 
   if (!settings) return <div className="boot" />
 

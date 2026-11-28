@@ -83,6 +83,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     textPath: 'Put text on a path',
     guide: 'Changed guides',
     grid: 'Changed the layout grid',
+    settings: 'Changed text as outlines',
     apply: 'Changed the design',
   },
 }

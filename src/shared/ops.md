@@ -45,16 +45,17 @@ edit, or a whole `apply` batch, is one undo step.
 - `read { format?: "text", allArtboards? }` -> `{ artboard, artboards, layers, styles, components }` with one line per
   layer (`id  name  type  x,y wxh  "text"  flags`, indented by depth), or `{ content }` as plain lines with format "text"
 - `info` -> `{ artboards, layers }`
-- `export { format?: "svg" | "png" | "pdf", width?, scale?, outlines?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
+- `export { format?: "svg" | "png" | "pdf", width?, scale?, outlines?, title?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
   the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. `outlines: true` draws
-  text as outlines and `false` keeps it live; left out, it follows the design (designs made from the logo preset have
-  `textAsOutlines: true`). With "png" it's drawn
+  text as outlines and `false` keeps it live; left out, SVG follows the design's `textAsOutlines` (see `settings`).
+  With "png" it's drawn
   as the editor draws it, sized to the PNG's pixels (`width` or the artboard's, times `scale` 1 or 2, at most 16,384 px
   a side), for the app to turn into a PNG (`gdocs design export --format png` does that). With "pdf" it gives
-  `{ html, pictures, notes, leftOut? }` for every artboard (or the one named): the page the app prints, one page per
-  artboard at its own size, with fonts embedded when their license allows and outlines otherwise, and the layers with
-  a shadow or blur and painted layers as 300 dpi pictures the app draws first (`gdocs design export --format pdf` does
-  all of that). With `plan: true` nothing is
+  `{ html, pictures, notes, leftOut? }` for every artboard (or the one named): the page the app prints, titled `title`
+  (the PDF's title; up to 200 characters), one page per artboard at its own size, with fonts embedded whenever their
+  license allows (whatever the design's setting) and outlines otherwise, everything outlined only with `outlines:
+  true`; the layers with a shadow or blur and painted layers are 300 dpi pictures the app draws first, and `notes` says
+  what was drawn as shapes or pictures and why (`gdocs design export --format pdf` does all of that). With `plan: true` nothing is
   drawn: `{ artboards: [{ id, name, width, height }] }` gives every artboard (or the one named) at its export size.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,
@@ -132,6 +133,10 @@ edit, or a whole `apply` batch, is one undo step.
   `color` is the tint (`#ff00001a` when left out). null takes one part away. `none: true`, given on its own, takes the
   whole grid away and returns `{}`. A grid that comes out as it was, like a guide moved to where it is, records no
   step. The artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
+- `settings { textAsOutlines: true | false }` -> `{ textAsOutlines }`: whether SVG exports and inserts into documents
+  draw text as outlines (designs made from the logo preset start with it on). Saved in the design, one undo step; the
+  same value again records no step. A PDF embeds its fonts either way. `gdocs design settings <file>
+  --text-as-outlines on|off`
 - `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
   (a rename moves every layer that uses the style to the new name)
 - `svg { svg, name?, asOne?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning

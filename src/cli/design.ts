@@ -425,6 +425,20 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     ctx.out(r, () => (o.none ? 'Removed the layout grid.' : 'Set the layout grid.'))
   })
 
+  // ---------- the design's settings ----------
+  liveOptions(
+    d
+      .command('settings <file>')
+      .description('change a design setting. Text as outlines makes SVG exports and inserts into documents draw text as shapes (on for logos); a PDF embeds its fonts either way')
+      .option('--text-as-outlines <on|off>', 'on or off')
+  ).action(async (file: string, o) => {
+    const v = o.textAsOutlines === undefined ? undefined : String(o.textAsOutlines).toLowerCase()
+    if (v === undefined) throw new Error('Give --text-as-outlines on or off')
+    if (v !== 'on' && v !== 'off') throw new Error('--text-as-outlines must be on or off')
+    const r = await ctx.run(design(file), { op: 'settings', textAsOutlines: v === 'on' }, o)
+    ctx.out(r, () => `Text as outlines is ${v}.`)
+  })
+
   // ---------- artboards ----------
   const ab = d.command('artboard').description('add, resize, rename or delete artboards')
   const SIZE = '<w>x<h> or a preset: instagram, portrait, story, linkedin, x, youtube, logo, letter'
@@ -611,13 +625,14 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
         .description(
           'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it, ' +
             'or all of them as one PDF with a page each, which needs it too. Fonts are not embedded in SVG; a PDF embeds ' +
-            'them when their license allows. Text is outlines for designs made as logos, live text otherwise'
+            'them when their license allows. SVG text is outlines when the design says so (logos do; see design settings), ' +
+            'live text otherwise'
         )
         .option('--format <format>', 'svg, png or pdf', 'svg')
         .option('--scale <n>', 'png: 1 or 2, times the size')
         .option('--width <px>', 'width, keeping the shape (svg: the size it opens at; png: the pixels before --scale)')
         .option('--outlines', 'svg and pdf: draw text as outlines, so it looks the same without its fonts')
-        .option('--live-text', 'svg and pdf: keep text as text, even in a logo')
+        .option('--live-text', 'svg: keep text as text, even in a logo')
         .option(
           '--out <path>',
           'a file, a folder (one ending in / is made) or "-" to print the SVG (default: beside the design as <name>.<ext>, ' +

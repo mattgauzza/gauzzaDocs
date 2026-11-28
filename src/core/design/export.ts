@@ -125,13 +125,20 @@ async function artboardBytes(r: Drawn, format: 'svg' | 'png', deps: ExportDeps, 
  */
 async function pdfBytes(r: unknown, deps: ExportDeps, out: ExportResult): Promise<Uint8Array> {
   const got = r as PdfExport
-  let html = got.html
   if (got.pictures.length && !deps.rasterize) throw new Error(RENDER_NEEDS_APP)
+  const urls = new Map<string, string>()
   for (const p of got.pictures) {
     const png = await deps.rasterize!(p.svg, p.width, p.height)
-    // the token is in one attribute only; split and join, so no character in it or in the URL is read as a pattern
-    html = html.split(`xlink:href="${p.token}"`).join(`xlink:href="data:image/png;base64,${Buffer.from(png).toString('base64')}"`)
+    urls.set(p.token, `data:image/png;base64,${Buffer.from(png).toString('base64')}`)
   }
+  // every token swapped in one pass over the page, never a copy of it per picture (a token is a fixed pattern of
+  // letters, digits and dashes, and only its own <image> holds it)
+  const html = urls.size
+    ? got.html.replace(/xlink:href="(gdpdf-picture-[A-Za-z0-9-]+)"/g, (whole, token: string) => {
+        const url = urls.get(token)
+        return url ? `xlink:href="${url}"` : whole
+      })
+    : got.html
   out.downgrades = [...got.notes]
   out.leftOut = got.leftOut ?? []
   return deps.pdf!(html)

@@ -245,9 +245,12 @@ export default function DesignEditor(props: EditorProps) {
 
   // ---------- changes and history ----------
   const setFile = (next: DesignFile) => {
+    const flipped = (fileRef.current.design.textAsOutlines === true) !== (next.design.textAsOutlines === true)
     fileRef.current = next
     setFileState(next)
     propsRef.current.onChange()
+    // File > Download's Text as outlines check follows the design, through an op, an undo or an agent alike
+    if (flipped) remenu()
   }
   /** One undo step; `merge` joins it to the step before when that was the same kind of change a moment ago. */
   const commit = (next: DesignFile, label: string, merge?: string) => {
@@ -517,6 +520,11 @@ export default function DesignEditor(props: EditorProps) {
   /** The selected layers that aren't locked, as ids: locked layers stay where they are, as they do for a drag or nudge. */
   const movable = (layers: Placed[]): string[] => layers.filter(p => !p.locked).map(p => p.layer.id)
   /** The selected layers mirrored in place, horizontally (x) or vertically (y), as one undo step. */
+  /** File > Download > Text as outlines in SVG: the design's setting turned over, as one op and one undo step. */
+  const toggleOutlines = () => {
+    const on = fileRef.current.design.textAsOutlines !== true
+    void userOps(selRef.current.board, [{ op: 'settings', textAsOutlines: on }])
+  }
   const flip = (axis: 'x' | 'y') => {
     const { board, layers } = tops()
     const ids = movable(layers)
@@ -947,11 +955,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
   }
 
   useEffect(() => {
@@ -984,6 +992,8 @@ export default function DesignEditor(props: EditorProps) {
         if (id === 'undo') L().undo()
         else if (id === 'redo') L().redo()
         else if (id === 'selectAll') L().selectAll()
+        // File > Download > Text as outlines in SVG (the shell finished the text session before asking)
+        else if (id === 'textAsOutlines') L().toggleOutlines()
       },
       menus: () => L().menus(),
       flush: () => L().flush(),

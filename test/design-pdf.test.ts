@@ -6,8 +6,14 @@ import { after, test } from 'node:test'
 import { RENDER_NEEDS_APP, exportDesign, exportTargets, type ExportDeps } from '../src/core/design/export'
 import { canEmbedInPdf, collectionFace, type FontSource, fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
-import { RASTER_NOTE, designPdfHtml, licenseNote, pdfPlan, pdfFaceKey } from '../src/shared/design/pdf'
+import {
+  LABELS_NOTE, RASTER_NOTE, SHAPES_NOTE, designPdfHtml, licenseNote, missingNote, pdfPlan, pdfFaceKey, unreadableNote
+} from '../src/shared/design/pdf'
 import { designToSvg, rasterBox } from '../src/shared/design/render'
+import { textPaths } from '../src/shared/design/text'
+import { designZipBytes, readDesignZip } from '../src/core/formats/design'
+import { runOffline } from '../src/core/ops'
+import { describeOp } from '../src/shared/history/describe'
 import type { Artboard, Design, DesignFile, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { AgentOp } from '../src/shared/types'
@@ -361,4 +367,134 @@ test('pdfPlan: hidden layers and layers inside a picture need nothing; text with
   assert.equal(plan.faces.length, 0)
   assert.equal(plan.outlined.size, 0)
   assert.deepEqual(plan.notes, [RASTER_NOTE])
+})
+
+// ---------- fix round 1 ----------
+
+/** Exports a design to PDF with fake app deps, giving the page printed and the reply. */
+async function pdfOf(d: Design, o: { outlines?: boolean; name?: string } = {}) {
+  const pages: string[] = []
+  const deps = await inMemory({ design: d, assets: {} }, { rasterize: async () => new Uint8Array(4), pdf: async html => (pages.push(html), new Uint8Array(4)) })
+  const r = await exportDesign(path.join(folder(), `${o.name ?? 'Post'}.gdesign`), { format: 'pdf', ...(o.outlines === undefined ? {} : { outlines: o.outlines }) }, deps)
+  return { html: pages[0], r }
+}
+
+test('R27: a logo (text as outlines in SVG) still embeds its face in a PDF, with live text', async () => {
+  const d = newDesign('logo')
+  assert.equal(d.textAsOutlines, true)
+  d.artboards[0].layers.push(text('word', 'Liberation Sans'))
+  const { html, r } = await pdfOf(d)
+  assert.equal((html.match(/@font-face/g) ?? []).length, 1)
+  assert.match(html, /<tspan [^>]*font-family="gdpdf-1"[^>]*>Hello<\/tspan>/)
+  assert.ok(!r.downgrades.includes(SHAPES_NOTE))
+})
+
+test('R27: outlines: true draws every text as shapes and says so, keeping the font notes', async () => {
+  const d = designOf([{ width: 1080, height: 1080, layers: [text('live', 'Liberation Sans'), text('licensed', 'Locked Sans', { y: 300 })] }])
+  const { html, r } = await pdfOf(d, { outlines: true })
+  assert.doesNotMatch(html, /<text|@font-face/)
+  assert.equal(SHAPES_NOTE, 'Text is drawn as shapes.')
+  assert.ok(r.downgrades.includes(SHAPES_NOTE), r.downgrades.join('\n'))
+  assert.ok(r.downgrades.includes(licenseNote('Locked Sans')), r.downgrades.join('\n'))
+})
+
+test('R27: a missing font and a restricted font each give their note in the reply', async () => {
+  const d = designOf([{ width: 1080, height: 1080, layers: [text('licensed', 'Locked Sans'), text('gone', 'Nowhere Sans', { y: 300 }), text('live', 'Liberation Sans', { y: 500 })] }])
+  const { html, r } = await pdfOf(d)
+  assert.ok(r.downgrades.includes(licenseNote('Locked Sans')), r.downgrades.join('\n'))
+  assert.ok(r.downgrades.includes(missingNote('Nowhere Sans')), r.downgrades.join('\n'))
+  assert.equal(missingNote('Nowhere Sans'), "Text in Nowhere Sans is drawn as shapes, since its font isn't installed.")
+  // both still show, as shapes, and the embeddable one stays text
+  for (const id of ['licensed', 'gone']) assert.doesNotMatch(new RegExp(`<g id="p1-l-${id}"[^>]*>(.*?)</g>`).exec(html)![1], /<text/)
+  assert.match(html, />Hello<\/tspan>/)
+})
+
+test('an installed font whose bytes can\'t be read gets its own note, not "isn\'t installed"', async () => {
+  const d = designOf([{ width: 100, height: 100, layers: [text('t', 'Liberation Sans')] }])
+  const plan = pdfPlan(d, ids(d), await fontsOf(d), () => null)
+  assert.deepEqual([...plan.outlined], ['t'])
+  assert.equal(unreadableNote('Liberation Sans'), "Text in Liberation Sans is drawn as shapes, since its font file couldn't be read.")
+  assert.deepEqual(plan.notes, [unreadableNote('Liberation Sans')])
+})
+
+test('outlined path text is exactly the shapes textPaths places along the path', async () => {
+  const layer = text('shaped', 'Locked Sans', { onPath: { d: 'M0 100C100 0 300 0 400 100' }, width: 400, height: 100, runs: [run('Hello you', 'Locked Sans')] })
+  const d = designOf([{ width: 1080, height: 1080, layers: [layer] }])
+  const fonts = await fontsOf(d)
+  const html = designPdfHtml(d, ids(d), { fonts, assets: {}, plan: pdfPlan(d, ids(d), fonts, installed), images: new Map() })
+  const drawn = [...new RegExp(`<g id="p1-l-shaped"[^>]*>(.*?)</g>`).exec(html)![1].matchAll(/<path d="([^"]+)"/g)].map(m => m[1])
+  const expected = textPaths(layer, fonts).map(p => p.d)
+  assert.ok(expected.length && expected.every(d => d.length > 0))
+  assert.deepEqual(drawn, expected)
+  // and they differ from the same text set straight, so they follow the path
+  const straight = textPaths({ ...layer, onPath: undefined }, fonts).map(p => p.d)
+  assert.notDeepEqual(drawn, straight)
+})
+
+test('outlined underline and strikethrough are inside the text\'s shapes: one more shape each, no rects', async () => {
+  const plain = text('shaped', 'Locked Sans', { runs: [run('Under', 'Locked Sans'), run(' struck', 'Locked Sans')] })
+  const ruled = text('shaped', 'Locked Sans', { runs: [run('Under', 'Locked Sans', { underline: true }), run(' struck', 'Locked Sans', { strike: true })] })
+  const shapes = async (l: TextLayer) => {
+    const d = designOf([{ width: 1080, height: 1080, layers: [l] }])
+    const fonts = await fontsOf(d)
+    const html = designPdfHtml(d, ids(d), { fonts, assets: {}, plan: pdfPlan(d, ids(d), fonts, installed), images: new Map() })
+    const g = new RegExp(`<g id="p1-l-shaped"[^>]*>(.*?)</g>`).exec(html)![1]
+    assert.doesNotMatch(g, /<rect|<text/)
+    return { count: (g.match(/<path d="/g) ?? []).length, expected: textPaths(l, fonts).length }
+  }
+  const a = await shapes(plain)
+  const b = await shapes(ruled)
+  assert.equal(b.count, a.count + 2)
+  assert.equal(b.count, b.expected)
+})
+
+test('the PDF title is the design\'s name, escaped', async () => {
+  const d = designOf([{ width: 100, height: 100, layers: [rect('a')] }])
+  const { html } = await pdfOf(d, { name: "Tom & Jerry's" })
+  assert.match(html, /<title>Tom &amp; Jerry&apos;s<\/title>/)
+  // and anything a file name can't hold, given straight to the page
+  assert.match(designPdfHtml(d, ids(d), { fonts: await fontsOf(d), assets: {}, plan: await planOf(d), images: new Map(), title: '<b>"x"' }), /<title>&lt;b&gt;&quot;x&quot;<\/title>/)
+})
+
+test('connector labels embed the fallback face when it may be embedded, and are noted as shapes when not', async () => {
+  const a = rect('a', { x: 0, y: 0, width: 100, height: 100 })
+  const b = rect('b', { x: 400, y: 0, width: 100, height: 100 })
+  const link = { ...base, id: 'link', name: 'link', type: 'connector', x: 0, y: 0, width: 0, height: 0, from: { layer: 'a' }, to: { layer: 'b' }, route: 'straight', arrow: 'end', label: 'yes' } as Layer
+  const d = designOf([{ width: 600, height: 200, layers: [a, b, link] }])
+  const fonts = await fontsOf(d)
+  const embedded = pdfPlan(d, ids(d), fonts, installed)
+  assert.equal(embedded.faces.length, 1)
+  const html = designPdfHtml(d, ids(d), { fonts, assets: {}, plan: embedded, images: new Map() })
+  assert.match(html, /<tspan [^>]*font-family="gdpdf-1"[^>]*>yes<\/tspan>/)
+  const shaped = pdfPlan(d, ids(d), fonts, ref => (ref.family === 'Liberation Sans' ? locked : null))
+  assert.deepEqual(shaped.notes, [LABELS_NOTE])
+  assert.doesNotMatch(designPdfHtml(d, ids(d), { fonts, assets: {}, plan: shaped, images: new Map() }), /<text/)
+  // and through the op, which fetches the label's font
+  const r = await pdfOf(d)
+  assert.match(r.html, />yes<\/tspan>/)
+})
+
+// ---------- R28: text as outlines is a design setting ----------
+
+test('R28: op settings turns text as outlines on and off, one undo step, saved in the design', async () => {
+  const file: DesignFile = { design: newDesign('instagram'), assets: {} }
+  const services = { fonts: await fontsOf(file.design) }
+  const on = await applyDesignOp(file, { op: 'settings', textAsOutlines: true }, services)
+  assert.deepEqual(on.result, { textAsOutlines: true })
+  assert.equal(on.file!.design.textAsOutlines, true)
+  assert.equal(on.summary, 'turned text as outlines on')
+  assert.equal(describeOp('settings', 'design'), 'Changed text as outlines')
+  // the same value again changes nothing (no undo step)
+  assert.equal((await applyDesignOp(on.file!, { op: 'settings', textAsOutlines: true }, services)).file, undefined)
+  const off = await applyDesignOp(on.file!, { op: 'settings', textAsOutlines: false }, services)
+  assert.equal('textAsOutlines' in off.file!.design, false, 'off is stored as no key, as a design from before')
+  await assert.rejects(applyDesignOp(file, { op: 'settings' }, services), /"settings" needs textAsOutlines/)
+  await assert.rejects(applyDesignOp(file, { op: 'settings', textAsOutlines: 'maybe' }, services), /textAsOutlines must be true or false/)
+  // through a file on disk: saved, and read back
+  const p = path.join(folder(), 'Saved.gdesign')
+  fs.writeFileSync(p, await designZipBytes(file))
+  await runOffline(p, { op: 'settings', textAsOutlines: true })
+  assert.equal((await readDesignZip(new Uint8Array(fs.readFileSync(p)))).design.textAsOutlines, true)
+  await runOffline(p, { op: 'settings', textAsOutlines: false })
+  assert.equal((await readDesignZip(new Uint8Array(fs.readFileSync(p)))).design.textAsOutlines, undefined)
 })

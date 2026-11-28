@@ -88,8 +88,9 @@ export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
   kit?: { kitId: string; items: { itemId: string; name: string; copy: unknown }[] }; thumbnailStale?: boolean
   /**
-   * SVG and PDF exports draw text as outlines unless asked for live text: designs made from the logo preset start with
-   * it on. A key 0.2.0 keeps as unknown.
+   * SVG exports draw text as outlines unless asked for live text (inserts into documents always do, and a PDF embeds
+   * its fonts either way): designs made from the logo preset start with it on, and op `settings` changes it. A key
+   * 0.2.0 keeps as unknown.
    */
   textAsOutlines?: boolean
 }

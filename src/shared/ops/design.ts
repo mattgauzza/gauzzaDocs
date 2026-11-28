@@ -4,7 +4,7 @@ import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, l
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers, newId, walk } from '../design/model'
 import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg, rasterBox } from '../design/render'
-import { PDF_PICTURE_SCALE, RASTER_NOTE, designPdfHtml, pdfFaceKey, pdfPlan } from '../design/pdf'
+import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
 import { defaultShape, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
@@ -87,6 +87,8 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 { count 1 to 1,000, gutter?, margin? } or "count,gutter,margin",
  *                                                 color hex (#ff00001a when left out); none: true removes it.
  *                                                 Guides and the grid are editor aids: nothing draws them but the canvas
+ *   settings { textAsOutlines: true|false } -> { textAsOutlines }: whether SVG exports and inserts into documents
+ *                                                 draw text as outlines (on for designs made from the logo preset)
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
  *   svg { svg, name?, asOne?, parent?, index?, x?, y? } -> { id, removed, kept } svg { get: layer | true } -> { svg }
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
@@ -160,7 +162,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -217,6 +219,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return guideOp(d, op)
     case 'grid':
       return gridOp(d, op)
+    case 'settings':
+      return settingsOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -409,8 +413,10 @@ function exportSize(board: Artboard, format: 'svg' | 'png', op: AgentOp): { widt
  */
 function exportOp(d: Draft, op: AgentOp): unknown {
   const format = op.format === undefined ? 'svg' : oneOf('format', op.format, ['svg', 'png', 'pdf'] as const)
-  // text as outlines: what the op asks, else the design's own setting (on for designs made from the logo preset)
-  const outlines = op.outlines === undefined || op.outlines === null ? d.design.textAsOutlines === true : bool('outlines', op.outlines)
+  // text as outlines: what the op asks, else for SVG the design's own setting (on for designs made from the logo
+  // preset). A PDF embeds its fonts whenever their license allows, so it outlines everything only when asked (R27)
+  const asked = op.outlines === undefined || op.outlines === null ? undefined : bool('outlines', op.outlines)
+  const outlines = format === 'pdf' ? asked === true : (asked ?? d.design.textAsOutlines === true)
   const boards = (): Artboard[] => (op.artboard === undefined || op.artboard === '' ? d.design.artboards : [boardOf(d, op)])
   if (op.plan === true) {
     return {
@@ -460,37 +466,39 @@ export interface PdfExport {
 async function pdfExport(d: Draft, boards: Artboard[], fonts: FontSource, outlines: boolean, title: string): Promise<PdfExport> {
   const ids = boards.map(b => b.id)
   const bytes = new Map<string, Uint8Array | null>()
-  if (!outlines) {
-    // the bytes of every face the artboards' text (and their components') draws in, fetched once each
-    const refs: FontRef[] = []
-    const seen = new Set<Layer>()
-    const visit = (ls: Layer[]): void => {
-      for (const l of ls) {
-        if (!l || typeof l !== 'object' || seen.has(l)) continue
-        seen.add(l)
-        if (l.type === 'text') for (const r of Array.isArray(l.runs) ? l.runs : []) if (r?.font) refs.push(r.font)
-        if (l.type === 'group' && Array.isArray(l.children)) visit(l.children)
-        if (l.type === 'instance') {
-          const c = d.design.components.find(k => k?.id === l.component)
-          if (c?.root) visit([c.root])
-        }
+  // the bytes of every face the artboards' text (and their components') draws in, fetched once each, and of the font
+  // connector labels draw in (the fallback). Fetched even with every text outlined, so the reply still names the fonts
+  // that couldn't have been embedded.
+  const refs: { ref: FontRef; label: boolean }[] = []
+  const seen = new Set<Layer>()
+  const visit = (ls: Layer[]): void => {
+    for (const l of ls) {
+      if (!l || typeof l !== 'object' || seen.has(l)) continue
+      seen.add(l)
+      if (l.type === 'text') for (const r of Array.isArray(l.runs) ? l.runs : []) if (r?.font) refs.push({ ref: r.font, label: false })
+      if (l.type === 'connector' && cleanText(String(l.label ?? '')).trim()) refs.push({ ref: labelFont(fonts), label: true })
+      if (l.type === 'group' && Array.isArray(l.children)) visit(l.children)
+      if (l.type === 'instance') {
+        const c = d.design.components.find(k => k?.id === l.component)
+        if (c?.root) visit([c.root])
       }
     }
-    for (const b of boards) visit(b.layers)
-    for (const ref of refs) {
-      const key = pdfFaceKey(ref)
-      if (bytes.has(key)) continue
-      bytes.set(key, null)
-      const got = fonts.get(ref)
-      if (got.missing) continue
-      const own = typeof ref.asset === 'string' ? d.assets[ref.asset] : undefined
-      const file = own ?? (await d.services.fontBytes?.(ref).catch(() => null)) ?? null
-      bytes.set(key, file && (await embeddableFace(file, got.font?.postscriptName)))
-    }
+  }
+  for (const b of boards) visit(b.layers)
+  for (const { ref, label } of refs) {
+    const key = pdfFaceKey(ref)
+    if (bytes.has(key)) continue
+    bytes.set(key, null)
+    // a label is drawn in the fallback font itself, which fontsFor never lists as a run's font
+    const got = label ? fonts.fallback : fonts.get(ref)
+    if (got.missing) continue
+    const own = typeof ref.asset === 'string' ? d.assets[ref.asset] : undefined
+    const file = own ?? (await d.services.fontBytes?.(ref).catch(() => null)) ?? null
+    bytes.set(key, file && (await embeddableFace(file, got.font?.postscriptName)))
   }
   let plan = pdfPlan(d.design, ids, fonts, ref => bytes.get(pdfFaceKey(ref)) ?? null)
-  // all text as outlines: no faces, so every run is drawn as outlines (pdfPlan's notes about fonts don't apply)
-  if (outlines) plan = { faces: [], outlined: new Set(), raster: plan.raster, notes: plan.raster.length ? [RASTER_NOTE] : [] }
+  // all text as outlines, asked for: no faces, so every run is drawn as outlines, and the reply says so (R27)
+  if (outlines) plan = { ...plan, faces: [], notes: [...plan.notes, SHAPES_NOTE] }
   const notes = [...plan.notes]
   const images = new Map<string, { href: string; box: Box }>()
   const pictures: PdfExport['pictures'] = []
@@ -1279,6 +1287,20 @@ function gridOp(d: Draft, op: AgentOp): unknown {
   board.grid = grid
   d.changes.push({ verb: 'changed the layout grid', names: [] })
   return { grid }
+}
+
+/**
+ * The design's own settings: `textAsOutlines`, whether SVG exports and inserts into documents draw text as outlines
+ * (on for designs made from the logo preset). Off is stored by leaving the key out, as a design made before it was.
+ */
+function settingsOp(d: Draft, op: AgentOp): unknown {
+  if (op.textAsOutlines === undefined) throw new OpError('"settings" needs textAsOutlines (true or false)')
+  const on = bool('textAsOutlines', op.textAsOutlines)
+  if ((d.design.textAsOutlines === true) === on) return { textAsOutlines: on }
+  if (on) d.design.textAsOutlines = true
+  else delete d.design.textAsOutlines
+  d.changes.push({ verb: `turned text as outlines ${on ? 'on' : 'off'}`, names: [] })
+  return { textAsOutlines: on }
 }
 
 function styleOp(d: Draft, op: AgentOp): unknown {

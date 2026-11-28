@@ -3,7 +3,7 @@ import { type FontSource, canEmbedInPdf, faceKey } from './fonts'
 import { fin, type Box } from './geometry'
 import { artboardOf } from './model'
 import { type Downgrade, designToSvg, esc } from './render'
-import { num as n, textRuns } from './text'
+import { cleanText, num as n, textRuns } from './text'
 import type { Component, Design, FontRef, Layer, TextLayer } from './types'
 
 // A design as a PDF (Global Constraints: vector, one page per artboard at its own size; blur, shadows and painted
@@ -20,6 +20,15 @@ export const RASTER_NOTE = 'Blur, shadows and painted layers are pictures at 300
 export const licenseNote = (family: string): string => `Text in ${family} is drawn as shapes, since its license doesn't allow embedding it.`
 /** What the reply says once for each family that isn't installed here (nor packed in the design). */
 export const missingNote = (family: string): string => `Text in ${family} is drawn as shapes, since its font isn't installed.`
+/** What the reply says once for each family that's installed but whose font file couldn't be read. */
+export const unreadableNote = (family: string): string => `Text in ${family} is drawn as shapes, since its font file couldn't be read.`
+/** What the reply says when connector labels can't embed the font they're drawn in. */
+export const LABELS_NOTE = "Connector labels are drawn as shapes, since their font couldn't be embedded."
+/** What the reply says when every text is drawn as shapes, as asked (outlines: true). */
+export const SHAPES_NOTE = 'Text is drawn as shapes.'
+
+/** The font connector labels are drawn in: the fallback, at regular weight (as render.ts's labelParts draws them). */
+export const labelFont = (fonts: FontSource): FontRef => ({ family: fonts.fallback.family, weight: 400, style: 'normal' })
 
 /** A face the page embeds: a run's font, by pdfFaceKey, under the family the page loads it as. */
 export interface PdfFace { key: string; family: string; weight: number; style: string; bytes: Uint8Array }
@@ -78,7 +87,7 @@ export function pdfPlan(
         continue
       }
       const bytes = faceBytes(ref)
-      if (!bytes) why.push(missingNote(family))
+      if (!bytes) why.push(unreadableNote(family))
       else if (!canEmbedInPdf(bytes)) why.push(licenseNote(family))
       else want.push({ key: pdfFaceKey(ref), ref, bytes })
     }
@@ -87,11 +96,19 @@ export function pdfPlan(
       for (const w of why) notes.add(w)
       return
     }
-    for (const w of want) {
-      if (faces.has(w.key)) continue
-      const style = w.ref.style === 'italic' ? 'italic' : 'normal'
-      faces.set(w.key, { key: w.key, family: `gdpdf-${faces.size + 1}`, weight: fin(w.ref.weight, 400), style, bytes: w.bytes })
-    }
+    for (const w of want) addFace(w.key, w.ref, w.bytes)
+  }
+  const addFace = (key: string, ref: FontRef, bytes: Uint8Array): void => {
+    if (faces.has(key)) return
+    const style = ref.style === 'italic' ? 'italic' : 'normal'
+    faces.set(key, { key, family: `gdpdf-${faces.size + 1}`, weight: fin(ref.weight, 400), style, bytes })
+  }
+  /** A connector's label, drawn in the fallback font: embedded when it may be, else drawn as shapes with a note. */
+  const label = (): void => {
+    const ref = labelFont(fonts)
+    const bytes = faceBytes(ref)
+    if (bytes && canEmbedInPdf(bytes)) addFace(pdfFaceKey(ref), ref, bytes)
+    else notes.add(LABELS_NOTE)
   }
 
   const visit = (ls: Layer[], inside: string[]): void => {
@@ -103,6 +120,7 @@ export function pdfPlan(
         continue
       }
       if (l.type === 'text') text(l)
+      else if (l.type === 'connector' && cleanText(String(l.label ?? '')).trim()) label()
       else if (l.type === 'group' && Array.isArray(l.children)) visit(l.children, inside)
       else if (l.type === 'instance') {
         const c = comps.get(l.component)

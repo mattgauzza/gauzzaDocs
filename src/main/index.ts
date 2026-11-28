@@ -461,12 +461,13 @@ async function htmlToPdf(html: string, title: string): Promise<Uint8Array> {
   const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, offscreen: true } })
   // the page may load only what a data: URL page could (PRINT_POLICY), however it's loaded
   const page = withPrintPolicy(html.startsWith('<!doctype') ? html : wrapHtml(html, title))
-  const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(page)
   // Chromium won't load a URL over 2 MB (a design with a picture, a document with big images): such a page is read
-  // from a file only this user can read, in a folder of its own in temp
+  // from a file only this user can read, in a folder of its own in temp. Encoding never shortens a page, so one that's
+  // too long already isn't encoded at all (a PDF page with embedded fonts and pictures can be tens of megabytes)
+  const url = page.length > 2_000_000 ? null : 'data:text/html;charset=utf-8,' + encodeURIComponent(page)
   let dir: string | null = null
   try {
-    if (url.length > 2_000_000) {
+    if (url === null || url.length > 2_000_000) {
       dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gauzzadocs-print-'))
       const file = path.join(dir, 'page.html')
       await fs.promises.writeFile(file, page, { mode: 0o600, flag: 'wx' })
@@ -533,13 +534,13 @@ const api: Record<string, (...a: any[]) => unknown> = {
    * File > Download for a design: every artboard as SVG or PNG, or all of them as one PDF, drawn by the export op (in
    * the open editor, unsaved changes and all) and written by exportDesign. One artboard, or a PDF, asks where to save
    * the file; several SVG or PNG files ask for a folder, and each is saved there as `<design> <artboard>.<ext>`.
-   * `outlines` is the person's choice of Text as outlines (left out, the design's own). Null when the person cancels.
+   * SVG follows the design's Text as outlines setting; a PDF embeds its fonts when their licenses allow. Null when the
+   * person cancels.
    */
-  designDownload: async (file: string, format: 'svg' | 'png' | 'pdf', outlines?: boolean) => {
+  designDownload: async (file: string, format: 'svg' | 'png' | 'pdf') => {
     if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('The format must be svg, png or pdf.')
     const run = (op: AgentOp) => readDesign(file, op)
     const deps = { run, rasterize: drawDesign, pdf: designPdf }
-    const choice = typeof outlines === 'boolean' && format !== 'png' ? { outlines } : {}
     const { artboards } = (await run({ op: 'export', format, plan: true })) as { artboards: unknown[] }
     let out: string
     if (artboards.length === 1 || format === 'pdf') {
@@ -571,7 +572,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
         if (answer.response !== 0) return null
       }
     }
-    const r = await exportDesign(file, { format, out, ...choice }, deps)
+    const r = await exportDesign(file, { format, out }, deps)
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
   },
   /** ctx: who changed it since the last save ({ authors, summary }); the person when the window does not say. */

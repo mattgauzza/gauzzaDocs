@@ -296,8 +296,10 @@ again. It needs the app running. \`gdocs design export post.gdesign\` saves each
 (\`--artboard <name>\` for one, \`--out <folder>\` to put them somewhere else). With \`--format png --scale 2\` it saves
 PNGs instead, which also needs the app running. \`--format pdf\` saves one PDF with a page per artboard at its own size,
 fonts embedded when their license allows it and outlines otherwise, and blur, shadows and painted layers as 300 dpi
-pictures; it needs the app running too. A design made as a logo exports its text as outlines, so it looks the same
-without its fonts; \`--live-text\` keeps it as text, and \`--outlines\` outlines the text of any design.
+pictures; it needs the app running too, and \`--outlines\` draws all its text as shapes. A design made as a logo
+exports its SVG text as outlines, so it looks the same without its fonts: \`gdocs design settings post.gdesign
+--text-as-outlines on\` (or off) changes that for any design, and \`--live-text\` or \`--outlines\` on export overrides it
+once.
 
 ## Seeing the document
 
