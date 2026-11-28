@@ -67,7 +67,7 @@ export function StylePick(p: { design: Design; paint: Paint | null | undefined; 
   )
 }
 
-/** A name that turns into a field on double-click, committing on Enter or blur and going back on Escape. */
+/** A name with a rename button that turns it into a field, committing on Enter or blur and going back on Escape. */
 function Named(p: { value: string; label: string; onCommit(v: string): void; onClick?(): void; title?: string; children?: React.ReactNode }) {
   const [draft, setDraft] = useState<string | null>(null)
   const done = (ok: boolean) => {
@@ -95,10 +95,17 @@ function Named(p: { value: string; label: string; onCommit(v: string): void; onC
     )
   }
   return (
-    <button className="de-lib-name" title={p.title} onClick={p.onClick} onDoubleClick={() => setDraft(p.value)}>
-      {p.children}
-      <span>{p.value}</span>
-    </button>
+    <>
+      <button className="de-lib-name" title={p.title} onClick={p.onClick}>
+        {p.children}
+        <span>{p.value}</span>
+      </button>
+      <button className="de-x" aria-label={`Rename ${p.value}`} title="Rename" onClick={() => setDraft(p.value)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden>
+          <path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round" />
+        </svg>
+      </button>
+    </>
   )
 }
 
@@ -117,7 +124,7 @@ interface LibraryProps {
 /**
  * The design's color styles, text styles and components, below the layer properties. A color style click paints the
  * selection with it; a text style click gives the selected text its font, size and weight; "Place" puts an instance of
- * a component on the artboard in view. A double-click renames.
+ * a component on the artboard in view. The pencil renames.
  */
 export function Library(p: LibraryProps) {
   const { design, layers } = p

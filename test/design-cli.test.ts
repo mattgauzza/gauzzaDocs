@@ -306,4 +306,10 @@ test('component makes a component from layers, then detach, rename and delete it
   assert.match(ok(['design', 'component', 'detach', file, '--layer', 'Pair']), /Detached it as group/)
   assert.match(layerLines(file)[0], /Pair {2}group/)
   assert.match(ok(['design', 'component', 'delete', file, '--component', 'Duo']), /Deleted component/)
+  // "create" is an action word too
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'C', '--x', '0', '--y', '100', '--w', '50', '--h', '50'])
+  assert.match(ok(['design', 'component', 'create', file, '--layers', 'C', '--name', 'Solo']), /Made component/)
+  const noName = gdocs(['design', 'component', 'rename', file, '--component', 'Solo'])
+  assert.notEqual(noName.code, 0)
+  assert.match(noName.stderr, /needs --name/)
 })

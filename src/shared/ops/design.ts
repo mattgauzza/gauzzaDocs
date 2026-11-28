@@ -919,17 +919,9 @@ function styleOp(d: Draft, op: AgentOp): unknown {
       if ([...styles.colors, ...styles.text].some(s => s.name === to)) throw new OpError(`There's already a style "${to}"`)
       for (const s of hit) s.name = to
       // layers that paint with it follow, wherever they are
-      const follow = (p: unknown): void => {
-        if (p && typeof p === 'object' && (p as Paint).type === 'style' && (p as { ref?: unknown }).ref === from) (p as { ref: string }).ref = to
-      }
-      const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(c => (c.root ? [c.root] : []))]
-      walk(roots, l => {
-        follow(l.fill)
-        follow(l.stroke)
-        if (l.type === 'text') for (const run of l.runs ?? []) follow(run?.color)
-        if (l.type === 'instance') for (const o of Object.values(l.overrides ?? {})) (follow(o?.fill), follow(o?.stroke))
+      eachPaint(d.design, p => {
+        if (p.type === 'style' && p.ref === from) p.ref = to
       })
-      for (const s of styles.text) follow(s.run.color)
       d.changes.push({ verb: `renamed style ${named(from)}`, names: [] })
     }
   }
@@ -983,21 +975,32 @@ function styleOp(d: Draft, op: AgentOp): unknown {
 }
 
 /**
- * The ids of every layer that paints with the color style `name`: its fill or stroke, a text run's color, or an
- * instance's override of one, on any artboard or in a component.
+ * Calls `visit` with every paint in the design, and who holds it (a layer's id, an artboard's id for its background,
+ * or `text style "<name>"`): fills and strokes, text run colors, instance overrides, component roots, artboard
+ * backgrounds and text styles' colors. The paints themselves are passed, so a visitor can change them.
  */
-function styleUsers(design: Design, name: string): string[] {
-  const uses = (p: unknown): boolean => !!p && typeof p === 'object' && (p as Paint).type === 'style' && (p as { ref?: unknown }).ref === name
-  const out: string[] = []
+function eachPaint(design: Design, visit: (paint: Paint, owner: string) => void): void {
+  const see = (p: unknown, owner: string): void => {
+    if (p && typeof p === 'object') visit(p as Paint, owner)
+  }
   const roots = [...design.artboards.flatMap(a => a.layers), ...(design.components ?? []).flatMap(c => (c.root ? [c.root] : []))]
   walk(roots, l => {
-    const overrides = l.type === 'instance' ? Object.values(l.overrides ?? {}) : []
-    if (
-      uses(l.fill) || uses(l.stroke) || (l.type === 'text' && (l.runs ?? []).some(r => uses(r?.color))) ||
-      overrides.some(o => uses(o?.fill) || uses(o?.stroke))
-    ) out.push(l.id)
+    see(l.fill, l.id)
+    see(l.stroke, l.id)
+    if (l.type === 'text') for (const r of l.runs ?? []) see(r?.color, l.id)
+    if (l.type === 'instance') for (const o of Object.values(l.overrides ?? {})) (see(o?.fill, l.id), see(o?.stroke, l.id))
   })
-  return out
+  for (const a of design.artboards) see(a.background, a.id)
+  for (const s of design.styles?.text ?? []) see(s.run?.color, `text style "${s.name}"`)
+}
+
+/** Who paints with the color style `name`: see eachPaint (each once). */
+function styleUsers(design: Design, name: string): string[] {
+  const out = new Set<string>()
+  eachPaint(design, (p, owner) => {
+    if (p.type === 'style' && p.ref === name) out.add(owner)
+  })
+  return [...out]
 }
 
 function svgOp(d: Draft, op: AgentOp): unknown {
@@ -1062,6 +1065,16 @@ function componentOp(d: Draft, op: AgentOp): unknown {
   }
 }
 
+/** The ids of the layers the board's diagrams are made of: each one's group, its nodes, containers and links. */
+function diagramParts(board: Artboard): Set<string> {
+  const ids = new Set<string>()
+  for (const x of board.diagrams ?? []) {
+    if (typeof x.layer === 'string') ids.add(x.layer)
+    for (const part of [...(x.nodes ?? []), ...(x.links ?? []), ...(x.containers ?? [])]) if (typeof part?.layer === 'string') ids.add(part.layer)
+  }
+  return ids
+}
+
 /** The layers become a component and an instance of it takes their place, so the artboard looks the same. */
 function createComponent(d: Draft, op: AgentOp): unknown {
   const { board, layers } = selection(d, op)
@@ -1075,7 +1088,16 @@ function createComponent(d: Draft, op: AgentOp): unknown {
     name = nameOf('name', op.name)
     if (comps.some(c => c.name === name)) throw new OpError(`There's already a component named "${name}"`)
   }
-  // what the component would take with it: connectors must join layers on the same side, and a diagram's group stays
+  // a diagram's layers stay where its group keeps them
+  const parts = diagramParts(board)
+  for (const l of layers) {
+    let bad: Layer | undefined
+    walk([l], x => {
+      if (!bad && parts.has(x.id)) bad = x
+    })
+    if (bad) throw new OpError(`"${bad.name}" is part of a diagram, so it can't become part of a component. Use tidy to change a diagram.`)
+  }
+  // what the component would take with it: connectors must join layers on the same side
   const inside = new Set<string>()
   walk(layers, l => inside.add(l.id))
   const cut: string[] = []
@@ -1086,7 +1108,6 @@ function createComponent(d: Draft, op: AgentOp): unknown {
     if (ends.some(e => inside.has(e) !== within)) cut.push(l.id)
   })
   if (cut.length) throw new OpError(`Connectors join these layers to others: ${upTo(cut, 20)}. Delete them first.`)
-  if (board.diagrams?.some(x => typeof x.layer === 'string' && inside.has(x.layer))) throw new OpError("A diagram's group can't become a component")
   const group = groupLayers(d, board, layers, name, 'Component')
   const at = locate(board, group.id)
   const id = newId(d.taken)
@@ -1107,6 +1128,7 @@ function detachInstance(d: Draft, op: AgentOp): unknown {
   if (inst.type !== 'instance') throw new OpError(`"${inst.name}" isn't an instance`)
   const comp = componentOf(d, inst.component)
   if (!comp.root) throw new OpError(`The component "${comp.name}" has nothing in it`)
+  if (diagramParts(board).has(inst.id)) throw new OpError(`"${inst.name}" is a node of a diagram, so it can't be detached. Use tidy to change a diagram.`)
   const attached: string[] = []
   walk(board.layers, l => {
     if (l.type === 'connector' && (l.from?.layer === inst.id || l.to?.layer === inst.id)) attached.push(l.id)

@@ -371,14 +371,18 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
         .option('--name <name>', 'the component\'s name (with rename: the new name)')
     )
   ).action(async (first: string, second: string | undefined, o) => {
-    const action = ['detach', 'rename', 'delete'].includes(first) && second ? first : 'create'
-    const file = design(action === 'create' ? first : (second as string))
+    const named = ['create', 'detach', 'rename', 'delete'].includes(first) && second !== undefined
+    const action = named ? first : 'create'
+    const file = design(named ? (second as string) : first)
     const need = (key: string, flag: string): void => {
       if (o[key] === undefined) throw new Error(`${action === 'create' ? 'Making a component' : `component ${action}`} needs ${flag}`)
     }
     if (action === 'create') need('layers', '--layers <refs>')
     if (action === 'detach') need('layer', '--layer <ref>')
-    if (action === 'rename') [need('component', '--component <ref>'), need('name', '--name <name>')]
+    if (action === 'rename') {
+      need('component', '--component <ref>')
+      need('name', '--name <name>')
+    }
     if (action === 'delete') need('component', '--component <ref>')
     const r = (await ctx.run(
       file,

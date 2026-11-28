@@ -428,3 +428,25 @@ test('layoutDiagram runs ELK in node with every node and edge placed in artboard
   assert.equal(s.startPoint.x, n1.x! + n1.width!)
   assert.equal(s.endPoint.x, n2.x!)
 })
+
+test('component create and detach refuse the parts of a diagram, naming the layer', async () => {
+  const { file, services } = await fresh()
+  const made = await run(file, services, { op: 'diagram', name: 'Proposal', text: 'box g: Group\nnode a: Alpha in g\nnode b: Beta\na -> b' })
+  const d = diagramOf(made.file)
+  const node = byId(made.file, d.nodes.find(n => n.id === 'a')!.layer)
+  const box = byId(made.file, d.containers[0].layer)
+  const link = byId(made.file, d.links[0].layer)
+  assert.equal(node.type, 'instance')
+  for (const part of [node, box, link]) {
+    await assert.rejects(
+      applyDesignOp(made.file, { op: 'component', action: 'create', layers: [part.id] }, services),
+      (e: Error) => e.message.includes(`"${part.name}"`) && /part of a diagram/.test(e.message)
+    )
+  }
+  // the whole diagram's group, with all of them inside, too
+  await assert.rejects(applyDesignOp(made.file, { op: 'component', action: 'create', layers: [d.layer!] }, services), /part of a diagram/)
+  await assert.rejects(
+    applyDesignOp(made.file, { op: 'component', action: 'detach', layer: node.id }, services),
+    (e: Error) => e.message.includes(`"${node.name}"`) && /node of a diagram/.test(e.message)
+  )
+})

@@ -979,10 +979,54 @@ test('a connector box follows its ends after they move, resize or rotate (so svg
 
 // ---------- components ----------
 
-// no rasterizer here, so the layer wrappers (and an instance's identity transform) are dropped, leaving the shapes drawn
-const unid = (svg: string): string => svg.replace(/\s(?:data-)?id="[^"]*"/g, '').replace(/<\/?g\b[^>]*>/g, '')
-const drawn = (f: DesignFile, services: { fonts: FontSource }): string =>
-  unid(designToSvg(f.design, f.design.artboards[0].id, { fonts: services.fonts, assets: {}, mode: 'export' }))
+type Mat = [number, number, number, number, number, number]
+const mul = (a: Mat, b: Mat): Mat => [
+  a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+  a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]
+]
+/** An SVG transform attribute (translate, scale, rotate) as a matrix. */
+function matrixOf(attr: string | undefined): Mat {
+  let m: Mat = [1, 0, 0, 1, 0, 0]
+  for (const [, fn, args] of (attr ?? '').matchAll(/(\w+)\(([^)]*)\)/g)) {
+    const n = args.trim().split(/[\s,]+/).map(Number)
+    let t: Mat
+    if (fn === 'translate') t = [1, 0, 0, 1, n[0], n[1] ?? 0]
+    else if (fn === 'scale') t = [n[0], 0, 0, n[1] ?? n[0], 0, 0]
+    else if (fn === 'rotate') {
+      const a = (n[0] * Math.PI) / 180
+      const r: Mat = [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0]
+      t = mul(mul([1, 0, 0, 1, n[1] ?? 0, n[2] ?? 0], r), [1, 0, 0, 1, -(n[1] ?? 0), -(n[2] ?? 0)])
+    } else throw new Error(`transform ${fn} isn't read by this test`)
+    m = mul(m, t)
+  }
+  return m
+}
+/**
+ * What an artboard draws, as a raster would see it: every rect's four corners after all the transforms around it,
+ * with its fill and stroke. Ids and wrapper groups are left out; the geometry is not.
+ */
+function drawn(f: DesignFile, services: { fonts: FontSource }): string {
+  const svg = designToSvg(f.design, f.design.artboards[0].id, { fonts: services.fonts, assets: {}, mode: 'export' })
+  const stack: Mat[] = [[1, 0, 0, 1, 0, 0]]
+  const out: string[] = []
+  for (const [, close, tag, attrs, self] of svg.matchAll(/<(\/?)(\w+)([^>]*?)(\/?)>/g)) {
+    const attr = (k: string) => new RegExp(`\\s${k}="([^"]*)"`).exec(attrs)?.[1]
+    if (tag === 'g') {
+      if (close) stack.pop()
+      else stack.push(mul(stack.at(-1)!, matrixOf(attr('transform'))))
+      continue
+    }
+    if (tag !== 'rect' || !self) continue
+    const m = mul(stack.at(-1)!, matrixOf(attr('transform')))
+    const [x, y, w, h] = ['x', 'y', 'width', 'height'].map(k => Number(attr(k) ?? 0))
+    const pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(
+      ([px, py]) => `${(m[0] * px + m[2] * py + m[4]).toFixed(2)},${(m[1] * px + m[3] * py + m[5]).toFixed(2)}`
+    )
+    out.push(`${pts.join(' ')} fill=${attr('fill')} stroke=${attr('stroke')}`)
+  }
+  assert.ok(out.length >= 3, 'the drawing has its rects')
+  return out.join('\n')
+}
 
 async function twoRects() {
   const { file, services } = await fresh()
@@ -1039,6 +1083,76 @@ test('component detach gives a group of copies with the overrides applied and ne
   assert.equal(drawn(d.file, services), drawn(set.file, services))
   // the component itself is untouched
   assert.deepEqual((comp.root as any).children.find((c: Layer) => c.name === 'Front').fill, { type: 'color', color: '#0000ff' })
+})
+
+test('component create keeps where things are drawn when the layers sit in a group', async () => {
+  const { file, services } = await twoRects()
+  const g = await run(file, services, { op: 'group', layers: ['Back', 'Front'], name: 'Pair' }, { op: 'move', layer: 'Pair', to: 'front' })
+  const moved = await run(g.file, services, { op: 'set', layer: 'Front', props: { x: 400, y: 300, rotation: 20 } })
+  const made = await run(moved.file, services, { op: 'component', action: 'create', layers: ['Front'] })
+  assert.equal(drawn(made.file, services), drawn(moved.file, services))
+})
+
+test('detach draws an instance that was resized and rotated exactly as the instance drew it', async () => {
+  const { file, services } = await twoRects()
+  const made = await run(file, services, { op: 'component', action: 'create', layers: ['Back', 'Front'], name: 'Card' })
+  const comp = made.file.design.components[0]
+  const front = (comp.root as any).children.find((l: Layer) => l.name === 'Front')
+  const set = await run(
+    made.file, services,
+    { op: 'set', layer: made.result.id, props: { x: 300, y: 200, width: 500, height: 90, rotation: 35 } },
+    { op: 'set', layer: made.result.id, part: front.id, props: { fill: '#00ff00' } }
+  )
+  const inst = layers(set.file)[0] as any
+  assert.equal(inst.rotation, 35)
+  assert.equal(inst.width, 500)
+  const detached = await run(set.file, services, { op: 'component', action: 'detach', layer: made.result.id })
+  assert.equal(drawn(detached.file, services), drawn(set.file, services))
+  // the same, with the instance's opacity and a turned, non-uniformly scaled component root
+  const root: any = comp.root
+  root.rotation = 10
+  root.scaleX = 1.5
+  const odd = await run(set.file, services, { op: 'set', layer: made.result.id, props: { opacity: 0.5 } })
+  odd.file.design.components[0].root = root
+  const oddDetached = await run(odd.file, services, { op: 'component', action: 'detach', layer: made.result.id })
+  assert.equal(drawn(oddDetached.file, services), drawn(odd.file, services))
+})
+
+test('style rename follows every place a style is used, and remove sees them too', async () => {
+  const { file, services } = await twoRects()
+  const made = await run(
+    file, services,
+    { op: 'style', color: 'Brand=#112233' },
+    { op: 'style', text: { name: 'Body', run: { font: 'Liberation Sans', size: 20, color: 'style:Brand' } } },
+    { op: 'component', action: 'create', layers: ['Back', 'Front'], name: 'Card' }
+  )
+  const comp = made.file.design.components[0]
+  const front = (comp.root as any).children.find((l: Layer) => l.name === 'Front')
+  const more = await run(
+    made.file, services,
+    { op: 'set', layer: 'Card', part: front.id, props: { fill: 'style:Brand', stroke: 'style:Brand' } },
+    { op: 'add', type: 'text', props: { name: 'Words', text: 'Hi', color: 'style:Brand' } }
+  )
+  // a component root's own fill, and the artboard background
+  ;(comp.root as any).fill = { type: 'style', ref: 'Brand' }
+  more.file.design.components[0] = comp
+  more.file.design.artboards[0].background = { type: 'style', ref: 'Brand' }
+  await assert.rejects(applyDesignOp(more.file, { op: 'style', remove: 'Brand' }, services), /Brand/)
+  const r = await run(more.file, services, { op: 'style', rename: { from: 'Brand', to: 'Primary' } })
+  const json = JSON.stringify(r.file.design)
+  assert.ok(!json.includes('"ref":"Brand"'), 'no paint still names Brand')
+  assert.equal((json.match(/"ref":"Primary"/g) ?? []).length, 6)
+  assert.deepEqual(r.file.design.artboards[0].background, { type: 'style', ref: 'Primary' })
+  const inst = layers(r.file).find(l => l.type === 'instance') as any
+  assert.deepEqual(inst.overrides[front.id].fill, { type: 'style', ref: 'Primary' })
+  assert.deepEqual(r.file.design.styles.text[0].run.color, { type: 'style', ref: 'Primary' })
+})
+
+test('style remove refuses while an artboard background uses the style', async () => {
+  const { file, services } = await fresh()
+  const r = await run(file, services, { op: 'style', color: 'Sky=#aabbcc' })
+  r.file.design.artboards[0].background = { type: 'style', ref: 'Sky' }
+  await assert.rejects(applyDesignOp(r.file, { op: 'style', remove: 'Sky' }, services), /use the style "Sky"/)
 })
 
 test('component rename and delete; delete refuses while instances use it', async () => {
