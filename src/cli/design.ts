@@ -609,30 +609,35 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       d
         .command('export <file>')
         .description(
-          'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it. ' +
-            'Fonts are not embedded in SVG'
+          'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it, ' +
+            'or all of them as one PDF with a page each, which needs it too. Fonts are not embedded in SVG; a PDF embeds ' +
+            'them when their license allows. Text is outlines for designs made as logos, live text otherwise'
         )
-        .option('--format <format>', 'svg or png', 'svg')
+        .option('--format <format>', 'svg, png or pdf', 'svg')
         .option('--scale <n>', 'png: 1 or 2, times the size')
         .option('--width <px>', 'width, keeping the shape (svg: the size it opens at; png: the pixels before --scale)')
+        .option('--outlines', 'svg and pdf: draw text as outlines, so it looks the same without its fonts')
+        .option('--live-text', 'svg and pdf: keep text as text, even in a logo')
         .option(
           '--out <path>',
           'a file, a folder (one ending in / is made) or "-" to print the SVG (default: beside the design as <name>.<ext>, ' +
-            'or <name> <artboard>.<ext> for each of several artboards or with --artboard)'
+            'or <name> <artboard>.<ext> for each of several artboards or with --artboard; a PDF is <name>.pdf)'
         )
     )
   ).action(async (file: string, o) => {
     const format = String(o.format).toLowerCase()
-    if (format !== 'svg' && format !== 'png') throw new Error('--format must be svg or png')
+    if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('--format must be svg, png or pdf')
+    if (o.outlines && o.liveText) throw new Error('Use --outlines or --live-text, not both.')
     const p = path.resolve(design(file))
     if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
     // an --out ending in a path separator is a folder (made if it isn't there): resolving would drop the separator
     const out = o.out === undefined || o.out === '-' ? o.out : path.resolve(o.out) + (/[\\/]$/.test(o.out) ? path.sep : '')
-    const opts: ExportOptions = { format, artboard: o.artboard, width: o.width, out }
+    const outlines = o.outlines ? true : o.liveText ? false : undefined
+    const opts: ExportOptions = { format, artboard: o.artboard, width: o.width, out, ...(outlines === undefined ? {} : { outlines }) }
     let r: ExportResult
     if (format === 'svg') r = await exportDesign(p, opts, { run: op => ctx.run(p, op, o) })
     else {
-      // only the app's window can draw a design to pixels: it draws and writes the PNG files
+      // only the app's window can draw a design to pixels or print it: it draws and writes the PNG or PDF files
       if (o.scale !== undefined && !['1', '2'].includes(String(o.scale))) throw new Error('--scale must be 1 or 2')
       if (o.offline) await refuseOpenDesign(p)
       const params = { path: p, ...opts, scale: o.scale, live: !!o.live, focus: o.focus !== false, agent: { name: ctx.agent() } }

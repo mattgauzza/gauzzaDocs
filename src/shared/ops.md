@@ -45,10 +45,16 @@ edit, or a whole `apply` batch, is one undo step.
 - `read { format?: "text", allArtboards? }` -> `{ artboard, artboards, layers, styles, components }` with one line per
   layer (`id  name  type  x,y wxh  "text"  flags`, indented by depth), or `{ content }` as plain lines with format "text"
 - `info` -> `{ artboards, layers }`
-- `export { format?: "svg" | "png", width?, scale?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
-  the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. With "png" it's drawn
+- `export { format?: "svg" | "png" | "pdf", width?, scale?, outlines?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
+  the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. `outlines: true` draws
+  text as outlines and `false` keeps it live; left out, it follows the design (designs made from the logo preset have
+  `textAsOutlines: true`). With "png" it's drawn
   as the editor draws it, sized to the PNG's pixels (`width` or the artboard's, times `scale` 1 or 2, at most 16,384 px
-  a side), for the app to turn into a PNG (`gdocs design export --format png` does that). With `plan: true` nothing is
+  a side), for the app to turn into a PNG (`gdocs design export --format png` does that). With "pdf" it gives
+  `{ html, pictures, notes, leftOut? }` for every artboard (or the one named): the page the app prints, one page per
+  artboard at its own size, with fonts embedded when their license allows and outlines otherwise, and the layers with
+  a shadow or blur and painted layers as 300 dpi pictures the app draws first (`gdocs design export --format pdf` does
+  all of that). With `plan: true` nothing is
   drawn: `{ artboards: [{ id, name, width, height }] }` gives every artboard (or the one named) at its export size.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,

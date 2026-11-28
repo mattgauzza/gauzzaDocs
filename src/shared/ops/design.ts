@@ -1,17 +1,19 @@
 import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
-import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
+import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers, newId, walk } from '../design/model'
 import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
-import { type Downgrade, designToSvg } from '../design/render'
+import { type Downgrade, designToSvg, rasterBox } from '../design/render'
+import { PDF_PICTURE_SCALE, RASTER_NOTE, designPdfHtml, pdfFaceKey, pdfPlan } from '../design/pdf'
 import { defaultShape, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
-import type { FontSource } from '../design/fonts'
+import { type FontSource, embeddableFace } from '../design/fonts'
 import type {
-  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer, TextRun
+  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
+  TextRun
 } from '../design/types'
 import {
   LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, layerCount, limitsOf, pastLimit, pastZipLimit,
@@ -406,19 +408,22 @@ function exportSize(board: Artboard, format: 'svg' | 'png', op: AgentOp): { widt
  * and -) goes before every id the drawing writes, so two drawings inlined into one page don't share ids.
  */
 function exportOp(d: Draft, op: AgentOp): unknown {
-  const format = op.format === undefined ? 'svg' : oneOf('format', op.format, ['svg', 'png'] as const)
+  const format = op.format === undefined ? 'svg' : oneOf('format', op.format, ['svg', 'png', 'pdf'] as const)
+  // text as outlines: what the op asks, else the design's own setting (on for designs made from the logo preset)
+  const outlines = op.outlines === undefined || op.outlines === null ? d.design.textAsOutlines === true : bool('outlines', op.outlines)
+  const boards = (): Artboard[] => (op.artboard === undefined || op.artboard === '' ? d.design.artboards : [boardOf(d, op)])
   if (op.plan === true) {
-    const boards = op.artboard === undefined || op.artboard === '' ? d.design.artboards : [boardOf(d, op)]
     return {
-      artboards: boards.map(b => {
-        const { width, height } = exportSize(b, format, op)
+      artboards: boards().map(b => {
+        const { width, height } = format === 'pdf' ? { width: fin(b.width, 0), height: fin(b.height, 0) } : exportSize(b, format, op)
         return { id: b.id, name: b.name, width, height }
       })
     }
   }
-  const board = boardOf(d, op)
   const fonts = d.services.fonts
   if (!fonts) throw new OpError('Exporting needs fonts to measure text, and none were given')
+  if (format === 'pdf') return pdfExport(d, boards(), fonts, outlines, typeof op.title === 'string' ? op.title.slice(0, 200) : '')
+  const board = boardOf(d, op)
   const { width, height, size } = exportSize(board, format, op)
   const downgrades: Downgrade[] = []
   const drawn = { svg: 0, fragmentElements: 0, paints: 0 }
@@ -428,10 +433,87 @@ function exportOp(d: Draft, op: AgentOp): unknown {
     if (typeof op.idPrefix !== 'string' || !/^[A-Za-z0-9_-]*$/.test(op.idPrefix)) throw new OpError('idPrefix may hold only letters, digits, _ and -')
     idPrefix = op.idPrefix
   }
-  const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode, downgrades, size, counts: drawn, idPrefix })
+  const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode, downgrades, size, counts: drawn, idPrefix, outlines })
   const result: Record<string, unknown> = { svg, artboard: { id: board.id, name: board.name }, width, height, drawn }
   if (downgrades.length) result.leftOut = downgrades
   return result
+}
+
+/** What the `export` op gives for a PDF: the page to print, and the pictures to draw into it first. */
+export interface PdfExport {
+  /** the page (designPdfHtml), each picture's `<image>` pointing at its token until the app draws it */
+  html: string
+  /** each picture to draw: the SVG of its layer alone over its raster box, at its pixel size, and the token it replaces */
+  pictures: { token: string; layer: string; svg: string; width: number; height: number }[]
+  /** what the reply says about the PDF (pdfPlan's notes, and any layer too big to be a picture) */
+  notes: string[]
+  leftOut?: (Downgrade & { artboard: string })[]
+}
+
+/**
+ * The artboards as the page a PDF is printed from, one page each (designPdfHtml), with text as outlines when `outlines`.
+ * Every face the text uses comes from the design's packed fonts, else the installed ones (services.fontBytes), a
+ * collection's face as a font of its own; pdfPlan picks which embed. Each planned picture is drawn alone (raster mode,
+ * `only`) over its raster box at 300 dpi, unless that's past the PNG limits: then it stays as it is, with a note. The
+ * page points each picture at a token for the app to swap for the PNG it draws.
+ */
+async function pdfExport(d: Draft, boards: Artboard[], fonts: FontSource, outlines: boolean, title: string): Promise<PdfExport> {
+  const ids = boards.map(b => b.id)
+  const bytes = new Map<string, Uint8Array | null>()
+  if (!outlines) {
+    // the bytes of every face the artboards' text (and their components') draws in, fetched once each
+    const refs: FontRef[] = []
+    const seen = new Set<Layer>()
+    const visit = (ls: Layer[]): void => {
+      for (const l of ls) {
+        if (!l || typeof l !== 'object' || seen.has(l)) continue
+        seen.add(l)
+        if (l.type === 'text') for (const r of Array.isArray(l.runs) ? l.runs : []) if (r?.font) refs.push(r.font)
+        if (l.type === 'group' && Array.isArray(l.children)) visit(l.children)
+        if (l.type === 'instance') {
+          const c = d.design.components.find(k => k?.id === l.component)
+          if (c?.root) visit([c.root])
+        }
+      }
+    }
+    for (const b of boards) visit(b.layers)
+    for (const ref of refs) {
+      const key = pdfFaceKey(ref)
+      if (bytes.has(key)) continue
+      bytes.set(key, null)
+      const got = fonts.get(ref)
+      if (got.missing) continue
+      const own = typeof ref.asset === 'string' ? d.assets[ref.asset] : undefined
+      const file = own ?? (await d.services.fontBytes?.(ref).catch(() => null)) ?? null
+      bytes.set(key, file && (await embeddableFace(file, got.font?.postscriptName)))
+    }
+  }
+  let plan = pdfPlan(d.design, ids, fonts, ref => bytes.get(pdfFaceKey(ref)) ?? null)
+  // all text as outlines: no faces, so every run is drawn as outlines (pdfPlan's notes about fonts don't apply)
+  if (outlines) plan = { faces: [], outlined: new Set(), raster: plan.raster, notes: plan.raster.length ? [RASTER_NOTE] : [] }
+  const notes = [...plan.notes]
+  const images = new Map<string, { href: string; box: Box }>()
+  const pictures: PdfExport['pictures'] = []
+  for (const id of plan.raster) {
+    const board = boards.find(b => findLayers(d.design, b.id, id).some(l => l.id === id))
+    const layer = board && findLayers(d.design, board.id, id).find(l => l.id === id)
+    if (!board || !layer) continue
+    const box = rasterBox(d.design, board, layer, fonts)
+    const width = Math.max(1, Math.round(box.w * PDF_PICTURE_SCALE))
+    const height = Math.max(1, Math.round(box.h * PDF_PICTURE_SCALE))
+    if (!(box.w > 0 && box.h > 0) || width > MAX_PNG_SIDE || height > MAX_PNG_SIDE || width * height > MAX_PNG_PIXELS) {
+      notes.push(`${shortName(layer.name) || layer.id} is too big for a 300 dpi picture, so it stays vector in the PDF.`)
+      continue
+    }
+    const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode: 'raster', only: id, viewBox: box, size: { width, height } })
+    // a token no drawing can write: only this <image> holds it, and the app swaps it for the picture's PNG
+    const token = `gdpdf-picture-${newId()}-${pictures.length + 1}`
+    images.set(id, { href: token, box })
+    pictures.push({ token, layer: id, svg, width, height })
+  }
+  const leftOut: (Downgrade & { artboard: string })[] = []
+  const html = designPdfHtml(d.design, ids, { fonts, assets: d.assets, images, downgrades: leftOut, plan, title: title || 'Design' })
+  return { html, pictures, notes, ...(leftOut.length ? { leftOut } : {}) }
 }
 
 /**

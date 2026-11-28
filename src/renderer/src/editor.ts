@@ -42,6 +42,8 @@ export interface EditorHandle {
   flush?(): Promise<void>
   /** HTML for Print and export to PDF (doc and sheet). A design's waits for its fonts, and throws when it can't print. */
   getPrintHtml?(): string | Promise<string>
+  /** A design's own Text as outlines setting (on for logos), which File > Download starts from. */
+  textAsOutlines?(): boolean
   /** Plain-text access, used by plugin formatters, previews and commands. */
   getText?(): string
   setText?(text: string): void // one undoable change

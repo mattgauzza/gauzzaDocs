@@ -304,6 +304,27 @@ test('export --format png fails without the app with the Global Constraints mess
   assert.equal(fs.existsSync(path.join(work, 'Poster.png')), false)
 })
 
+test('export --format pdf needs the app; --outlines and --live-text choose how SVG text is drawn', () => {
+  const file = newDesign('Flyer', 'instagram')
+  const r = gdocs(['design', 'export', file, '--format', 'pdf'])
+  assert.notEqual(r.code, 0)
+  assert.equal(r.stderr.trim(), 'error: Start gauzzaDocs to render designs. Editing and SVG export work without it.')
+  assert.equal(fs.existsSync(path.join(work, 'Flyer.pdf')), false)
+  ok(['design', 'add', file, '--type', 'text', '--name', 'Title', '--text', 'Sale', '--font', 'Liberation Sans'])
+  const svg = (...more: string[]) => fs.readFileSync(ok(['design', 'export', file, ...more]).trim(), 'utf8')
+  assert.match(svg(), /<text/)
+  assert.doesNotMatch(svg('--outlines'), /<text/)
+  // a logo outlines its text unless --live-text
+  const logo = newDesign('Mark', 'logo')
+  ok(['design', 'add', logo, '--type', 'text', '--name', 'Word', '--text', 'Acme', '--font', 'Liberation Sans'])
+  const logoSvg = (...more: string[]) => fs.readFileSync(ok(['design', 'export', logo, ...more]).trim(), 'utf8')
+  assert.doesNotMatch(logoSvg(), /<text/)
+  assert.match(logoSvg('--live-text'), /<text/)
+  const both = gdocs(['design', 'export', file, '--outlines', '--live-text'])
+  assert.notEqual(both.code, 0)
+  assert.match(both.stderr, /Use --outlines or --live-text, not both\./)
+})
+
 test('a bad --layer lists the choices', () => {
   const file = newDesign('Choices')
   ok(['design', 'add', file, '--type', 'rect', '--name', 'Box'])

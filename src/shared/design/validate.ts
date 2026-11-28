@@ -463,7 +463,8 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
  * style's run `text`), is kept as it is within the unknown bounds, since nothing here checks it.
  */
 const KNOWN: Record<string, Set<string>> = {
-  design: keys('format id artboards components styles kit thumbnailStale'),
+  // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
+  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines'),
   // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
   artboard: keys('id name width height background layers animation diagrams guides grid'),
   guide: keys('axis at'),
@@ -1539,6 +1540,7 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
     }
   }
   if (design.thumbnailStale !== undefined) r.optBool(design, 'thumbnailStale')
+  r.optBool(design, 'textAsOutlines')
   if (notes) {
     for (const [s, n] of r.notes) notes.push(n > 1 ? `${s} (${n} times)` : s)
     if (r.moreNotes) notes.push(`and ${r.moreNotes.toLocaleString('en-US')} more`)

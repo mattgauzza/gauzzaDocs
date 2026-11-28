@@ -294,7 +294,10 @@ Check the result with gdocs look: \`gdocs look post.gdesign\` shows the artboard
 images and fix text that runs out of its box, layers that overlap by mistake and anything past the edge, then look
 again. It needs the app running. \`gdocs design export post.gdesign\` saves each artboard as SVG beside the design
 (\`--artboard <name>\` for one, \`--out <folder>\` to put them somewhere else). With \`--format png --scale 2\` it saves
-PNGs instead, which also needs the app running.
+PNGs instead, which also needs the app running. \`--format pdf\` saves one PDF with a page per artboard at its own size,
+fonts embedded when their license allows it and outlines otherwise, and blur, shadows and painted layers as 300 dpi
+pictures; it needs the app running too. A design made as a logo exports its text as outlines, so it looks the same
+without its fonts; \`--live-text\` keeps it as text, and \`--outlines\` outlines the text of any design.
 
 ## Seeing the document
 

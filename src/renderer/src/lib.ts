@@ -138,9 +138,12 @@ export const api = {
   designThumbCache: (path: string, png: Uint8Array) => window.gd.call<void>('designThumbCache', path, png),
   /** A design's artboards, from its open tab when it's open (Insert > Design). */
   designArtboards: (path: string) => window.gd.call<DesignArtboard[]>('designArtboards', path),
-  /** File > Download for a design: saves every artboard as SVG or PNG where the person picks (null when they cancel). */
-  designDownload: (path: string, format: 'svg' | 'png') =>
-    window.gd.call<{ files: string[]; downgrades: string[]; leftOut: number } | null>('designDownload', path, format),
+  /**
+   * File > Download for a design: saves every artboard as SVG or PNG, or all of them as one PDF, where the person picks
+   * (null when they cancel). `outlines`: Text as outlines as the person set it (left out, the design's own).
+   */
+  designDownload: (path: string, format: 'svg' | 'png' | 'pdf', outlines?: boolean) =>
+    window.gd.call<{ files: string[]; downgrades: string[]; leftOut: number } | null>('designDownload', path, format, outlines),
   /** One artboard (the first when left out) drawn for a document as an export draws it: SVG text or PNG bytes at 2x. */
   designImage: (path: string, artboard: string | undefined, format: 'svg' | 'png') =>
     window.gd.call<DesignImage>('designImage', path, artboard, format),

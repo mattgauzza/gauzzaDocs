@@ -1,9 +1,9 @@
 import { shortName } from '../ops/designLayers'
 import { OpError } from '../ops/types'
 import type { FontSource } from './fonts'
-import { boxOf, fin } from './geometry'
+import { boxOf } from './geometry'
 import { IDENTITY, type Matrix, type Seg, mul, parsePath, pathToString, transformPath, translate, withoutArcs } from './path'
-import { storedGlyphs } from './render'
+import { ownMatrix, storedGlyphs } from './render'
 import { shapeSegs } from './shapes'
 import { textOutlines, textRuns } from './text'
 import type { Artboard, Design, Layer } from './types'
@@ -90,19 +90,8 @@ export async function booleanPaths(op: BooleanOp, shapes: string[]): Promise<str
 
 // ---------- a layer's outline ----------
 
-/** A layer's own rotation and scale about its box center, as the renderer draws it (scale first, then rotation). */
-export function ownMatrix(l: Layer): Matrix {
-  if (l.type === 'connector') return IDENTITY
-  const b = boxOf(l)
-  const cx = b.x + b.w / 2
-  const cy = b.y + b.h / 2
-  const r = (fin(l.rotation, 0) * Math.PI) / 180
-  const sx = fin(l.scaleX, 1)
-  const sy = fin(l.scaleY, 1)
-  const [cos, sin] = [Math.cos(r), Math.sin(r)]
-  const [a, b2, c, d] = [cos * sx, sin * sx, -sin * sy, cos * sy]
-  return [a, b2, c, d, cx - (a * cx + c * cy), cy - (b2 * cx + d * cy)]
-}
+// a layer's own rotation and scale about its box center (render.ts, which draws it)
+export { ownMatrix }
 
 /** What the groups holding a layer do to it: from the space its x and y are in (its parent's) to the artboard. */
 export function outerMatrix(board: Artboard, l: Layer): Matrix {

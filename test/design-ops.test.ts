@@ -924,7 +924,7 @@ test('info counts artboards and layers; export gives the artboard as SVG, sized 
   assert.deepEqual([odd.width, odd.height], [333.33, 187.5])
   assert.match(odd.svg, /^<svg [^>]* width="333.33" height="187.5" viewBox="0 0 1600 900">/)
   assert.equal((odd.svg.match(/ width="333.33"/g) ?? []).length, 1, 'only the root takes the size')
-  await assert.rejects(applyDesignOp(f, { op: 'export', format: 'jpg' }, services), { message: 'format must be svg or png' })
+  await assert.rejects(applyDesignOp(f, { op: 'export', format: 'jpg' }, services), { message: 'format must be svg, png or pdf' })
   // png: drawn as the editor draws it (text as outlines), at its pixel size over the artboard's view box
   const png = (await applyDesignOp(f, { op: 'export', format: 'png', scale: 2 }, services)).result as { svg: string; width: number; height: number }
   assert.deepEqual([png.width, png.height], [2160, 2160])

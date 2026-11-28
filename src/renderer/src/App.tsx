@@ -137,6 +137,8 @@ export default function App() {
   const listenersRef = useRef<Listener[]>([])
   listenersRef.current = listeners
   const [commentsOpen, setCommentsOpen] = useState(false)
+  /** File > Download > Text as outlines as the person set it, by design tab (left out: the design's own setting). */
+  const [designOutlines, setDesignOutlines] = useState<Record<string, boolean>>({})
   const [commentCount, setCommentCount] = useState(0)
   const [draftQuote, setDraftQuote] = useState('')
   const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | undefined>()
@@ -897,7 +899,7 @@ export default function App() {
   // what's under way (a design's text session) goes in before either path reads the content
   const exportAs = (t: Tab, format: string) =>
     afterFinish(handles.current.get(t.id), async () => {
-      if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png')
+      if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png' | 'pdf')
       const hh = handles.current.get(t.id)
       if (!hh) return
       const payload = await (hh.peekPayload ?? hh.getPayload)()
@@ -905,10 +907,10 @@ export default function App() {
       if (out) say(`Saved ${baseName(out)}`)
     })
 
-  /** A design's artboards as SVG or PNG files, with what the format can't hold and any layers left out. */
-  const downloadDesign = async (t: Tab, format: 'svg' | 'png') => {
+  /** A design's artboards as SVG or PNG files, or one PDF, with what the format can't hold and any layers left out. */
+  const downloadDesign = async (t: Tab, format: 'svg' | 'png' | 'pdf') => {
     try {
-      const r = await api.designDownload(t.path, format)
+      const r = await api.designDownload(t.path, format, designOutlines[t.id])
       if (!r) return
       // `Saved Post.svg; 1 layer was left out. Blend modes may be ...`: no period after a file name, then "; " and the notes
       const notes = [...(r.leftOut ? [`${r.leftOut} ${r.leftOut === 1 ? 'layer was' : 'layers were'} left out.`] : []), ...r.downgrades]
@@ -974,9 +976,17 @@ export default function App() {
       pdf: [],
       text: [],
       slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md']], // slides
-      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png']]
+      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf']]
     }
     const sep: MenuItem = { label: '', sep: true }
+    // a design's Text as outlines for SVG and PDF: the design's own setting (on for logos) until the person changes it
+    const outlined = designOutlines[cur.id] ?? h?.textAsOutlines?.() ?? false
+    const downloads: MenuItem[] = [
+      ...exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })),
+      ...(cur.kind === 'design'
+        ? [sep, { label: 'Text as outlines', checked: outlined, run: () => setDesignOutlines(o => ({ ...o, [cur.id]: !outlined })) }]
+        : [])
+    ]
     const file: MenuItem[] = [
       { label: 'New', submenu: [
         { label: 'Document', run: () => newFile('doc') },
@@ -992,7 +1002,7 @@ export default function App() {
       { label: 'Save', shortcut: 'Ctrl+S', run: () => save(cur.id, { explicit: true }) },
       { label: 'Save as…', shortcut: 'Ctrl+Shift+S', run: () => saveAs(cur) },
       { label: 'Rename', run: () => (document.querySelector('.title-input') as HTMLInputElement)?.select() },
-      ...(exportsFor[cur.kind].length ? [{ label: 'Download', submenu: exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })) }] : []),
+      ...(exportsFor[cur.kind].length ? [{ label: 'Download', submenu: downloads }] : []),
       ...ed('File'),
       { label: 'Show in folder', run: () => api.reveal(cur.path) },
       { label: 'Reload from disk', run: () => reloadFromDisk(cur.id) },
@@ -1060,7 +1070,7 @@ export default function App() {
       { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') }, { name: 'Tools', items: tools },
       { name: 'Plugins', items: pluginMenu }, { name: 'Help', items: help }
     ]
-  }, [cur, h, plugins, preview, settings, tabs, explorer])
+  }, [cur, h, plugins, preview, settings, tabs, explorer, designOutlines])
 
   if (!settings) return <div className="boot" />
 

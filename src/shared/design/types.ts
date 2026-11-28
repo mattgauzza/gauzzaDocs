@@ -87,6 +87,11 @@ export interface Artboard {
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
   kit?: { kitId: string; items: { itemId: string; name: string; copy: unknown }[] }; thumbnailStale?: boolean
+  /**
+   * SVG and PDF exports draw text as outlines unless asked for live text: designs made from the logo preset start with
+   * it on. A key 0.2.0 keeps as unknown.
+   */
+  textAsOutlines?: boolean
 }
 export interface DesignFile { design: Design; assets: Record<string, Uint8Array>; thumbnail?: Uint8Array }
 export type TextLayer = Extract<Layer, { type: 'text' }>

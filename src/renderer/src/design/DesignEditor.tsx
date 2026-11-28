@@ -976,6 +976,7 @@ export default function DesignEditor(props: EditorProps) {
         thumbs.current.saved(p)
       },
       getPrintHtml: () => L().printHtml(),
+      textAsOutlines: () => fileRef.current.design.textAsOutlines === true,
       agent: (op, agent) => L().agentOp(op, agent),
       command: id => {
         // the shell's Edit menu keeps focus in a text session: it ends first

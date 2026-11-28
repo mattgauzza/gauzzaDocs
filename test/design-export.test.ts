@@ -14,6 +14,7 @@ import { newDesign } from '../src/shared/design/model'
 import { designToSvg } from '../src/shared/design/render'
 import { cleanSvg } from '../src/shared/design/svgClean'
 import type { Design, DesignFile, Layer } from '../src/shared/design/types'
+import { validateDesign } from '../src/shared/design/validate'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { AgentOp } from '../src/shared/types'
 
@@ -528,10 +529,11 @@ test('designImage: svg comes back as export writes it, cleaned, with its notes, 
   assert.deepEqual(img.artboard, { id: file.design.artboards[1].id, name: 'Back' })
   assert.deepEqual([img.width, img.height], [400, 300])
   assert.equal(img.data, fs.readFileSync(r.files[0], 'utf8'))
-  // the first artboard by default, with the notes an export gives for it
+  // the first artboard by default, its text as outlines (Task 15), so no fonts note
   const first = await designImage({ format: 'svg' }, deps)
   assert.equal(first.artboard.name, file.design.artboards[0].name)
-  assert.ok(first.downgrades.includes(FONTS_NOTE), first.downgrades.join('\n'))
+  assert.ok(!first.downgrades.includes(FONTS_NOTE), first.downgrades.join('\n'))
+  assert.doesNotMatch(first.data as string, /<text/)
   assert.ok(deps.ops.every(op => op.op === 'export'), 'only the read-only export op')
 })
 
@@ -629,4 +631,51 @@ test('replaceDetail says one file in the singular and several with the first fiv
     replaceDetail(at(7), 'out'),
     '7 of them are already in out: Post 1.svg, Post 2.svg, Post 3.svg, Post 4.svg, Post 5.svg and 2 more.'
   )
+})
+
+// ---------- Task 15: text as outlines ----------
+
+/** A design from `preset` holding one live text layer in Liberation Sans. */
+const withWord = (preset: string): Promise<DesignFile> =>
+  build({ design: newDesign(preset), assets: {} }, { op: 'add', type: 'text', props: { name: 'Word', text: 'Acme', font: 'Liberation Sans', size: 120 } })
+
+test('a logo is made with text as outlines: its SVG has no <text unless outlines: false asks for live text', async () => {
+  assert.equal(newDesign('logo').textAsOutlines, true)
+  assert.equal(newDesign('instagram').textAsOutlines, undefined)
+  const deps = await inMemory(await withWord('logo'))
+  const out = folder()
+  const svg = (r: { files: string[] }) => fs.readFileSync(r.files[0], 'utf8')
+  const outlined = await exportDesign(path.join(out, 'Logo.gdesign'), { format: 'svg' }, deps)
+  assert.doesNotMatch(svg(outlined), /<text/)
+  assert.ok(!outlined.downgrades.includes(FONTS_NOTE), 'nothing depends on fonts')
+  const live = await exportDesign(path.join(out, 'Logo.gdesign'), { format: 'svg', outlines: false }, deps)
+  assert.match(svg(live), /<text[^>]*>.*Acme/)
+  assert.ok(live.downgrades.includes(FONTS_NOTE))
+  // a design not made from the logo preset keeps live text, and outlines: true outlines it
+  const postDeps = await inMemory(await withWord('instagram'))
+  assert.match(svg(await exportDesign(path.join(out, 'Post.gdesign'), { format: 'svg' }, postDeps)), /<text/)
+  assert.doesNotMatch(svg(await exportDesign(path.join(out, 'Post.gdesign'), { format: 'svg', outlines: true }, postDeps)), /<text/)
+  // the op says it plainly when outlines isn't true or false
+  await assert.rejects(postDeps.run({ op: 'export', outlines: 'yes' }), /outlines must be true or false/)
+})
+
+test('Insert > Design always draws text as outlines, so a document never depends on fonts its reader lacks', async () => {
+  const deps = await inMemory(await withWord('instagram'))
+  const img = await designImage({ format: 'svg' }, deps)
+  assert.doesNotMatch(img.data as string, /<text/)
+  assert.match(img.data as string, /<path d="/)
+  assert.ok(!img.downgrades.includes(FONTS_NOTE))
+  assert.equal(deps.ops.at(-1)?.outlines, true)
+})
+
+test('validateDesign keeps textAsOutlines: true and reads "true" as true', () => {
+  const raw = (preset: string) => JSON.parse(JSON.stringify(newDesign(preset)))
+  assert.equal(validateDesign(raw('logo')).textAsOutlines, true)
+  const notes: string[] = []
+  const repaired = validateDesign({ ...raw('logo'), textAsOutlines: 'true' }, notes)
+  assert.equal(repaired.textAsOutlines, true)
+  assert.ok(notes.some(s => /textAsOutlines written as text/.test(s)), notes.join('\n'))
+  assert.equal(validateDesign({ ...raw('logo'), textAsOutlines: 7 }).textAsOutlines, undefined)
+  // a design without it reads without it
+  assert.ok(!('textAsOutlines' in validateDesign(raw('instagram'))))
 })

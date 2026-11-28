@@ -845,7 +845,9 @@ const NEW_KEYS: [kind: string, key: string][] = [
   ['artboard', 'guides'],
   ['artboard', 'grid'],
   // text along a path (Task 12h, R28)
-  ['text', 'onPath']
+  ['text', 'onPath'],
+  // text as outlines, the logo preset's default (Task 15)
+  ['design', 'textAsOutlines']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
