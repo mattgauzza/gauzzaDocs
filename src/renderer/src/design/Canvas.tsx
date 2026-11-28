@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FontSource } from '../../../shared/design/fonts'
-import { type Box, type Point, boundsOf, fin } from '../../../shared/design/geometry'
+import { type Box, type Point, boundsOf, boxOf, fin } from '../../../shared/design/geometry'
+import { pathToString, transformPath } from '../../../shared/design/path'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
@@ -11,6 +12,9 @@ import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
+import {
+  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, mapAnchors, moveAnchor, moveHandle, pathSegs, toLayerPath
+} from './pen'
 import { type Guide, dragGuides, snapBox, snapPoint, snapTargets } from './snap'
 import { type CaretStop, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type TextSession, type TextSessions, freshOp } from './textSession'
@@ -143,6 +147,23 @@ interface Preview { board: string; design: Design; n: number }
  */
 interface View { n: number; place: Point | 'all' | null; busy: boolean; queued: boolean }
 
+/** A pen path under way: its anchors on the artboard, the group it goes into, and its preview. */
+interface Pen {
+  board: string
+  n: number
+  anchors: Anchor[]
+  parent: string | null
+  toParent: (p: Point) => Point
+  hover: Point | null
+  preview: { request(op: AgentOp): void; stop(): void }
+}
+/** The path whose points and handles are being edited, and the point chosen in it (subpath, anchor). */
+interface Nodes { board: string; id: string; sel: { s: number; i: number } | null }
+
+/** The pen's stroke: what `add` gets besides the path data (R3). */
+const PEN_PROPS = { stroke: '#000000', strokeWidth: 2, fill: 'none' }
+const NO_NODES = "This path can't be edited by its points."
+
 /** A text session's selection, as the textarea holds it. */
 interface Caret { s: number; e: number; back: boolean }
 
@@ -174,6 +195,14 @@ export function Canvas(p: Props) {
   const [draft, setDraft] = useState<{ board: string; pts: Point[]; closed: boolean } | null>(null)
   /** The connector being dragged out: where it starts, the pointer, and the layer it would join. */
   const [link, setLink] = useState<{ board: string; from: Point; to: Point; target: Placed | null } | null>(null)
+  /** The pen path under way (kept in a ref for the handlers; the state draws it), and the path being edited by its points. */
+  const penRef = useRef<Pen | null>(null)
+  const [penView, setPenView] = useState<{ board: string; anchors: Anchor[]; hover: Point | null } | null>(null)
+  const [nodes, setNodes] = useState<Nodes | null>(null)
+  const nodesRef = useRef(nodes)
+  nodesRef.current = nodes
+  /** Whether a drag of a point or handle is under way (it cancels when the editor's sessions end). */
+  const nodeDrag = useRef(false)
   const [space, setSpace] = useState(false)
   const spaceRef = useRef(false)
   const [panning, setPanning] = useState(false)
@@ -251,6 +280,38 @@ export function Canvas(p: Props) {
     setPreview(v => (v && v.n === n ? null : v))
   }
   /**
+   * Previews an add op for drag n as the op itself makes it (applied to a copy of the design), one at a time, the newest
+   * asked for last. `stop` ends it (nothing more is shown).
+   */
+  const addPreview = (n: number, board: string) => {
+    let over = false
+    let busy = false
+    let queued: AgentOp | null = null
+    const render = async (op: AgentOp): Promise<void> => {
+      busy = true
+      try {
+        const r = await applyDesignOp(pr.current.file, { ...op, artboard: board }, { fonts: pr.current.fonts })
+        const d = r.file?.design
+        if (d && !over) showPreview(n, board, () => d)
+      } catch {
+        // nothing to draw: the add says why when it's applied
+      }
+      busy = false
+      const next = queued
+      queued = null
+      if (next && !over) void render(next)
+    }
+    return {
+      request(op: AgentOp) {
+        if (busy) queued = op
+        else void render(op)
+      },
+      stop() {
+        over = true
+      }
+    }
+  }
+  /**
    * Window listeners for one drag. `up` runs when the pointer is released; `abort` when the drag ends any other way:
    * pointercancel, Escape, the window losing focus, a release that never arrived (a move with no button down), or the
    * canvas going away. Either way the listeners go. A new drag aborts one still under way.
@@ -318,12 +379,22 @@ export function Canvas(p: Props) {
       e.preventDefault()
       if (!e.repeat) set(true)
     }
-    // Enter on one selected text layer edits it, all of its text selected
+    // Enter on one selected text layer edits it, all of its text selected; on a path, its points; in the pen it finishes the path
     const enter = (e: KeyboardEvent) => {
       const P = pr.current
+      if (P.tool === 'pen' && penRef.current) {
+        e.preventDefault()
+        return finishPen(false)
+      }
       if (P.tool !== 'select' || P.texts.current || P.sel.ids.length !== 1) return
       const q = committed(P.sel.board).get(P.sel.ids[0])
-      if (q?.layer.type !== 'text' || q.locked) return
+      if (!q || q.locked) return
+      if (q.layer.type === 'path') {
+        if (nodesRef.current) return
+        e.preventDefault()
+        return startNodes(P.sel.board, q.layer.id)
+      }
+      if (q.layer.type !== 'text') return
       e.preventDefault()
       startEdit(P.sel.board, { id: q.layer.id }, 'all')
     }
@@ -527,28 +598,9 @@ export function Canvas(p: Props) {
     const { parent, matrix: m, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
     const n = ++drags.current
     const addOf = (s: { type: string; props: Record<string, unknown> }): AgentOp => ({ op: 'add', type: s.type, props: s.props, ...(parent ? { parent } : {}) })
-    // The preview is the design as the add op itself makes it (applied to a copy), one at a time, the newest asked for last.
-    let over = false
-    let busy = false
-    let queued: AgentOp | null = null
-    const render = async (op: AgentOp): Promise<void> => {
-      busy = true
-      try {
-        const r = await applyDesignOp(pr.current.file, { ...op, artboard: board }, { fonts: pr.current.fonts })
-        const d = r.file?.design
-        if (d && !over) showPreview(n, board, () => d)
-      } catch {
-        // nothing to draw: the add says why when it's applied
-      }
-      busy = false
-      const next = queued
-      queued = null
-      if (next && !over) void render(next)
-    }
-    const request = (op: AgentOp) => {
-      if (busy) queued = op
-      else void render(op)
-    }
+    // The preview is the design as the add op itself makes it (applied to a copy).
+    const preview = addPreview(n, board)
+    const request = preview.request
     const targets = snapTargets(b, new Set())
     const catches = (ev: { ctrlKey: boolean }) => pr.current.snap && !ev.ctrlKey
     const tol = () => SNAP / pr.current.zoom
@@ -574,7 +626,7 @@ export function Canvas(p: Props) {
       },
       () => {
         const drawn = shape ?? shapeFromDrag(kind, raw, raw, { shift: false, alt: false }, toParent)
-        over = true
+        preview.stop()
         P.onTool('select')
         // the preview stays until the op is in, so the shape never blinks out for a frame
         void pr.current.onOps(board, [addOf(drawn)]).then(r => {
@@ -583,7 +635,7 @@ export function Canvas(p: Props) {
         }).finally(() => dropPreview(n))
       },
       () => {
-        over = true
+        preview.stop()
         dropPreview(n)
       }
     )
@@ -652,6 +704,206 @@ export function Canvas(p: Props) {
     P.onTool('select')
     void P.onOps(P.sel.board, ops)
   }
+
+  // ---------- the pen: clicks add anchors, a drag pulls handles; the path is one add when it's finished ----------
+  /** The add op for a pen path, its anchors mapped into the space it goes into; null with fewer than two anchors. */
+  const penOp = (s: Pen, closed: boolean): AgentOp | null => {
+    if (s.anchors.length < 2) return null
+    const lp = toLayerPath(mapAnchors(s.anchors, s.toParent), closed)
+    return { op: 'add', type: 'path', props: { d: lp.d, x: lp.x, y: lp.y, ...PEN_PROPS }, ...(s.parent ? { parent: s.parent } : {}) }
+  }
+  const syncPen = () => {
+    const s = penRef.current
+    setPenView(s ? { board: s.board, anchors: s.anchors, hover: s.hover } : null)
+  }
+  const showPen = (s: Pen) => {
+    const op = penOp(s, false)
+    if (op) s.preview.request(op)
+  }
+  /**
+   * Finishes the pen path: one add (closed when asked), or nothing with fewer than two anchors. Back to the select tool
+   * with the new path selected (unless another tool was picked, which is what finished it).
+   */
+  const finishPen = (closed: boolean) => {
+    const s = penRef.current
+    if (!s) return
+    penRef.current = null
+    setPenView(null)
+    s.preview.stop()
+    const op = penOp(s, closed)
+    if (!op) return dropPreview(s.n)
+    const P = pr.current
+    if (P.tool === 'pen') P.onTool('select')
+    // the preview stays until the op is in, so the path never blinks out for a frame
+    void P.onOps(s.board, [op]).then(r => {
+      const ids = idsOf(r)
+      if (ids.length) pr.current.onSelect({ board: s.board, ids, scope: s.parent })
+    }).finally(() => dropPreview(s.n))
+  }
+  /** The pen tool: a press adds an anchor (on the first one it closes the path), and a drag from it pulls out handles. */
+  const startPen = (e: React.PointerEvent, board: string) => {
+    const b = boardOf(board)
+    if (!b) return
+    e.preventDefault()
+    const P = pr.current
+    if (penRef.current && penRef.current.board !== board) finishPen(false)
+    let s = penRef.current
+    if (!s) {
+      // it goes into the group that was entered, mapped by that group's inverse
+      const scope = board === P.sel.board ? P.sel.scope : null
+      const { parent, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
+      const n = ++drags.current
+      s = { board, n, anchors: [], parent, toParent, hover: null, preview: addPreview(n, board) }
+      penRef.current = s
+    }
+    const session = s
+    const raw = toBoard(board, e.clientX, e.clientY)
+    const first = session.anchors[0]
+    if (first && session.anchors.length >= 2 && Math.hypot((raw[0] - first.x) * P.zoom, (raw[1] - first.y) * P.zoom) <= HANDLE) return finishPen(true)
+    const targets = snapTargets(b, new Set())
+    const snapped = (ev: { ctrlKey: boolean }, pt: Point): Point => (pr.current.snap && !ev.ctrlKey ? snapPoint(pt, targets, SNAP / pr.current.zoom).pt : pt)
+    const at = snapped(e, raw)
+    const i = session.anchors.length
+    const base: Anchor[] = [...session.anchors, { x: at[0], y: at[1] }]
+    session.anchors = base
+    session.hover = null
+    syncPen()
+    showPen(session)
+    // a drag pulls the new anchor's handles out, mirrored (Alt breaks the mirror)
+    track(
+      ev => {
+        if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
+        session.anchors = moveHandle(base, i, 'out', toBoard(board, ev.clientX, ev.clientY), !ev.altKey)
+        syncPen()
+        showPen(session)
+      },
+      () => {},
+      () => {}
+    )
+  }
+
+  // ---------- editing a path by its points: anchors and handles drawn through the layer's matrix ----------
+  /** A path's own matrix as a turn and scale about its box center: what a node edit keeps still (pen.ts layerPathKeeping). */
+  const keeping = (l: Layer): { linear: [number, number, number, number]; from: Point } => {
+    const m = ownMatrix(l)
+    const b = boxOf(l)
+    return { linear: [m[0], m[1], m[2], m[3]], from: [b.x + b.w / 2, b.y + b.h / 2] }
+  }
+  /** A path's subpaths in the space its x and y are read in. */
+  const subsOf = (l: Layer): Sub[] | null => (l.type === 'path' ? anchorsOf(l.d, { x: fin(l.x, 0), y: fin(l.y, 0) }) : null)
+  /** The props one node edit sets: the new data and its box. */
+  const nodeProps = (l: Layer, subs: Sub[]): Record<string, unknown> => {
+    const k = keeping(l)
+    const lp = layerPathKeeping(subs, k.linear, k.from)
+    return { d: lp.d, x: lp.x, y: lp.y, width: lp.width, height: lp.height }
+  }
+  /** Starts editing the points of a path layer (selecting it). */
+  const startNodes = (board: string, id: string) => {
+    const placed = committed(board)
+    const q = placed.get(id)
+    if (!q || q.layer.type !== 'path' || q.locked) return
+    if (!subsOf(q.layer)) return pr.current.onSay(NO_NODES)
+    const P = pr.current
+    if (P.sel.board !== board || P.sel.ids.length !== 1 || P.sel.ids[0] !== id) P.onSelect({ board, ids: [id], scope: parentOf(placed, id) })
+    setNodes({ board, id, sel: null })
+  }
+  /** A press on a point or handle of the path being edited: it's chosen, and a drag moves it. One drag is one set of the path. */
+  const startNode = (e: React.PointerEvent, board: string, q: Placed, s: number, i: number, part: 'anchor' | 'in' | 'out') => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    e.preventDefault()
+    const inv = invert(q.matrix)
+    const subs = subsOf(q.layer)
+    const b = boardOf(board)
+    if (!inv || !subs || !b) return
+    setNodes(v => (v ? { ...v, sel: { s, i } } : v))
+    const l = q.layer
+    const n = ++drags.current
+    const start = toBoard(board, e.clientX, e.clientY)
+    const grabbed = part === 'anchor' ? ([subs[s].anchors[i].x, subs[s].anchors[i].y] as Point) : subs[s].anchors[i][part]
+    if (!grabbed) return
+    const held = apply(q.matrix, grabbed)
+    const targets = snapTargets(b, new Set([l.id]))
+    let props: Record<string, unknown> | null = null
+    nodeDrag.current = true
+    track(
+      ev => {
+        if (!props && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
+        const now = toBoard(board, ev.clientX, ev.clientY)
+        let to: Point = [held[0] + now[0] - start[0], held[1] + now[1] - start[1]]
+        // a point catches on lines (Ctrl skips it); a handle goes where it's pulled
+        if (part === 'anchor' && pr.current.snap && !ev.ctrlKey) {
+          const r = snapPoint(to, targets, SNAP / pr.current.zoom)
+          to = r.pt
+          setGuides(r.guides.length ? { board, lines: r.guides } : null)
+        } else setGuides(null)
+        const p = apply(inv, to)
+        const a = subs[s].anchors
+        const moved = part === 'anchor' ? moveAnchor(a, i, p) : moveHandle(a, i, part, p, !ev.altKey && isSmooth(a[i]))
+        const next = nodeProps(l, subs.map((x, k) => (k === s ? { ...x, anchors: moved } : x)))
+        props = next
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])))
+      },
+      () => {
+        nodeDrag.current = false
+        drawPending()
+        if (!props) return dropPreview(n)
+        void pr.current.onOps(board, [{ op: 'set', layer: l.id, props }]).finally(() => dropPreview(n))
+      },
+      () => {
+        nodeDrag.current = false
+        dropPreview(n)
+      }
+    )
+  }
+  /** Delete on a chosen point removes it (the whole path goes when fewer than two points are left). */
+  const deleteNode = () => {
+    const nd = nodesRef.current
+    const q = nd ? committed(nd.board).get(nd.id) : undefined
+    const subs = q ? subsOf(q.layer) : null
+    if (!nd || !nd.sel || !q || !subs) return
+    const { s, i } = nd.sel
+    const left = subs.map((x, k) => (k === s ? { ...x, anchors: deleteAnchor(x.anchors, i) } : x)).filter(x => x.anchors.length >= 2)
+    if (!left.length) {
+      setNodes(null)
+      void pr.current.onOps(nd.board, [{ op: 'delete', layer: q.layer.id }])
+      return
+    }
+    setNodes({ ...nd, sel: null })
+    void pr.current.onOps(nd.board, [{ op: 'set', layer: q.layer.id, props: nodeProps(q.layer, left) }])
+  }
+  // The editor's sessions ending (a flush, an undo, a menu, another tool) finishes the pen path (open) and cancels a drag
+  // of a point: they hang on the text sessions' end, so every command that flushes them flushes these.
+  const endOthers = useRef(() => {})
+  endOthers.current = () => {
+    if (nodeDrag.current) stopDrag.current?.()
+    finishPen(false)
+  }
+  useEffect(() => p.texts.onEnd(() => endOthers.current()), [p.texts])
+  // Escape leaves the points (the editor doesn't also clear the selection), and Delete removes the chosen one.
+  useEffect(() => {
+    if (!nodes) return
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (nodeDrag.current || e.altKey || e.ctrlKey || e.metaKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '')))) return
+      if (e.key === 'Escape') setNodes(null)
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && nodesRef.current?.sel) deleteNode()
+      else return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [!!nodes])
+  // Leaving the select tool, the tab, the path or its selection leaves the points.
+  useEffect(() => {
+    if (nodes && (p.tool !== 'select' || !p.active || p.sel.board !== nodes.board || p.sel.ids.length !== 1 || p.sel.ids[0] !== nodes.id)) setNodes(null)
+  }, [nodes, p.tool, p.active, p.sel])
+  // The design changed under a pen path (an agent's op): its preview is worked out again on it.
+  useEffect(() => {
+    const s = penRef.current
+    if (s) showPen(s)
+  }, [p.file])
 
   // ---------- editing text: a hidden textarea holds the plain text, the canvas previews it and draws its caret ----------
   /** The session under way. */
@@ -938,7 +1190,7 @@ export function Canvas(p: Props) {
     if (P.tool === 'connector') return startConnect(e, board)
     if (P.tool === 'eyedropper') return eyedrop(e, board)
     if (P.tool === 'text') return startText(e, board)
-    // (the pen draws nothing yet)
+    if (P.tool === 'pen') return startPen(e, board)
     if (P.tool !== 'select') return
     const same = board === P.sel.board
     const scope = same ? P.sel.scope : null
@@ -947,6 +1199,16 @@ export function Canvas(p: Props) {
     const pt = toBoard(board, e.clientX, e.clientY)
     const hit = over ? hitTest(b, pt, { scope, tolerance: REACH / P.zoom }) : null
     const before = P.sel
+    // a press on the path being edited leaves its points unchosen (and a drag moves it); anywhere else leaves the points
+    const editing = nodesRef.current
+    if (editing) {
+      if (hit?.id === editing.id && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        setNodes({ ...editing, sel: null })
+        startMove(e, board, [hit.id])
+        return
+      }
+      setNodes(null)
+    }
     if (e.shiftKey || e.ctrlKey || e.metaKey) {
       if (!hit) return startMarquee(e, board, scope, current, before)
       // Shift-click adds or removes at one level; a layer at another level starts a new selection there
@@ -968,7 +1230,7 @@ export function Canvas(p: Props) {
   }
 
   // A double-click on a group enters it, selecting the layer inside under the pointer. On a text layer it edits it, the
-  // caret under the pointer; in the text being edited it selects a word.
+  // caret under the pointer; on a path it edits its points; in the text being edited it selects a word.
   const onDoubleClick = (e: React.MouseEvent) => {
     const P = pr.current
     if (cur()) return selectWord()
@@ -981,6 +1243,7 @@ export function Canvas(p: Props) {
     const reach = REACH / P.zoom
     const hit = hitTest(b, pt, { scope, tolerance: reach })
     if (hit?.type === 'text') return startEdit(over, { id: hit.id }, pt)
+    if (hit?.type === 'path') return startNodes(over, hit.id)
     if (hit?.type !== 'group') return
     const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach })
     P.onSelect({ board: over, ids: inner && inner.id !== hit.id ? [inner.id] : [], scope: hit.id })
@@ -1015,6 +1278,20 @@ export function Canvas(p: Props) {
     return { left: x * z, top: y * z, height: Math.max(1, s.height * z), fontSize: Math.max(1, s.height * z * 0.8) }
   }
 
+  /** The path whose points are being edited, as drawn now (a drag's preview too), and its subpaths. */
+  const nodeQ = nodes ? placedBy.get(nodes.board)?.get(nodes.id) : undefined
+  const nodeSubs = nodeQ?.layer.type === 'path' ? subsOf(nodeQ.layer) : null
+  /** An outline through the pen's anchors (artboard pixels), for the overlay. */
+  const penPath = (anchors: Anchor[], closed: boolean) => pathToString(transformPath(pathSegs([{ anchors, closed }]), [z, 0, 0, z, 0, 0]))
+  const penHover = (e: React.PointerEvent) => {
+    const s = penRef.current
+    if (!s || pr.current.tool !== 'pen' || e.buttons !== 0) return
+    const to = toBoard(s.board, e.clientX, e.clientY)
+    if (s.hover && s.hover[0] === to[0] && s.hover[1] === to[1]) return
+    s.hover = to
+    syncPen()
+  }
+
   const cls = `de-row tool-${p.tool}${space ? ' panning-ready' : ''}${panning ? ' panning' : ''}`
   return (
     <div
@@ -1022,6 +1299,7 @@ export function Canvas(p: Props) {
       ref={rowRef}
       style={{ padding: p.pad, gap: p.gap, visibility: p.ready ? undefined : 'hidden' }}
       onPointerDown={onPointerDown}
+      onPointerMove={penHover}
       onMouseDown={e => {
         // the middle button doesn't autoscroll, and a press placing the caret keeps focus in the text
         if (e.button === 1 || keepFocus.current) e.preventDefault()
@@ -1034,7 +1312,7 @@ export function Canvas(p: Props) {
         const h = a.height * z
         const placed = placedBy.get(a.id)
         const chosen = p.sel.board === a.id ? p.sel.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
-        const one = !edit && handlesFor(p.tool) && chosen.length === 1 && !chosen[0].locked && chosen[0].layer.type !== 'connector' ? chosen[0] : null
+        const one = !edit && !nodes && handlesFor(p.tool) && chosen.length === 1 && !chosen[0].locked && chosen[0].layer.type !== 'connector' ? chosen[0] : null
         const scope = p.sel.board === a.id && p.sel.scope ? placed?.get(p.sel.scope) : undefined
         const flashed = p.flash ? p.flash.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
         const handles = one ? handlePoints(one) : null
@@ -1094,6 +1372,58 @@ export function Canvas(p: Props) {
                     <polygon className="de-draft" points={pts(draft.pts, z)} />
                   ) : (
                     <polyline className="de-draft" points={pts(draft.pts, z)} />
+                  ))}
+                {penView?.board === a.id && penView.anchors.length > 0 && (
+                  <>
+                    {penView.hover && <path className="de-pen-rubber" d={penPath([penView.anchors[penView.anchors.length - 1], { x: penView.hover[0], y: penView.hover[1] }], false)} />}
+                    {penView.anchors.length > 1 && <path className="de-pen-line" d={penPath(penView.anchors, false)} />}
+                    {penView.anchors.map((q, i) => {
+                      const last = i === penView.anchors.length - 1
+                      return (
+                        <g key={i}>
+                          {last && [q.in, q.out].map((h, k) => h && (
+                            <g key={k}>
+                              <line className="de-node-arm" x1={q.x * z} y1={q.y * z} x2={h[0] * z} y2={h[1] * z} />
+                              <circle className="de-node-handle" cx={h[0] * z} cy={h[1] * z} r={3.5} />
+                            </g>
+                          ))}
+                          <rect className={`de-node${i === 0 ? ' first' : ''}${last ? ' on' : ''}`} x={q.x * z - 3.5} y={q.y * z - 3.5} width={7} height={7} />
+                        </g>
+                      )
+                    })}
+                  </>
+                )}
+                {nodes?.board === a.id && nodeQ && nodeSubs &&
+                  nodeSubs.map((sub, si) => (
+                    <g key={si}>
+                      <path className="de-pen-line" d={pathToString(transformPath(pathSegs([sub]), [nodeQ.matrix[0] * z, nodeQ.matrix[1] * z, nodeQ.matrix[2] * z, nodeQ.matrix[3] * z, nodeQ.matrix[4] * z, nodeQ.matrix[5] * z]))} />
+                      {sub.anchors.map((q, i) => {
+                        const chosen = nodes.sel?.s === si && nodes.sel.i === i
+                        const [x, y] = apply(nodeQ.matrix, [q.x, q.y])
+                        return (
+                          <g key={i}>
+                            {chosen && [['in', q.in], ['out', q.out]].map(([which, h]) => {
+                              if (!h) return null
+                              const [hx, hy] = apply(nodeQ.matrix, h as Point)
+                              return (
+                                <g key={which as string}>
+                                  <line className="de-node-arm" x1={x * z} y1={y * z} x2={hx * z} y2={hy * z} />
+                                  <circle className="de-node-handle" cx={hx * z} cy={hy * z} r={4} onPointerDown={e => startNode(e, a.id, nodeQ, si, i, which as 'in' | 'out')} />
+                                </g>
+                              )
+                            })}
+                            <rect
+                              className={`de-node${chosen ? ' on' : ''}`}
+                              x={x * z - 4}
+                              y={y * z - 4}
+                              width={8}
+                              height={8}
+                              onPointerDown={e => startNode(e, a.id, nodeQ, si, i, 'anchor')}
+                            />
+                          </g>
+                        )
+                      })}
+                    </g>
                   ))}
                 {link?.board === a.id && (
                   <>

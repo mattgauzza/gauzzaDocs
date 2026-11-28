@@ -1,6 +1,6 @@
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { walk } from '../design/model'
-import { parsePath, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
+import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { sharedAssetName } from '../design/sha256'
 import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
@@ -645,6 +645,13 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   if (props.overrides !== undefined) {
     if (l.type !== 'instance') throw new OpError('Only an instance has overrides')
     L.overrides = overridesOf(doc, componentOf(doc, l.component), props.overrides)
+  }
+  if (l.type === 'path' && props.d !== undefined) {
+    // new data that already fills the size it's given in the same set (a node edit: data and its box) isn't scaled to the old box
+    const b = pathBounds(parsePath(l.d))
+    const [fw, fh] = b ? [b.x + b.w, b.y + b.h] : [0, 0]
+    if (w !== undefined && Math.abs(w - fw) < 0.01) [l.width, w] = [Math.min(MAX_SIZE, w), undefined]
+    if (h !== undefined && Math.abs(h - fh) < 0.01) [l.height, h] = [Math.min(MAX_SIZE, h), undefined]
   }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
   shift(l, dx, dy)

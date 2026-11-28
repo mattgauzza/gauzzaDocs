@@ -85,12 +85,22 @@ export class TextSessions {
   /** ends whose op isn't in yet, by artboard and layer */
   private pending = new Map<string, { runs: TextRun[]; done: Promise<void> }>()
   private listeners = new Set<Listener>()
+  /** other canvas sessions (a pen path under way, a node drag) that end whenever this one does */
+  private enders = new Set<() => void>()
 
   constructor(private host: SessionHost) {}
 
   listen(l: Listener): () => void {
     this.listeners.add(l)
     return () => void this.listeners.delete(l)
+  }
+  /**
+   * Registers a canvas session that ends with these: every end() (undo, redo, save, close, quit, export, print, a menu,
+   * a tool switch) and so every flush() ends it first. The pen finishes its path and a node drag cancels, there.
+   */
+  onEnd(f: () => void): () => void {
+    this.enders.add(f)
+    return () => void this.enders.delete(f)
   }
   private emit(type: 'start' | 'end', session: TextSession, done: Promise<void>): void {
     for (const l of [...this.listeners]) l({ type, session, done })
@@ -140,6 +150,7 @@ export class TextSessions {
    * none otherwise. Resolves once that op is in (or refused).
    */
   end(): Promise<void> {
+    for (const f of [...this.enders]) f()
     const s = this.current
     if (!s) return Promise.resolve()
     this.current = null

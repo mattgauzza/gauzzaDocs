@@ -106,7 +106,7 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-tools { display: inline-flex; align-items: center; gap: 2px; }
 .de-tool-off { opacity: .45; cursor: default; }
 .de-tool-off:hover:not(:disabled) { background: transparent; }
-.de-row.tool-rect, .de-row.tool-ellipse, .de-row.tool-line, .de-row.tool-connector, .de-row.tool-eyedropper { cursor: crosshair; }
+.de-row.tool-rect, .de-row.tool-ellipse, .de-row.tool-line, .de-row.tool-pen, .de-row.tool-connector, .de-row.tool-eyedropper { cursor: crosshair; }
 .de-row.tool-hand { cursor: grab; }
 .de-row.tool-text { cursor: text; }
 .de-row.tool-hand.panning { cursor: grabbing; }
@@ -121,3 +121,11 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
   position: absolute; width: 1px; min-height: 1px; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden;
   white-space: pre; user-select: text; opacity: 0; pointer-events: none; color: transparent; background: transparent; caret-color: transparent; line-height: 1;
 }
+
+/* the pen's path under way, and a path's points and handles while they're edited */
+.de-pen-line { fill: none; stroke: #1a73e8; stroke-width: 1; }
+.de-pen-rubber { fill: none; stroke: #1a73e8; stroke-width: 1; stroke-dasharray: 4 3; }
+.de-node { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; cursor: move; }
+.de-node.on, .de-node.first { fill: #1a73e8; }
+.de-node-handle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; cursor: crosshair; }
+.de-node-arm { stroke: #1a73e8; stroke-width: 1; }
