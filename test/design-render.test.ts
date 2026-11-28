@@ -953,8 +953,19 @@ test('trimming: both ends of a short line, walking back over short segments, and
   assert.deepEqual(trimPath('M0 0L30 0', 12, true, true), { shape: 'M12 0L18 0', start: true, end: true })
   // a short last segment is used up and the rest comes from the one before
   assert.deepEqual(trimPath('M0 0L100 0L108 0', 12, false, true), { shape: 'M0 0L96 0', start: false, end: true })
-  assert.deepEqual(trimPoints([[0, 0], [100, 0], [100, 10]], 12, false, true).shape, [[0, 0], [98, 0]])
+  assert.deepEqual(trimPoints([[0, 0], [50, 0], [100, 0], [108, 0]], 12, false, true).shape, [[0, 0], [50, 0], [96, 0]])
+  // never across a turn: the head points along the last segment, so the end is left alone and its tip stays on (100,10)
+  const turn = trimPoints([[0, 0], [100, 0], [100, 10]], 12, false, true)
+  assert.deepEqual(turn, { shape: [[0, 0], [100, 0], [100, 10]], start: false, end: false })
   assert.deepEqual(trimPoints([[0, 0], [100, 0], [100, 10]], 12, true, false).shape, [[12, 0], [100, 0], [100, 10]])
+  // a turn under a degree counts as in line, a turn of more does not
+  assert.equal(trimPoints([[0, 0], [100, 0], [108, 0.1]], 12, false, true).end, true)
+  assert.equal(trimPoints([[0, 0], [100, 0], [108, 2]], 12, false, true).end, false)
+  assert.equal(trimPath('M0 0L100 0L108 2', 12, false, true), null)
+  assert.equal(trimPath('M0 0L100 0L100 10', 12, false, true), null)
+  assert.equal(trimPath('M0 0C50 0 90 0 100 0L108 0', 12, false, true), null, 'a curve is never walked back over')
+  // a zero radius arc is a straight line and doesn't throw
+  assert.equal(trimPath('M0 0A0 0 0 0 1 100 0', 12, false, true)!.end, true)
   // no longer than the head: left alone
   assert.equal(trimPath('M0 0L10 0', 12, false, true), null)
   assert.deepEqual(trimPoints([[0, 0], [10, 0]], 12, false, true), { shape: [[0, 0], [10, 0]], start: false, end: false })

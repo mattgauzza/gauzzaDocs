@@ -1,7 +1,8 @@
 // Sharp arrow tips: a stroke drawn all the way to an arrowhead's point shows on either side of it, so the drawn line
 // stops one head length short, at the head's base, and the head (whose base sits on that point) reaches the true end.
-// Lengths are straight-line distances from the end (a head is a straight triangle), walked back across segments until
-// the head length is used up, so a short last segment on a longer line still gets a sharp tip.
+// Lengths are straight-line distances from the end (a head is a straight triangle). A short last segment is walked back
+// across the ones before it only while they run in line with it; across a turn the end is left alone, so the head's
+// tip always lands on the true end and points along the final direction.
 
 import { arcToCubics, parsePath, pathToString, type Seg } from './path'
 
@@ -16,10 +17,28 @@ export interface Trim<T> { shape: T; start: boolean; end: boolean }
 const dist = (a: Pt, b: Pt): number => Math.hypot(a[0] - b[0], a[1] - b[1])
 const lerp = (a: Pt, b: Pt, u: number): Pt => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
 
-/** A polyline with `t` taken off its end, walking back over whole segments; null when it is no longer than `t`. */
+const SIN_1_DEGREE = Math.sin(Math.PI / 180)
+
+/** Whether the move from a to b points the way `dir` does, within a degree (a move of no length goes with any). */
+function inLine(a: Pt, b: Pt, dir: Pt): boolean {
+  const [x, y] = [b[0] - a[0], b[1] - a[1]]
+  const len = Math.hypot(x, y) * Math.hypot(dir[0], dir[1])
+  if (len === 0) return true
+  return x * dir[0] + y * dir[1] > 0 && Math.abs(x * dir[1] - y * dir[0]) <= SIN_1_DEGREE * len
+}
+
+/**
+ * A polyline with `t` taken off its end. When the last segment is too short the cut walks back over the one before, but
+ * only while it runs in line with the last (within a degree): the head points along the last direction, so across a
+ * turn it would miss the true end. Null (leave the end alone) when it would cross a turn or no length is left.
+ */
 function trimPointsEnd(pts: Pt[], t: number): Pt[] | null {
+  const last = pts.length - 1
+  const dir: Pt = [pts[last][0] - pts[last - 1][0], pts[last][1] - pts[last - 1][1]]
+  if (!dir[0] && !dir[1]) return null // a last segment of no length has no direction to head along
   let left = t
-  for (let i = pts.length - 1; i > 0; i--) {
+  for (let i = last; i > 0; i--) {
+    if (!inLine(pts[i - 1], pts[i], dir)) return null
     const len = dist(pts[i - 1], pts[i])
     if (len > left) return [...pts.slice(0, i), lerp(pts[i], pts[i - 1], left / len)]
     left -= len
@@ -84,11 +103,18 @@ const num = (x: number): number => Math.round(x * 1000) / 1000
 /** A piece of a path as a cubic's 4 points; `src` is the segment it came from while it is untouched. */
 interface Edge { p: Pt[]; line: boolean; src: Seg | null }
 
-/** Takes `t` off the end of the pieces, walking back over whole pieces; false (nothing changed) when they are no longer than that. */
+/**
+ * Takes `t` off the end of the pieces. Like trimPointsEnd, it walks back over a piece only when that is a straight line
+ * in line with the last piece (a curve, or a turn, stops it); null (leave the end alone) when it can't.
+ */
 function trimEdgesEnd(edges: Edge[], t: number): Edge[] | null {
+  if (!edges.length) return null
+  const lastEdge = edges[edges.length - 1]
+  const dir: Pt = [lastEdge.p[3][0] - lastEdge.p[0][0], lastEdge.p[3][1] - lastEdge.p[0][1]]
   let left = t
   for (let i = edges.length - 1; i >= 0; i--) {
     const e = edges[i]
+    if (i < edges.length - 1 && !(lastEdge.line && (dir[0] || dir[1]) && e.line && inLine(e.p[0], e.p[3], dir))) return null
     const chord = dist(e.p[0], e.p[3])
     const u = chord > left ? cut(e.p, left) : null
     if (u !== null) return [...edges.slice(0, i), { p: splitCubic(e.p, u)[0], line: e.line, src: null }]
@@ -126,6 +152,7 @@ export function trimPath(d: string, t: number, start: boolean, end: boolean): Tr
     }
     at = to
   }
+  if (!edges.length) return null
   const done = { shape: '', start: false, end: false }
   if (end) {
     const cutEnd = trimEdgesEnd(edges, t)
