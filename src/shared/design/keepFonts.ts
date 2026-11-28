@@ -46,7 +46,8 @@ export function textLayersOf(design: Design): TextLayer[] {
 
 const sameRun = (a: TextRun, b: TextRun): boolean =>
   a.text === b.text && faceKey(a.font) === faceKey(b.font) && a.font.asset === b.font.asset && a.size === b.size &&
-  a.letterSpacing === b.letterSpacing && a.lineHeight === b.lineHeight
+  a.letterSpacing === b.letterSpacing && a.lineHeight === b.lineHeight && !a.underline === !b.underline && !a.strike === !b.strike &&
+  !a.caps === !b.caps
 
 /** Whether what a layer's outlines depend on changed: its runs, how they lay out, or its box's size. */
 function changed(was: TextLayer, now: TextLayer): boolean {

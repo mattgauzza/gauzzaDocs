@@ -836,7 +836,11 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // arrowheads on lines and paths, and a polygon's or star's shape (Task 12d, R21, R22)
   ['line', 'arrow'],
   ['path', 'arrow'],
-  ['path', 'shape']
+  ['path', 'shape'],
+  // underline, strikethrough and all caps on a text run (Task 12e, R27)
+  ['run', 'underline'],
+  ['run', 'strike'],
+  ['run', 'caps']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -1007,4 +1011,15 @@ test('a save refuses a shape count that reading would change, in reading\'s word
   const back = await readDesignZip(await save(path(100)))
   assert.equal(back.notes, undefined)
   assert.equal((back.design.artboards[0].layers[0] as any).shape.count, 100)
+})
+
+test('validateDesign repairs underline written as text and drops caps that is not true or false, with notes (R27)', () => {
+  const notes: string[] = []
+  const t = { ...rrect('t1', 'T'), type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: 'hi', font: { family: 'Arial', weight: 400, style: 'normal' }, size: 20, underline: 'true', strike: true, caps: 1 }] }
+  const run = (validateDesign(rawDesign([t]), notes).artboards[0].layers[0] as any).runs[0]
+  assert.equal(run.underline, true)
+  assert.equal(run.strike, true)
+  assert.equal(run.caps, undefined)
+  assert.ok(notes.some(n => /underline/.test(n)), notes.join('; '))
+  assert.ok(notes.some(n => /caps/.test(n)), notes.join('; '))
 })

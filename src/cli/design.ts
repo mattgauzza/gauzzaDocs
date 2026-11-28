@@ -308,7 +308,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           .command('copy-style <file>')
           .description(
             "give layers the look of another: its fill, stroke, opacity, blend, shadows, blur and radius, and for text its font, " +
-              'size, weight and color. Each layer takes what its kind has'
+              'size, weight, color, underline, strikethrough and all caps. Each layer takes what its kind has'
           )
           .option('--from <layer>', 'the layer whose style to copy')
           .option('--style <json>', 'the style as JSON properties instead, like {"fill":"#ff0000","opacity":0.5} ("-" or "@file" read it)')

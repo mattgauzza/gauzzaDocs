@@ -1734,3 +1734,31 @@ test('pasting an arrow goes only where it can be drawn: not onto a closed path, 
   const fromCo = await run(file, services, { op: 'pasteStyle', from: 'Co', layers: ['Dst'] })
   assert.equal((byName(fromCo.file, 'Dst') as any).arrow, 'end')
 })
+
+test('set underline, strike and caps reach every run, and false removes the key (R27)', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'text', props: { name: 'T', runs: [{ text: 'a', size: 20 }, { text: 'b', size: 20 }] } })
+  const set = await run(added.file, services, { op: 'set', layer: 'T', props: { underline: true, strike: true, caps: true } })
+  const runsOf1 = (f: DesignFile): any[] => (byName(f, 'T') as any).runs
+  assert.deepEqual(runsOf1(set.file).map(r => [r.underline, r.strike, r.caps]), [[true, true, true], [true, true, true]])
+  const off = await run(set.file, services, { op: 'set', layer: 'T', props: { underline: false, caps: false } })
+  assert.ok(runsOf1(off.file).every(r => !('underline' in r) && !('caps' in r) && r.strike === true))
+  await assert.rejects(
+    applyDesignOp(file, { op: 'add', type: 'text', props: { runs: [{ text: 'x', caps: 'yes' }] } }, services),
+    /run 1 caps must be true or false/
+  )
+})
+
+test('a pasted style carries underline, strike and caps from the first run (R24, R27)', async () => {
+  const { file, services } = await fresh()
+  const r = await run(
+    file, services,
+    { op: 'add', type: 'text', props: { name: 'A', text: 'a', underline: true, caps: true } },
+    { op: 'add', type: 'text', props: { name: 'B', text: 'b' } },
+    { op: 'pasteStyle', layers: ['B'], from: 'A' }
+  )
+  const b = byName(r.file, 'B') as any
+  assert.equal(b.runs[0].underline, true)
+  assert.equal(b.runs[0].caps, true)
+  assert.equal(b.runs[0].strike, undefined)
+})

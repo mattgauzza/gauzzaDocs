@@ -837,6 +837,8 @@ function runStyle(v: Obj, r: Reader, kind: 'run' | 'styleRun'): Obj {
   optPaint(out, 'color', r, false)
   r.optNum(out, 'letterSpacing', -MAX_SIZE, MAX_SIZE)
   r.optNum(out, 'lineHeight', 0, MAX_SIZE)
+  // underline, strikethrough and all caps are per run of text, not of a text style (R27)
+  if (kind === 'run') for (const k of ['underline', 'strike', 'caps']) r.optBool(out, k)
   return out
 }
 

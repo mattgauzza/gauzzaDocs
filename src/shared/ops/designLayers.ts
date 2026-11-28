@@ -213,7 +213,7 @@ const COMMON = [
   'name', 'x', 'y', 'width', 'height', 'rotation', 'scaleX', 'scaleY', 'opacity', 'blend', 'visible', 'locked', 'fill',
   'stroke', 'strokeWidth', 'dash', 'cap', 'join', 'shadow', 'shadows', 'blur', 'timing'
 ]
-export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', 'color', 'align', 'valign', 'mode', 'letterSpacing', 'lineHeight', 'outlines']
+export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', 'color', 'align', 'valign', 'mode', 'letterSpacing', 'lineHeight', 'underline', 'strike', 'caps', 'outlines']
 const BY_TYPE: Record<string, string[]> = {
   rect: ['radius', 'strokeAlign'],
   ellipse: ['strokeAlign'],
@@ -507,6 +507,9 @@ function overridesOf(doc: DesignDoc, comp: Component, v: unknown): Record<string
   return out
 }
 
+/** The per-run flags that change how text is drawn, not what it says (R27). */
+const DECORATIONS = ['underline', 'strike', 'caps'] as const
+
 export function runsOf(doc: DesignDoc, v: unknown): TextRun[] {
   if (!Array.isArray(v) || !v.length) throw new OpError('runs must be a list of { text, font, size, color? }')
   return v.map((x, i) => {
@@ -518,6 +521,8 @@ export function runsOf(doc: DesignDoc, v: unknown): TextRun[] {
     }
     if (r.letterSpacing !== undefined) run.letterSpacing = within(`run ${i + 1} letterSpacing`, r.letterSpacing, MAX_SIZE)
     if (r.lineHeight !== undefined) run.lineHeight = size(`run ${i + 1} lineHeight`, r.lineHeight, 0)
+    // each is left out when off, so a run set back to plain reads as one that never changed (R27)
+    for (const k of DECORATIONS) if (r[k] !== undefined && bool(`run ${i + 1} ${k}`, r[k])) run[k] = true
     return run
   })
 }
@@ -547,7 +552,7 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
  */
 export const STYLE_KEYS: string[] = [
   'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'opacity', 'blend', 'shadows', 'blur', 'radius',
-  'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight'
+  'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight', 'underline', 'strike', 'caps'
 ]
 /** The keys that paint a fill or stroke, which only layers that draw one take. */
 const PAINT_STYLE = new Set(['fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow'])
@@ -617,6 +622,8 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
     // only when the run sets one
     out.letterSpacing = fin(run.letterSpacing, 0)
     if (typeof run.lineHeight === 'number') out.lineHeight = run.lineHeight
+    // off is given as false, so pasting onto an underlined text takes the underline off (R27)
+    for (const k of DECORATIONS) out[k] = run[k] === true
   }
   return out
 }
@@ -686,6 +693,16 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       case 'lineHeight': {
         const n = key === 'lineHeight' ? size(key, v, 0) : within(key, v, MAX_SIZE)
         runs(r => (r[key] = n))
+        break
+      }
+      case 'underline':
+      case 'strike':
+      case 'caps': {
+        const on = bool(key, v)
+        runs(r => {
+          if (on) r[key] = true
+          else delete r[key]
+        })
         break
       }
       case 'opacity':

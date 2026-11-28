@@ -188,6 +188,10 @@ inner draws it inside the layer:
 \`gdocs design set post.gdesign --layer Card --props '{"shadows":[{"y":4,"blur":8,"color":"#00000040"},{"inner":true,"y":1,"blur":2,"color":"#ffffff80"}]}'\`.
 Give "none" to take them all off.
 
+Text takes underline, strike (strikethrough) and caps (all caps), each true or false, on every run:
+\`gdocs design set post.gdesign --layer Headline --props '{"underline":true,"caps":true}'\`. All caps changes only what's
+drawn, so the text stays as typed. A run in a runs list can set them too.
+
 Give layers the look of another with copy-style. Each one takes what its kind has, so text takes the color, font and
 size but not a radius: \`gdocs design copy-style post.gdesign --from Card --layers Card2,Card3\`.
 

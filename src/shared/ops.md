@@ -69,7 +69,7 @@ edit, or a whole `apply` batch, is one undo step.
   again to fill the box, the first point at the top middle; a path with no shape needs a `kind`, and "none" takes the
   shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
   new width or height scales `d` and keeps the shape; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
-  align, valign, mode (box or point), letterSpacing, lineHeight, outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
+  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only
@@ -100,8 +100,8 @@ edit, or a whole `apply` batch, is one undo step.
   `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow (a closed path takes only "none",
   which clears one; a connector takes end, both or none, so a line's "none" takes a connector's arrowhead off and a
   line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), opacity, blend, shadows, blur, radius, and
-  for text font, size, weight, italic, letterSpacing and lineHeight (a text's color is its fill). From a layer,
-  letterSpacing is always copied (0 when it sets none) but lineHeight only when its text sets one, so text without
+  for text font, size, weight, italic, letterSpacing, lineHeight, underline, strike and caps (a text's color is its fill). From a layer,
+  letterSpacing, underline, strike and caps are always copied (off when it sets none) but lineHeight only when its text sets one, so text without
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
   take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
   `style`

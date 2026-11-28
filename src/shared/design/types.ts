@@ -9,7 +9,7 @@ export type BlendMode =
   | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn'
   | 'hard-light' | 'soft-light' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity'
 export interface FontRef { family: string; weight: number; style: 'normal' | 'italic'; postscript?: string; asset?: string }
-export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number }
+export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number; underline?: boolean; strike?: boolean; caps?: boolean }
 /** A shadow: `inner` draws it inside the layer, over it; `spread` (px) grows it, or shrinks it when negative (R17). */
 export interface Shadow { x: number; y: number; blur: number; color: string; inner?: boolean; spread?: number }
 export interface Timing { start?: number; end?: number; in?: string; out?: string; tracks?: unknown[]; text?: unknown }

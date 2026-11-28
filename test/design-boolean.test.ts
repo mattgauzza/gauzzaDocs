@@ -334,3 +334,19 @@ test('borders never change a boolean, and the result takes the bottom layer\'s s
   const p = byId(plain.file, plain.result.id)
   assert.deepEqual([p.strokeAlign, p.cap, p.join], [undefined, undefined, undefined])
 })
+
+test('an underlined text combines with its rule: wider than the glyph alone (R27)', async () => {
+  const { file, services } = await fresh()
+  const r = await run(
+    file, services,
+    { op: 'add', type: 'text', props: { name: 'Plain', x: 0, y: 0, text: 'a', size: 80, mode: 'point' } },
+    { op: 'add', type: 'text', props: { name: 'Rule', x: 0, y: 0, text: 'a', size: 80, mode: 'point', underline: true } }
+  )
+  const width = (name: string): number => {
+    const l = all(r.file).find(x => x.name === name)!
+    const d = outlineOf(r.file.design, r.file.design.artboards[0], l, services.fonts)
+    const xs = (d.match(/-?\d*\.?\d+/g) ?? []).map(Number).filter((_, i) => i % 2 === 0)
+    return Math.max(...xs) - Math.min(...xs)
+  }
+  assert.ok(width('Rule') > width('Plain') + 1)
+})

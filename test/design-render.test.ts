@@ -9,7 +9,7 @@ import { cornerRadii, shapePath } from '../src/shared/design/shapes'
 import { parsePath, pathBounds } from '../src/shared/design/path'
 import { trimPath, trimPoints } from '../src/shared/design/arrows'
 import { cleanSvg } from '../src/shared/design/svgClean'
-import { cleanText, layoutText, num, textReport } from '../src/shared/design/text'
+import { cleanText, decorations, layoutText, num, shownText, textOutlines, textReport } from '../src/shared/design/text'
 import type { Component, Design, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
@@ -1006,4 +1006,76 @@ test('an open path draws a border alignment centered, as a path that was closed 
   assert.doesNotMatch(svg, /stroke-width="8"/)
   assert.equal(svg, await drawn({ ...open, strokeAlign: undefined } as Layer))
   assert.match(await drawn({ ...open, d: 'M0 0L100 0L0 100Z' } as Layer), /clipPath/)
+})
+
+// ---------- underline, strikethrough and all caps (Task 12e, R27) ----------
+
+test('shownText uppercases each grapheme on its own, and caps measure as the shown text', async () => {
+  const layer = text('c', [{ text: 'straße', font: LIB, size: 40, caps: true }], { mode: 'point' })
+  const caps = [{ ...layer.runs[0] }]
+  assert.equal(shownText(caps[0], 'straße'), 'STRASSE')
+  assert.equal(shownText({ ...caps[0], caps: undefined }, 'straße'), 'straße')
+  const fonts = await fontsOf(designOf(layer))
+  const upper = text('u', 'STRASSE', { mode: 'point' })
+  upper.runs[0].size = 40
+  assert.equal(layoutText(layer, fonts).lines[0].width, layoutText(upper, fonts).lines[0].width)
+  // the spans keep the typed text
+  assert.equal(layoutText(layer, fonts).lines[0].spans[0].text, 'straße')
+})
+
+test('decorations: an underline sits just under the baseline, a strikethrough above it, and plain runs have none', async () => {
+  const under = text('d', [{ text: 'Hello', font: LIB, size: 40, underline: true }], { mode: 'point' })
+  const strike = text('s', [{ text: 'Hello', font: LIB, size: 40, strike: true }], { mode: 'point' })
+  const plain = text('p', 'Hello', { mode: 'point' })
+  const fonts = await fontsOf(designOf(under, strike, plain))
+  const line = layoutText(under, fonts).lines[0]
+  const u = decorations(under, fonts)
+  assert.equal(u.length, 1)
+  assert.equal(u[0].run, 0)
+  assert.ok(Math.abs(u[0].box.w - line.spans[0].width) < 1e-9)
+  assert.ok(u[0].box.y >= line.y && u[0].box.y <= line.y + 0.2 * 40, String(u[0].box.y - line.y))
+  // Liberation Sans's post underline thickness is 150 units of 2048
+  assert.ok(Math.abs(u[0].box.h - (150 / 2048) * 40) < 1e-6, String(u[0].box.h))
+  const s = decorations(strike, fonts)
+  assert.equal(s.length, 1)
+  const above = line.y - s[0].box.y
+  assert.ok(above >= 0.2 * 40 && above <= 0.4 * 40, String(above))
+  assert.deepEqual(decorations(plain, fonts), [])
+})
+
+test('a run across a justified line is one rule per line', async () => {
+  const layer = text('j', [{ text: 'aa bb cc dd ee ff gg hh ii jj kk', font: LIB, size: 20, underline: true }], { width: 150, align: 'justify' })
+  const fonts = await fontsOf(designOf(layer))
+  const lay = layoutText(layer, fonts)
+  assert.ok(lay.lines.length > 1)
+  assert.equal(decorations(layer, fonts).length, lay.lines.length)
+})
+
+test('live text writes shown text, with the rule as a rect after the text and no CSS decoration', async () => {
+  const layer = text('r', [{ text: 'straße', font: LIB, size: 40, caps: true, underline: true, color: { type: 'color', color: '#336699' } }], { mode: 'point' })
+  const d = designOf(layer)
+  const fonts = await fontsOf(d)
+  const svg = designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'export' })
+  assert.ok(svg.includes('>STRASSE</tspan>'), svg)
+  assert.ok(!svg.includes('straße'))
+  assert.ok(!/text-decoration|text-transform/.test(svg))
+  const at = svg.indexOf('</text>')
+  const rect = svg.indexOf('<rect', at)
+  assert.ok(rect > at, 'a rect follows the text')
+  assert.ok(/<rect[^>]*fill="#336699"/.test(svg.slice(rect)), svg.slice(rect, rect + 200))
+  const raster = designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'raster' })
+  assert.ok(/<path[^>]*fill="#336699"/.test(raster))
+  const plain = text('q', [{ text: 'Hello', font: LIB, size: 40 }], { mode: 'point' })
+  const d2 = designOf(plain)
+  const rects = (s: string): number => s.split('<rect').length - 1
+  assert.equal(rects(designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode: 'export' })), rects(designToSvg(d2, d2.artboards[0].id, { fonts, assets: {}, mode: 'export' })) + 1)
+})
+
+test('text as outlines draws the rule as a rectangle subpath', async () => {
+  const mk = (underline: boolean) => text('o', [{ text: 'a', font: LIB, size: 40, underline }], { mode: 'point' })
+  const fonts = await fontsOf(designOf(mk(true)))
+  const withRule = textOutlines(mk(true), fonts)
+  const without = textOutlines(mk(false), fonts)
+  assert.ok(withRule.startsWith(without), 'the rule follows the glyphs')
+  assert.equal(parsePath(withRule).filter(s => s.c === 'M').length, parsePath(without).filter(s => s.c === 'M').length + 1)
 })

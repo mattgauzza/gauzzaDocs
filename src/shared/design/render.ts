@@ -8,7 +8,7 @@ import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
-  type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, outlineEstimate, runSize, textPaths, textRuns
+  type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, outlineEstimate, runSize, shownText, textPaths, textRuns
 } from './text'
 import type { Artboard, Component, Design, Layer, Override, Paint, TextLayer, TextRun } from './types'
 
@@ -861,11 +861,17 @@ function textSvg(ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrid
   }
   const lines = layoutText(l, fonts, overrideText).lines.map(line => {
     const at = `x="${n(line.x)}" y="${n(line.y)}"`
-    if (line.spans.length === 1) return `<tspan ${at}${style(line.spans[0].run)}>${esc(line.spans[0].text)}</tspan>`
-    const spans = line.spans.map(s => `<tspan x="${n(s.x)}"${style(s.run)}>${esc(s.text)}</tspan>`).join('')
+    // all caps writes the shown text, never CSS text-transform (R27)
+    const shown = (s: { run: number; text: string }): string => esc(shownText(runs[s.run], s.text))
+    if (line.spans.length === 1) return `<tspan ${at}${style(line.spans[0].run)}>${shown(line.spans[0])}</tspan>`
+    const spans = line.spans.map(s => `<tspan x="${n(s.x)}"${style(s.run)}>${shown(s)}</tspan>`).join('')
     return `<tspan ${at}>${spans}</tspan>`
   })
-  return `<text xml:space="preserve"${stroke}>${lines.join('')}</text>`
+  // underline and strikethrough are rectangles in the run's paint, never CSS text-decoration (R27)
+  const rules = decorations(l, fonts, overrideText)
+    .map(r => `<rect ${boxAttrs(r.box)}${fillOf(r.run)}/>`)
+    .join('')
+  return `<text xml:space="preserve"${stroke}>${lines.join('')}</text>${rules}`
 }
 
 function imageEl(ctx: Ctx, asset: unknown, fit: string | undefined, b: Box): string {

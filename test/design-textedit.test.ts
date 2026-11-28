@@ -142,3 +142,23 @@ test('a bold word in wrapped box text: stops start each span where it is drawn, 
   const after = r.file!.design.artboards[0].layers[0] as TextLayer
   assert.deepEqual(after.runs.map(x => [x.text, x.font.weight]), [['The quick ', 400], ['brow', 700], [' fox jumps over the lazy dog', 400]])
 })
+
+test('all caps keeps one stop per typed grapheme while measuring the shown text (ss still gives one)', async () => {
+  const layer = text('c', [{ text: 'straße', font: LIB, size: 40, caps: true }], { mode: 'point' })
+  const fonts = await fontsOf(layer)
+  const stops = caretStops(layer, fonts)
+  assert.equal(stops.length, 7)
+  assert.deepEqual(stops.map(s => s.index), [0, 1, 2, 3, 4, 5, 6])
+  assert.equal(stops.at(-1)!.x, layoutText(layer, fonts).lines[0].width)
+  for (let i = 1; i < stops.length; i++) assert.ok(stops[i].x > stops[i - 1].x)
+  // the stop after the sharp s is two letters wide
+  assert.ok(stops[5].x - stops[4].x > stops[4].x - stops[3].x)
+  assert.equal(layer.runs[0].text, 'straße')
+})
+
+test('spliceRuns keeps underline, strike and caps on text typed into a run', () => {
+  const runs: TextRun[] = [{ text: 'ab', font: LIB, size: 32, underline: true, strike: true, caps: true }]
+  const out = spliceRuns(runs, 1, 1, 'xy')
+  assert.equal(out.length, 1)
+  assert.deepEqual(out[0], { text: 'axyb', font: LIB, size: 32, underline: true, strike: true, caps: true })
+})

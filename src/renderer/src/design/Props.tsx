@@ -685,6 +685,18 @@ function LayerProps({ design, layer: l, onSet, onPreview, onPart, focusPart, onF
               <input type="checkbox" checked={run?.font?.style === 'italic'} onChange={e => set({ italic: e.target.checked })} />
               Italic
             </label>
+            <label className="de-check de-grid-check">
+              <input type="checkbox" checked={run?.underline === true} onChange={e => set({ underline: e.target.checked })} />
+              Underline
+            </label>
+            <label className="de-check de-grid-check">
+              <input type="checkbox" checked={run?.strike === true} onChange={e => set({ strike: e.target.checked })} />
+              Strikethrough
+            </label>
+            <label className="de-check de-grid-check">
+              <input type="checkbox" checked={run?.caps === true} onChange={e => set({ caps: e.target.checked })} />
+              All caps
+            </label>
             <label className="de-num" title="Align">
               <span>Align</span>
               <select aria-label="Align" value={text.align || 'left'} onChange={e => set({ align: e.target.value })}>
