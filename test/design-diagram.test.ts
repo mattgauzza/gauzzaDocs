@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
-import { layoutDiagram, layoutTiming, onceRetrying } from '../src/core/design/layout'
+import { layoutDiagram, layoutThreadAlive, layoutTiming } from '../src/core/design/layout'
 import { designZipBytes, readDesignZip } from '../src/core/formats/design'
 import { checkSpec, iconPath, parseDiagramText } from '../src/shared/design/diagram'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
@@ -303,19 +303,6 @@ test('tidy lays the rest out around pinned nodes: nothing overlaps them, and no 
   assert.equal(again.result.note, undefined)
 })
 
-test('a failed ELK load is forgotten, so the next layout tries again', async () => {
-  let calls = 0
-  const load = onceRetrying(async () => {
-    calls++
-    if (calls === 1) throw new Error('ELK did not load')
-    return `engine ${calls}`
-  })
-  await assert.rejects(load(), { message: 'ELK did not load' })
-  assert.equal(await load(), 'engine 2')
-  assert.equal(await load(), 'engine 2', 'a load that worked is kept')
-  assert.equal(calls, 2)
-})
-
 test('parseDiagramText reads one node, box or link per line', () => {
   const spec = parseDiagramText(
     [
@@ -532,7 +519,13 @@ test('the line format takes an icon at the end, and an unknown icon fails listin
   const unknown = (name: string) => `Unknown icon "${name}". Try: ${names.slice(0, 20).join(', ')}, and ${names.length - 20} more.`
   assert.throws(() => checkSpec(parseDiagramText('diagram D\nnode r: Launch icon rocket')), { message: unknown('rocket') })
   const { file, services } = await fresh()
-  await assert.rejects(applyDesignOp(file, { op: 'diagram', name: 'D', text: 'node r: Launch icon rocket' }, services), { message: unknown('rocket') })
+  // through the op, lines add how to give a label that ends in "icon <word>"
+  const hint = 'In lines, "icon <name>" at the end of a node always names an icon. For a label that ends that way, give the diagram as a JSON spec.'
+  await assert.rejects(applyDesignOp(file, { op: 'diagram', name: 'D', text: 'node r: Launch icon rocket' }, services), {
+    message: `${unknown('rocket')} ${hint}`
+  })
+  const asSpec = await applyDesignOp(file, { op: 'diagram', spec: { name: 'D', nodes: [{ id: 'r', label: 'Launch icon rocket' }], links: [] } }, services)
+  assert.equal(labelOf(asSpec.file!, byId(asSpec.file!, (asSpec.result as any).nodes.r)), 'Launch icon rocket')
   await assert.rejects(applyDesignOp(file, { op: 'diagram', spec: { name: 'D', nodes: [{ id: 'r', icon: '__proto__' }], links: [] } }, services), {
     message: unknown('__proto__')
   })
@@ -653,6 +646,108 @@ test('a layout past the time limit stops ELK and fails in plain words, and the n
   } finally {
     layoutTiming.limitMs = limit
   }
+  const out = await layoutDiagram(busyGraph(3))
+  assert.equal(out.children!.length, 3)
+})
+
+// ---------- fix round 1: the record names its icon component (Ruling 29); the layout thread's idle end and errors ----------
+
+test("a user's own component an icon node was set to is never adopted, resized or deleted by a redraw", async () => {
+  const { file, services } = await fresh()
+  const text = 'node db: Database icon database\nnode api: API\napi -> db'
+  const made = await run(
+    file, services,
+    { op: 'diagram', name: 'Proposal', text },
+    { op: 'add', type: 'rect', props: { name: 'Plate', x: 10, y: 10, w: 80, h: 30, fill: '#eeeeee' } },
+    { op: 'add', type: 'path', props: { name: 'Mark', x: 14, y: 14, d: 'M0 0L10 10' } },
+    { op: 'add', type: 'text', props: { name: 'Word', x: 30, y: 14, text: 'Hi' } }
+  )
+  const badge = await run(made.file, services, { op: 'component', action: 'create', layers: ['Plate', 'Mark', 'Word'], name: 'Badge' })
+  const badgeId = badge.result.component as string
+  const node = diagramOf(badge.file).nodes.find(n => n.id === 'db')!.layer
+  const set = await run(badge.file, services, { op: 'set', layer: node, props: { component: badgeId } })
+  assert.equal(compOf(set.file, byId(set.file, node)).name, 'Badge')
+  const before = structuredClone(set.file.design.components.find(c => c.id === badgeId))
+  const iconId = diagramOf(set.file).iconComponent
+  assert.ok(iconId && iconId !== badgeId)
+  // redrawn with icons: the node is an instance of the recorded icon component again; Badge is as it was
+  const withIcons = await run(set.file, services, { op: 'diagram', name: 'Proposal', text })
+  assert.equal(compOf(withIcons.file, byId(withIcons.file, node)).id, iconId)
+  assert.deepEqual(withIcons.file.design.components.find(c => c.id === badgeId), before)
+  // redrawn without: the icon component goes, Badge stays as it was
+  const without = await run(withIcons.file, services, { op: 'diagram', name: 'Proposal', text: text.replace(' icon database', '') })
+  assert.deepEqual(without.file.design.components.find(c => c.id === badgeId), before)
+  assert.ok(!without.file.design.components.some(c => c.id === iconId))
+  assert.equal(diagramOf(without.file).iconComponent, undefined)
+})
+
+test('a broken recorded icon component is replaced, and removed only when nothing else draws it', async () => {
+  const { file, services } = await fresh()
+  const text = 'node db: Database icon database\nnode api: API\napi -> db'
+  const made = await run(file, services, { op: 'diagram', name: 'Proposal', text })
+  const brokenId = diagramOf(made.file).iconComponent!
+  const breakIt = (f: DesignFile): DesignFile => {
+    const g = structuredClone(f)
+    const comp = g.design.components.find(c => c.id === brokenId)!
+    comp.root.children = comp.root.children.filter(l => l.type !== 'path')
+    return g
+  }
+  // nothing else draws it: a fresh one is made and recorded, and the broken one goes
+  const fixed = await run(breakIt(made.file), services, { op: 'diagram', name: 'Proposal', text })
+  const freshId = diagramOf(fixed.file).iconComponent!
+  assert.notEqual(freshId, brokenId)
+  assert.ok(!fixed.file.design.components.some(c => c.id === brokenId))
+  const node = byId(fixed.file, diagramOf(fixed.file).nodes.find(n => n.id === 'db')!.layer)
+  assert.equal(compOf(fixed.file, node).id, freshId)
+  assert.ok(compOf(fixed.file, node).root.children.some(l => l.type === 'path'))
+  // an instance of it elsewhere keeps it
+  const broken = breakIt(made.file)
+  const placed = await run(broken, services, { op: 'add', type: 'instance', props: { name: 'Elsewhere', component: brokenId, x: 0, y: 0, w: 100, h: 40 } })
+  const kept = await run(placed.file, services, { op: 'diagram', name: 'Proposal', text })
+  assert.ok(kept.file.design.components.some(c => c.id === brokenId))
+  assert.notEqual(diagramOf(kept.file).iconComponent, brokenId)
+  // the component delete op refuses the one a diagram records, even with its node deleted by hand
+  const gone = await run(made.file, services, { op: 'delete', layer: diagramOf(made.file).nodes.find(n => n.id === 'db')!.layer })
+  await assert.rejects(
+    applyDesignOp(gone.file, { op: 'component', action: 'delete', component: brokenId }, services),
+    /A diagram draws its nodes with the component/
+  )
+})
+
+test("reading drops a diagram's icon component that names no component, with a note", async () => {
+  const { file, services } = await fresh()
+  const made = await run(file, services, { op: 'diagram', name: 'Proposal', text: 'node db: Database icon database' })
+  const kept: string[] = []
+  const back = validateDesign(structuredClone(made.file.design), kept)
+  assert.equal(back.artboards[0].diagrams![0].iconComponent, diagramOf(made.file).iconComponent)
+  assert.deepEqual(kept, [])
+  const bad = structuredClone(made.file.design)
+  bad.artboards[0].diagrams![0].iconComponent = 'nope'
+  const notes: string[] = []
+  const read = validateDesign(bad, notes)
+  assert.ok(!('iconComponent' in read.artboards[0].diagrams![0]))
+  assert.ok(notes.some(n => /a diagram's icon component that isn't in the design \(dropped\)/.test(n)), notes.join('; '))
+})
+
+test('the layout thread ends after its idle time, and the next layout starts it again', async () => {
+  const idle = layoutTiming.idleMs
+  assert.equal(idle, 60_000)
+  layoutTiming.idleMs = 50
+  try {
+    await layoutDiagram(busyGraph(3))
+    assert.ok(layoutThreadAlive())
+    await new Promise(r => setTimeout(r, 300))
+    assert.equal(layoutThreadAlive(), false)
+    const out = await layoutDiagram(busyGraph(4))
+    assert.equal(out.children!.length, 4)
+  } finally {
+    layoutTiming.idleMs = idle
+  }
+})
+
+test("an error ELK throws fails the layout with ELK's message, and the next layout works", async () => {
+  const bad = { id: 'root', children: [{ id: 'n0', width: 10, height: 10 }], edges: [{ id: 'e0', sources: ['n0'], targets: ['missing'] }] }
+  await assert.rejects(layoutDiagram(bad), (e: Error) => /missing/.test(e.message))
   const out = await layoutDiagram(busyGraph(3))
   assert.equal(out.children!.length, 3)
 })

@@ -10,23 +10,6 @@ import { Worker } from 'node:worker_threads'
 import type { ElkGraph } from '../../shared/design/types'
 
 /**
- * `load` run the first time it's needed and its result kept, except that a failed load is forgotten, so the next call
- * tries again rather than failing for the life of the process.
- */
-export function onceRetrying<T>(load: () => Promise<T>): () => Promise<T> {
-  let kept: Promise<T> | null = null
-  return () => {
-    if (kept) return kept
-    const p = load()
-    kept = p
-    p.catch(() => {
-      if (kept === p) kept = null
-    })
-    return p
-  }
-}
-
-/**
  * How long one layout may run before its thread is ended (30 s), and how long the thread waits for the next layout
  * before it ends itself (60 s). Tests shorten them.
  */
@@ -65,6 +48,9 @@ let idle: ReturnType<typeof setTimeout> | null = null
 const queue: Job[] = []
 let nextId = 0
 let running: { id: number; timer: ReturnType<typeof setTimeout> } | null = null
+
+/** Whether the layout thread is running now (tests check that it ends when idle). */
+export const layoutThreadAlive = (): boolean => thread !== null
 
 /** Ends the thread (it's started again for the next layout). */
 function stop(): void {

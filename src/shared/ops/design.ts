@@ -1472,7 +1472,7 @@ function componentOp(d: Draft, op: AgentOp): unknown {
         if (l.type === 'instance' && l.component === c.id) users.push(l.id)
       })
       if (users.length) throw new OpError(`Instances use the component "${c.name}": ${upTo(users, 20)}. Delete or detach them first.`)
-      if (d.design.artboards.some(a => a.diagrams?.some(x => x.nodeComponent === c.id))) {
+      if (d.design.artboards.some(a => a.diagrams?.some(x => x.nodeComponent === c.id || x.iconComponent === c.id))) {
         throw new OpError(`A diagram draws its nodes with the component "${c.name}".`)
       }
       d.design.components = d.design.components.filter(x => x !== c)
@@ -1620,6 +1620,7 @@ function detachInstance(d: Draft, op: AgentOp): unknown {
 // ---------- diagrams ----------
 
 const NO_LAYOUT = "Diagram layout isn't available here. Run this with the gdocs command or in gauzzaDocs."
+const ICON_LABEL_HINT = 'In lines, "icon <name>" at the end of a node always names an icon. For a label that ends that way, give the diagram as a JSON spec.'
 
 /** What reading a spec throws, as an op's error. */
 function asOp<T>(fn: () => T): T {
@@ -1638,7 +1639,13 @@ async function diagramOp(d: Draft, op: AgentOp): Promise<unknown> {
   if (op.text !== undefined) {
     if (typeof op.text !== 'string') throw new OpError('text must be text, one node, box or link per line')
     const text = op.text
-    spec = asOp(() => checkSpec(parseDiagramText(text), op.name))
+    try {
+      spec = asOp(() => checkSpec(parseDiagramText(text), op.name))
+    } catch (e) {
+      // a line's last two words "icon <word>" always name an icon: a label that ends that way needs the JSON spec
+      if (/^Unknown icon /.test((e as Error).message)) throw new OpError(`${(e as Error).message} ${ICON_LABEL_HINT}`)
+      throw e
+    }
   } else if (op.spec !== undefined) spec = asOp(() => checkSpec(op.spec, op.name))
   else throw new OpError('diagram needs spec (JSON) or text')
   return drawDiagram(d, board, spec, diagramOn(board, spec.name) ? 'redrew' : 'drew')

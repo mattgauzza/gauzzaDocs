@@ -532,21 +532,10 @@ function iconLayer(comp: Component | undefined): (Layer & { type: 'path' }) | un
   return list<Layer>(root.children).find((l): l is Layer & { type: 'path' } => isObj(l) && l.type === 'path')
 }
 
-/**
- * The component the diagram's nodes with an icon draw, found from those nodes (the diagram records only its node
- * component): the first one whose node layer is an instance of another component that has an icon and a label.
- */
-function iconComponentOf(design: Design, board: Artboard, old: Diagram | undefined, plain: string): Component | undefined {
-  if (!old) return undefined
-  const index = layerIndex(board.layers)
-  for (const n of list<Obj>(old.nodes)) {
-    if (!isObj(n) || typeof n.icon !== 'string') continue
-    const l = index.get(String(n.layer))
-    if (l?.type !== 'instance' || l.component === plain) continue
-    const comp = (design.components ?? []).find(c => c.id === l.component)
-    if (comp && iconLayer(comp) && labelLayer(comp)) return comp
-  }
-  return undefined
+/** The component a diagram's record names as its icon component (Ruling 29), whether or not it's whole. */
+function recordedIconComponent(design: Design, old: Diagram | undefined): Component | undefined {
+  const ref = old?.iconComponent
+  return typeof ref === 'string' ? (design.components ?? []).find(c => c.id === ref) : undefined
 }
 
 /**
@@ -783,9 +772,12 @@ export function applyLayout(
   const moved = (b: Box): Box => ({ x: b.x + ox, y: b.y + oy, w: b.w, h: b.h })
 
   const { comp, label: compLabel } = nodeComponent(design, old?.nodeComponent, size, taken)
-  const hadIcons = iconComponentOf(design, board, old, comp.id)
+  // the icon component is the one the record names (Ruling 29): reused while it's whole (an icon and a label), else a
+  // fresh one is made and recorded. No other component is ever resized, reused or removed here.
+  const hadIcons = recordedIconComponent(design, old)
+  const whole = hadIcons && iconLayer(hadIcons) && labelLayer(hadIcons) ? hadIcons : undefined
   const firstIcon = spec.nodes.find(n => n.icon)?.icon
-  const withIcon = iconSize && firstIcon ? iconComponent(design, hadIcons, compLabel, iconSize, iconPath(firstIcon) ?? '', taken) : undefined
+  const withIcon = iconSize && firstIcon ? iconComponent(design, whole, compLabel, iconSize, iconPath(firstIcon) ?? '', taken) : undefined
 
   // what's set aside before the old layers come out: what the user added to the diagram's group and to its boxes
   const ours = new Set<string>()
@@ -940,12 +932,14 @@ export function applyLayout(
   group.children.push(...linkLayers)
   fitGroup(group)
 
+  const { iconComponent: _was, ...kept } = old ?? ({} as Partial<Diagram>)
   const record: Diagram = {
-    ...(old ?? {}),
+    ...kept,
     name: spec.name,
     direction: spec.direction ?? 'right',
     spacing: spec.spacing ?? DEFAULT_SPACING,
     nodeComponent: comp.id,
+    ...(withIcon ? { iconComponent: withIcon.comp.id } : {}),
     layer: group.id,
     nodes: spec.nodes.map(n => ({
       id: n.id, layer: nodeLayers.get(n.id)!.id, ...(n.in ? { container: n.in } : {}), ...(pinned.has(n.id) ? { pinned: true } : {}), ...(n.icon ? { icon: n.icon } : {})
@@ -955,8 +949,9 @@ export function applyLayout(
   }
   if (old) diagrams[diagrams.indexOf(old)] = record
   else diagrams.push(record)
-  // the icon component goes once no node draws it, so it doesn't pile up in the design
-  if (hadIcons && !withIcon && !inUse(design, hadIcons.id)) design.components = design.components.filter(c => c !== hadIcons)
+  // the recorded icon component goes once the diagram stops using it (no icons, or it was broken and replaced) and
+  // nothing else draws it, so it doesn't pile up; one the record doesn't name is never touched
+  if (hadIcons && withIcon?.comp !== hadIcons && !inUse(design, hadIcons.id)) design.components = design.components.filter(c => c !== hadIcons)
   return design
 }
 

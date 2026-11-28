@@ -502,7 +502,8 @@ const KNOWN: Record<string, Set<string>> = {
   timing: keys('start end in out'),
   animation: keys('duration fps loop'),
   // direction, spacing, nodeComponent and layer aren't read here: they're kept like unknown fields, within the same bounds
-  diagram: keys('name nodes links containers'),
+  // iconComponent (Ruling 29) is checked: it must name a component, else it's dropped
+  diagram: keys('name nodes links containers iconComponent'),
   // a part's layer is checked only when it's text (a reference to follow); otherwise it's kept like an unknown field
   diagramPart: keys('layer'),
   styles: keys('colors text'),
@@ -1242,6 +1243,14 @@ function diagrams(v: unknown, scope: Scope, r: Reader): Obj[] | undefined {
     o.links = parts(d.links, 'link')
     o.containers = parts(d.containers, 'container')
     if (typeof o.nodeComponent === 'string') o.nodeComponent = follow(r.componentIds, o.nodeComponent) ?? o.nodeComponent
+    if (o.iconComponent !== undefined) {
+      const comp = typeof o.iconComponent === 'string' ? follow(r.componentIds, o.iconComponent) : undefined
+      if (comp) o.iconComponent = comp
+      else {
+        r.note("a diagram's icon component that isn't in the design (dropped)")
+        delete o.iconComponent
+      }
+    }
     // the diagram's group, kept like nodeComponent (within the unknown bounds) and following a rename
     if (typeof o.layer === 'string') o.layer = follow(scope, o.layer) ?? o.layer
     out.push(o)
@@ -1514,7 +1523,9 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
         r.note('an override image that was not text (dropped)')
         delete out.asset
       }
-      // a path's data (a diagram node's icon): text, as a path layer's own d is (a key 0.2.0 keeps as unknown)
+      // a path's data (a diagram node's icon): text, as a path layer's own d is (a key 0.2.0 keeps as unknown). One on a
+      // part that isn't a path is kept: nothing draws it (withOverride applies d to paths only), so it's harmless, as an
+      // unknown key is, and the ops refuse to write one
       if (out.d !== undefined && typeof out.d !== 'string') {
         r.note('override path data that was not text (dropped)')
         delete out.d

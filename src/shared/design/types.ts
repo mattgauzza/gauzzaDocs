@@ -66,6 +66,8 @@ export interface Component { id: string; name: string; root: Layer & { type: 'gr
 export interface Styles { colors: { name: string; color: string }[]; text: { name: string; run: Omit<TextRun, 'text'> }[] }
 export interface Diagram {
   name: string; direction: 'right' | 'down' | 'left' | 'up'; spacing: number; nodeComponent: string
+  /** the component its nodes with an icon draw (Ruling 29), while it has any: a key 0.2.0 keeps as unknown */
+  iconComponent?: string
   /** the group holding the diagram's layers */
   layer?: string
   nodes: { id: string; layer: string; container?: string; pinned?: boolean; icon?: string }[]

@@ -148,7 +148,8 @@ edit, or a whole `apply` batch, is one undo step.
   `<from> -> <to> [: <label>]`, `diagram <name>` and `direction right|down|left|up`. `spec` is `{ name, direction?,
   spacing?, nodes: [{ id, label, in?, icon? }], links: [{ from, to, label? }], containers?: [{ id, label, in? }] }`.
   `nodes` and `containers` map spec ids to layer ids. The same name again redraws that diagram. An icon is one of the
-  built-in Lucide icons `icons` lists; any other name fails and lists some. A node with an icon is 36 px wider and draws
+  built-in Lucide icons `icons` lists; any other name fails and lists some. In lines, a node's last two words
+  "icon <word>" always name an icon, so a label that ends that way needs `spec`. A node with an icon is 36 px wider and draws
   the "Diagram node with icon" component, its icon set by its override of the Icon path's `d`. A layout that takes over
   30 seconds is stopped ("Laying out this diagram took over 30 seconds, so it was stopped.")
 - `icons` -> `{ icons }`: the names of the icons a diagram node can show (`gdocs design icons`)
