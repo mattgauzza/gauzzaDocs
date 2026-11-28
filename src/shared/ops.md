@@ -60,6 +60,12 @@ Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint ob
 - `move { layer, to: "front" | "back" | "forward" | "backward" | { parent, index? }, allArtboards? }` -> `{ ids }`
   (`parent` "" is the top of the artboard; `index` 0 is the back)
 - `group { layers, name? }` -> `{ id }`, `ungroup { layer }` -> `{ ids, note? }`
+- `boolean { layers, operation: "union" | "subtract" | "intersect" | "exclude", name? }` -> `{ id }`: two or more
+  rects, ellipses, paths or text (rotated, scaled or in groups) become one path where the bottom one was, with its
+  name (or `name`), fill, stroke, opacity and blend; the others are deleted. They're worked bottom to top: subtract
+  takes every layer above away from the bottom one. A result with nothing left is refused
+- `mask { layers, name? }` -> `{ id }` groups layers (as `group` does) so the bottom one masks the rest (`clip`);
+  `unmask { layer }` -> `{ id }` stops a group masking
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`

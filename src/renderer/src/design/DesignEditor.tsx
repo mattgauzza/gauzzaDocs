@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type FontSource, fontsFor, newFonts } from '../../../shared/design/fonts'
+import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { designPrintHtml } from '../../../shared/design/print'
@@ -390,6 +391,26 @@ export default function DesignEditor(props: EditorProps) {
     const r = await userOps(board, groups.map(p => ({ op: 'ungroup', layer: p.layer.id })))
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
+  /** The selected shapes combined into one path, selected (booleans need two or more). */
+  const combine = async (operation: BooleanOp) => {
+    const { board, layers } = tops()
+    if (layers.length < 2) return say('Pick two or more shapes for a boolean.')
+    const r = await userOps(board, [{ op: 'boolean', layers: layers.map(p => p.layer.id), operation }])
+    if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  }
+  /** The selected layers grouped with the bottom one as the mask, and the group selected. */
+  const mask = async () => {
+    const { board, layers } = tops()
+    if (layers.length < 2) return say('Pick two or more layers: the bottom one becomes the mask.')
+    const r = await userOps(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
+    if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  }
+  /** Every selected mask group stops clipping. */
+  const unmask = () => {
+    const { board, layers } = tops()
+    const masks = layers.filter(p => p.layer.type === 'group' && p.layer.clip)
+    void userOps(board, masks.map(p => ({ op: 'unmask', layer: p.layer.id })))
+  }
   const selectAll = () => {
     const s = selRef.current
     const b = boardOf(s.board)
@@ -612,8 +633,22 @@ export default function DesignEditor(props: EditorProps) {
       e.preventDefault()
       run()
     }
+    // Ctrl+Alt+M is also the shell's Insert > Comment: with two or more layers selected in the editor it uses them as a
+    // mask instead, caught before the shell's handler (a comment is still in the Insert menu)
+    const m = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey || e.key.toLowerCase() !== 'm' || typing(e.target)) return
+      const here = !document.activeElement || document.activeElement === document.body || !!root.current?.contains(document.activeElement)
+      if (!here || live.current.tops().layers.length < 2) return
+      e.preventDefault()
+      e.stopPropagation()
+      void live.current.mask()
+    }
     window.addEventListener('keydown', k)
-    return () => window.removeEventListener('keydown', k)
+    window.addEventListener('keydown', m, true)
+    return () => {
+      window.removeEventListener('keydown', k)
+      window.removeEventListener('keydown', m, true)
+    }
   }, [props.active])
 
   // ---------- the handle the shell and agents use ----------
@@ -637,8 +672,8 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
-  const menus = (): Partial<Record<'Edit' | 'View' | 'Insert', MenuItem[]>> => {
-    // a menu keeps focus where it was, so a text session is still going: Edit and Insert end it first
+  const menus = (): Partial<Record<'Edit' | 'View' | 'Insert' | 'Object', MenuItem[]>> => {
+    // a menu keeps focus where it was, so a text session is still going: Edit, Insert and Object end it first
     const ending = (items: MenuItem[]): MenuItem[] =>
       items.map(i => (i.run ? { ...i, run: () => (void live.current.texts.end(), i.run!()) } : i))
     const m = {
@@ -658,6 +693,15 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
         { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
       ],
+      Object: [
+        { label: 'Union', run: () => void live.current.combine('union') },
+        { label: 'Subtract', run: () => void live.current.combine('subtract') },
+        { label: 'Intersect', run: () => void live.current.combine('intersect') },
+        { label: 'Exclude', run: () => void live.current.combine('exclude') },
+        { label: '', sep: true },
+        { label: 'Use as mask', shortcut: 'Ctrl+Alt+M', run: () => void live.current.mask() },
+        { label: 'Release mask', run: () => live.current.unmask() }
+      ],
       View: [
         { label: 'Zoom in', run: () => zoomBy(1) },
         { label: 'Zoom out', run: () => zoomBy(-1) },
@@ -666,10 +710,16 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
       ]
     }
-    return { ...m, Edit: ending(m.Edit), Insert: ending(m.Insert) }
+    return { ...m, Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
   }
-  const live = useRef({ agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool, userOps, say, texts, flush })
-  live.current = { agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, selectAll, escape, showAnchor, chosen, printHtml, setTool, userOps, say, texts, flush }
+  const live = useRef({
+    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, tops, selectAll, escape, showAnchor,
+    chosen, printHtml, setTool, userOps, say, texts, flush
+  })
+  live.current = {
+    agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, tops, selectAll, escape, showAnchor,
+    chosen, printHtml, setTool, userOps, say, texts, flush
+  }
 
   useEffect(() => {
     let gone = false
@@ -853,6 +903,7 @@ export default function DesignEditor(props: EditorProps) {
           onSet={(ids, p, liveChange) =>
             board && void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })), liveChange ? `props:${ids.join(',')}:${Object.keys(p).join(',')}` : undefined)
           }
+          onCombine={op => void combine(op)}
         />
       </div>
       {msg && (

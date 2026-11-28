@@ -269,7 +269,7 @@ function escLen(ctx: Ctx, l: Layer, k: 'd' | 'glyphs'): number {
 }
 
 /** The stored outlines a text layer is drawn with (its font missing and its text not overridden), or null. */
-function storedGlyphs(fonts: FontSource, l: TextLayer, overrideText: string | undefined, runs: TextRun[]): string | null {
+export function storedGlyphs(fonts: FontSource, l: TextLayer, overrideText: string | undefined, runs: TextRun[]): string | null {
   return typeof l.glyphs === 'string' && l.glyphs && overrideText === undefined && runs.some(r => fonts.get(r.font).missing) ? l.glyphs : null
 }
 

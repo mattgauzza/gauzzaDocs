@@ -72,6 +72,26 @@ test('apply - with 3 ops reports 3 ids', () => {
   assert.equal(results.flatMap(r => r.ids).length, 3)
 })
 
+test('boolean --op union combines two shapes offline, and mask then unmask a group', () => {
+  const file = newDesign('Shapes')
+  ok(['design', 'add', file, '--type', 'ellipse', '--name', 'Dot', '--x', '0', '--y', '0', '--w', '100', '--h', '100'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Bar', '--x', '50', '--y', '25', '--w', '150', '--h', '50'])
+  const out = ok(['design', 'boolean', file, '--layers', 'Dot,Bar', '--op', 'union', '--name', 'Mark'])
+  const lines = layerLines(file)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /Mark {2}path {2}0,0 200x100/)
+  assert.match(out, new RegExp(`Combined them as ${idOf(lines[0])}\\.`))
+  const bad = gdocs(['design', 'boolean', file, '--layers', 'Mark', '--op', 'union'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /Pick two or more shapes for a boolean\./)
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Fill', '--w', '300', '--h', '300'])
+  ok(['design', 'move', file, '--layer', 'Fill', '--to', 'back'])
+  ok(['design', 'mask', file, '--layers', 'Fill,Mark', '--name', 'Clip'])
+  assert.match(layerLines(file)[0], /Clip {2}group .*clips to its first layer/)
+  assert.match(ok(['design', 'unmask', file, '--layer', 'Clip']), /Released the mask/)
+  assert.doesNotMatch(layerLines(file)[0], /clips/)
+})
+
 test('svg --name Mark - with a script inside reports that it removed a script', () => {
   const file = newDesign('Mark')
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><script>alert(1)</script><circle cx="50" cy="50" r="40" fill="#336699"/></svg>'

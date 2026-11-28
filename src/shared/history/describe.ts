@@ -74,6 +74,9 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     svg: 'Imported SVG',
     diagram: 'Drew a diagram',
     tidy: 'Tidied a diagram',
+    boolean: 'Combined shapes',
+    mask: 'Masked layers',
+    unmask: 'Released a mask',
     apply: 'Changed the design',
   },
 }

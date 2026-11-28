@@ -1,12 +1,14 @@
+import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, newId, walk } from '../design/model'
-import { parsePath, pathBounds } from '../design/path'
+import { invert, parsePath, pathBounds, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg } from '../design/render'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
+import type { FontSource } from '../design/fonts'
 import type { Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, Layer, Override, Paint, TextRun } from '../design/types'
 import {
   LIMIT, MAX_LAYERS, MAX_SVG_MARKUP, type Past, SVG_LAYERS_FULL, layerCount, limitsOf, pastLimit, pastZipLimit, svgMarkupIn, svgMarkupOf
@@ -36,6 +38,13 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *   delete { layer, allArtboards? }             -> { ids }
  *   move { layer, to: front|back|forward|backward|{ parent, index? }, allArtboards? } -> { ids }
  *   group { layers, name? } -> { id }           ungroup { layer } -> { ids }
+ *   boolean { layers, operation: union|subtract|intersect|exclude, name? } -> { id }: two or more rects, ellipses,
+ *                                                 paths or text combined into one path where the bottom one was (in its
+ *                                                 group), with its name, fill, stroke, opacity and blend; the rest go.
+ *                                                 Worked bottom to top: subtract takes every shape above from the bottom
+ *                                                 one. Nothing left is refused. Runs paper.js, loaded on first use
+ *   mask { layers, name? } -> { id }            groups siblings as group does, clipped to the bottom one
+ *   unmask { layer } -> { id }                  the group stops clipping
  *   align { layers, edge, to?: selection|artboard } -> { ids }      distribute { layers, axis: x|y } -> { ids }
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
@@ -112,7 +121,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -151,6 +160,12 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return diagramOp(d, op)
     case 'tidy':
       return tidyOp(d, op)
+    case 'boolean':
+      return booleanOp(d, op)
+    case 'mask':
+      return maskOp(d, op)
+    case 'unmask':
+      return unmaskOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -534,26 +549,32 @@ function deleteOp(d: Draft, op: AgentOp): unknown {
     at.list.splice(at.index, 1)
     const gone = new Set<string>()
     walk([layer], l => gone.add(l.id))
-    // connectors left joining nothing go too
-    const drop = (ls: Layer[]) => {
-      for (let i = ls.length - 1; i >= 0; i--) {
-        const l = ls[i]
-        if (l.type === 'connector' && (gone.has(l.from?.layer) || gone.has(l.to?.layer))) {
-          gone.add(l.id)
-          ls.splice(i, 1)
-        } else if (l.type === 'group') drop(l.children)
-      }
-    }
-    drop(board.layers)
+    dropDangling(board, gone)
     ids.push(...gone)
     if (at.parent) refit(board, new Set([at.parent.id]))
-    // a diagram whose group is deleted is gone: the same name drawn again starts afresh
-    if (board.diagrams?.some(x => typeof x.layer === 'string' && gone.has(x.layer))) {
-      board.diagrams = board.diagrams.filter(x => !(typeof x.layer === 'string' && gone.has(x.layer)))
-    }
   }
   d.changes.push({ verb: 'deleted', names: found.map(f => f.layer.name) })
   return { ids }
+}
+
+/**
+ * After the layers in `gone` left the board: connectors left joining nothing go too (and join `gone`), and a diagram
+ * whose group went is forgotten, so the same name drawn again starts afresh.
+ */
+function dropDangling(board: Artboard, gone: Set<string>): void {
+  const drop = (ls: Layer[]) => {
+    for (let i = ls.length - 1; i >= 0; i--) {
+      const l = ls[i]
+      if (l.type === 'connector' && (gone.has(l.from?.layer) || gone.has(l.to?.layer))) {
+        gone.add(l.id)
+        ls.splice(i, 1)
+      } else if (l.type === 'group') drop(l.children)
+    }
+  }
+  drop(board.layers)
+  if (board.diagrams?.some(x => typeof x.layer === 'string' && gone.has(x.layer))) {
+    board.diagrams = board.diagrams.filter(x => !(typeof x.layer === 'string' && gone.has(x.layer)))
+  }
 }
 
 function moveOp(d: Draft, op: AgentOp): unknown {
@@ -586,6 +607,13 @@ function moveOp(d: Draft, op: AgentOp): unknown {
 
 function groupOp(d: Draft, op: AgentOp): unknown {
   const { board, layers } = selection(d, op)
+  const group = groupLayers(d, board, layers, op.name, 'Group')
+  d.changes.push({ verb: 'grouped', names: layers.map(l => l.name) })
+  return { id: group.id }
+}
+
+/** Puts sibling layers into a new group (named `name`, else the next free "<base> <n>"), where the frontmost was. */
+function groupLayers(d: Draft, board: Artboard, layers: Layer[], name: unknown, base: string): GroupLayer {
   const places = layers.map(l => locate(board, l.id))
   if (places.some(p => p.list !== places[0].list)) {
     throw new OpError('Layers to group must sit in the same group (or all at the top). Move them together first.')
@@ -596,13 +624,12 @@ function groupOp(d: Draft, op: AgentOp): unknown {
   for (const p of [...places].sort((a, b) => b.index - a.index)) siblings.splice(p.index, 1)
   const b = boundsOfLayers(layers)
   const group: GroupLayer = {
-    id: newId(d.taken), name: op.name === undefined ? nextName(board, 'Group') : nameOf('name', op.name), type: 'group', visible: true,
+    id: newId(d.taken), name: name === undefined ? nextName(board, base) : nameOf('name', name), type: 'group', visible: true,
     locked: false, opacity: 1, blend: 'normal', x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1, scaleY: 1, children: layers
   }
   siblings.splice(at, 0, group)
   if (places[0].parent) refit(board, new Set([places[0].parent.id]))
-  d.changes.push({ verb: 'grouped', names: layers.map(l => l.name) })
-  return { id: group.id }
+  return group
 }
 
 function ungroupOp(d: Draft, op: AgentOp): unknown {
@@ -648,6 +675,84 @@ function ungroupOp(d: Draft, op: AgentOp): unknown {
   d.changes.push({ verb: 'ungrouped', names: [g.name] })
   const ids = kids.map(k => k.id)
   return dropped.length ? { ids, note: `Dropped the group's ${list(dropped)}, which applied to the group as a whole.` } : { ids }
+}
+
+/** The layers `layers` names, refused with `few` unless there are two or more. */
+function twoOrMore(d: Draft, op: AgentOp, few: string): { board: Artboard; layers: Layer[] } {
+  const v = op.layers
+  const refs = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',').map(s => s.trim()).filter(Boolean) : []
+  if (refs.length < 2) throw new OpError(few)
+  const picked = selection(d, op)
+  if (picked.layers.length < 2) throw new OpError(few)
+  return picked
+}
+
+/**
+ * Two or more shapes combined into one path layer (booleanPaths, worked bottom to top). It takes the bottom layer's
+ * place, mapped into its parent's space, with its name (or `name`), fill, stroke, opacity and blend; the others are
+ * deleted, with any connectors left joining nothing. A result with nothing left is refused, so no empty layer is made.
+ */
+async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
+  const { board, layers } = twoOrMore(d, op, 'Pick two or more shapes for a boolean.')
+  const operation = oneOf('operation', op.operation, BOOLEAN_OPS)
+  const fonts = d.services.fonts
+  if (!fonts && layers.some(l => l.type === 'text')) throw new OpError('Combining text needs fonts to draw it, and none were given')
+  const shapes = layers.map(l => outlineOf(d.design, board, l, fonts as FontSource))
+  const out = await booleanPaths(operation, shapes)
+  if (!out) {
+    throw new OpError(
+      operation === 'subtract' ? 'Nothing is left once the shapes on top are taken away.'
+        : operation === 'union' ? 'These shapes have no area, so nothing is left.'
+        : "These shapes don't overlap, so nothing is left."
+    )
+  }
+  const bottom = layers[0]
+  const back = invert(outerMatrix(board, bottom))
+  if (!back) throw new OpError(`The group holding ${named(bottom.name)} is scaled to nothing, so the result has nowhere to go.`)
+  const segs = transformPath(parsePath(out), back)
+  const b = pathBounds(segs) ?? { x: 0, y: 0, w: 0, h: 0 }
+  const fill: Paint | null = bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
+  const layer: Layer = {
+    id: newId(d.taken), name: op.name === undefined ? bottom.name : nameOf('name', op.name), type: 'path', visible: bottom.visible,
+    locked: false, opacity: bottom.opacity, blend: bottom.blend, x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1,
+    scaleY: 1, d: pathToString(transformPath(segs, translate(-b.x, -b.y))), fill, stroke: bottom.stroke ?? null
+  }
+  if (bottom.strokeWidth !== undefined) layer.strokeWidth = bottom.strokeWidth
+  if (Array.isArray(bottom.dash)) layer.dash = [...bottom.dash]
+  const at = locate(board, bottom.id)
+  at.list.splice(at.index, 1, layer)
+  const gone = new Set([bottom.id])
+  const touched = new Set([layer.id])
+  for (const l of layers.slice(1)) {
+    const p = locate(board, l.id)
+    p.list.splice(p.index, 1)
+    gone.add(l.id)
+    if (p.parent) touched.add(p.parent.id)
+  }
+  dropDangling(board, gone)
+  refit(board, touched)
+  d.changes.push({ verb: 'combined', names: layers.map(l => l.name) })
+  return { id: layer.id }
+}
+
+/** Groups sibling layers as group does, clipped to the bottom one (the group's first child). */
+function maskOp(d: Draft, op: AgentOp): unknown {
+  const { board, layers } = twoOrMore(d, op, 'Pick two or more layers: the bottom one becomes the mask.')
+  const group = groupLayers(d, board, layers, op.name, 'Group')
+  group.clip = true
+  d.changes.push({ verb: 'masked', names: layers.map(l => l.name) })
+  return { id: group.id }
+}
+
+/** A mask's group stops clipping: its bottom layer is drawn again as itself. */
+function unmaskOp(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  const g = layerOn(board, op.layer)
+  if (g.type !== 'group') throw new OpError(`"${g.name}" isn't a group`)
+  if (!g.clip) throw new OpError(`"${g.name}" isn't masked`)
+  delete g.clip
+  d.changes.push({ verb: 'unmasked', names: [g.name] })
+  return { id: g.id }
 }
 
 function alignOp(d: Draft, op: AgentOp): unknown {

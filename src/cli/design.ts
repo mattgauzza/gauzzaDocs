@@ -141,7 +141,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, align, distribute, duplicate, artboard, ' +
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, duplicate, artboard, ' +
         'style, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
@@ -232,6 +232,36 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   liveOptions(layerOption(onArtboard(d.command('ungroup <file>').description('take the layers out of a group and remove it')))).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'ungroup', layer: o.layer, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => said(r, `Ungrouped ${idsOf(r)}.`))
+  })
+
+  liveOptions(
+    layersOption(
+      onArtboard(
+        d
+          .command('boolean <file>')
+          .description(
+            'combine two or more rectangles, ellipses, paths or text into one path, where the bottom one was. subtract ' +
+              'takes the ones on top away from the bottom one'
+          )
+          .requiredOption('--op <operation>', 'union | subtract | intersect | exclude')
+          .option('--name <name>', "the result's name (default: the bottom one's)")
+      )
+    )
+  ).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'boolean', layers: o.layers, operation: o.op, name: o.name, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Combined them as ${r.id}.`)
+  })
+
+  liveOptions(
+    layersOption(onArtboard(d.command('mask <file>').description('group layers so the bottom one masks the rest').option('--name <name>', 'group name')))
+  ).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'mask', layers: o.layers, name: o.name, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Masked them as group ${r.id}.`)
+  })
+
+  liveOptions(layerOption(onArtboard(d.command('unmask <file>').description('stop a group clipping to its bottom layer')))).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'unmask', layer: o.layer, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Released the mask on ${r.id}.`)
   })
 
   liveOptions(

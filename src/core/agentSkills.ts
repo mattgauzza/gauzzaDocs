@@ -210,6 +210,26 @@ removed:
 gdocs design svg post.gdesign --name Logo @logo.svg --x 900 --y 40
 \`\`\`
 
+Make new shapes from simple ones with boolean. It combines rectangles, ellipses, paths and text into one path where
+the bottom one was, keeping its name and colors: union joins them, subtract takes the ones on top away from the bottom
+one, intersect keeps where they overlap and exclude keeps where they don't. A logo mark, a circle with a bar cut out:
+
+\`\`\`
+gdocs new design mark --size logo --dir .
+gdocs design add mark.gdesign --type ellipse --name Mark --x 300 --y 300 --w 400 --h 400 --fill "#1a73e8"
+gdocs design add mark.gdesign --type rect --name Bar --x 280 --y 470 --w 440 --h 60
+gdocs design boolean mark.gdesign --layers Mark,Bar --op subtract
+\`\`\`
+
+Show a photo inside a shape with mask. The bottom layer becomes the mask and the layers above it show only inside it;
+\`unmask --layer <group>\` takes the mask off again:
+
+\`\`\`
+gdocs design add post.gdesign --type ellipse --name Frame --x 140 --y 140 --w 800 --h 800
+gdocs design add post.gdesign --type image --name Portrait --image portrait.jpg --x 140 --y 140 --w 800
+gdocs design mask post.gdesign --layers Frame,Portrait --name Avatar
+\`\`\`
+
 Check the result with gdocs look: \`gdocs look post.gdesign\` shows the artboards the way the app draws them. Open the
 images and fix text that runs out of its box, layers that overlap by mistake and anything past the edge, then look
 again. It needs the app running. \`gdocs design export post.gdesign\` saves each artboard as SVG beside the design

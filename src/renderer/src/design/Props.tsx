@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/design/types'
@@ -128,11 +129,18 @@ interface Props {
   layers: Layer[]
   /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
   onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
+  /** Combines the selected shapes into one (a boolean). */
+  onCombine?(op: BooleanOp): void
 }
+
+/** What a boolean can combine, and its four buttons. */
+const COMBINABLE = new Set(['rect', 'ellipse', 'path', 'text'])
+const COMBINE: [BooleanOp, string][] = [['union', 'Union'], ['subtract', 'Subtract'], ['intersect', 'Intersect'], ['exclude', 'Exclude']]
 
 /**
  * The properties panel: the selected layer's name, position, size, opacity and blend; fill, stroke, stroke width and
  * corner radius for shapes; text, font, size and color for text; and an instance's overrides with Reset overrides.
+ * Two or more shapes (rectangles, ellipses, paths or text) get buttons that combine them.
  */
 export function Props(p: Props) {
   const l = p.layers.length === 1 ? p.layers[0] : null
@@ -144,6 +152,18 @@ export function Props(p: Props) {
       <div className="de-props-body">
         {!p.layers.length && <p className="de-empty">Select a layer to see its properties</p>}
         {p.layers.length > 1 && <p className="de-empty">{p.layers.length} layers selected</p>}
+        {p.layers.length > 1 && p.onCombine && p.layers.every(x => COMBINABLE.has(x.type)) && (
+          <section>
+            <h4>Combine shapes</h4>
+            <div className="de-grid">
+              {COMBINE.map(([op, label]) => (
+                <button key={op} className="btn sm" onClick={() => p.onCombine?.(op)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} />}
       </div>
     </aside>
