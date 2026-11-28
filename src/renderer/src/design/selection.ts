@@ -271,6 +271,44 @@ export function resizeBox(l: Layer, k: Handle, from: Point, to: Point, keepRatio
 
 const r2 = (v: number): number => Math.round(v * 100) / 100
 
+/** How far the rotate handle floats past the top edge, in screen pixels. */
+export const ROTATE_REACH = 24
+
+/** A placed layer's center on the artboard and the unit vector from it to the middle of its top edge, as drawn. */
+function topOf(p: Placed): { c: Point; up: Point } {
+  const { x, y, w, h } = p.box
+  const c = apply(p.matrix, [x + w / 2, y + h / 2])
+  const t = apply(p.matrix, [x + w / 2, y])
+  const len = Math.hypot(t[0] - c[0], t[1] - c[1])
+  return { c, up: len > 1e-9 ? [(t[0] - c[0]) / len, (t[1] - c[1]) / len] : [0, -1] }
+}
+
+/** Where the rotate handle sits on the artboard: `ROTATE_REACH` screen pixels past the middle of the top edge. */
+export function rotateHandle(p: Placed, zoom: number): Point {
+  const { x, y, w } = p.box
+  const t = apply(p.matrix, [x + w / 2, y])
+  const { up } = topOf(p)
+  const d = ROTATE_REACH / (zoom > 0 ? zoom : 1)
+  return [t[0] + up[0] * d, t[1] + up[1] * d]
+}
+
+/**
+ * A layer's new `rotation` (degrees, in (-180, 180], to a hundredth) when the pointer moves from `from` to `to` (artboard
+ * points) around its drawn center. Its groups' turn is netted out, since `rotation` is only its own. `snap` (Shift)
+ * rounds to 15 degrees.
+ */
+export function rotationFor(p: Placed, from: Point, to: Point, snap: boolean): number {
+  const { c } = topOf(p)
+  const ang = (q: Point) => (Math.atan2(q[1] - c[1], q[0] - c[0]) * 180) / Math.PI
+  const own = p.layer.type === 'connector' ? 0 : fin(p.layer.rotation, 0)
+  let deg = own + ang(to) - ang(from)
+  if (snap) deg = Math.round(deg / 15) * 15
+  deg = ((((deg + 180) % 360) + 360) % 360) - 180 // [-180, 180)
+  if (deg === -180) deg = 180
+  const out = Math.round(deg * 100) / 100
+  return out === -180 ? 180 : Object.is(out, -0) ? 0 : out
+}
+
 /**
  * The `set` props that resize a layer to `b` (from resizeBox): rounded to a hundredth of a pixel, and only what changed,
  * so the undo step names it ("set width on Logo"). Point text is sized by its lines, so `set` would fit it straight back:

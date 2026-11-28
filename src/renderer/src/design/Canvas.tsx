@@ -7,7 +7,7 @@ import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, placeAll, resizeBox,
-  resizeProps
+  resizeProps, rotateHandle, rotationFor
 } from './selection'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
@@ -336,6 +336,29 @@ export function Canvas(p: Props) {
     )
   }
 
+  const startRotate = (e: React.PointerEvent, board: string, target: Placed) => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    e.preventDefault()
+    const l = target.layer
+    const n = ++drags.current
+    const from = toBoard(board, e.clientX, e.clientY)
+    let rotation: number | null = null
+    track(
+      ev => {
+        const r = rotationFor(target, from, toBoard(board, ev.clientX, ev.clientY), ev.shiftKey)
+        rotation = r
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, { rotation: r }]])))
+      },
+      () => {
+        drawPending()
+        if (rotation === null || rotation === fin(l.rotation, 0)) return dropPreview(n)
+        void pr.current.onOps(board, [{ op: 'set', layer: l.id, props: { rotation } }]).finally(() => dropPreview(n))
+      },
+      () => dropPreview(n)
+    )
+  }
+
   /** `before`: the selection a cancelled marquee goes back to. */
   const startMarquee = (e: React.PointerEvent, board: string, scope: string | null, base: string[], before: Sel) => {
     const row = rowRef.current
@@ -436,6 +459,7 @@ export function Canvas(p: Props) {
         const scope = p.sel.board === a.id && p.sel.scope ? placed?.get(p.sel.scope) : undefined
         const flashed = p.flash ? p.flash.ids.map(id => placed?.get(id)).filter((x): x is Placed => !!x) : []
         const handles = one ? handlePoints(one) : null
+        const rot = one ? rotateHandle(one, z) : null
         return (
           <figure key={a.id} className={`de-board-wrap${p.sel.board === a.id ? ' current' : ''}`} style={{ width: w }}>
             <figcaption
@@ -493,6 +517,12 @@ export function Canvas(p: Props) {
                       onPointerDown={e => startResize(e, a.id, one, k)}
                     />
                   ))}
+                {one && handles && (
+                  <g className="de-rotate" onPointerDown={e => startRotate(e, a.id, one)}>
+                    <line x1={handles.n[0] * z} y1={handles.n[1] * z} x2={rot![0] * z} y2={rot![1] * z} />
+                    <circle cx={rot![0] * z} cy={rot![1] * z} r={HANDLE / 2 + 1} />
+                  </g>
+                )}
               </svg>
             </div>
           </figure>

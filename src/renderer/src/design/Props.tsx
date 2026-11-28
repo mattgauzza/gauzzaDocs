@@ -173,6 +173,9 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
       <section>
         <h4>Appearance</h4>
         <div className="de-grid">
+          {l.type !== 'connector' && (
+            <Num label="Rotation" suffix="deg" value={fin(l.rotation, 0)} onCommit={v => set({ rotation: v })} />
+          )}
           <Num label="Opacity" suffix="%" value={fin(l.opacity, 1) * 100} onCommit={v => set({ opacity: Math.min(100, Math.max(0, v)) / 100 })} />
           <label className="de-num" title="Blend">
             <span>Blend</span>
