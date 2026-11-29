@@ -540,6 +540,14 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
 - [ ] **Step 4: Run `node scripts/test.mjs design-layers`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(design): right-click menu on layer rows`
 
+**Canvas menu (Matt's follow-up while Task 6 was under way).** Include the drawing canvas in Task 9.
+Right-clicking an object opens its layer actions at the pointer. Keep a multi-selection when right-clicking a member;
+select the clicked object first when it is outside the selection. Reuse the row menu actions, eligibility and shell
+menu. On empty canvas, offer applicable canvas commands such as Select all and Paste through the editor's existing
+handlers. Opening or dismissing the menu must not draw, move a layer or add an undo step. Preserve text editing's
+native context menu and normal middle-button pan. Check in an isolated running app on an object, a selected member
+and empty canvas, including with a drawing tool active. Repeat with Pencil in manual pass B.
+
 ### Task 10: Masks in the Layers panel
 
 **Files:**
