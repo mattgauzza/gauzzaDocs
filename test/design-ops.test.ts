@@ -5,6 +5,7 @@ import { assetName, designZipBytes, readDesignZip } from '../src/core/formats/de
 import { outlineOf } from '../src/shared/design/boolean'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
+import { parsePath, pathBounds } from '../src/shared/design/path'
 import { designToSvg } from '../src/shared/design/render'
 import type { Design, DesignFile, Layer } from '../src/shared/design/types'
 import { describeOps } from '../src/shared/history/describe'
@@ -1933,7 +1934,14 @@ test('toPath keeps the geometry, identity and style of shapes in place', async (
     const b = converted.file.design.artboards[0]
     const expected = outlineOf(shapes.design, a, before, services.fonts)
     const actual = outlineOf(converted.file.design, b, after, services.fonts)
-    assert.equal(actual, expected, name)
+    if (before.type === 'ellipse') {
+      const from = pathBounds(parsePath(expected))
+      const to = pathBounds(parsePath(actual))
+      assert.ok(from && to, name)
+      for (const key of ['x', 'y', 'w', 'h'] as const) assert.ok(Math.abs(from[key] - to[key]) < 0.01, name + ' ' + key)
+    } else {
+      assert.equal(actual, expected, name)
+    }
     const svg = designToSvg(converted.file.design, b.id, { mode: 'raster', fonts: services.fonts, assets: converted.file.assets })
     assert.ok(svg.includes(`d="${after.d}"`), name)
   }
@@ -2004,6 +2012,30 @@ test('toPath keeps the native dashed ellipse start and sweep', async () => {
     mode: 'raster', fonts: services.fonts, assets: converted.file.assets
   })
   assert.match(svg, /<path[^>]*d="M100 30A50 30 0 0 1 50 60[^"]*"[^>]*stroke-dasharray="13 8"/)
+})
+
+test('an unconverted ellipse keeps the existing aligned border clip path bytes', async () => {
+  const { file, services } = await fresh()
+  const { file: ellipse } = await run(file, services, { op: 'add', type: 'ellipse', props: {
+    name: 'Aligned', x: 10, y: 20, width: 100, height: 60, stroke: '#000000', strokeAlign: 'inside'
+  } })
+  const svg = designToSvg(ellipse.design, ellipse.design.artboards[0].id, {
+    mode: 'raster', fonts: services.fonts, assets: ellipse.assets
+  })
+  assert.match(svg, /<clipPath id="[^"]+"><path d="M10 50A50 30 0 0 1 110 50A50 30 0 0 1 10 50Z"\/><\/clipPath>/)
+})
+
+test('toPath keeps the native ellipse outline for a saved negative width and height', async () => {
+  const { file, services } = await fresh()
+  const { file: ellipse } = await run(file, services, { op: 'add', type: 'ellipse', props: {
+    name: 'Legacy', x: 120, y: 80, width: 100, height: 60
+  } })
+  Object.assign(byName(ellipse, 'Legacy'), { width: -100, height: -60 })
+  const converted = await run(ellipse, services, { op: 'toPath', layers: ['Legacy'] })
+  const path = byName(converted.file, 'Legacy')
+  assert.equal(path.type, 'path')
+  assert.deepEqual(box(path), { x: 120, y: 80, width: -100, height: -60 })
+  assert.equal(path.d, 'M0 -30A50 30 0 0 1 -50 0A50 30 0 0 1 -100 -30A50 30 0 0 1 -50 -60A50 30 0 0 1 0 -30Z')
 })
 
 test('toPath asks to resize zero-sized rects and ellipses before making editable paths', async () => {

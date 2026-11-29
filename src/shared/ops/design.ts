@@ -5,7 +5,7 @@ import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers,
 import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
-import { closedPath, defaultShape, shapePath, shapeSegs, textOutline } from '../design/shapes'
+import { closedPath, defaultShape, nativeEllipseSegs, rectSegs, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
@@ -870,7 +870,9 @@ function toPathOp(d: Draft, op: AgentOp): { ids: string[]; note?: string } {
       case 'rect':
       case 'ellipse':
         if (!layer.width || !layer.height) throw new OpError(`${layer.name} can't become a path with zero width or height. Resize it first.`)
-        data = pathToString(shapeSegs({ ...layer, x: 0, y: 0 })!)
+        data = pathToString(layer.type === 'ellipse'
+          ? nativeEllipseSegs(layer)
+          : rectSegs({ ...layer, x: 0, y: 0 }))
         break
       default:
         throw new OpError(`${layer.name} can't become a path: only rectangles, ellipses, lines, polygons and stars can.`)
