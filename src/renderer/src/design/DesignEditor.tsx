@@ -161,6 +161,8 @@ export default function DesignEditor(props: EditorProps) {
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
   const [context, setContext] = useState<{ at: { x: number; y: number }; target: Sel; file: DesignFile } | null>(null)
+  const pendingContext = useRef(0)
+  const [contextBusy, setContextBusy] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
   const selRef = useRef(sel)
   const select = (s: Sel) => {
@@ -169,7 +171,7 @@ export default function DesignEditor(props: EditorProps) {
   }
   const openContext = (e: React.MouseEvent, target: Sel) => {
     e.preventDefault()
-    if (fileRef.current !== file) return
+    if (pendingContext.current || fileRef.current !== file) return
     if (target.ids.length && target !== selRef.current) select(target)
     setContext({ at: { x: e.clientX, y: e.clientY }, target, file })
   }
@@ -177,16 +179,43 @@ export default function DesignEditor(props: EditorProps) {
     if (!props.active) setContext(null)
   }, [props.active])
   useEffect(() => {
-    if (!context) return
+    if (!props.active) return
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (pendingContext.current) {
+        const target = e.target as Node | null
+        if (target && target !== document.body && !root.current?.contains(target)) return
+        const mod = (e.ctrlKey || e.metaKey) && !e.altKey
+        const k = e.key.toLowerCase()
+        if (mod && k === 'z' && !e.shiftKey) live.current.undo()
+        else if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) live.current.redo()
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
+      if (!context || e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
       setContext(null)
     }
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
-  }, [context])
+  }, [props.active, context])
+  const holdContextQueue = (job: () => Promise<void>) => {
+    pendingContext.current++
+    setContextBusy(true)
+    void enqueue(job).finally(() => {
+      if (--pendingContext.current === 0) setContextBusy(false)
+    })
+  }
+  const guardContextInput = (e: React.SyntheticEvent) => {
+    if (!pendingContext.current) return
+    if ((e.target as Element).closest('[data-design-history]')) {
+      if (e.type === 'mousedown') e.preventDefault()
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+  }
   const [flash, setFlash] = useState<{ ids: string[]; n: number } | null>(null)
   const [reveal, setReveal] = useState(0)
   /** A double-click on an instance's text: the panel focuses that part's field. */
@@ -238,6 +267,7 @@ export default function DesignEditor(props: EditorProps) {
   const texts = textsRef.current
   /** Ends any text session and waits for its op and everything already queued (before a save, a close or quitting). */
   const flush = async (): Promise<void> => {
+    if (pendingContext.current) await enqueue(() => {})
     await texts.flush()
     await enqueue(() => {})
   }
@@ -295,16 +325,22 @@ export default function DesignEditor(props: EditorProps) {
     setFile(next)
   }
   /** Undo and redo end a text session first and go in the queue behind its commit, so they undo or redo whole steps. */
-  const undo = () => {
+  const history = (run: () => void) => {
+    if (pendingContext.current) {
+      // A submitted context command owns the unfinished session until its slot runs or is refused.
+      holdContextQueue(async () => {
+        await texts.end(applyUserOps)
+        texts.forget()
+        run()
+      })
+      return
+    }
     void texts.end()
     texts.forget()
-    void enqueue(undoNow)
+    void enqueue(run)
   }
-  const redo = () => {
-    void texts.end()
-    texts.forget()
-    void enqueue(redoNow)
-  }
+  const undo = () => history(undoNow)
+  const redo = () => history(redoNow)
   const undoNow = () => {
     const step = past.current.pop()
     if (!step) return
@@ -691,7 +727,7 @@ export default function DesignEditor(props: EditorProps) {
     if (!b) return []
     const command = (run: (submit: typeof applyUserOps) => unknown): (() => void) => () => {
       // The guard, session completion and action share one queue slot, ahead of later agent edits.
-      void enqueue(async () => {
+      holdContextQueue(async () => {
         if (fileRef.current !== openedOn || !propsRef.current.active) return
         await texts.end(applyUserOps)
         if (!propsRef.current.active) return
@@ -1051,7 +1087,11 @@ export default function DesignEditor(props: EditorProps) {
   const menus = (): Partial<Record<'File' | 'Edit' | 'View' | 'Insert' | 'Object', MenuItem[]>> => {
     // a menu keeps focus where it was, so a text session is still going: Edit, Insert and Object end it first
     const ending = (items: MenuItem[]): MenuItem[] =>
-      items.map(i => (i.run ? { ...i, run: () => (void live.current.texts.end(), i.run!()) } : i))
+      items.map(i => (i.run ? { ...i, run: () => {
+        if (pendingContext.current) return
+        void live.current.texts.end()
+        i.run!()
+      } } : i))
     const m = {
       File: [{ label: 'Import SVG...', run: () => live.current.pickSvg() }],
       Edit: [
@@ -1149,10 +1189,12 @@ export default function DesignEditor(props: EditorProps) {
       agent: (op, agent) => L().agentOp(op, agent),
       command: id => {
         // the shell's Edit menu keeps focus in a text session: it ends first
-        if (id === 'undo' || id === 'redo' || id === 'selectAll') void L().texts.end()
         if (id === 'undo') L().undo()
         else if (id === 'redo') L().redo()
-        else if (id === 'selectAll') L().selectAll()
+        else if (id === 'selectAll' && !pendingContext.current) {
+          void L().texts.end()
+          L().selectAll()
+        }
         // File > Download > Text as outlines in SVG (the shell finished the text session before asking)
         else if (id === 'textAsOutlines') L().toggleOutlines()
       },
@@ -1220,12 +1262,17 @@ export default function DesignEditor(props: EditorProps) {
         }
       : null
   return (
-    <div className="de-editor" ref={root}>
+    <div
+      className="de-editor" ref={root} aria-busy={contextBusy || undefined}
+      onPointerDownCapture={guardContextInput} onMouseDownCapture={guardContextInput}
+      onClickCapture={guardContextInput} onDoubleClickCapture={guardContextInput}
+      onContextMenuCapture={guardContextInput}
+    >
       <div className="toolbar de-toolbar">
-        <button className="tb" disabled={!canUndo} title={canUndo ? `Undo ${past.current.at(-1)!.label} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={undo}>
+        <button className="tb" data-design-history disabled={!canUndo && !contextBusy} title={canUndo ? `Undo ${past.current.at(-1)!.label} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={undo}>
           <Glyph d={P.undo} />
         </button>
-        <button className="tb" disabled={!canRedo} title={canRedo ? `Redo ${future.current.at(-1)!.label} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={redo}>
+        <button className="tb" data-design-history disabled={!canRedo} title={canRedo ? `Redo ${future.current.at(-1)!.label} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={redo}>
           <Glyph d={P.redo} />
         </button>
         <span className="tb-sep" />
@@ -1341,7 +1388,8 @@ export default function DesignEditor(props: EditorProps) {
                 onSay={say}
                 scroller={scroller}
                 onSelect={select}
-                contextOpen={!!context}
+                contextOpen={!!context || contextBusy}
+                contextBusy={contextBusy}
                 onContextMenu={openContext}
                 onOps={userOps}
                 texts={texts}

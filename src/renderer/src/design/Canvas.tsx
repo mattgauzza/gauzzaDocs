@@ -73,6 +73,7 @@ interface Props {
   scroller: React.RefObject<HTMLDivElement | null>
   onSelect(sel: Sel): void
   contextOpen: boolean
+  contextBusy: boolean
   onContextMenu(e: React.MouseEvent, target: Sel): void
   /** Applies ops the person made on one artboard as one undo step; settles once they're in. */
   onOps(board: string, ops: CanvasOps): Promise<unknown>
@@ -1257,7 +1258,9 @@ export function Canvas(p: Props) {
     bump(x => x + 1)
   }
   /** Ends the session under way (textSession.ts applies its op). */
-  const endEdit = () => void pr.current.texts.end()
+  const endEdit = () => {
+    if (!pr.current.contextBusy) void pr.current.texts.end()
+  }
   // A session starting or ending: the canvas draws it again. An ended one's preview shows its last text until its op
   // is in, so the text never blinks back.
   useEffect(
@@ -1920,6 +1923,7 @@ export function Canvas(p: Props) {
                   className="de-text-input"
                   style={inputAt(editing)}
                   aria-label="Text"
+                  readOnly={p.contextBusy}
                   spellCheck={false}
                   autoComplete="off"
                   onInput={onTextInput}
