@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BUILTIN_BRUSHES, checkBrush } from '../src/shared/design/brushes'
+import { brushWidth, strokeOutline } from '../src/shared/design/brush'
+import { parsePath, pathBounds } from '../src/shared/design/path'
+import type { BrushDef } from '../src/shared/design/types'
 
 test('all six built-in brushes pass definition validation', () => {
   assert.deepEqual(BUILTIN_BRUSHES.map(b => b.id), ['taper', 'pressure-taper', 'calligraphy', 'marker', 'ribbon', 'dry-brush'])
@@ -27,4 +30,121 @@ test('none is reserved for clearing a brush', () => {
   const taper = { id: 'none', name: 'Custom taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
   assert.equal(checkBrush(taper), 'The brush id "none" is reserved for clearing a brush.')
   assert.deepEqual(checkBrush({ ...taper, id: 'None' }), { ...taper, id: 'None' })
+})
+
+const taper: BrushDef = { id: 'taper', name: 'Taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+const nib: BrushDef = { id: 'nib', name: 'Nib', kind: 'calligraphic', nib: { angle: 0, roundness: 0.1 } }
+const marker: BrushDef = { ...nib, nib: { angle: 0, roundness: 1 } }
+
+function yRange(d: string, x: number): number[] {
+  const points = parsePath(d).filter(s => s.v[0] === x).map(s => s.v[1])
+  assert.ok(points.length > 0)
+  return [Math.min(...points), Math.max(...points)]
+}
+
+test('taper reaches full width in the middle and narrows near each end', () => {
+  const d = strokeOutline('M0 0L100 0', taper, 10)
+  assert.deepEqual(pathBounds(parsePath(d)), { x: -0.5, y: -5, w: 101, h: 10 })
+  assert.deepEqual(yRange(d, 50), [-5, 5])
+  assert.deepEqual(yRange(d, 2), [-0.95, 0.95])
+})
+
+test('calligraphic width depends on the angle of travel', () => {
+  const horizontal = pathBounds(parsePath(strokeOutline('M0 0L100 0', nib, 10)))
+  const vertical = pathBounds(parsePath(strokeOutline('M0 0L0 100', nib, 10)))
+  assert.equal(horizontal?.h, 1)
+  assert.equal(vertical?.w, 10)
+  assert.equal(brushWidth({ ...nib, nib: { angle: 90, roundness: 0.1 } }, 10, 50, 100, 90, null), 1)
+})
+
+test('pressure interpolates along the full path length across moves', () => {
+  const pressureTaper = { ...taper, pressure: true }
+  const d = strokeOutline('M0 0L100 0', pressureTaper, 10, [0, 1])
+  assert.deepEqual(yRange(d, 25), [-1.25, 1.25])
+  assert.deepEqual(yRange(d, 75), [-3.75, 3.75])
+  const split = strokeOutline('M0 0L50 0M100 0L150 0', pressureTaper, 10, [0, 1])
+  assert.deepEqual(yRange(split, 25), [-1.25, 1.25])
+  assert.deepEqual(yRange(split, 125), [-3.75, 3.75])
+  assert.equal(brushWidth(taper, 10, 50, 100, 0, 0.25), 10)
+})
+
+test('zero-length taper ends leave full width at both endpoints', () => {
+  const flat = { ...taper, taper: { start: 0, end: 0, min: 0 } }
+  assert.equal(brushWidth(flat, 10, 0, 100, 0, null), 10)
+  assert.equal(brushWidth(flat, 10, 100, 100, 0, null), 10)
+})
+
+test('open ends draw eight-segment semicircles above the minimum width', () => {
+  const d = strokeOutline('M0 0L1 0', marker, 10)
+  const segs = parsePath(d)
+  assert.deepEqual(pathBounds(segs), { x: -5, y: -5, w: 11, h: 10 })
+  assert.equal(segs.filter(s => s.v[0] < 0).length, 7)
+  assert.equal(segs.filter(s => s.v[0] > 1).length, 7)
+  assert.equal(parsePath(strokeOutline('M0 0L1 0', marker, 0.008)).length, 7)
+})
+
+function winding(d: string, x: number, y: number): number {
+  let result = 0
+  let start: number[] = []
+  let prev: number[] = []
+  for (const seg of parsePath(d)) {
+    if (seg.c === 'M') {
+      start = prev = seg.v
+      continue
+    }
+    const next = seg.c === 'Z' ? start : seg.v
+    const cross = (next[0] - prev[0]) * (y - prev[1]) - (next[1] - prev[1]) * (x - prev[0])
+    if (prev[1] <= y && next[1] > y && cross > 0) result++
+    if (prev[1] > y && next[1] <= y && cross < 0) result--
+    prev = next
+  }
+  return result
+}
+
+function distanceToLine(x: number, y: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax
+  const dy = by - ay
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy)
+}
+
+test('a hairpin draws a filled round turn without spikes', () => {
+  const d = strokeOutline('M0 0L100.17 0L0 1', marker, 10)
+  const points = parsePath(d).flatMap(s => s.v.length ? [s.v] : [])
+  assert.ok(points.every(([x, y]) => Math.min(
+    distanceToLine(x, y, 0, 0, 100.17, 0), distanceToLine(x, y, 100.17, 0, 0, 1)
+  ) <= 6))
+  assert.ok(points.some(([x]) => x > 105.1))
+  assert.notEqual(winding(d, 103, 0.1), 0)
+  assert.notEqual(winding(d, 98, 0.1), 0)
+})
+
+test('a calligraphic hairpin remains filled with varying pressure', () => {
+  const calligraphy: BrushDef = { ...nib, nib: { angle: 30, roundness: 0.15 }, pressure: true }
+  const d = strokeOutline('M0 0L100.17 0L0 1', calligraphy, 10, [0.2, 1, 0.3])
+  assert.notEqual(winding(d, 98, 0.2), 0)
+  assert.notEqual(winding(d, 102, 0), 0)
+})
+
+test('a closed centerline strokes the seam and leaves the center hollow under nonzero fill', () => {
+  const d = strokeOutline('M0 0H20V20H0Z', marker, 4)
+  const segs = parsePath(d)
+  assert.equal(segs.filter(s => s.c === 'M').length, 1)
+  assert.equal(segs.at(-1)?.c, 'Z')
+  assert.equal(winding(d, 10, 10), 0)
+  assert.notEqual(winding(d, 0.1, 0.25), 0)
+  assert.equal(winding(d, -1.7, -0.6), 0)
+})
+
+test('each drawn subpath yields its own finite, closed absolute outline', () => {
+  const segs = parsePath(strokeOutline('M0 0h5m20 20q5 10 10 0', nib, 10))
+  assert.deepEqual(segs.filter(s => s.c !== 'L').map(s => s.c), ['M', 'Z', 'M', 'Z'])
+  assert.ok(segs.every(s => s.v.every(Number.isFinite)))
+})
+
+test('long subpaths use bounded arc-length sampling', () => {
+  const d = strokeOutline('M0 0L10000000 0', marker, 10)
+  const segs = parsePath(d)
+  assert.ok(segs.length >= 4000 && segs.length <= 4020)
+  assert.deepEqual(pathBounds(segs), { x: -5, y: -5, w: 10000010, h: 10 })
 })
