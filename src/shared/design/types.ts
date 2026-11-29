@@ -52,7 +52,8 @@ export type Layer =
       onPath?: TextOnPath
     })
   | (Base & { type: 'image' | 'paint'; asset: string; fit?: 'fill' | 'contain' | 'cover' })
-  | (Base & { type: 'group'; children: Layer[]; clip?: boolean }) // clip: the first child masks the rest
+  // clip: the first child masks the rest. With no mode it clips to the child's geometry.
+  | (Base & { type: 'group'; children: Layer[]; clip?: boolean; maskMode?: 'luminance' | 'alpha'; maskInvert?: boolean })
   | (Base & { type: 'instance'; component: string; overrides: Record<string, Override> })
   | (Base & {
       type: 'connector'; from: End; to: End; label?: string; route: 'straight' | 'orthogonal'

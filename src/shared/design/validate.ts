@@ -480,7 +480,7 @@ const KNOWN: Record<string, Set<string>> = {
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont onPath`),
   onPath: keys('d offset'),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
-  group: keys(`${BASE_KEYS} children clip`),
+  group: keys(`${BASE_KEYS} children clip maskMode maskInvert`),
   instance: keys(`${BASE_KEYS} component overrides`),
   connector: keys(`${BASE_KEYS} from to label route arrow points`),
   svg: keys(`${BASE_KEYS} svg`),
@@ -1114,6 +1114,18 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
       }
       out.children = (children as unknown[]).map(c => layer(r, c, depth + 1, scope)).filter((c): c is Layer => c !== null)
       r.optBool(out, 'clip')
+      if (out.maskMode !== undefined && out.clip !== true) {
+        r.note("a mask mode on a group that doesn't mask (dropped)")
+        delete out.maskMode
+      }
+      r.optOneOf(out, 'maskMode', ['luminance', 'alpha'])
+      if (out.maskInvert !== undefined && !out.maskMode) {
+        r.note(out.clip !== true
+          ? "a mask invert setting on a group that doesn't mask (dropped)"
+          : 'a mask invert setting without a soft mask mode (dropped)')
+        delete out.maskInvert
+      }
+      r.optBool(out, 'maskInvert')
       break
     }
     case 'instance':

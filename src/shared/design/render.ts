@@ -2,7 +2,7 @@ import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
-import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, pathToString, transformPath, translate } from './path'
+import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, pathBounds, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
@@ -103,6 +103,17 @@ interface Scope {
   prefix: string; overrides: Record<string, Override>[]; top: boolean; ends: Ends; comps: string[]
   /** what the groups holding the layers here do to them, from their space to the artboard's (asImage undoes it) */
   at: Matrix
+  /** Optional union of the ink drawn in this scope, in its own coordinates. */
+  extent?: Extent
+}
+interface Extent { box?: Box }
+function include(extent: Extent | undefined, box: Box | undefined): void {
+  if (extent && box) extent.box = extent.box ? union(extent.box, box) : box
+}
+
+function mappedBox(b: Box, m: Matrix): Box {
+  const corners: Point[] = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]
+  return boundsOf(corners.map(([x, y]) => apply(m, x, y)))
 }
 /** The layers a connector's ends are looked for in (the artboard's, or a component's root), indexed on first use. */
 interface Ends { layers: Layer[]; index?: Map<string, Layer> }
@@ -613,6 +624,23 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   return grow(b, strokeReach(l))
 }
 
+/** Ink bounds for a leaf in a soft mask, including path data that can extend outside its stored box. */
+function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[]): Box {
+  let b = extentOf(ctx, l, overrideText, pts)
+  if (l.type === 'path') {
+    const ink = pathBounds(parsePath(l.d))
+    if (ink) b = grow({ ...ink, x: ink.x + fin(l.x, 0), y: ink.y + fin(l.y, 0) }, strokeReach(l))
+  }
+  const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
+  if (stroke && !offCenter(l) && (l.type === 'rect' || l.type === 'ellipse' || l.type === 'line' || l.type === 'path')) {
+    const w = Math.max(0, fin(l.strokeWidth, 1))
+    // A centered path's miter can extend up to four times the stroke's half width.
+    const reach = l.type === 'path' && (!l.join || l.join === 'miter') ? 2 * w : w
+    b = grow(b, Math.max(0, reach - strokeReach(l)))
+  }
+  return b
+}
+
 /**
  * How far past its box a layer's stroke draws: an aligned border reaches further than a centered one (its doubled
  * stroke and miter tips: Ruling 16b), and an arrowhead on a line or path is 4 stroke widths, as a connector's is (R21).
@@ -740,7 +768,12 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     if (scope.top) a += ' inkscape:groupmode="layer"'
     if (hidden) a += ' display="none"'
     const picture = scope.comps.length ? undefined : ctx.opts.asImage?.get(l.id)
-    if (picture) return pictureOf(ctx, l, a, scope, picture, out)
+    if (picture) {
+      const svg = pictureOf(ctx, l, a, scope, picture, out)
+      const back = scope.extent && !hidden && svg ? invert(scope.at) : null
+      if (back) include(scope.extent, mappedBox(picture.box, back))
+      return svg
+    }
     const opacity = Math.min(1, Math.max(0, fin(l.opacity, 1)))
     if (opacity < 1) a += ` opacity="${n(opacity, 3)}"`
     if (BLENDS.has(l.blend)) a += ` style="mix-blend-mode:${l.blend}"`
@@ -751,14 +784,25 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     if (!spend(ctx, a.length + 8 + least)) return out(OVER_BUDGET)
     ctx.room = MAX_RENDER_OUTPUT - ctx.used + least
     const pts = l.type === 'connector' ? connectorPath(ctx.design, EMPTY_BOARD, l, endsIndex(scope.ends)) : []
-    const fid = filterFor(ctx, l, key, () => extentOf(ctx, l, overrideText, pts))
+    const container = l.type === 'group' || l.type === 'instance'
+    const soft = l.type === 'group' && l.clip && (l.maskMode === 'luminance' || l.maskMode === 'alpha')
+    const tracked: Extent | undefined = container && (scope.extent || (soft && hasEffects(l))) ? {} : undefined
+    let leafExtent: Box | undefined
+    const drawnExtent = () => container ? tracked?.box : (leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts))
+    // A tracked container's filter needs the ink its children actually drew, in this container's space.
+    const trackedBody = tracked ? content(ctx, l, key, { ...scope, extent: tracked }, o, pts) : undefined
+    const fid = filterFor(ctx, l, key, () => (tracked || scope.extent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts))
     if (fid) a += ` filter="url(#${fid})"`
-    const inner = content(ctx, l, key, scope, o, pts)
+    const inner = trackedBody ?? content(ctx, l, key, scope, o, pts)
     // a group's or instance's layers paid for themselves; anything else pays for what it drew beyond its least, or
     // gets back what it was charged and didn't write
     if (l.type !== 'group' && l.type !== 'instance') {
       if (inner.length < least) ctx.used -= least - inner.length
       else if (!spend(ctx, inner.length - least)) return out(OVER_BUDGET)
+    }
+    if (scope.extent && !hidden && inner) {
+      const b = drawnExtent()
+      if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, ownMatrix(l)))
     }
     return `<g ${a}>${inner}</g>`
   } catch (e) {
@@ -974,9 +1018,7 @@ function imageEl(ctx: Ctx, asset: unknown, fit: string | undefined, b: Box): str
 }
 
 /**
- * Children in order. With `clip`, the first child (when visible) is the mask: its layer group holds the clip path
- * (never drawn) and the rest are clipped to it. The mask is charged for before it's built, like a layer: one that
- * can't fit leaves the group out (thrown, so the group gives back what it took).
+ * Children in order. With `clip`, the first visible mask slot supplies the hard clip geometry or the soft mask paint.
  */
 function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Scope): string {
   const inner: Scope = { ...scope, top: false, at: mul(scope.at, ownMatrix(g)) }
@@ -985,6 +1027,9 @@ function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Sc
   const maskOverride = g.clip && kids.length > 1 ? overrideIn(scope, first.id) : undefined
   const mask = g.clip && kids.length > 1 ? withOverride(first, maskOverride) : null
   if (mask?.visible) {
+    if (g.maskMode === 'luminance' || g.maskMode === 'alpha') {
+      return softMaskSvg(ctx, g, key, inner, first, kids.slice(1))
+    }
     const id = nextId(ctx, 'c', key)
     const maskKey = safeId(scope.prefix + mask.id)
     const least = clipLeast(ctx, mask, typeof maskOverride?.text === 'string' ? maskOverride.text : undefined)
@@ -997,6 +1042,56 @@ function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Sc
     return holder + `<g clip-path="url(#${id})">${kids.slice(1).map(k => renderLayer(ctx, k, inner)).join('')}</g>`
   }
   return kids.map(k => renderLayer(ctx, k, inner)).join('')
+}
+
+const WHITE_MATRIX = '0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0'
+const INVERT_MATRIX = '-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0'
+
+function softMaskSvg(
+  ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Scope, mask: Layer, kids: Layer[]
+): string {
+  if (offstage(mask, ctx.opts.seconds)) return kids.map(l => renderLayer(ctx, l, scope)).join('')
+  const id = nextId(ctx, 'm', key)
+  const maskExtent: Extent = {}
+  const maskPaint = renderLayer(ctx, mask, { ...scope, extent: maskExtent })
+  if (ctx.full) throw new OverBudget('The soft mask does not fit.')
+  const drawn: Extent = {}
+  const body = kids.map(l => renderLayer(ctx, l, { ...scope, extent: drawn })).join('')
+  include(scope.extent, drawn.box)
+  include(drawn, maskExtent.box)
+  const b = drawn.box ?? boxOf(g)
+  // Round the ends outward to the renderer's precision, with positive dimensions for empty ink.
+  const down = (v: number) => Math.floor(v * 100 + 1e-7) / 100
+  const up = (v: number) => -down(-v)
+  const x = down(b.x)
+  const y = down(b.y)
+  const region = boxAttrs({ x, y, w: Math.max(0.01, up(b.x + b.w) - x), h: Math.max(0.01, up(b.y + b.h) - y) })
+  const matrixFilter = (values: string): string => {
+    const fid = nextId(ctx, 'f', key)
+    addDef(ctx, `<filter id="${fid}" filterUnits="userSpaceOnUse" ${region} color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${values}"/></filter>`)
+    return `<g filter="url(#${fid})">`
+  }
+  let start = `<mask id="${id}" maskUnits="userSpaceOnUse" ${region}>`
+  let end = '</mask>'
+  // Whiten before compositing over black. Inverting the opaque composite gives 1 minus the original mask
+  // value everywhere, including where the mask was translucent or absent.
+  if (g.maskInvert) {
+    start += matrixFilter(INVERT_MATRIX) + `<rect ${region} fill="#000000"/>`
+    end = '</g>' + end
+  }
+  if (g.maskMode === 'alpha') {
+    start += matrixFilter(WHITE_MATRIX)
+    end = '</g>' + end
+  } else if (g.maskInvert) {
+    start += '<g style="isolation:isolate">'
+    end = '</g>' + end
+  }
+  const open = `<g mask="url(#${id})">`
+  if (!spend(ctx, start.length + end.length + open.length + 4)) throw new OverBudget('The soft mask does not fit.')
+  if (ctx.opts.counts) ctx.paintings += elementCount(start) + elementCount(maskPaint)
+  // The layers inside this definition already paid for their own markup.
+  ctx.defs.push(start + maskPaint + end)
+  return open + body + '</g>'
 }
 
 /** A layer as clip geometry: shapes and text outlines as they are, anything else as its box. */
@@ -1039,9 +1134,14 @@ function instanceSvg(ctx: Ctx, l: Layer & { type: 'instance' }, key: string, sco
     ends,
     comps: [...scope.comps, comp.id],
     // (nothing inside an instance is drawn as a picture, so nothing here reads it)
-    at: scope.at
+    at: scope.at,
+    extent: scope.extent ? {} : undefined
   }
-  return `<g transform="${tf}">${renderLayer(ctx, comp.root, inner)}</g>`
+  const body = renderLayer(ctx, comp.root, inner)
+  if (inner.extent?.box) {
+    include(scope.extent, mappedBox(inner.extent.box, [sx, 0, 0, sy, b.x - sx * r.x, b.y - sy * r.y]))
+  }
+  return `<g transform="${tf}">${body}</g>`
 }
 
 /** The index of where connectors in a scope find their ends, made the first time one is drawn there. */

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
+import { buildSync } from 'esbuild'
 import JSZip from 'jszip'
 import { assetName, designZipBytes, readDesignThumbnail, readDesignZip, scanZipEntries, zipLoads } from '../src/core/formats/design'
 import { fontsFor } from '../src/shared/design/fonts'
@@ -851,7 +854,9 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // a path part's data on an instance, a diagram node's icon (Task 16, R9)
   ['override', 'd'],
   // the component a diagram's nodes with an icon draw (Ruling 29)
-  ['diagram', 'iconComponent']
+  ['diagram', 'iconComponent'],
+  ['group', 'maskMode'],
+  ['group', 'maskInvert']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -1112,4 +1117,52 @@ test('validateDesign keeps text along a path, and drops one whose data is not te
   assert.equal(box.l.mode, 'point')
   assert.ok(box.notes.some(n => /point text/.test(n)), box.notes.join('; '))
   assert.equal(read('M0 0').l.onPath, undefined)
+})
+
+test('reading a soft mask keeps supported settings and drops settings that cannot apply', () => {
+  const read = (props: Record<string, unknown>) => {
+    const notes: string[] = []
+    const [g] = validateDesign(rawDesign([{ ...base, id: 'g', name: 'G', type: 'group', children: [], ...props }]), notes).artboards[0].layers
+    assert.equal(g.type, 'group')
+    return { g, notes }
+  }
+  const good = read({ clip: true, maskMode: 'luminance', maskInvert: false })
+  assert.equal(good.g.maskMode, 'luminance')
+  assert.equal(good.g.maskInvert, false)
+  assert.deepEqual(good.notes, [])
+  const bad = read({ clip: true, maskMode: 'blur', maskInvert: true })
+  assert.ok(!('maskMode' in bad.g) && !('maskInvert' in bad.g))
+  assert.ok(bad.notes.some(n => /maskMode.*dropped/.test(n)))
+  assert.ok(bad.notes.some(n => /mask invert.*dropped/.test(n)))
+  const unclipped = read({ clip: false, maskMode: 'alpha', maskInvert: true })
+  assert.ok(!('maskMode' in unclipped.g) && !('maskInvert' in unclipped.g))
+  assert.ok(unclipped.notes.some(n => n.includes("a mask mode on a group that doesn't mask (dropped)")))
+  assert.ok(unclipped.notes.some(n => /mask invert.*dropped/.test(n)))
+  const invertOnly = read({ clip: true, maskInvert: true })
+  assert.ok(!('maskInvert' in invertOnly.g))
+  assert.ok(invertOnly.notes.some(n => /mask invert.*dropped/.test(n)))
+})
+
+test('an older validator keeps both soft mask keys through a save as unknown group fields', () => {
+  // Run the real unknown-field copier and group reader with the 0.2.0 key lists and without the new mask checks.
+  const file = 'src/shared/design/validate.ts'
+  const source = fs.readFileSync(file, 'utf8')
+    .replace(/const KNOWN: [\s\S]*?\r?\nconst NONE/, `const KNOWN = Object.fromEntries(Object.entries(${JSON.stringify(KNOWN_020)}).map(([k, v]) => [k, new Set(v)]))\nconst NONE`)
+    .replace(/(r\.optBool\(out, 'clip'\))[\s\S]*?(\r?\n +break)/, '$1$2')
+  const { outputFiles: [bundle] } = buildSync({
+    stdin: { contents: source, loader: 'ts', resolveDir: 'src/shared/design', sourcefile: file },
+    bundle: true, write: false, platform: 'node', packages: 'external', format: 'cjs'
+  })
+  const legacy = { exports: {} as { validateDesign: typeof validateDesign } }
+  runInNewContext(bundle.text, { module: legacy, require: createRequire(import.meta.url), Buffer, TextEncoder, TextDecoder })
+  const input = rawDesign([{ ...base, id: 'g', name: 'G', type: 'group', children: [], clip: true, maskMode: 'alpha', maskInvert: true }])
+  const written = JSON.stringify(legacy.exports.validateDesign(validateDesign(input)))
+  const notes: string[] = []
+  const [g] = validateDesign(JSON.parse(written), notes).artboards[0].layers
+  assert.match(written, /"maskMode":"alpha"/)
+  assert.match(written, /"maskInvert":true/)
+  assert.equal(g.type, 'group')
+  assert.equal(g.maskMode, 'alpha')
+  assert.equal(g.maskInvert, true)
+  assert.deepEqual(notes, [])
 })
