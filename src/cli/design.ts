@@ -28,7 +28,8 @@ const idsOf = (r: Ids): string => list(r.ids ?? (r.id ? [r.id] : []))
 const said = (r: Ids, done: string): string => (r.note ? `${done}\n${r.note}` : done)
 
 const onArtboard = (c: Command) => c.option('--artboard <ref>', 'artboard by id or name (default: the first)')
-const layerOption = (c: Command) => c.requiredOption('--layer <ref>', 'the layer: its id, its name (when unique) or a Group/Child path')
+const layerHelp = 'the layer: its id, its name (when unique) or a Group/Child path'
+const layerOption = (c: Command) => c.requiredOption('--layer <ref>', layerHelp)
 
 /** Flags that write one property, and the property each writes. */
 const PROP_FLAGS: [flag: string, prop: string][] = [
@@ -178,18 +179,23 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
 
   liveOptions(
     propOptions(
-      layerOption(
-        onArtboard(
-          d
-            .command('set <file>')
-            .description("change a layer's properties. To put it in a group, use move --to group --parent <group>")
-            .option('--part <inner>', "a layer inside an instance's component: sets its text, fill, stroke or visible for this instance only")
-            .option('--all-artboards', 'the layer of that name on every artboard that has one')
-        )
+      onArtboard(
+        d
+          .command('set <file>')
+          .description("change layer properties. To put a layer in a group, use move --to group --parent <group>")
+          .option('--layer <ref>', layerHelp)
+          .option('--layer-ids <ids>', 'comma separated layer ids on one artboard for opacity and blend changes')
+          .option('--part <inner>', "a layer inside an instance's component: sets its text, fill, stroke or visible for this instance only")
+          .option('--all-artboards', 'the layer of that name on every artboard that has one')
       )
     )
-  ).action(async (file: string, o) => {
-    const op: AgentOp = { op: 'set', layer: o.layer, props: propsFrom(ctx, o), part: o.part, allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard }
+  ).action(async (file: string, o: Opts) => {
+    if (o.layer === undefined && o.layerIds === undefined) throw new Error('Give --layer or --layer-ids.')
+    const layerIds = typeof o.layerIds === 'string' ? o.layerIds.split(',').map(id => id.trim()) : undefined
+    const op: AgentOp = {
+      op: 'set', layer: o.layer, layerIds, props: propsFrom(ctx, o), part: o.part,
+      allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard
+    }
     const r = (await ctx.run(design(file), op, o)) as Ids
     ctx.out(r, () => said(r, `Changed ${idsOf(r)}.`))
   })

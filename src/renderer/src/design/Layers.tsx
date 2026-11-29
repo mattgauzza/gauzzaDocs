@@ -4,7 +4,7 @@ import { walk } from '../../../shared/design/model'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
 import { BLENDS, contains, locate } from '../../../shared/ops/designLayers'
 import type { Sel } from './Canvas'
-import { rowFlags, sharedValue } from './layerRows'
+import { opacityEdit, rowFlags, sharedValue } from './layerRows'
 
 /** 24px glyphs: filled ones (eye, lock, caret) and outlined ones for each layer type. */
 const FILLED: Record<string, string> = {
@@ -53,7 +53,7 @@ interface Props {
 
 function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onCommit(value: number): void }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const percent = typeof value === 'number' ? String(Math.round(value * 10000) / 100) : ''
+  const percent = typeof value === 'number' ? String(Number((value * 100).toPrecision(15))) : ''
   return (
     <label>
       <span>Opacity</span>
@@ -68,9 +68,8 @@ function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onC
         onChange={e => setDraft(e.target.value)}
         onBlur={() => {
           setDraft(null)
-          if (!draft || draft === percent) return
-          const next = Math.min(100, Math.max(0, Number(draft))) / 100
-          if (Number.isFinite(next) && next !== value) onCommit(next)
+          const next = opacityEdit(draft, value)
+          if (next !== null) onCommit(next)
         }}
         onKeyDown={e => {
           if (e.key === 'Escape') setDraft(null)

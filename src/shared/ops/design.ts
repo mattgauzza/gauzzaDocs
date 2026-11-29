@@ -44,6 +44,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 plan: { artboards: [{ id, name, width, height }] }, nothing drawn
  *   add { type, props?, parent?, index? }       -> { ids }   (type polygon or star adds a path with a shape)
  *   set { layer, props, part?, allArtboards? }  -> { ids }   (`part` writes an instance's override for that inner layer)
+ *   set { layerIds, props }                    -> { ids }   (opacity and blend on exact layer ids on one artboard)
  *   delete { layer, allArtboards? }             -> { ids }
  *   move { layer, to: front|back|forward|backward|{ parent, index? }, allArtboards? } -> { ids }
  *   group { layers, name? } -> { id }           ungroup { layer } -> { ids }
@@ -652,17 +653,40 @@ function addOp(d: Draft, op: AgentOp): unknown {
   return { ids: [layer!.id] }
 }
 
+function setTargetsById(d: Draft, op: AgentOp): { board: Artboard; layer: Layer }[] {
+  if (op.layer !== undefined || op.part !== undefined || op.allArtboards === true) {
+    throw new OpError("set with layerIds can't also use layer, part or allArtboards")
+  }
+  const ids = op.layerIds
+  if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !id)) {
+    throw new OpError('set with layerIds needs a nonempty list of layer ids')
+  }
+  if (ids.length > MAX_LAYERS) throw new OpError(`set takes at most ${MAX_LAYERS.toLocaleString('en-US')} layer ids`)
+  const board = boardOf(d, op)
+  const index = layerIndex(board.layers)
+  return [...new Set(ids)].map(id => {
+    const layer = index.get(id)
+    if (!layer) throw new OpError(`No layer with id "${id}" on ${board.name}.`)
+    return { board, layer }
+  })
+}
+
 function setOp(d: Draft, op: AgentOp): unknown {
-  const found = targets(d, op)
+  const bulk = op.layerIds !== undefined
+  const found = bulk ? setTargetsById(d, op) : targets(d, op)
   let what: string[] = []
   const notes: string[] = []
   for (const { board, layer } of found) {
     if (op.part !== undefined) what = setPart(d, layer, op)
     else {
       const props = propsOf(op, layer.type)
-      if (!Object.keys(props).length) throw new OpError('"set" needs props (what to change)')
+      const keys = Object.keys(props)
+      if (!keys.length) throw new OpError('"set" needs props (what to change)')
+      if (bulk && keys.some(key => key !== 'opacity' && key !== 'blend')) {
+        throw new OpError('set with layerIds takes opacity or blend')
+      }
       what = writeProps(d, board, layer, props, notes)
-      refit(board, new Set([layer.id]))
+      if (!bulk) refit(board, new Set([layer.id]))
       // a diagram node placed by hand stays there, and its links re-route to it
       if (GEOMETRY.some(k => k in props)) pinMoved(board, layer)
     }
@@ -672,6 +696,7 @@ function setOp(d: Draft, op: AgentOp): unknown {
   if (what.length === 1 && what[0] === 'onPath') d.changes.push({ verb: "changed the text's path on", names })
   else d.changes.push({ verb: 'set', names, what: what.length > 3 ? `${what.length} properties` : list(what.map(words)) })
   const ids = found.map(f => f.layer.id)
+  if (bulk) refit(found[0].board, new Set(ids))
   return notes.length ? { ids, note: [...new Set(notes)].join(' ') } : { ids }
 }
 
