@@ -63,6 +63,12 @@ export interface Placed {
   locked: boolean
 }
 
+/** The Select tool's action on pointer press. */
+export function pressAction(hit: Placed | null, mods: { ctrl: boolean; shift: boolean }): 'marquee' | 'move' | 'toggle' {
+  if (!hit || hit.locked || (mods.ctrl && mods.shift)) return 'marquee'
+  return mods.ctrl || mods.shift ? 'toggle' : 'move'
+}
+
 /** A connector's route in its parent's space, or none when an end is missing (connectorPath never reads the design). */
 const routeOf = (l: Layer, board: Artboard, index: Map<string, Layer>): Point[] =>
   connectorPath(null as unknown as Design, board, l, index)

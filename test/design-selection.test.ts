@@ -5,7 +5,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import type { Artboard, Layer, TextLayer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { type Handle, apply, handlePoints, hitTest, marquee, placeAll, resizeBox, resizeProps, rotateHandle, rotationFor } from '../src/renderer/src/design/selection'
+import { type Handle, apply, handlePoints, hitTest, marquee, placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor } from '../src/renderer/src/design/selection'
 
 // The design canvas's hit testing and handle math: pure, in artboard coordinates.
 
@@ -123,6 +123,28 @@ test('a resize never makes a side smaller than 1 px', () => {
   const box = resizeBox(rect('r', 100, 100, 200, 100), 'w', [100, 150], [500, 150], false)
   assert.equal(box.w, 1)
   assert.equal(box.x + box.w, 300)
+})
+
+test('select presses reserve Ctrl+Shift and locked layers for marquee, single modifiers for toggle', () => {
+  const [unlocked, locked] = placeAll([rect('unlocked', 0, 0, 20, 20), rect('locked', 20, 0, 20, 20, { locked: true })])
+  const none = { ctrl: false, shift: false }
+  const ctrl = { ctrl: true, shift: false }
+  const shift = { ctrl: false, shift: true }
+  const both = { ctrl: true, shift: true }
+  const cases = [
+    [null, none, 'marquee'],
+    [unlocked, both, 'marquee'],
+    [locked, none, 'marquee'],
+    [locked, ctrl, 'marquee'],
+    [unlocked, shift, 'toggle'],
+    [unlocked, ctrl, 'toggle'],
+    [unlocked, none, 'move']
+  ] as const
+  for (const [hit, mods, action] of cases) {
+    assert.equal(pressAction(hit, mods), action)
+    const withAlt = { ...mods, alt: true }
+    assert.equal(pressAction(hit, withAlt), action)
+  }
 })
 
 test('the marquee selects layers whose boxes intersect it', () => {

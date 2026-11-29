@@ -12,7 +12,7 @@ import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
-  placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
+  placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
   type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, mapAnchors,
@@ -655,8 +655,16 @@ export function Canvas(p: Props) {
     )
   }
 
+  const toggleHit = (board: string, hit: Placed, scope: string | null, current: string[]) => {
+    // Toggle at one level. A layer at another level starts a new selection there.
+    const id = hit.layer.id
+    const level = hit.ancestors.at(-1)?.id ?? null
+    const base = level === scope ? current : []
+    pr.current.onSelect({ board, ids: base.includes(id) ? base.filter(x => x !== id) : [...base, id], scope: level })
+  }
+
   /** `before`: the selection a cancelled marquee goes back to. */
-  const startMarquee = (e: React.PointerEvent, board: string, scope: string | null, base: string[], before: Sel) => {
+  const startMarquee = (e: React.PointerEvent, board: string, scope: string | null, base: string[], before: Sel, clickHit?: Placed) => {
     const row = rowRef.current
     const b = boardOf(board)
     if (!row || !b) return
@@ -664,20 +672,25 @@ export function Canvas(p: Props) {
     const a = toBoard(board, e.clientX, e.clientY)
     let moved = false
     let last = base.join('\n')
+    const update = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
+      moved = true
+      const r = row.getBoundingClientRect()
+      setBox({ x: Math.min(e.clientX, ev.clientX) - r.left, y: Math.min(e.clientY, ev.clientY) - r.top, w: Math.abs(ev.clientX - e.clientX), h: Math.abs(ev.clientY - e.clientY) })
+      const c = toBoard(board, ev.clientX, ev.clientY)
+      const rect = { x: Math.min(a[0], c[0]), y: Math.min(a[1], c[1]), w: Math.abs(c[0] - a[0]), h: Math.abs(c[1] - a[1]) }
+      const ids = [...new Set([...base, ...marquee(b, rect, scope).map(l => l.id)])]
+      if (ids.join('\n') === last) return
+      last = ids.join('\n')
+      pr.current.onSelect({ board, ids, scope })
+    }
     track(
+      update,
       ev => {
-        if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
-        moved = true
-        const r = row.getBoundingClientRect()
-        setBox({ x: Math.min(e.clientX, ev.clientX) - r.left, y: Math.min(e.clientY, ev.clientY) - r.top, w: Math.abs(ev.clientX - e.clientX), h: Math.abs(ev.clientY - e.clientY) })
-        const c = toBoard(board, ev.clientX, ev.clientY)
-        const rect = { x: Math.min(a[0], c[0]), y: Math.min(a[1], c[1]), w: Math.abs(c[0] - a[0]), h: Math.abs(c[1] - a[1]) }
-        const ids = [...new Set([...base, ...marquee(b, rect, scope).map(l => l.id)])]
-        if (ids.join('\n') === last) return
-        last = ids.join('\n')
-        pr.current.onSelect({ board, ids, scope })
+        if (!moved) update(ev)
+        setBox(null)
+        if (!moved && clickHit) toggleHit(board, clickHit, scope, base)
       },
-      () => setBox(null),
       () => {
         setBox(null)
         pr.current.onSelect(before)
@@ -1516,7 +1529,7 @@ export function Canvas(p: Props) {
     const current = same ? P.sel.ids : []
     const placed = committed(board)
     const pt = toBoard(board, e.clientX, e.clientY)
-    const hit = over ? hitTest(b, pt, { scope, tolerance: REACH / P.zoom, fonts: P.fonts }) : null
+    const hitOptions = { scope, tolerance: REACH / P.zoom, fonts: P.fonts }
     const before = P.sel
     // a press on the path being edited leaves its points unchosen (and a drag moves it); anywhere else leaves the points
     const editing = nodesRef.current
@@ -1544,32 +1557,37 @@ export function Canvas(p: Props) {
           return
         }
       }
-      if (hit?.id === editing.id && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      if (over && !e.shiftKey && !e.ctrlKey && !e.metaKey && hitTest(b, pt, hitOptions)?.id === editing.id) {
         nodeSelection.current++
         setNodes({ ...editing, sel: null })
-        startMove(e, board, [hit.id])
+        startMove(e, board, [editing.id])
         return
       }
       setNodes(null)
     }
-    if (e.shiftKey || e.ctrlKey || e.metaKey) {
-      if (!hit) return startMarquee(e, board, scope, current, before)
-      // Shift-click adds or removes at one level; a layer at another level starts a new selection there
-      const level = parentOf(placed, hit.id)
-      const base = level === scope ? current : []
-      P.onSelect({ board, ids: base.includes(hit.id) ? base.filter(x => x !== hit.id) : [...base, hit.id], scope: level })
-      return
+    const picked = over ? hitTest(b, pt, { ...hitOptions, includeLocked: true }) : null
+    const hit = picked ? placed.get(picked.id) ?? null : null
+    const mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }
+    switch (pressAction(hit, mods)) {
+      case 'marquee':
+        if (mods.ctrl || mods.shift) {
+          const clickHit = hit && !hit.locked ? hit : undefined
+          return startMarquee(e, board, scope, current, before, clickHit)
+        }
+        // Nothing drawn here, but inside what's selected (between a group's layers): drag the selection.
+        if (!hit && over && current.some(id => placed.get(id) && inside(placed.get(id)!, pt)) && startMove(e, board, current)) return
+        P.onSelect({ board, ids: [], scope: null })
+        return startMarquee(e, board, null, [], before)
+      case 'toggle':
+        return toggleHit(board, hit!, scope, current)
+      case 'move': {
+        const id = hit!.layer.id
+        const ids = current.includes(id) ? current : [id]
+        if (!current.includes(id)) P.onSelect({ board, ids, scope: parentOf(placed, id) })
+        startMove(e, board, ids)
+        return
+      }
     }
-    if (hit) {
-      const ids = current.includes(hit.id) ? current : [hit.id]
-      if (!current.includes(hit.id)) P.onSelect({ board, ids, scope: parentOf(placed, hit.id) })
-      startMove(e, board, ids)
-      return
-    }
-    // nothing drawn here, but inside what's selected (between a group's layers): drag the selection
-    if (over && current.some(id => placed.get(id) && inside(placed.get(id)!, pt)) && startMove(e, board, current)) return
-    P.onSelect({ board, ids: [], scope: null })
-    startMarquee(e, board, null, [], before)
   }
 
   const onContextMenu = (e: React.MouseEvent) => {
@@ -1792,7 +1810,7 @@ export function Canvas(p: Props) {
                   <polygon key={`${f.layer.id}:${p.flash!.n}`} className="de-flash" points={pts(corners(f), z)} />
                 ))}
                 {chosen.map(c => (
-                  <polygon key={c.layer.id} className={`de-sel${c.locked ? ' locked' : ''}`} points={pts(corners(c), z)} />
+                  <polygon key={c.layer.id} className={`de-sel de-layer-outline${c.locked ? ' locked' : ''}`} points={pts(corners(c), z)} />
                 ))}
                 {guides?.board === a.id &&
                   guides.lines.map((g, i) =>

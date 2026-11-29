@@ -33,6 +33,7 @@
 /* the selection, handles and agent flashes, drawn over the artboard (never clipped by it) */
 .de-over { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .de-sel { fill: none; stroke: #1a73e8; stroke-width: 1.5; }
+.de-sel.de-layer-outline { stroke-width: 1; }
 .de-sel.locked { stroke-dasharray: 4 3; }
 .de-scope { fill: none; stroke: #1a73e8; stroke-width: 1; stroke-dasharray: 3 3; opacity: .7; }
 .de-handle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; }
