@@ -14,8 +14,8 @@ There's a short tour with screenshots at [mattgauzza.github.io/gauzzaDocs](https
   They open and save as Excel, CSV or TSV.
 - PDFs let you change the text that's already there, fill in forms and sign them. You can also add text, highlights,
   drawing or whiteout. Pages can be rotated, reordered or deleted.
-- Designs (`.gdesign`) hold layered pictures and diagrams that agents build. They export to SVG with the layers or to
-  PNG.
+- Designs (`.gdesign`) hold layered pictures and diagrams that agents build. They export to SVG with the layers, PNG
+  or PDF, and you can draw them by hand too.
 - Every other file opens in a code editor that works like Notepad++. Plugins add formatters, previews and commands.
 - Files stay normal files on your PC. There's no account and nothing gets uploaded.
 
@@ -246,12 +246,33 @@ layers like shapes, text, pictures, groups and connectors. Agents build it a lay
 I watch. I can move, resize and restyle the layers by hand too.
 
 Diagrams start from a list of steps. The agent writes one line per step (`node plan: Plan`) and one per arrow
-(`plan -> build`). The app does the layout.
+(`plan -> build`). The app does the layout. A step can show an icon next to its label (`node plan: Plan icon
+calendar`), and `gdocs design icons` lists the ones it knows.
 
-`gdocs design export` saves each artboard as SVG or PNG. The SVG keeps the layers as named groups, so they're still
-there in Inkscape. Insert > Design in a document puts an artboard in as a picture. Word files get a PNG. Markdown and
-HTML files get an SVG unless you pick PNG. PNG export, `gdocs look` and thumbnails need gauzzaDocs running, since only
-the app can draw a design to pixels. Editing and SVG export work without it.
+I can also draw a design myself. There are tools for rectangles, ellipses, polygons, stars, lines, the pen, text,
+pictures and connectors, plus an eyedropper. Text gets typed right on the canvas, and Ctrl+B, Ctrl+I and Ctrl+U style
+just the words I've selected. Layers rotate and snap to each other while I drag them, and labels show the spacing to
+the layers around them. Rulers, guides and a layout grid help line things up. They only show in the editor, never in
+an export.
+
+The properties panel shows what the selection can change. Rectangles take a radius per corner, and any layer can be
+flipped. Fills and borders take gradients. Borders sit inside, centered or outside, with their own caps and joins. A
+layer can have several shadows, including inner ones and spread. Text also takes underline, strikethrough and all caps.
+Lines and paths get arrowheads. Edit > Copy style and Paste style (Ctrl+Alt+C and Ctrl+Alt+V) move a look from one layer
+to another. Object > Put text on path runs text along a circle or rectangle, centered on top, and it stays text I can
+edit.
+
+For logos, the Object menu has union, subtract, intersect and exclude, plus masks that show a picture inside a shape.
+Color and text styles keep brand colors and fonts in one place, and components keep repeated parts the same.
+File > Import SVG brings an existing logo in as layers instead of redrawing it.
+
+`gdocs design export` saves each artboard as SVG or PNG, or all of them as one PDF with a page each. The SVG keeps the
+layers as named groups, so they're still there in Inkscape. The PDF embeds its fonts when their license allows it. A
+design made at the logo size saves its SVG text as outlines, so it looks the same on a PC that doesn't have the font.
+File > Download > Text as outlines in SVG turns that on or off for any design, and the setting is saved with it.
+Insert > Design in a document puts an artboard in as a picture. Word files get a PNG. Markdown and HTML files get an SVG
+unless you pick PNG. PNG and PDF export, `gdocs look` and thumbnails need gauzzaDocs running, since only the app can
+draw a design to pixels. Editing and SVG export work without it.
 
 ```
 gdocs new design flow --size letter --dir .      # a letter page, sized for documents
@@ -260,7 +281,25 @@ gdocs design add flow.gdesign --type text --text "Release plan" --x 150 --y 400 
 gdocs design read flow.gdesign                   # the artboards, then every layer
 gdocs design export flow.gdesign                 # flow.svg next to the design
 gdocs design export flow.gdesign --format png --scale 2
+gdocs design export flow.gdesign --format pdf    # one page per artboard
 gdocs look flow.gdesign
+```
+
+The logo tools work from the command line too:
+
+```
+gdocs new design mark --size logo --dir .
+gdocs design boolean mark.gdesign --layers Mark,Bar --op union
+gdocs design mask mark.gdesign --layers Frame,Photo --name Avatar
+gdocs design component mark.gdesign --layers Badge,BadgeText --name Badge
+gdocs design text-path mark.gdesign --layer Ring --text "Fresh coffee every morning"
+gdocs design copy-style mark.gdesign --from Ring --layers Dot
+gdocs design flip mark.gdesign --layers Arrow --axis x
+gdocs design guide mark.gdesign --add x:540
+gdocs design grid mark.gdesign --columns 12,20,40
+gdocs design settings mark.gdesign --text-as-outlines on
+gdocs design svg mark.gdesign @logo.svg --name Logo --as-one   # one SVG layer instead of many
+gdocs design icons
 ```
 
 ## Tabs and saving

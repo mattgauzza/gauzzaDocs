@@ -1,18 +1,22 @@
-import { type Box, boxOf, fin, transformedBounds, union } from '../design/geometry'
+import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { walk } from '../design/model'
-import { parsePath, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
+import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
+import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
-import { MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
+import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
 import type {
-  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, TextLayer, TextRun, Timing
+  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
 } from '../design/types'
-import { MAX_DASH, MAX_NAME, MAX_POINTS, MAX_STOPS, TOO_LONG } from '../design/validate'
+import { shadowsOf, storeShadows } from '../design/effects'
+import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
 // The design ops' working parts: finding layers on an artboard, moving and resizing them (with what they hold), and
 // reading and writing their properties from what an agent or the editor sends.
+
+const OPEN_BORDER = 'Only closed shapes can have an inside or outside border.'
 
 /** The design an op works on (a copy), its assets, and what the op was given to measure text with. */
 export interface DesignDoc {
@@ -142,6 +146,41 @@ export function refit(board: Artboard, ids: Set<string>): void {
   go(board.layers)
 }
 
+/**
+ * Fits every connector's box to the route it draws (the renderer's connectorPath: its own points, or between its ends),
+ * so the box stays right after an end moves, resizes, rotates or goes, and a single-layer export (svg get) isn't cut
+ * off. A connector with an end missing draws nothing and keeps its box. The route's size is held to what reading keeps.
+ * On an artboard, the groups holding a connector whose box changed are fitted again too (the op's own refit ran
+ * before), so a group's frame and its svg --get hold the whole route.
+ */
+export function fitConnectors(design: Design): void {
+  const fit = (layers: Layer[], artboard: Artboard): Set<string> => {
+    const index = layerIndex(layers)
+    const moved = new Set<string>()
+    walk(layers, l => {
+      if (l.type !== 'connector') return
+      const pts = connectorPath(design, artboard, l, index)
+      if (pts.length < 2) return
+      const b = pointsBounds(pts)
+      const next = {
+        x: Math.min(MAX_COORD, Math.max(-MAX_COORD, b.x)), y: Math.min(MAX_COORD, Math.max(-MAX_COORD, b.y)),
+        width: Math.min(MAX_SIZE, b.w), height: Math.min(MAX_SIZE, b.h)
+      }
+      if (next.x !== l.x || next.y !== l.y || next.width !== l.width || next.height !== l.height) {
+        Object.assign(l, next)
+        moved.add(l.id)
+      }
+    })
+    return moved
+  }
+  for (const a of design.artboards) {
+    const moved = fit(a.layers, a)
+    if (moved.size) refit(a, moved)
+  }
+  for (const c of design.components ?? []) if (c.root) fit([c.root], EMPTY_ARTBOARD)
+}
+const EMPTY_ARTBOARD: Artboard = { id: '', name: '', width: 0, height: 0, background: null, layers: [] }
+
 /** Moves a layer and everything in it. Groups hold their children in artboard coordinates, so they move too. */
 export function shift(l: Layer, dx: number, dy: number): void {
   if (!dx && !dy) return
@@ -152,7 +191,13 @@ export function shift(l: Layer, dx: number, dy: number): void {
   })
 }
 
-/** Resizes a layer to w x h from its top left. A group's children scale with it; a path's data scales to its box. */
+/** Path data scaled from its box's top left (0,0). */
+const scaleD = (d: string, sx: number, sy: number): string => pathToString(transformPath(parsePath(d), scaleMatrix(sx, sy)))
+
+/**
+ * Resizes a layer to w x h from its top left. A group's children scale with it; a path's data, and the path text runs
+ * along, scale to its box.
+ */
 export function resize(l: Layer, w: number, h: number): void {
   const b = boxOf(l)
   const sx = b.w ? w / b.w : 1
@@ -164,7 +209,11 @@ export function resize(l: Layer, w: number, h: number): void {
     x.x = b.x + (nb.x - b.x) * sx
     x.y = b.y + (nb.y - b.y) * sy
     if (x.type === 'path' && (nw !== nb.w || nh !== nb.h)) {
-      x.d = pathToString(transformPath(parsePath(x.d), scaleMatrix(nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1)))
+      x.d = scaleD(x.d, nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1)
+    }
+    // text along a path: its path scales with its box, as a path layer's data does (R28)
+    if (x.type === 'text' && x.onPath && typeof x.onPath.d === 'string' && (nw !== nb.w || nh !== nb.h)) {
+      x.onPath = { ...x.onPath, d: scaleD(x.onPath.d, nb.w ? nw / nb.w : 1, nb.h ? nh / nb.h : 1) }
     }
     if (x.type === 'connector' && Array.isArray(x.points)) {
       x.points = x.points.map(([px, py]) => [b.x + (px - b.x) * sx, b.y + (py - b.y) * sy] as [number, number])
@@ -182,15 +231,15 @@ const BLENDS: BlendMode[] = [
 ]
 const COMMON = [
   'name', 'x', 'y', 'width', 'height', 'rotation', 'scaleX', 'scaleY', 'opacity', 'blend', 'visible', 'locked', 'fill',
-  'stroke', 'strokeWidth', 'dash', 'shadow', 'blur', 'timing'
+  'stroke', 'strokeWidth', 'dash', 'cap', 'join', 'shadow', 'shadows', 'blur', 'timing'
 ]
-export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', 'color', 'align', 'valign', 'mode', 'letterSpacing', 'lineHeight', 'outlines']
+export const TEXT_PROPS = ['text', 'runs', 'font', 'size', 'weight', 'italic', 'color', 'align', 'valign', 'mode', 'letterSpacing', 'lineHeight', 'underline', 'strike', 'caps', 'outlines']
 const BY_TYPE: Record<string, string[]> = {
-  rect: ['radius'],
-  ellipse: [],
-  line: [],
-  path: ['d'],
-  text: TEXT_PROPS,
+  rect: ['radius', 'strokeAlign'],
+  ellipse: ['strokeAlign'],
+  line: ['arrow'],
+  path: ['d', 'strokeAlign', 'arrow', 'shape'],
+  text: [...TEXT_PROPS, 'onPath'],
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
   group: ['clip'],
@@ -267,6 +316,16 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
     if (/^style:/i.test(s)) return styleRef(doc, s.slice(6).trim(), key)
     const c = hexColor(s)
     if (c) return { type: 'color', color: c }
+    // a paint written as JSON text, so --fill '{"type":"linear","stops":[...]}' works from a command line
+    if (s.startsWith('{')) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(s)
+      } catch {
+        throw new OpError(`${key}: that JSON doesn't parse.`)
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed)
+    }
     throw bad()
   }
   if (!v || typeof v !== 'object') throw bad()
@@ -292,6 +351,19 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
     return out
   }
   throw bad()
+}
+
+/**
+ * A font with another weight or style. A packed asset and a postscript name pick out one face, so another face lets go
+ * of them; the op then takes a face of that family, weight and style the design already packs, or packs or outlines
+ * the new one, as for any new text (keepFonts). The same face keeps them.
+ */
+export function otherFace(f: FontRef, change: Partial<Pick<FontRef, 'weight' | 'style'>>): FontRef {
+  const next = { ...f, ...change }
+  if (next.weight === f.weight && next.style === f.style) return f
+  delete next.asset
+  delete next.postscript
+  return next
 }
 
 export function fontOf(v: unknown, fallback: FontRef = DEFAULT_FONT): FontRef {
@@ -322,7 +394,7 @@ export function imageAsset(doc: DesignDoc, v: unknown): { asset: string; width: 
   const data = /^data:/i.test(s) ? dataUriBytes(s) : /^[A-Za-z0-9+/\s]+={0,2}$/.test(s) ? dataUriBytes(`data:;base64,${s}`) : null
   const info = data && imageInfo(data.bytes)
   if (!data || !info || !info.width || !info.height) throw new OpError('An image must be a PNG, JPEG, GIF or WebP, given as a data URL or base64.')
-  if (info.width * info.height > MAX_IMAGE_PIXELS) throw new OpError("Images over 50 megapixels can't be placed.")
+  if (info.width * info.height > MAX_IMAGE_PIXELS) throw new OpError(IMAGE_TOO_MANY_PIXELS)
   const asset = sharedAssetName(data.bytes, info.type)
   doc.assets[asset] = data.bytes
   return { asset, width: info.width, height: info.height }
@@ -344,13 +416,66 @@ export function endOf(board: Artboard, key: string, v: unknown): End {
   throw new OpError(`${key} must name a layer`)
 }
 
-function shadowOf(v: unknown): Shadow | undefined {
-  if (v === null || v === 'none') return undefined
-  if (!v || typeof v !== 'object') throw new OpError('shadow must be { x, y, blur, color } or none')
+/**
+ * One shadow from an op: x and y, blur (0 or more), spread (negative shrinks it), color (#00000040 when left out) and
+ * inner. A spread of 0 and inner false are left out, so a plain drop shadow is the shape 1a wrote (R17).
+ */
+function shadowOf(v: unknown, key = 'shadow'): Shadow {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    throw new OpError(`${key} must be { x, y, blur, spread?, color, inner? }${key === 'shadow' ? ' or none' : ''}`)
+  }
   const s = v as Record<string, unknown>
   const color = hexColor(s.color ?? '#00000040')
-  if (!color) throw new OpError('shadow color must be like #rrggbb or #rrggbbaa')
-  return { x: coord('shadow x', s.x ?? 0), y: coord('shadow y', s.y ?? 0), blur: size('shadow blur', s.blur ?? 0, 0), color }
+  if (!color) throw new OpError(`${key} color must be like #rrggbb or #rrggbbaa`)
+  const out: Shadow = { x: coord(`${key} x`, s.x ?? 0), y: coord(`${key} y`, s.y ?? 0), blur: size(`${key} blur`, s.blur ?? 0, 0), color }
+  const spread = s.spread === undefined ? 0 : within(`${key} spread`, s.spread, MAX_SIZE)
+  if (spread) out.spread = spread
+  if (s.inner !== undefined && bool(`${key} inner`, s.inner)) out.inner = true
+  return out
+}
+
+/** A layer's shadows from an op: a list of at most 8, or none (null, "none" or an empty list). */
+function shadowListOf(v: unknown): Shadow[] {
+  if (v === null || v === 'none') return []
+  if (!Array.isArray(v)) throw new OpError('shadows must be a list of { x, y, blur, spread?, color, inner? }, or none')
+  if (v.length > MAX_SHADOWS) throw new OpError(TOO_LONG.shadows)
+  return v.map((s, i) => shadowOf(s, `shadow ${i + 1}`))
+}
+
+const RADIUS_MESSAGE = 'radius must be a number or four numbers: top left, top right, bottom right, bottom left'
+
+/** A corner radius from an op: a number, four numbers or "a b c d", each 0 or more and held to MAX_SIZE (R16). */
+function radiiOf(v: unknown): [number, number, number, number] {
+  const parts = typeof v === 'string' && v.trim() ? v.trim().split(/[\s,]+/) : Array.isArray(v) ? v : [v]
+  const ok = (x: unknown) => (typeof x === 'number' && Number.isFinite(x)) || (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x)))
+  if ((parts.length !== 1 && parts.length !== 4) || (Array.isArray(v) && parts.length !== 4) || !parts.every(ok)) throw new OpError(RADIUS_MESSAGE)
+  const r = parts.map(x => size('radius', x, 0))
+  return (r.length === 1 ? [r[0], r[0], r[0], r[0]] : r) as [number, number, number, number]
+}
+
+/** A coordinate a flip moved, to a millionth of a px, so flipping back lands on the very number it started from. */
+const flipRound = (v: number): number => Math.round(v * 1e6) / 1e6
+
+/**
+ * Mirrors a layer in place in its parent's space (R23): its scaleX (axis x) or scaleY (axis y) and its rotation are
+ * negated, and its box moves so its center lands at `2 * about - center` along that axis. A group's children (and a
+ * connector's points) move with it; its own negated scale mirrors them. Each moved coordinate is rounded to a
+ * millionth of a px, so flipping twice about the same line gives back the exact numbers, fractions included.
+ */
+export function mirrored(l: Layer, axis: 'x' | 'y', about: number): void {
+  const b = boxOf(l)
+  const d = 2 * (about - (axis === 'x' ? b.x + b.w / 2 : b.y + b.h / 2))
+  walk([l], x => {
+    if (axis === 'x') x.x = flipRound(fin(x.x, 0) + d)
+    else x.y = flipRound(fin(x.y, 0) + d)
+    if (x.type === 'connector' && Array.isArray(x.points)) {
+      x.points = x.points.map(([px, py]) => (axis === 'x' ? [flipRound(px + d), py] : [px, flipRound(py + d)]) as [number, number])
+    }
+  })
+  if (axis === 'x') l.scaleX = 0 - fin(l.scaleX, 1)
+  else l.scaleY = 0 - fin(l.scaleY, 1)
+  // 0 - r keeps an upright layer at 0 rather than -0
+  l.rotation = 0 - fin(l.rotation, 0)
 }
 
 /** A layer's start and end in seconds (nothing else is kept), the start at or before the end. */
@@ -366,14 +491,21 @@ function timingOf(v: unknown): Timing | undefined {
 }
 
 /** What an instance can override on one of its parts, read from an op's props. */
-export const OVERRIDE_PROPS = ['text', 'fill', 'stroke', 'visible', 'data', 'asset']
+export const OVERRIDE_PROPS = ['text', 'fill', 'stroke', 'visible', 'data', 'asset', 'd']
 
-/** One part's override from props (text, fill, stroke, visible, and an image as data or asset), on top of `o`. */
-export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Override = {}): Override {
+/**
+ * One part's override from props (text, fill, stroke, visible, an image as data or asset, and a path part's data d),
+ * on top of `o`. `part` is the component's layer it's for: d is refused on any other kind of layer.
+ */
+export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Override = {}, part?: Layer): Override {
   const out: Override = { ...o }
   for (const [k, v] of Object.entries(props)) {
-    if (!OVERRIDE_PROPS.includes(k)) throw new OpError('An instance can override text, fill, stroke, visible and image of its parts')
-    if (k === 'text') out.text = text('text', v)
+    if (!OVERRIDE_PROPS.includes(k)) throw new OpError('An instance can override text, fill, stroke, visible and image of its parts, and the path data (d) of a path part')
+    if (k === 'd') {
+      if (part && part.type !== 'path') throw new OpError('Only a path part can override d')
+      if (typeof v !== 'string' || !parsePath(v).length) throw new OpError('d must be SVG path data')
+      out.d = v.trim()
+    } else if (k === 'text') out.text = text('text', v)
     else if (k === 'fill' || k === 'stroke') {
       const p = paintOf(doc, k, v)
       if (p) out[k] = p
@@ -391,16 +523,19 @@ export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Ov
  */
 function overridesOf(doc: DesignDoc, comp: Component, v: unknown): Record<string, Override> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('overrides must be an object keyed by inner layer id')
-  const inner = new Set<string>()
-  if (comp.root) walk([comp.root], l => inner.add(l.id))
+  const inner = new Map<string, Layer>()
+  if (comp.root) walk([comp.root], l => inner.set(l.id, l))
   const out = Object.create(null) as Record<string, Override>
   for (const [id, o] of Object.entries(v as Record<string, unknown>)) {
     if (!inner.has(id)) throw new OpError(`No layer ${id} in component ${comp.name}.`)
     if (!o || typeof o !== 'object' || Array.isArray(o)) throw new OpError(`The override for ${id} must be an object`)
-    out[id] = overrideOf(doc, o as Record<string, unknown>)
+    out[id] = overrideOf(doc, o as Record<string, unknown>, {}, inner.get(id))
   }
   return out
 }
+
+/** The per-run flags that change how text is drawn, not what it says (R27). */
+const DECORATIONS = ['underline', 'strike', 'caps'] as const
 
 export function runsOf(doc: DesignDoc, v: unknown): TextRun[] {
   if (!Array.isArray(v) || !v.length) throw new OpError('runs must be a list of { text, font, size, color? }')
@@ -413,6 +548,8 @@ export function runsOf(doc: DesignDoc, v: unknown): TextRun[] {
     }
     if (r.letterSpacing !== undefined) run.letterSpacing = within(`run ${i + 1} letterSpacing`, r.letterSpacing, MAX_SIZE)
     if (r.lineHeight !== undefined) run.lineHeight = size(`run ${i + 1} lineHeight`, r.lineHeight, 0)
+    // each is left out when off, so a run set back to plain reads as one that never changed (R27)
+    for (const k of DECORATIONS) if (r[k] !== undefined && bool(`run ${i + 1} ${k}`, r[k])) run[k] = true
     return run
   })
 }
@@ -432,9 +569,97 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
   return out
 }
 
+// ---------- copy and paste style (R24) ----------
+
+/**
+ * What a style is: a layer's look, as props `set` takes. Fill and stroke with the stroke's width, dash, alignment, caps
+ * and joins; an arrowhead (lines, open paths and connectors); opacity, blend, shadows (the whole list) and blur; a
+ * rect's corner radius; and for text the first run's font, size, weight, italic, letter spacing, line height,
+ * underline, strikethrough and all caps, with its color as fill. In this order, so a font comes
+ * before the weight and italic that pick its face.
+ */
+export const STYLE_KEYS: string[] = [
+  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'opacity', 'blend', 'shadows', 'blur', 'radius',
+  'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight', 'underline', 'strike', 'caps'
+]
+/** The keys that paint a fill or stroke, which only layers that draw one take. */
+const PAINT_STYLE = new Set(['fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow'])
+/** Layers that draw a fill or stroke of their own: a group, picture, instance or svg layer would keep one it never draws. */
+const PAINTED = new Set(['rect', 'ellipse', 'line', 'path', 'text', 'connector'])
+
+/** The style keys a layer of this type takes, in STYLE_KEYS order. */
+export function styleKeysFor(type: string): string[] {
+  const takes = new Set([...COMMON, ...(BY_TYPE[type] ?? [])])
+  return STYLE_KEYS.filter(k => takes.has(k) && (PAINTED.has(type) || !PAINT_STYLE.has(k)))
+}
+
+/**
+ * Whether a layer takes a pasted style's `value` for `key` (R21): an arrow is for lines and open paths, so a closed
+ * path takes only none (which clears one it has), and a connector has no start. Every other key goes to any layer that
+ * has it. Pasting decides this per layer, so the value rules live here and nowhere else.
+ */
+export function styleTakes(l: Layer, key: string, value: unknown): boolean {
+  // an open path has no inside or outside for a border to sit on
+  if (key === 'strokeAlign') return !(l.type === 'path' && !closedPath(l.d) && value !== 'center')
+  if (key !== 'arrow') return true
+  if (l.type === 'connector') return value !== 'start'
+  if (l.type === 'path' && closedPath(l.d)) return value === 'none'
+  return true
+}
+
+/**
+ * A layer's style as props `set` takes (STYLE_KEYS, the ones its type has): what it leaves out at its default is given
+ * as that default (no stroke as "none", no shadows as an empty list), so pasting it makes another layer look the same.
+ * A paint is #hex, style:<name>, "none" or a gradient; with `resolve`, a color style becomes its color, for a design
+ * that may not have that style. Text's letter spacing, underline, strikethrough and all caps are always given (0 or
+ * false when its first run sets none); its line height only when the run sets one.
+ */
+export function styleProps(design: Design, l: Layer, opts: { resolve: boolean }): Record<string, unknown> {
+  const paint = (p: Paint | null | undefined): unknown => {
+    if (!p) return 'none'
+    if (p.type === 'color') return p.color
+    if (p.type === 'style') {
+      const named = opts.resolve && !p.ref.startsWith('kit/') ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
+      return named ?? `style:${p.ref}`
+    }
+    return structuredClone(p)
+  }
+  const keys = new Set(styleKeysFor(l.type))
+  const run = l.type === 'text' ? l.runs?.[0] : undefined
+  const out: Record<string, unknown> = {}
+  if (keys.has('fill')) out.fill = l.type === 'text' ? paint(run?.color ?? l.fill ?? { type: 'color', color: '#000000' }) : paint(l.fill)
+  if (keys.has('stroke')) out.stroke = paint(l.stroke)
+  // a stroke left at its width draws 1 px wide
+  if (keys.has('strokeWidth') && (typeof l.strokeWidth === 'number' || (l.stroke && l.type !== 'connector'))) out.strokeWidth = fin(l.strokeWidth, 1)
+  if (keys.has('dash')) out.dash = Array.isArray(l.dash) && l.dash.length ? [...l.dash] : 'none'
+  if (keys.has('strokeAlign')) out.strokeAlign = l.strokeAlign ?? 'center'
+  if (keys.has('cap')) out.cap = l.cap ?? 'butt'
+  if (keys.has('join')) out.join = l.join ?? 'miter'
+  if (keys.has('arrow')) out.arrow = (l as { arrow?: string }).arrow ?? 'none'
+  out.opacity = fin(l.opacity, 1)
+  out.blend = l.blend || 'normal'
+  out.shadows = shadowsOf(l).map(s => ({ ...s }))
+  out.blur = fin(l.blur, 0)
+  if (keys.has('radius')) out.radius = Array.isArray(l.radii) && l.radii.length === 4 ? [...l.radii] : fin(l.radius, 0)
+  if (run && keys.has('font')) {
+    out.font = run.font.family
+    out.size = run.size
+    out.weight = run.font.weight
+    out.italic = run.font.style === 'italic'
+    // letter spacing left out is 0, so it's always given; line height has no value meaning "left out", so it's given
+    // only when the run sets one
+    out.letterSpacing = fin(run.letterSpacing, 0)
+    if (typeof run.lineHeight === 'number') out.lineHeight = run.lineHeight
+    // off is given as false, so pasting onto an underlined text takes the underline off (R27)
+    for (const k of DECORATIONS) out[k] = run[k] === true
+  }
+  return out
+}
+
 /**
  * Writes props onto a layer. Text props reach every run; a new size of a path scales its data, and of a group its
- * children; x and y move a group's children with it. Coordinates are clamped to +/- MAX_COORD and sizes to MAX_SIZE.
+ * children; x and y move a group's children with it. A path given new data and a size in one set keeps the data as
+ * given along each side the data already fills (a node edit sends both), and scales it along any other. Coordinates are clamped to +/- MAX_COORD and sizes to MAX_SIZE.
  * Returns the names of what was written, for the summary; `notes` hears of anything else that changed with them.
  */
 export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Record<string, unknown>, notes: string[] = []): string[] {
@@ -472,14 +697,41 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         L[key] = within(key, v, MAX_SIZE)
         break
       case 'strokeWidth':
-      case 'blur':
-      case 'radius':
         L[key] = size(key, v, 0)
         break
+      case 'blur': {
+        // no blur is left out, so a pasted style without one leaves no trace
+        const b = size(key, v, 0)
+        if (b) l.blur = b
+        else delete l.blur
+        break
+      }
+      case 'radius': {
+        // four equal corners are one radius, as 1a wrote it; corners that differ are radii, and radius goes (R16)
+        const r = radiiOf(v)
+        if (r.every(x => x === r[0])) {
+          l.radius = r[0]
+          delete l.radii
+        } else {
+          l.radii = r
+          delete l.radius
+        }
+        break
+      }
       case 'letterSpacing':
       case 'lineHeight': {
         const n = key === 'lineHeight' ? size(key, v, 0) : within(key, v, MAX_SIZE)
         runs(r => (r[key] = n))
+        break
+      }
+      case 'underline':
+      case 'strike':
+      case 'caps': {
+        const on = bool(key, v)
+        runs(r => {
+          if (on) r[key] = true
+          else delete r[key]
+        })
         break
       }
       case 'opacity':
@@ -500,6 +752,31 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         // a run's own color draws over the layer's fill, so a new fill on text takes their place
         if (key === 'fill') runs(r => delete r.color)
         break
+      // each default is left out, so a layer set back to it reads as one that never changed (R18, R20)
+      case 'strokeAlign': {
+        const a = oneOf(key, v, STROKE_ALIGNS)
+        // an open path has no inside or outside; data given in the same call counts (a shape is always closed)
+        if (a !== 'center' && l.type === 'path') {
+          const shaped = props.shape !== undefined && props.shape !== null && props.shape !== 'none'
+          const d = typeof props.d === 'string' ? props.d : shaped ? null : l.d
+          if (d !== null && !closedPath(d)) throw new OpError(OPEN_BORDER)
+        }
+        if (a === 'center') delete l.strokeAlign
+        else l.strokeAlign = a
+        break
+      }
+      case 'cap': {
+        const c = oneOf(key, v, CAPS)
+        if (c === 'butt') delete l.cap
+        else l.cap = c
+        break
+      }
+      case 'join': {
+        const j = oneOf(key, v, JOINS)
+        if (j === 'miter') delete l.join
+        else l.join = j
+        break
+      }
       case 'dash': {
         if (v === null || v === 'none' || (Array.isArray(v) && !v.length)) {
           delete l.dash
@@ -511,12 +788,13 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         l.dash = lengths.map((x, i) => size(`dash ${i + 1}`, x, 0))
         break
       }
-      case 'shadow': {
-        const s = shadowOf(v)
-        if (s) l.shadow = s
-        else delete l.shadow
+      // one shadow or a list, stored as 1a stored one plain shadow, or as a list (R17)
+      case 'shadow':
+        storeShadows(l, v === null || v === 'none' ? [] : [shadowOf(v)])
         break
-      }
+      case 'shadows':
+        storeShadows(l, shadowListOf(v))
+        break
       case 'timing': {
         const t = timingOf(v)
         if (t) l.timing = t
@@ -525,7 +803,10 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       }
       case 'd':
         if (typeof v !== 'string' || !parsePath(v).length) throw new OpError('d must be SVG path data')
+        if (props.shape !== undefined) throw new OpError('Give d or shape, not both')
         L.d = v.trim()
+        // data that's been edited is no longer what a shape makes (R22)
+        if (l.type === 'path') delete l.shape
         break
       case 'text':
         if (l.type === 'text') l.runs = [{ ...(l.runs[0] ?? { font: DEFAULT_FONT, size: 24 }), text: text('text', v) }]
@@ -543,12 +824,12 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
       }
       case 'weight': {
         const n = number('weight', v, 1, 1000)
-        runs(r => (r.font = { ...r.font, weight: n }))
+        runs(r => (r.font = otherFace(r.font, { weight: n })))
         break
       }
       case 'italic': {
         const style = bool('italic', v) ? 'italic' : 'normal'
-        runs(r => (r.font = { ...r.font, style }))
+        runs(r => (r.font = otherFace(r.font, { style })))
         break
       }
       case 'color': {
@@ -567,6 +848,9 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         break
       case 'mode':
         L.mode = oneOf('mode', v, ['box', 'point'] as const)
+        break
+      case 'onPath':
+        if (l.type === 'text') writeOnPath(l, v)
         break
       case 'data': {
         // an image comes in at its own size, or keeps its shape when only one side is given
@@ -606,8 +890,16 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         L.route = oneOf('route', v, ['straight', 'orthogonal'] as const)
         break
       case 'arrow':
-        L.arrow = oneOf('arrow', v, ['end', 'both', 'none'] as const)
+        if (l.type === 'connector') L.arrow = oneOf('arrow', v, ['end', 'both', 'none'] as const)
+        else {
+          // a line's or path's default is none, so none is left out (R21)
+          const a = oneOf('arrow', v, ['start', 'end', 'both', 'none'] as const)
+          if (a === 'none') delete L.arrow
+          else L.arrow = a
+        }
         break
+      case 'shape':
+        break // after the loop, once a new size is in
       case 'points':
         if (v === null || v === 'none') delete L.points
         else if (Array.isArray(v)) {
@@ -621,17 +913,103 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
     if (l.type !== 'instance') throw new OpError('Only an instance has overrides')
     L.overrides = overridesOf(doc, componentOf(doc, l.component), props.overrides)
   }
+  // text along a path is point text, one line (R28); reading would make it point text, so box is refused
+  if (l.type === 'text' && l.onPath && l.mode === 'box') throw new OpError(ON_PATH_POINT)
+  if (l.type === 'path' && props.d !== undefined) {
+    // new data that already fills the size it's given in the same set (a node edit: data and its box) isn't scaled to the old box
+    const b = pathBounds(parsePath(l.d))
+    const [fw, fh] = b ? [b.x + b.w, b.y + b.h] : [0, 0]
+    if (w !== undefined && Math.abs(w - fw) < 0.01) [l.width, w] = [Math.min(MAX_SIZE, w), undefined]
+    if (h !== undefined && Math.abs(h - fh) < 0.01) [l.height, h] = [Math.min(MAX_SIZE, h), undefined]
+  }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
+  if (props.shape !== undefined) writeShape(l, props.shape)
+  // a path left open has no inside or outside, and reading would drop the border alignment: it goes now (R15)
+  if (l.type === 'path' && l.strokeAlign && !closedPath(l.d)) delete l.strokeAlign
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
 }
 
+const ON_PATH_POINT = "Text along a path is point text, so it can't be box text."
+
+/** A path's box in its own coordinates: from 0,0 to the far edge of what it draws. */
+export function pathBox(dpath: string, key = 'd'): Box {
+  const segs = parsePath(dpath)
+  if (!segs.length) throw new OpError(`${key} must be SVG path data`)
+  const b = pathBounds(segs)
+  // sizes are clamped as everywhere else (the data draws where it is, whatever the box says)
+  return { x: 0, y: 0, w: b ? Math.min(MAX_SIZE, Math.max(0, b.x + b.w)) : 0, h: b ? Math.min(MAX_SIZE, Math.max(0, b.y + b.h)) : 0 }
+}
+
 /**
- * Point text takes the size of its lines; box text keeps its width and, when no height was given, takes the height its
- * lines need. Measured with the design's fonts when there are any, else estimated.
+ * Puts text along a path, or takes it off (R28). `{ d, offset? }` makes it point text whose box is the path's (from 0,0
+ * to the far edge of what it draws, as a path layer's); an offset given alone moves text already on a path. `none` (or
+ * null) takes it off, and the text is fitted as point text again.
+ */
+function writeOnPath(l: TextLayer, v: unknown): void {
+  if (v === null || v === 'none') {
+    // text on a path is already point text, so it stays point text, fitted to its line after the loop
+    delete l.onPath
+    return
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('onPath must be an object like { "d": "M0 0L200 0" }, or none')
+  const given = v as Record<string, unknown>
+  if (given.d === undefined && !l.onPath) throw new OpError('onPath needs d (SVG path data in the box)')
+  const next: TextOnPath = { d: l.onPath?.d ?? '' }
+  if (given.d !== undefined) {
+    if (typeof given.d !== 'string') throw new OpError('onPath d must be SVG path data')
+    const b = pathBox(given.d, 'onPath d')
+    next.d = given.d.trim()
+    l.width = b.w
+    l.height = b.h
+  }
+  const offset = given.offset === undefined ? l.onPath?.offset : given.offset === null ? undefined : coord('onPath offset', given.offset)
+  if (offset) next.offset = offset
+  l.onPath = next
+  l.mode = 'point'
+}
+
+/**
+ * Sets a path's shape (R22): the given fields merged over the path's old shape, then its data made again at its size.
+ * `none` (or null) takes the shape away and keeps the data. A path with no shape needs a kind to start one.
+ */
+function writeShape(l: Layer, v: unknown): void {
+  if (l.type !== 'path') throw new OpError('Only a path has a shape')
+  if (v === null || v === 'none') {
+    delete l.shape
+    return
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('shape must be an object like { "count": 6 }')
+  const given = v as Record<string, unknown>
+  const kind = given.kind === undefined ? l.shape?.kind : oneOf('shape kind', given.kind, SHAPE_KINDS)
+  if (!kind) throw new OpError('shape needs a kind: polygon or star')
+  let count = l.shape?.count ?? (kind === 'star' ? 5 : 3)
+  if (given.count !== undefined) {
+    const c = typeof given.count === 'string' && given.count.trim() !== '' ? Number(given.count) : given.count
+    if (typeof c !== 'number' || !Number.isInteger(c) || c < 3 || c > MAX_SHAPE_COUNT) throw new OpError(TOO_LONG.shape)
+    count = c
+  }
+  // a ratio is checked whatever the kind, but only a star keeps one
+  let ratio = l.shape?.ratio ?? DEFAULT_STAR_RATIO
+  if (given.ratio !== undefined) {
+    const r = typeof given.ratio === 'string' && given.ratio.trim() !== '' ? Number(given.ratio) : given.ratio
+    if (typeof r !== 'number' || !(r >= 0.01 && r <= 1)) throw new OpError('shape ratio must be from 0.01 to 1')
+    ratio = r
+  }
+  const spec: ShapeSpec = kind === 'star' ? { kind, count, ratio } : { kind, count }
+  l.shape = spec
+  l.d = shapePath(spec, fin(l.width, 0), fin(l.height, 0))
+}
+
+/**
+ * Point text takes the size of its lines (text along a path keeps its path's box); box text keeps its width and, when
+ * no height was given, takes the height its lines need. Measured with the design's fonts when there are any, else
+ * estimated.
  */
 function fitText(doc: DesignDoc, l: TextLayer, props: Record<string, unknown>): void {
+  // text along a path keeps the path's box, whatever its text (R28)
+  if (l.onPath) return
   const point = l.mode === 'point'
   if (!point && (props.height !== undefined || (!TEXT_PROPS.some(k => k in props) && props.width === undefined))) return
   let width: number

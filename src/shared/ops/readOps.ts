@@ -1,7 +1,7 @@
 import type { AgentOp } from '../types'
 
 /** Ops that only look, for every kind. */
-const READS = new Set(['read', 'info', 'find', 'outline', 'get', 'sheets', 'charts', 'rules', 'merges', 'comments', 'export'])
+const READS = new Set(['read', 'info', 'find', 'outline', 'get', 'sheets', 'charts', 'rules', 'merges', 'comments', 'export', 'icons'])
 
 /**
  * Whether an op only looks and never changes the file. Reads skip a design's file lock on disk, aren't logged or sent

@@ -63,7 +63,9 @@ export function newDesign(preset: string): Design {
       }
     ],
     components: [],
-    styles: { colors: [], text: [] }
+    styles: { colors: [], text: [] },
+    // a logo's text exports as outlines, so it never depends on fonts the reader lacks
+    ...(key.toLowerCase() === 'logo' ? { textAsOutlines: true } : {})
   }
 }
 

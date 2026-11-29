@@ -5,7 +5,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import type { Artboard, Layer, TextLayer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { type Handle, apply, handlePoints, hitTest, marquee, placeAll, resizeBox, resizeProps } from '../src/renderer/src/design/selection'
+import { type Handle, apply, handlePoints, hitTest, marquee, placeAll, resizeBox, resizeProps, rotateHandle, rotationFor } from '../src/renderer/src/design/selection'
 
 // The design canvas's hit testing and handle math: pure, in artboard coordinates.
 
@@ -189,4 +189,57 @@ test('resizing point text makes it box text at the dragged width, and the op kee
 
   // box text and other layers keep their mode: a width alone
   assert.deepEqual(resizeProps(box, resizeBox(box, 'e', [400, 150], [420, 150], false)), { width: 320 })
+
+  // text along a path stays point text: its path scales with the box (R28)
+  const along = { ...point, width: 200, height: 0, onPath: { d: 'M0 0L200 0' } }
+  const ap = resizeProps(along, resizeBox(along, 'e', [300, 100], [400, 100], false))
+  assert.deepEqual(ap, { width: 300 })
+})
+
+const placedOf = (b: Artboard, id: string) => placeAll(b.layers, b).find(p => p.layer.id === id)!
+
+test('rotationFor turns a layer by the angle the pointer sweeps around its center, Shift snapping to 15 degrees', () => {
+  const p = placedOf(board(rect('r', 0, 0, 100, 100)), 'r')
+  assert.equal(rotationFor(p, [50, 0], [100, 50], false), 90)
+  const a = ((-90 + 47) * Math.PI) / 180
+  const to: [number, number] = [50 + 100 * Math.cos(a), 50 + 100 * Math.sin(a)]
+  assert.equal(rotationFor(p, [50, 0], to, true), 45)
+  assert.equal(rotationFor(p, [50, 0], to, false), 47)
+})
+
+test("rotationFor nets out a group's turn", () => {
+  const p = placedOf(board(group('g', [rect('r', 0, 0, 100, 100)], { rotation: 30 })), 'r')
+  const handle = rotateHandle(p, 1)
+  const c = apply(p.matrix, [50, 50])
+  // the pointer straight right of the center: the layer is drawn at 90, 30 of it the group's
+  assert.equal(rotationFor(p, handle, [c[0] + 80, c[1]], false), 60)
+})
+
+test('rotationFor wraps into (-180, 180]', () => {
+  const p = placedOf(board(rect('r', 0, 0, 100, 100, { rotation: 170 })), 'r')
+  const from = rotateHandle(p, 1)
+  const c = apply(p.matrix, [50, 50])
+  const ang = Math.atan2(from[1] - c[1], from[0] - c[0]) + (20 * Math.PI) / 180
+  assert.equal(rotationFor(p, from, [c[0] + 100 * Math.cos(ang), c[1] + 100 * Math.sin(ang)], false), -170)
+  const q = placedOf(board(rect('r', 0, 0, 100, 100)), 'r')
+  assert.equal(rotationFor(q, [50, 0], [50, 100], false), 180)
+})
+
+test('rotateHandle sits 24 screen pixels past the top edge as drawn', () => {
+  close(rotateHandle(placedOf(board(rect('r', 0, 0, 100, 100)), 'r'), 1), [50, -24])
+  close(rotateHandle(placedOf(board(rect('r', 0, 0, 100, 100)), 'r'), 2), [50, -12])
+  close(rotateHandle(placedOf(board(rect('r', 0, 0, 100, 100, { rotation: 90 })), 'r'), 1), [124, 50])
+})
+
+test('rotationFor follows the pointer inside a mirrored group', () => {
+  const g = group('g', [rect('r', 0, 0, 100, 100)], { scaleX: -1 })
+  const b = board(g)
+  const p = placedOf(b, 'r')
+  const c = apply(p.matrix, [50, 50])
+  // the pointer swept a quarter turn clockwise, from above the center to its right
+  const rot = rotationFor(p, rotateHandle(p, 1), [c[0] + 80, c[1]], false)
+  assert.equal(rot, -90)
+  const turned = placeAll([group('g', [rect('r', 0, 0, 100, 100, { rotation: rot })], { scaleX: -1 })])[1]
+  const top = apply(turned.matrix, [50, 0])
+  assert.ok(top[0] > c[0] + 40 && Math.abs(top[1] - c[1]) < 1e-6, 'the drawn top edge points right: ' + top)
 })

@@ -38,41 +38,122 @@ Every op takes `artboard`: an id or a name only one artboard has (default: the f
 `layers`, a list or names separated by commas): an id, a Group/Child path or a name only one layer on the artboard has.
 A name that matches nothing fails and lists the artboard's layers. Coordinates are px from the artboard's top left.
 Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint object (`{ type: "color", color }`, or
-`{ type: "linear" | "radial", stops: [{ offset, color }], angle? }`). Each edit, or a whole `apply` batch, is one undo step.
+`{ type: "linear" | "radial", stops: [{ offset, color }], angle? }`; offsets 0 to 1, at least two stops, `angle` in
+degrees with 0 left to right and 90 top to bottom). A paint object can also be given as JSON text, so `--fill
+'{"type":"linear","stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}]}'` works on a command line. Each
+edit, or a whole `apply` batch, is one undo step.
 - `read { format?: "text", allArtboards? }` -> `{ artboard, artboards, layers, styles, components }` with one line per
   layer (`id  name  type  x,y wxh  "text"  flags`, indented by depth), or `{ content }` as plain lines with format "text"
 - `info` -> `{ artboards, layers }`
-- `export { format?: "svg" | "png", width?, scale?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
-  the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. With "png" it's drawn
+- `export { format?: "svg" | "png" | "pdf", width?, scale?, outlines?, title?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
+  the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. `outlines: true` draws
+  text as outlines and `false` keeps it live; left out, SVG follows the design's `textAsOutlines` (see `settings`).
+  With "png" it's drawn
   as the editor draws it, sized to the PNG's pixels (`width` or the artboard's, times `scale` 1 or 2, at most 16,384 px
-  a side), for the app to turn into a PNG (`gdocs design export --format png` does that). With `plan: true` nothing is
+  a side), for the app to turn into a PNG (`gdocs design export --format png` does that). With "pdf" it gives
+  `{ html, pictures, notes, leftOut? }` for every artboard (or the one named): the page the app prints, titled `title`
+  (the PDF's title; up to 200 characters), one page per artboard at its own size, with fonts embedded whenever their
+  license allows (whatever the design's setting) and outlines otherwise, everything outlined only with `outlines:
+  true`; the layers with a shadow or blur and painted layers are 300 dpi pictures the app draws first, and `notes` says
+  what was drawn as shapes or pictures and why (`gdocs design export --format pdf` does all of that). With `plan: true` nothing is
   drawn: `{ artboards: [{ id, name, width, height }] }` gives every artboard (or the one named) at its export size.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
-- `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, text, image, group, instance,
-  connector. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
-  locked, fill, stroke, strokeWidth, dash, shadow `{ x, y, blur, color }`, blur, timing `{ start?, end? }`. Then by type:
-  radius (rect); d (path, SVG path data); text, runs, font, size, weight, italic, color, align, valign, mode (box or
-  point), letterSpacing, lineHeight, outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
-  component, overrides (instance); from, to, label, route, arrow, points (connector)
+- `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,
+  group, instance, connector. A polygon or star is a path made from a `shape` (it takes `shape` and no `d`): 3 sides
+  or 5 points to begin with, in a 100 x 100 box unless props give another. Props on every layer: name, x, y, width (w), height (h), rotation, scaleX, scaleY, opacity, blend, visible,
+  locked, fill, stroke, strokeWidth, dash, cap ("butt", "round" or "square"), join ("miter", "round" or "bevel"), shadows
+  (a list of up to 8 `{ x, y, blur, spread?, color, inner? }`, drawn in order with the first lowest, or "none"; `spread`
+  in px grows a shadow or shrinks it when negative, `inner: true` draws it inside the layer; one plain drop shadow is
+  stored as `shadow`, anything else as `shadows`), shadow (one shadow, the same as a list of one), blur, timing
+  `{ start?, end? }`. Then by type: strokeAlign (rect, ellipse and closed path: "center",
+  "inside" or "outside", where the border sits on the outline; an open path takes only "center", and text, lines and
+  connectors draw it centered); radius
+  (rect: a number, or four numbers `[tl, tr, br, bl]` or "8 8 0 0" for corners that differ; four equal ones are
+  stored as one radius, others as `radii`); d (path, SVG path data); arrow (line and path: "none", "start", "end" or
+  "both", an arrowhead 4 stroke widths long in the stroke's color, at the start of the first subpath and the end of
+  the last); shape (path: `{ kind?: "polygon" | "star", count?: 3 to 100, ratio?: 0.01 to 1 }`, the sides or points
+  and a star's inner radius over its outer, 0.382 to begin with. It's merged over the path's old shape and `d` is made
+  again to fill the box, the first point at the top middle; a path with no shape needs a `kind`, and "none" takes the
+  shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
+  new width or height scales `d` and keeps the shape. When `d` and a width or height come in one set and the new `d`
+  already reaches that size, it isn't scaled again; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
+  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
+  component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
-  and sets its text, fill, stroke, visible or image for that instance only
+  and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
 - `delete { layer, allArtboards? }` -> `{ ids }` (connectors left joining nothing go too)
 - `move { layer, to: "front" | "back" | "forward" | "backward" | { parent, index? }, allArtboards? }` -> `{ ids }`
   (`parent` "" is the top of the artboard; `index` 0 is the back)
 - `group { layers, name? }` -> `{ id }`, `ungroup { layer }` -> `{ ids, note? }`
+- `boolean { layers, operation: "union" | "subtract" | "intersect" | "exclude", name? }` -> `{ id }`: two or more
+  rects, ellipses, paths or text (rotated, scaled or in groups) become one path where the bottom one was, with its
+  name (or `name`), fill, stroke (with its width, dash, alignment, caps and joins), opacity and blend; the others are
+  deleted. Borders never change the shape a boolean makes. They're worked bottom to top: subtract
+  takes every layer above away from the bottom one. A result with nothing left is refused
+- `mask { layers, name? }` -> `{ id }` groups layers (as `group` does) so the bottom one masks the rest (`clip`);
+  `unmask { layer }` -> `{ id }` stops a group masking
+- `component { action: "create", layers, name? }` -> `{ component, id }` makes the layers (siblings) a component, whose
+  root is a group where they were, and puts an instance of it in their place, so the artboard looks the same. A
+  connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into
+  a group of copies (new ids) with its overrides applied. `{ action: "rename", component, name }` and
+  `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
+- `flip { layers, axis: "x" | "y" }` -> `{ ids, note? }` mirrors layers in place inside their drawn frame: x
+  flips them horizontally, y vertically. Each one's scaleX (or scaleY) and rotation are negated and it moves to its
+  mirrored place, so flipping again puts it back. A layer in a rotated group flips along the group's axes. Connectors
+  follow their ends, so they're left out (noted); only connectors is refused. `read` flags a layer "flipped
+  horizontally" or "flipped vertically"
+- `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
+  `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow (a closed path takes only "none",
+  which clears one; a connector takes end, both or none, so a line's "none" takes a connector's arrowhead off and a
+  line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), opacity, blend, shadows, blur, radius, and
+  for text font, size, weight, italic, letterSpacing, lineHeight, underline, strike and caps (a text's color is its fill). From a layer,
+  letterSpacing, underline, strike and caps are always copied (off when it sets none) but lineHeight only when its text sets one, so text without
+  one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
+  take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
+  `style`
+- `textPath { layer, text?, keep? }` -> `{ id }` puts text along the outline of a rect, ellipse or path, as a new text
+  layer just above it with its box, rotation and scale, in Arial 24 px, centered. A rect's or ellipse's outline starts
+  at the middle of its bottom and runs clockwise, so centered text sits on top of it, upright; a path's is its first
+  subpath as drawn. Set align to left and give `onPath` an offset to start the text elsewhere. The text is `text`, or
+  "Text along a path". It stays text
+  you can edit, and `onPath` changes it later. The shape goes unless `keep`. Anything else is refused ("Text goes along
+  a rectangle, an ellipse or a path."). `read` flags it "along a path"
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
 - `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
   preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side
-- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name }` -> `{ colors, text }`
-- `svg { svg, name?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning it
-  (`removed` says what went); `svg { get: layer | true }` -> `{ svg }`
+- `guide { action: "add", axis: "x" | "y", at }` -> `{ index }`, `{ action: "move", index, at }` -> `{ index }`,
+  `{ action: "remove", index }` -> `{ index }`, `{ action: "clear" }`: the artboard's ruler guides, at most 1,000. x is a
+  vertical line `at` px from the left, y a horizontal one `at` px down; `at` is rounded to 0.01. They're numbered from
+  0 in the order they were added (`read` lists them in `artboards` as `guides`, and the text artboard line ends with
+  ", 3 guides"). Guides help the person line things up on the canvas; nothing else draws them, not even an export
+- `grid { size?, columns?, rows?, color?, none? }` -> `{ grid }`: the artboard's layout grid, merged over the one it
+  has. `size` (1 to 1,000) draws square lines that far apart; `columns` and `rows` are `{ count, gutter?, margin? }` or
+  "count,gutter,margin" (count 1 to 1,000, gutter and margin in px), sharing what's left between the margins equally;
+  `color` is the tint (`#ff00001a` when left out). null takes one part away. `none: true`, given on its own, takes the
+  whole grid away and returns `{}`. A grid that comes out as it was, like a guide moved to where it is, records no
+  step. The artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
+- `settings { textAsOutlines: true | false }` -> `{ textAsOutlines }`: whether SVG exports draw text as outlines
+  (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
+  records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>
+  --text-as-outlines on|off`
+- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
+  (a rename moves every layer that uses the style to the new name)
+- `svg { svg, name?, asOne?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning
+  it (`removed` says what went). A clip path that covers everything it clips is dropped. `asOne: true` places all of it
+  as one SVG layer the size of its view box instead, for SVG too big to turn into layers ("This SVG is too large to
+  convert."); it keeps the import limits of 5 MB and 50,000 elements. `svg { get: layer | true }` -> `{ svg }`
 - `diagram { name?, spec | text }` -> `{ id, nodes, links, containers, note? }` lays a diagram out for you. `text` has one
-  item per line: `node <id>: <label> [in <box>]`, `box <id>: <label> [in <box>]`, `<from> -> <to> [: <label>]`,
-  `diagram <name>` and `direction right|down|left|up`. `spec` is `{ name, direction?, spacing?, nodes: [{ id, label,
-  in? }], links: [{ from, to, label? }], containers?: [{ id, label, in? }] }`. `nodes` and `containers` map spec ids to
-  layer ids. The same name again redraws that diagram
+  item per line: `node <id>: <label> [in <box>] [icon <name>]`, `box <id>: <label> [in <box>]`,
+  `<from> -> <to> [: <label>]`, `diagram <name>` and `direction right|down|left|up`. `spec` is `{ name, direction?,
+  spacing?, nodes: [{ id, label, in?, icon? }], links: [{ from, to, label? }], containers?: [{ id, label, in? }] }`.
+  `nodes` and `containers` map spec ids to layer ids. The same name again redraws that diagram. An icon is one of the
+  built-in Lucide icons `icons` lists; any other name fails and lists some. In lines, a node's last two words
+  "icon <word>" always name an icon, so a label that ends that way needs `spec`. A node with an icon is 36 px wider and draws
+  the "Diagram node with icon" component, its icon set by its override of the Icon path's `d`. A layout that takes over
+  30 seconds is stopped ("Laying out this diagram took over 30 seconds, so it was stopped.")
+- `icons` -> `{ icons }`: the names of the icons a diagram node can show (`gdocs design icons`)
 - `tidy { diagram?, unpin? }` -> the same: lays a diagram out again around nodes moved by hand (`unpin` moves them too)
 - `apply { ops }` -> `{ results }`: up to 1,000 ops in order as one step; the first failure stops it with
   "op <n>: <message>" and changes nothing

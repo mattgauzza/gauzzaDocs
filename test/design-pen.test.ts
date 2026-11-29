@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { Point } from '../src/shared/design/geometry'
+import { newDesign } from '../src/shared/design/model'
+import type { DesignFile, Layer } from '../src/shared/design/types'
+import { applyDesignOp } from '../src/shared/ops/design'
+import {
+  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, penPress, toLayerPath
+} from '../src/renderer/src/design/pen'
+import { apply, ownMatrix } from '../src/renderer/src/design/selection'
+import { TextSessions } from '../src/renderer/src/design/textSession'
+
+// The pen's pure part: anchors with handles to path data in a layer's own box, and back; and the edits made to them.
+
+type PathLayer = Extract<Layer, { type: 'path' }>
+const near = (a: number, b: number, tol = 0.01) => assert.ok(Math.abs(a - b) <= tol, `${a} is not within ${tol} of ${b}`)
+const samePoint = (a: Point | undefined, b: Point | undefined) => {
+  assert.ok(a && b, `${a} vs ${b}`)
+  near(a![0], b![0])
+  near(a![1], b![1])
+}
+const sameAnchors = (a: Anchor[], b: Anchor[]) => {
+  assert.equal(a.length, b.length)
+  a.forEach((p, i) => {
+    near(p.x, b[i].x)
+    near(p.y, b[i].y)
+    for (const k of ['in', 'out'] as const) {
+      assert.equal(!!p[k], !!b[i][k], `${k} of anchor ${i}`)
+      if (p[k]) samePoint(p[k], b[i][k])
+    }
+  })
+}
+const boxOf = (l: { x: number; y: number; width: number; height: number }) => ({ x: l.x, y: l.y, w: l.width, h: l.height })
+
+test('two corner anchors make a line in a box 100 wide and flat', () => {
+  const r = toLayerPath([{ x: 0, y: 0 }, { x: 100, y: 0 }], false)
+  assert.equal(r.d, 'M0 0L100 0')
+  assert.deepEqual([r.x, r.y, r.width, r.height], [0, 0, 100, 0])
+})
+
+test('the box is the path\'s own bounds, and d is in the box\'s coordinates', () => {
+  const r = toLayerPath([{ x: 50, y: 70 }, { x: 150, y: 120 }], false)
+  assert.deepEqual([r.x, r.y, r.width, r.height], [50, 70, 100, 50])
+  assert.equal(r.d, 'M0 0L100 50')
+})
+
+test('a dragged second anchor gives a curve, and the box takes in its bulge', () => {
+  const r = toLayerPath([{ x: 0, y: 0 }, { x: 100, y: 0, in: [60, -80] }], false)
+  assert.match(r.d, /C/)
+  assert.ok(r.y < -20, `the box starts above the anchors (${r.y})`)
+  assert.ok(r.height > 20)
+  // the curve's highest point (not the control point) sets the box
+  assert.ok(r.y > -80)
+})
+
+test('a closed path ends in Z, and a closing curve is written out', () => {
+  const r = toLayerPath([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], true)
+  assert.equal(r.d, 'M0 0L100 0L100 100Z')
+  const c = toLayerPath([{ x: 0, y: 0, in: [-20, 50] }, { x: 100, y: 0 }, { x: 100, y: 100, out: [50, 150] }], true)
+  assert.match(c.d, /C[^Z]*Z$/)
+})
+
+test('anchors come back from the path data they made (open)', () => {
+  const a: Anchor[] = [{ x: 10, y: 20, out: [40, -10] }, { x: 100, y: 60, in: [80, 0], out: [120, 120] }, { x: 20, y: 90 }]
+  const r = toLayerPath(a, false)
+  const back = anchorsOf(r.d, boxOf(r))
+  assert.equal(back?.length, 1)
+  assert.equal(back![0].closed, false)
+  sameAnchors(back![0].anchors, a)
+})
+
+test('anchors come back from closed path data, including a closing curve', () => {
+  const a: Anchor[] = [{ x: 0, y: 0, in: [-30, 40] }, { x: 100, y: 0, out: [140, 20] }, { x: 100, y: 100 }]
+  const r = toLayerPath(a, true)
+  const back = anchorsOf(r.d, boxOf(r))
+  assert.equal(back?.length, 1)
+  assert.equal(back![0].closed, true)
+  sameAnchors(back![0].anchors, a)
+})
+
+test('two subpaths, one open and one closed, round trip', () => {
+  const subs: Sub[] = [
+    { anchors: [{ x: 0, y: 0 }, { x: 50, y: 10, in: [30, 40] }], closed: false },
+    { anchors: [{ x: 100, y: 100 }, { x: 160, y: 100, in: [140, 70] }, { x: 160, y: 160 }], closed: true }
+  ]
+  const r = layerPathOf(subs)
+  const back = anchorsOf(r.d, boxOf(r))!
+  assert.equal(back.length, 2)
+  subs.forEach((s, i) => {
+    assert.equal(back[i].closed, s.closed)
+    sameAnchors(back[i].anchors, s.anchors)
+  })
+})
+
+test('data written by hand: quadratics become cubics, arcs convert, and a line back to the start closes', () => {
+  const q = anchorsOf('M0 0Q50 100 100 0', { x: 0, y: 0 })!
+  assert.equal(q[0].anchors.length, 2)
+  samePoint(q[0].anchors[0].out, [100 / 3, 200 / 3])
+  samePoint(q[0].anchors[1].in, [200 / 3, 200 / 3])
+  const arc = anchorsOf('M0 0A50 50 0 0 1 100 0', { x: 0, y: 0 })!
+  assert.ok(arc[0].anchors.length >= 2)
+  assert.ok(arc[0].anchors.some(p => p.out || p.in), 'an arc has handles')
+  const sq = anchorsOf('M0 0L10 0L10 10L0 0Z', { x: 0, y: 0 })!
+  assert.equal(sq[0].closed, true)
+  assert.equal(sq[0].anchors.length, 3)
+})
+
+test('the box\'s corner is added back to the anchors', () => {
+  const b = anchorsOf('M0 0L10 5', { x: 30, y: 40 })!
+  assert.deepEqual(b[0].anchors.map(p => [p.x, p.y]), [[30, 40], [40, 45]])
+})
+
+test('data it can\'t edit gives null', () => {
+  assert.equal(anchorsOf('', { x: 0, y: 0 }), null)
+  assert.equal(anchorsOf('M5 5', { x: 0, y: 0 }), null)
+  assert.equal(anchorsOf('nonsense', { x: 0, y: 0 }), null)
+})
+
+test('moving an anchor takes its handles along', () => {
+  const a: Anchor[] = [{ x: 0, y: 0 }, { x: 50, y: 50, in: [40, 50], out: [60, 50] }, { x: 100, y: 0 }]
+  const m = moveAnchor(a, 1, [70, 80])
+  assert.deepEqual([m[1].x, m[1].y], [70, 80])
+  assert.deepEqual(m[1].in, [60, 80])
+  assert.deepEqual(m[1].out, [80, 80])
+  assert.deepEqual(a[1], { x: 50, y: 50, in: [40, 50], out: [60, 50] }, 'the input is left alone')
+})
+
+test('a mirrored handle keeps the other one opposite, at its own length, on the line through the anchor', () => {
+  const a: Anchor[] = [{ x: 50, y: 50, in: [30, 50], out: [80, 50] }]
+  const m = moveHandle(a, 0, 'out', [50, 120], true)
+  assert.deepEqual(m[0].out, [50, 120])
+  const inn = m[0].in!
+  // the other handle was 20 long and now points straight up from the anchor
+  near(inn[0], 50)
+  near(inn[1], 30)
+  // on the line through the anchor and the dragged handle
+  const cross = (m[0].out![0] - 50) * (inn[1] - 50) - (m[0].out![1] - 50) * (inn[0] - 50)
+  near(cross, 0)
+})
+
+test('a mirrored handle with no partner makes one as long as itself', () => {
+  const m = moveHandle([{ x: 10, y: 10 }], 0, 'out', [40, 50], true)
+  samePoint(m[0].in, [-20, -30])
+})
+
+test('without the mirror the other handle stays', () => {
+  const a: Anchor[] = [{ x: 50, y: 50, in: [30, 50], out: [80, 50] }]
+  const m = moveHandle(a, 0, 'in', [50, 0], false)
+  assert.deepEqual(m[0].in, [50, 0])
+  assert.deepEqual(m[0].out, [80, 50])
+  const none = moveHandle([{ x: 0, y: 0 }], 0, 'out', [30, 30], false)
+  assert.equal(none[0].in, undefined)
+})
+
+test('a handle dragged onto its anchor is gone', () => {
+  const m = moveHandle([{ x: 5, y: 5, out: [9, 9] }], 0, 'out', [5, 5], false)
+  assert.equal(m[0].out, undefined)
+})
+
+test('smooth anchors are the ones whose handles are opposite', () => {
+  assert.equal(isSmooth({ x: 0, y: 0, in: [-10, 0], out: [30, 0] }), true)
+  assert.equal(isSmooth({ x: 0, y: 0, in: [-10, 0], out: [0, 30] }), false)
+  assert.equal(isSmooth({ x: 0, y: 0, out: [30, 0] }), false)
+  assert.equal(isSmooth({ x: 0, y: 0 }), false)
+})
+
+test('deleting the middle of three anchors leaves two', () => {
+  const a: Anchor[] = [{ x: 0, y: 0 }, { x: 50, y: 50 }, { x: 100, y: 0 }]
+  const d = deleteAnchor(a, 1)
+  assert.deepEqual(d.map(p => [p.x, p.y]), [[0, 0], [100, 0]])
+  assert.equal(a.length, 3)
+})
+
+test('editing a turned path keeps the anchors you did not touch where they were drawn', () => {
+  const layer = { x: 100, y: 50, width: 200, height: 100, rotation: 30, scaleX: 1.5, scaleY: 1 }
+  const old = ownMatrix({ ...layer } as unknown as PathLayer)
+  const subs = anchorsOf('M0 0L200 0L200 100L0 100Z', { x: layer.x, y: layer.y })!
+  const before = subs[0].anchors
+  const moved = moveAnchor(before, 2, [340, 190])
+  const cx = layer.x + layer.width / 2
+  const cy = layer.y + layer.height / 2
+  const r = layerPathKeeping([{ anchors: moved, closed: true }], [old[0], old[1], old[2], old[3]], [cx, cy])
+  const after = ownMatrix({ ...layer, x: r.x, y: r.y, width: r.width, height: r.height } as unknown as PathLayer)
+  const back = anchorsOf(r.d, boxOf(r))![0].anchors
+  for (const i of [0, 1, 3]) {
+    const was = apply(old, [before[i].x, before[i].y])
+    const now = apply(after, [back[i].x, back[i].y])
+    near(now[0], was[0], 0.05)
+    near(now[1], was[1], 0.05)
+  }
+})
+
+test('an unturned path needs no such shift', () => {
+  const r = layerPathKeeping([{ anchors: [{ x: 10, y: 10 }, { x: 60, y: 40 }], closed: false }], [1, 0, 0, 1], [30, 30])
+  assert.deepEqual([r.x, r.y], [10, 10])
+})
+
+// ----- through the ops: what the canvas applies -----
+
+const fresh = (): { file: DesignFile; board: string } => {
+  const design = newDesign('instagram')
+  return { file: { design, assets: {} } as DesignFile, board: design.artboards[0].id }
+}
+const services = {}
+
+test('a pen path is one add with the stroke and no fill, and its box is the path\'s', async () => {
+  const { file, board } = fresh()
+  const p = toLayerPath([{ x: 40, y: 60 }, { x: 140, y: 60, out: [160, 100] }, { x: 90, y: 160 }], false)
+  const r = await applyDesignOp(file, { op: 'add', artboard: board, type: 'path', props: { d: p.d, x: p.x, y: p.y, stroke: '#000000', strokeWidth: 2, fill: 'none' } }, services)
+  const l = r.file!.design.artboards[0].layers[0] as PathLayer
+  assert.equal(l.type, 'path')
+  assert.equal(l.fill, null)
+  assert.equal(l.strokeWidth, 2)
+  assert.deepEqual([l.x, l.y], [p.x, p.y])
+  assert.equal(l.d, p.d)
+  near(l.width, p.width)
+  near(l.height, p.height)
+})
+
+test('a node edit is one set of d with the new box, and the data is kept as given', async () => {
+  const { file, board } = fresh()
+  const first = toLayerPath([{ x: 40, y: 60 }, { x: 140, y: 60 }, { x: 90, y: 160 }], true)
+  const added = await applyDesignOp(file, { op: 'add', artboard: board, type: 'path', props: { d: first.d, x: first.x, y: first.y } }, services)
+  const id = (added.result as { ids: string[] }).ids[0]
+  const l0 = added.file!.design.artboards[0].layers[0] as PathLayer
+  const subs = anchorsOf(l0.d, { x: l0.x, y: l0.y })!
+  // pull the lower anchor out to the right: the box grows both ways
+  const next = moveAnchor(subs[0].anchors, 2, [300, 220])
+  const p = toLayerPath(next, true)
+  const r = await applyDesignOp(added.file!, { op: 'set', artboard: board, layer: id, props: { d: p.d, x: p.x, y: p.y, width: p.width, height: p.height } }, services)
+  const l = r.file!.design.artboards[0].layers[0] as PathLayer
+  assert.equal(l.d, p.d, 'not scaled to the new box')
+  assert.deepEqual([l.x, l.y], [p.x, p.y])
+  near(l.width, p.width)
+  near(l.height, p.height)
+  assert.equal(r.file!.design.artboards[0].layers.length, 1)
+})
+
+test('a node edit of a path whose data sits off its origin (an import) keeps the shape where it was', async () => {
+  const { file, board } = fresh()
+  const added = await applyDesignOp(file, { op: 'add', artboard: board, type: 'path', props: { d: 'M20 20L120 20L120 80Z', x: 10, y: 10 } }, services)
+  const id = (added.result as { ids: string[] }).ids[0]
+  const l0 = added.file!.design.artboards[0].layers[0] as PathLayer
+  const subs = anchorsOf(l0.d, { x: l0.x, y: l0.y })!
+  const p = toLayerPath(moveAnchor(subs[0].anchors, 1, [140, 30]), true)
+  const r = await applyDesignOp(added.file!, { op: 'set', artboard: board, layer: id, props: { d: p.d, x: p.x, y: p.y, width: p.width, height: p.height } }, services)
+  const l = r.file!.design.artboards[0].layers[0] as PathLayer
+  const back = anchorsOf(l.d, { x: l.x, y: l.y })![0].anchors
+  samePoint([back[0].x, back[0].y], [30, 30])
+  samePoint([back[1].x, back[1].y], [140, 30])
+  samePoint([back[2].x, back[2].y], [130, 90])
+})
+
+test('setting d with a size that does not fit it still scales, as before', async () => {
+  const { file, board } = fresh()
+  const added = await applyDesignOp(file, { op: 'add', artboard: board, type: 'path', props: { name: 'P', d: 'M0 0L10 10' } }, services)
+  // new data 10 wide given with a width of 20: it doesn't fill that width, so it's scaled to it
+  const r = await applyDesignOp(added.file!, { op: 'set', artboard: board, layer: 'P', props: { d: 'M0 0L10 10', width: 20 } }, services)
+  assert.equal((r.file!.design.artboards[0].layers[0] as PathLayer).d, 'M0 0L20 10')
+})
+
+// ----- the text session's end takes the pen and node sessions with it -----
+
+test('ending the text sessions ends the other canvas sessions too, and a listener can be removed', async () => {
+  const host = { runsOf: () => null, apply: async () => null, changed() {}, say() {}, added() {}, doneDrawing() {} }
+  const texts = new TextSessions(host)
+  let ended = 0
+  const off = texts.onEnd(() => void ended++)
+  await texts.end()
+  assert.equal(ended, 1)
+  await texts.flush()
+  assert.equal(ended, 2)
+  off()
+  await texts.end()
+  assert.equal(ended, 2)
+})
+
+test('a pen press on another artboard finishes the path under way and starts a new one there', () => {
+  assert.equal(penPress(null, 'a'), 'start')
+  assert.equal(penPress({ board: 'a' }, 'a'), 'add')
+  assert.equal(penPress({ board: 'a' }, 'b'), 'switch')
+})

@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
+import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
+import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
 import { DEFAULT_FONT, list, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
 import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, refuseOpenDesign } from './common'
@@ -40,25 +42,52 @@ const propOptions = (c: Command) =>
     .option('--y <px>', 'top edge')
     .option('--w <px>', 'width')
     .option('--h <px>', 'height')
-    .option('--fill <paint>', 'fill: #rrggbb, style:<name> or none')
-    .option('--stroke <paint>', 'outline: #rrggbb, style:<name> or none')
+    .option('--fill <paint>', 'fill: #rrggbb, style:<name>, none or a gradient as JSON ({"type":"linear","stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}],"angle":90})')
+    .option('--stroke <paint>', 'outline: #rrggbb, style:<name>, none or a gradient as JSON, as for --fill')
     .option('--text <text>', 'text (text layers)')
     .option('--font <family>', 'font family (text layers)')
     .option('--size <px>', 'font size (text layers)')
-    .option('--radius <px>', 'corner radius (rectangles)')
+    .option('--radius <px>', 'corner radius (rectangles): one number, or four for top left, top right, bottom right and bottom left ("8 8 0 0")')
     .option('--image <path>', 'a PNG, JPEG, GIF or WebP file to show (image layers)')
     .option('--props <json>', 'any other properties as a JSON object ("-" = stdin, "@file"), e.g. {"opacity":0.5}')
 
+/** How much of a picture file is read to learn its size. */
+const HEAD_BYTES = 1024 * 1024
+
 /**
  * A picture file as the data an image takes (base64 in a data URL; the op checks what it is and its size). The CLI
- * reads it, so a photo never has to fit on a command line.
+ * reads it, so a photo never has to fit on a command line. Too big a file (MAX_IMAGE_FILE) or a header that says too
+ * many pixels is refused from the file's size and its first megabyte, before the whole of it is read.
  */
-function imageFile(file: string): string {
+export function imageFile(file: string): string {
+  const p = path.resolve(file)
+  const cantRead = new Error(`Can't read the image file ${file}.`)
+  let size: number
+  try {
+    size = fs.statSync(p).size
+  } catch {
+    throw cantRead
+  }
+  if (size > MAX_IMAGE_FILE) throw new Error(IMAGE_FILE_TOO_LARGE)
+  let head: Buffer
+  try {
+    const fd = fs.openSync(p, 'r')
+    try {
+      const buf = Buffer.alloc(Math.min(size, HEAD_BYTES))
+      head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0))
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    throw cantRead
+  }
+  const info = imageInfo(head)
+  if (info && info.width * info.height > MAX_IMAGE_PIXELS) throw new Error(IMAGE_TOO_MANY_PIXELS)
   let bytes: Buffer
   try {
-    bytes = fs.readFileSync(path.resolve(file))
+    bytes = fs.readFileSync(p)
   } catch {
-    throw new Error(`Can't read the image file ${file}.`)
+    throw cantRead
   }
   return `data:;base64,${bytes.toString('base64')}`
 }
@@ -113,8 +142,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, align, distribute, duplicate, artboard, ' +
-        'style, apply, svg, diagram, export. Name layers with --layer <id|name|Group/Child path>'
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
+        'artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -138,7 +167,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
         d
           .command('add <file>')
           .description('add a layer and print its id')
-          .requiredOption('--type <type>', 'rect | ellipse | line | path | text | image | group | instance | connector')
+          .requiredOption('--type <type>', 'rect | ellipse | line | path | polygon | star | text | image | group | instance | connector')
           .option('--parent <group>', 'a group to put it in (default: the top of the artboard)')
       )
     )
@@ -210,6 +239,36 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     layersOption(
       onArtboard(
         d
+          .command('boolean <file>')
+          .description(
+            'combine two or more rectangles, ellipses, paths or text into one path, where the bottom one was. subtract ' +
+              'takes the ones on top away from the bottom one'
+          )
+          .requiredOption('--op <operation>', 'union | subtract | intersect | exclude')
+          .option('--name <name>', "the result's name (default: the bottom one's)")
+      )
+    )
+  ).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'boolean', layers: o.layers, operation: o.op, name: o.name, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Combined them as ${r.id}.`)
+  })
+
+  liveOptions(
+    layersOption(onArtboard(d.command('mask <file>').description('group layers so the bottom one masks the rest').option('--name <name>', 'group name')))
+  ).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'mask', layers: o.layers, name: o.name, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Masked them as group ${r.id}.`)
+  })
+
+  liveOptions(layerOption(onArtboard(d.command('unmask <file>').description('stop a group clipping to its bottom layer')))).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'unmask', layer: o.layer, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Released the mask on ${r.id}.`)
+  })
+
+  liveOptions(
+    layersOption(
+      onArtboard(
+        d
           .command('align <file>')
           .description('line layers up along one edge or their middles')
           .requiredOption('--edge <edge>', 'left | center | right | top | middle | bottom')
@@ -229,6 +288,67 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   })
 
   liveOptions(
+    layersOption(
+      onArtboard(
+        d
+          .command('flip <file>')
+          .description('mirror layers in place: x flips them horizontally, y vertically. Flipping again puts them back')
+          .requiredOption('--axis <axis>', 'x (horizontal) or y (vertical)')
+      )
+    )
+  ).action(async (file: string, o) => {
+    if (o.axis !== 'x' && o.axis !== 'y') throw new Error('--axis must be x or y')
+    const r = (await ctx.run(design(file), { op: 'flip', layers: o.layers, axis: o.axis, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => said(r, `Flipped ${idsOf(r)}.`))
+  })
+
+  liveOptions(
+    layerOption(
+      onArtboard(
+        d
+          .command('text-path <file>')
+          .description(
+            'put text along the outline of a rectangle, ellipse or path. It stays text you can edit, and the shape goes ' +
+              'unless --keep. Change it later with set --props \'{"onPath":{...}}\''
+          )
+          .option('--text <text>', 'the text (default: Text along a path)')
+          .option('--keep', 'keep the shape under the text')
+      )
+    )
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'textPath', layer: o.layer, text: o.text, keep: o.keep ? true : undefined, artboard: o.artboard }
+    const r = (await ctx.run(design(file), op, o)) as Ids
+    ctx.out(r, () => `Put the text along a path as ${r.id}.`)
+  })
+
+  liveOptions(
+    layersOption(
+      onArtboard(
+        d
+          .command('copy-style <file>')
+          .description(
+            "give layers the look of another: its fill, stroke, opacity, blend, shadows, blur and radius, and for text its font, " +
+              'size, weight, color, underline, strikethrough and all caps. Each layer takes what its kind has'
+          )
+          .option('--from <layer>', 'the layer whose style to copy')
+          .option('--style <json>', 'the style as JSON properties instead, like {"fill":"#ff0000","opacity":0.5} ("-" or "@file" read it)')
+      )
+    )
+  ).action(async (file: string, o) => {
+    if ((o.from === undefined) === (o.style === undefined)) throw new Error('Give either --from (a layer) or --style (its properties)')
+    let style: unknown
+    if (o.style !== undefined) {
+      try {
+        style = JSON.parse(ctx.input(String(o.style)))
+      } catch (e) {
+        throw new Error(`--style must be a JSON object: ${(e as Error).message}`)
+      }
+    }
+    const r = (await ctx.run(design(file), { op: 'pasteStyle', layers: o.layers, from: o.from, style, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => `Pasted the style onto ${idsOf(r)}.`)
+  })
+
+  liveOptions(
     layerOption(
       onArtboard(
         d
@@ -241,6 +361,83 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   ).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'duplicate', layer: o.layer, dx: o.dx, dy: o.dy, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Made copy ${idsOf(r)}.`)
+  })
+
+  // ---------- guides and the layout grid (editor aids: they show on the canvas, never in an export) ----------
+  liveOptions(
+    onArtboard(
+      d
+        .command('guide <file>')
+        .description('add, move or remove ruler guides on an artboard. read --json lists them, numbered from 0. Guides show only in the editor')
+        .option('--add <axis:px>', 'a guide: x:<px> is a vertical line that far from the left, y:<px> a horizontal one that far down')
+        .option('--move <index:px>', 'move a guide, like 0:120')
+        .option('--remove <index>', 'remove a guide')
+        .option('--clear', 'remove every guide')
+    )
+  ).action(async (file: string, o) => {
+    const given = ['add', 'move', 'remove', 'clear'].filter(k => o[k] !== undefined)
+    if (given.length !== 1) throw new Error('Give one of --add, --move, --remove or --clear')
+    let op: AgentOp
+    if (o.add !== undefined) {
+      const m = /^\s*([xy])\s*:\s*(-?[\d.]+)\s*$/i.exec(String(o.add))
+      if (!m || !Number.isFinite(Number(m[2]))) throw new Error('--add takes x:<px> or y:<px>, like x:100')
+      op = { op: 'guide', action: 'add', axis: m[1].toLowerCase(), at: Number(m[2]) }
+    } else if (o.move !== undefined) {
+      const m = /^\s*(\d+)\s*:\s*(-?[\d.]+)\s*$/.exec(String(o.move))
+      if (!m || !Number.isFinite(Number(m[2]))) throw new Error('--move takes <index>:<px>, like 0:120')
+      op = { op: 'guide', action: 'move', index: Number(m[1]), at: Number(m[2]) }
+    } else if (o.remove !== undefined) op = { op: 'guide', action: 'remove', index: o.remove }
+    else op = { op: 'guide', action: 'clear' }
+    const r = (await ctx.run(design(file), { ...op, artboard: o.artboard }, o)) as { index?: number }
+    const index = op.index ?? r.index
+    const done = { add: `Added guide ${index}.`, move: `Moved guide ${index}.`, remove: `Removed guide ${index}.`, clear: 'Cleared the guides.' }
+    ctx.out(r, () => done[op.action as keyof typeof done])
+  })
+
+  /** Columns or rows as "count,gutter,margin" (gutter and margin may be left off). */
+  const track = (flag: string, v: unknown): { count: number; gutter: number; margin: number } => {
+    const parts = String(v).split(',').map(s => s.trim())
+    const nums = parts.map(Number)
+    if (parts.length > 3 || parts.some(s => s === '') || !nums.every(Number.isFinite)) throw new Error(`${flag} takes <count>,<gutter>,<margin>, like 12,20,40`)
+    return { count: nums[0], gutter: nums[1] ?? 0, margin: nums[2] ?? 0 }
+  }
+  liveOptions(
+    onArtboard(
+      d
+        .command('grid <file>')
+        .description("set an artboard's layout grid. What you leave out stays as it was. The grid shows only in the editor")
+        .option('--size <px>', 'square grid lines this far apart, 1 to 1000')
+        .option('--columns <count,gutter,margin>', 'columns, like 12,20,40: how many, the gap between them and the space at each side')
+        .option('--rows <count,gutter,margin>', 'rows, as columns')
+        .option('--color <hex>', 'the tint, like #ff00001a (the default)')
+        .option('--none', 'remove the layout grid')
+    )
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'grid', artboard: o.artboard }
+    if (o.none) op.none = true
+    else {
+      if (o.size !== undefined) op.size = o.size
+      if (o.columns !== undefined) op.columns = track('--columns', o.columns)
+      if (o.rows !== undefined) op.rows = track('--rows', o.rows)
+      if (o.color !== undefined) op.color = o.color
+      if (Object.keys(op).length === 2) throw new Error('Give --size, --columns, --rows, --color or --none')
+    }
+    const r = await ctx.run(design(file), op, o)
+    ctx.out(r, () => (o.none ? 'Removed the layout grid.' : 'Set the layout grid.'))
+  })
+
+  // ---------- the design's settings ----------
+  liveOptions(
+    d
+      .command('settings <file>')
+      .description('change a design setting. Text as outlines makes SVG exports draw text as shapes (on for logos). Inserts into documents always do, and a PDF embeds its fonts either way')
+      .option('--text-as-outlines <on|off>', 'on or off')
+  ).action(async (file: string, o) => {
+    const v = o.textAsOutlines === undefined ? undefined : String(o.textAsOutlines).toLowerCase()
+    if (v === undefined) throw new Error('Give --text-as-outlines on or off')
+    if (v !== 'on' && v !== 'off') throw new Error('--text-as-outlines must be on or off')
+    const r = await ctx.run(design(file), { op: 'settings', textAsOutlines: v === 'on' }, o)
+    ctx.out(r, () => `Text as outlines is ${v}.`)
   })
 
   // ---------- artboards ----------
@@ -278,12 +475,65 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       .option('--size <px>', 'with --text: font size')
       .option('--weight <n>', 'with --text: font weight, like 400 or 700')
       .option('--remove <name>', 'remove a style no layer uses')
+      .option('--rename <old=new>', 'rename a style; the layers that use it follow')
   ).action(async (file: string, o) => {
+    let rename: { from: string; to: string } | undefined
+    if (o.rename !== undefined) {
+      const eq = String(o.rename).indexOf('=')
+      if (eq < 1) throw new Error('--rename takes the old and new names: --rename "Old=New"')
+      rename = { from: String(o.rename).slice(0, eq).trim(), to: String(o.rename).slice(eq + 1).trim() }
+    }
     if (o.text === undefined && (o.font !== undefined || o.size !== undefined || o.weight !== undefined)) throw new Error('--font, --size and --weight go with --text <name>')
     const font = o.weight !== undefined ? { family: o.font ?? DEFAULT_FONT.family, weight: o.weight } : o.font
     const text = o.text === undefined ? undefined : { name: o.text, run: { font, size: o.size } }
-    const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove }, o)) as { colors: string[]; text: string[] }
+    const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove, rename }, o)) as { colors: string[]; text: string[] }
     ctx.out(r, () => `Color styles: ${r.colors.join(', ') || '(none)'}\nText styles: ${r.text.join(', ') || '(none)'}`)
+  })
+
+  // ---------- components ----------
+  // One command (like diagram), so the options mean the same before and after the action word.
+  liveOptions(
+    onArtboard(
+      d
+        .command('component <file> [designFile]')
+        .usage(
+          '[options] <file>\n       gdocs design component detach <file> --layer <ref>\n       gdocs design component rename <file> --component <ref> --name <name>\n' +
+            '       gdocs design component delete <file> --component <ref>'
+        )
+        .description(
+          'make a component from layers (--layers, --name) and put an instance in their place. "component detach" turns an ' +
+            'instance into a plain group, "component rename" and "component delete" (not while instances use it) change the library'
+        )
+        .option('--layers <refs>', 'layers separated by commas: ids, names or paths')
+        .option('--layer <ref>', 'with detach: the instance')
+        .option('--component <ref>', 'with rename or delete: the component, by id or name')
+        .option('--name <name>', 'the component\'s name (with rename: the new name)')
+    )
+  ).action(async (first: string, second: string | undefined, o) => {
+    const named = ['create', 'detach', 'rename', 'delete'].includes(first) && second !== undefined
+    const action = named ? first : 'create'
+    const file = design(named ? (second as string) : first)
+    const need = (key: string, flag: string): void => {
+      if (o[key] === undefined) throw new Error(`${action === 'create' ? 'Making a component' : `component ${action}`} needs ${flag}`)
+    }
+    if (action === 'create') need('layers', '--layers <refs>')
+    if (action === 'detach') need('layer', '--layer <ref>')
+    if (action === 'rename') {
+      need('component', '--component <ref>')
+      need('name', '--name <name>')
+    }
+    if (action === 'delete') need('component', '--component <ref>')
+    const r = (await ctx.run(
+      file,
+      { op: 'component', action, layers: o.layers, layer: o.layer, component: o.component, name: o.name, artboard: o.artboard },
+      o
+    )) as { component?: string; id?: string }
+    ctx.out(r, () =>
+      action === 'create' ? `Made component ${r.component} and put instance ${r.id} in place.`
+      : action === 'detach' ? `Detached it as group ${r.id}.`
+      : action === 'rename' ? `Renamed component ${r.component}.`
+      : `Deleted component ${r.component}.`
+    )
   })
 
   // ---------- batches ----------
@@ -314,7 +564,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       d
         .command('svg <file> [svg]')
         .description('import SVG as layers, cleaned first ("-" = stdin, "@logo.svg"; default: stdin), or print a layer as SVG with --get')
-        .option('--name <name>', 'name of the group it comes in as')
+        .option('--name <name>', 'name of the group it comes in as (or of the layer, with --as-one)')
+        .option('--as-one', 'place all of it as one SVG layer instead of turning it into layers (for SVG too big to convert)')
         .option('--x <px>', 'left edge')
         .option('--y <px>', 'top edge')
         .option('--parent <group>', 'a group to put it in')
@@ -326,10 +577,10 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       return ctx.out(r, () => r.svg)
     }
     design(file)
-    const op: AgentOp = { op: 'svg', svg: given(ctx, svg, 'the SVG'), name: o.name, x: o.x, y: o.y, parent: o.parent, artboard: o.artboard }
+    const op: AgentOp = { op: 'svg', svg: given(ctx, svg, 'the SVG'), name: o.name, asOne: o.asOne, x: o.x, y: o.y, parent: o.parent, artboard: o.artboard }
     const r = (await ctx.run(file, op, o)) as { id: string; removed: string[]; kept: string[] }
     ctx.out(r, () => {
-      const rows = [`Imported ${o.name ?? 'the SVG'} as group ${r.id}.`]
+      const rows = [`Imported ${o.name ?? 'the SVG'} as ${o.asOne ? 'one SVG layer' : 'group'} ${r.id}.`]
       if (r.removed.length) rows.push(`Cleaning removed ${list(r.removed)}.`)
       if (r.kept.length) rows.push('Notes:', ...r.kept.slice(0, 10).map(k => `  ${k}`), ...(r.kept.length > 10 ? [`  and ${r.kept.length - 10} more`] : []))
       return rows.join('\n')
@@ -345,7 +596,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
         .usage('[options] <file> [spec]\n       gdocs design diagram tidy <file> --name <name> [--unpin]')
         .description(
           'draw a diagram, laid out for you, from lines or JSON ("-" = stdin, "@file"; default: stdin). Lines: ' +
-            '"node <id>: <label> [in <box>]", "box <id>: <label>", "<from> -> <to> [: <label>]" and "direction down". ' +
+            '"node <id>: <label> [in <box>] [icon <name>]", "box <id>: <label>", "<from> -> <to> [: <label>]" and "direction down". ' +
             'The same name again redraws it. "diagram tidy <file>" lays it out again around nodes moved by hand'
         )
         .option('--name <name>', 'the diagram\'s name (or a "diagram <name>" line)')
@@ -367,36 +618,50 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     ctx.out(r, () => diagramText(r))
   })
 
+  // The icons a diagram node can show: the same list as the icons op, which needs no design to read it.
+  d.command('icons')
+    .description('list the icons a diagram node can show ("node <id>: <label> icon <name>"), one per line')
+    .action(() => {
+      const icons = Object.keys(ICONS)
+      ctx.out({ icons }, () => icons.join('\n'))
+    })
+
   // ---------- export ----------
   liveOptions(
     onArtboard(
       d
         .command('export <file>')
         .description(
-          'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it. ' +
-            'Fonts are not embedded in SVG'
+          'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it, ' +
+            'or all of them as one PDF with a page each, which needs it too. Fonts are not embedded in SVG; a PDF embeds ' +
+            'them when their license allows. SVG text is outlines when the design says so (logos do; see design settings), ' +
+            'live text otherwise'
         )
-        .option('--format <format>', 'svg or png', 'svg')
+        .option('--format <format>', 'svg, png or pdf', 'svg')
         .option('--scale <n>', 'png: 1 or 2, times the size')
         .option('--width <px>', 'width, keeping the shape (svg: the size it opens at; png: the pixels before --scale)')
+        .option('--outlines', 'svg and pdf: draw text as outlines, so it looks the same without its fonts')
+        .option('--live-text', 'svg: keep text as text, even in a logo')
         .option(
           '--out <path>',
           'a file, a folder (one ending in / is made) or "-" to print the SVG (default: beside the design as <name>.<ext>, ' +
-            'or <name> <artboard>.<ext> for each of several artboards or with --artboard)'
+            'or <name> <artboard>.<ext> for each of several artboards or with --artboard; a PDF is <name>.pdf)'
         )
     )
   ).action(async (file: string, o) => {
     const format = String(o.format).toLowerCase()
-    if (format !== 'svg' && format !== 'png') throw new Error('--format must be svg or png')
+    if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('--format must be svg, png or pdf')
+    if (o.outlines && o.liveText) throw new Error('Use --outlines or --live-text, not both.')
     const p = path.resolve(design(file))
     if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
     // an --out ending in a path separator is a folder (made if it isn't there): resolving would drop the separator
     const out = o.out === undefined || o.out === '-' ? o.out : path.resolve(o.out) + (/[\\/]$/.test(o.out) ? path.sep : '')
-    const opts: ExportOptions = { format, artboard: o.artboard, width: o.width, out }
+    const outlines = o.outlines ? true : o.liveText ? false : undefined
+    const opts: ExportOptions = { format, artboard: o.artboard, width: o.width, out, ...(outlines === undefined ? {} : { outlines }) }
     let r: ExportResult
     if (format === 'svg') r = await exportDesign(p, opts, { run: op => ctx.run(p, op, o) })
     else {
-      // only the app's window can draw a design to pixels: it draws and writes the PNG files
+      // only the app's window can draw a design to pixels or print it: it draws and writes the PNG or PDF files
       if (o.scale !== undefined && !['1', '2'].includes(String(o.scale))) throw new Error('--scale must be 1 or 2')
       if (o.offline) await refuseOpenDesign(p)
       const params = { path: p, ...opts, scale: o.scale, live: !!o.live, focus: o.focus !== false, agent: { name: ctx.agent() } }

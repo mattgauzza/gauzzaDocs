@@ -74,7 +74,7 @@ export function detectAgents(opts: { checkPath?: boolean } = {}): AgentTarget[] 
 export function skillText(version: string) {
   return `---
 name: ${SKILL_NAME}
-description: Use when reading, writing or editing the person's documents, spreadsheets, presentations, designs (.gdesign), diagrams, PDFs, Markdown or text files with gauzzaDocs (the gdocs command), when they say a file is open in gauzzaDocs, ask you to work on a doc with them, or mention comments in a doc. Edits land live in the open editor while they watch, and their comments and edits stream back to you.
+description: Use when reading, writing or editing the person's documents, spreadsheets, presentations, designs (.gdesign), diagrams, PDFs, Markdown or text files with gauzzaDocs (the gdocs command), when they say a file is open in gauzzaDocs, ask you to work on a doc with them or mention comments in a doc. Edits land live in the open editor while they watch, and their comments and edits stream back to you.
 ---
 <!-- ${MARKER} ${version}. Reinstalled by the app on update; edit a copy under a different name to customise. -->
 
@@ -163,6 +163,54 @@ gdocs design read post.gdesign
 Place pictures from files with --image (PNG, JPEG, GIF or WebP; up to 50 megapixels). It comes in at its own size
 unless you give --w or --h: \`gdocs design add post.gdesign --type image --name Photo --image photo.jpg --w 1080\`.
 
+Round a rectangle's corners with --radius: one number for all four, or four for top left, top right, bottom right and
+bottom left: \`gdocs design set post.gdesign --layer Card --radius "24 24 0 0"\`.
+
+Mirror layers in place with flip, x for horizontal and y for vertical. Flipping again puts them back:
+\`gdocs design flip post.gdesign --layers Arrow --axis x\`.
+
+Fill with a gradient by giving --fill (or --stroke) the paint as JSON. Offsets run 0 to 1, and a linear angle is in
+degrees, 0 left to right and 90 top to bottom; "radial" takes no angle:
+\`gdocs design set post.gdesign --layer Background --fill '{"type":"linear","stops":[{"offset":0,"color":"#0b1f3a"},{"offset":1,"color":"#1a73e8"}],"angle":90}'\`.
+
+Borders sit centered on the outline unless you set strokeAlign to inside or outside (rects, ellipses and closed
+paths). Any stroke takes cap (butt, round or square) and join (miter, round or bevel):
+\`gdocs design set post.gdesign --layer Card --props '{"strokeAlign":"inside","join":"round"}'\`.
+
+Lines and paths take an arrowhead at the start, the end or both, with arrow set to start, end, both or none:
+\`gdocs design add post.gdesign --type line --name Pointer --x 100 --y 100 --w 300 --h 0 --props '{"stroke":"#000000","strokeWidth":4,"arrow":"end"}'\`.
+Add a polygon or star with \`add --type polygon\` or \`add --type star\`. They start with 3 sides or 5 points, and shape
+changes them: \`gdocs design set post.gdesign --layer Star --props '{"shape":{"count":7,"ratio":0.5}}'\` (count is the
+sides or points, 3 to 100; ratio is a star's inner radius over its outer, 0.01 to 1). Setting d on one makes it a plain path.
+
+A layer takes up to 8 shadows, drawn in order with the first lowest. spread grows a shadow (negative shrinks it) and
+inner draws it inside the layer:
+\`gdocs design set post.gdesign --layer Card --props '{"shadows":[{"y":4,"blur":8,"color":"#00000040"},{"inner":true,"y":1,"blur":2,"color":"#ffffff80"}]}'\`.
+Give "none" to take them all off.
+
+Text takes underline, strike (strikethrough) and caps (all caps), each true or false, on every run:
+\`gdocs design set post.gdesign --layer Headline --props '{"underline":true,"caps":true}'\`. All caps changes only what's
+drawn, so the text stays as typed. A run in a runs list can set them too.
+
+Put text around a circle with text-path. Draw the circle, then run text-path on it. The text stays text you can edit,
+and the circle goes unless you add --keep:
+\`gdocs design add post.gdesign --type ellipse --name Ring --x 340 --y 340 --w 400 --h 400\`
+\`gdocs design text-path post.gdesign --layer Ring --text "Fresh coffee every morning"\`. The text is centered on top
+of the circle (or rectangle), since its path starts at the middle of the bottom and runs clockwise. text-path prints
+the new text layer's id, so name the text by that. To start it somewhere else, set align to left and give an offset
+along the path:
+\`gdocs design set post.gdesign --layer <id> --props '{"align":"left","onPath":{"offset":40}}'\`. Text longer than its
+path stops at the end and read flags it "overflow". "none" takes it off the path:
+\`gdocs design set post.gdesign --layer <id> --props '{"onPath":"none"}'\`.
+
+Give layers the look of another with copy-style. Each one takes what its kind has, so text takes the color, font and
+size but not a radius: \`gdocs design copy-style post.gdesign --from Card --layers Card2,Card3\`.
+
+Guides and a layout grid help the person line things up on the canvas. They show only in the editor and never in an
+export, so to line layers up yourself use align and distribute. Add them when the person asks:
+\`gdocs design guide post.gdesign --add x:540\` or \`gdocs design grid post.gdesign --columns 12,20,40\` (12 columns, 20 px
+apart, 40 px from each side). read lists the guides with --json, numbered from 0, for --move 0:600 and --remove 0.
+
 Group related layers, so they move and line up together:
 
 \`\`\`
@@ -178,6 +226,17 @@ gdocs design style post.gdesign --color Brand=#1a73e8
 gdocs design set post.gdesign --layer Background --fill style:Brand
 \`\`\`
 
+Make a component from layers you'll repeat. The layers become the component and an instance takes their place, so the
+design looks the same. Add more instances with \`add --type instance --props '{"component":"Card","x":80,"y":900}'\`,
+change one instance's text or color with \`set --part\`, and \`component detach\` turns an instance back into plain
+layers. A component can only be deleted once no instance uses it:
+
+\`\`\`
+gdocs design component post.gdesign --layers Card,CardTitle --name Card
+gdocs design add post.gdesign --type instance --props '{"component":"Card","x":80,"y":900}'
+gdocs design component detach post.gdesign --layer "Card 2"
+\`\`\`
+
 Send batches with apply. Several changes in one JSON array land as one step the person can undo, and nothing changes
 if one fails. \`gdocs ops\` lists every op:
 
@@ -188,14 +247,15 @@ echo '[{"op":"add","type":"rect","props":{"name":"Card","x":80,"y":600,"w":920,"
 
 Draw diagrams with diagram, not by hand. Give the nodes, boxes and links one per line; it sizes the boxes, lays them
 out and routes the links. Run it again with the same name to change the diagram. After the person moves nodes by hand,
-\`diagram tidy\` lays the rest out around them:
+\`diagram tidy\` lays the rest out around them. End a node's line with icon <name> to show one of the built-in icons
+beside its label (\`gdocs design icons\` lists them). A label that itself ends in "icon <word>" needs a JSON spec:
 
 \`\`\`
 gdocs new design "Signup flow" --size letter --dir .
 gdocs design diagram "Signup flow.gdesign" --name Signup - <<'EOF'
 direction down
-node form: Sign up form
-node check: Check email
+node form: Sign up form icon user
+node check: Check email icon mail
 node done: Welcome
 form -> check
 check -> done: verified
@@ -210,11 +270,38 @@ removed:
 gdocs design svg post.gdesign --name Logo @logo.svg --x 900 --y 40
 \`\`\`
 
+If an SVG is too big to turn into layers, add --as-one to place all of it as one layer.
+
+Make new shapes from simple ones with boolean. It combines rectangles, ellipses, paths and text into one path where
+the bottom one was, keeping its name and colors: union joins them, subtract takes the ones on top away from the bottom
+one, intersect keeps where they overlap and exclude keeps where they don't. A logo mark, a circle with a bar cut out:
+
+\`\`\`
+gdocs new design mark --size logo --dir .
+gdocs design add mark.gdesign --type ellipse --name Mark --x 300 --y 300 --w 400 --h 400 --fill "#1a73e8"
+gdocs design add mark.gdesign --type rect --name Bar --x 280 --y 470 --w 440 --h 60
+gdocs design boolean mark.gdesign --layers Mark,Bar --op subtract
+\`\`\`
+
+Show a photo inside a shape with mask. The bottom layer becomes the mask and the layers above it show only inside it;
+\`unmask --layer <group>\` takes the mask off again:
+
+\`\`\`
+gdocs design add post.gdesign --type ellipse --name Frame --x 140 --y 140 --w 800 --h 800
+gdocs design add post.gdesign --type image --name Portrait --image portrait.jpg --x 140 --y 140 --w 800
+gdocs design mask post.gdesign --layers Frame,Portrait --name Avatar
+\`\`\`
+
 Check the result with gdocs look: \`gdocs look post.gdesign\` shows the artboards the way the app draws them. Open the
 images and fix text that runs out of its box, layers that overlap by mistake and anything past the edge, then look
 again. It needs the app running. \`gdocs design export post.gdesign\` saves each artboard as SVG beside the design
 (\`--artboard <name>\` for one, \`--out <folder>\` to put them somewhere else). With \`--format png --scale 2\` it saves
-PNGs instead, which also needs the app running.
+PNGs instead, which also needs the app running. \`--format pdf\` saves one PDF with a page per artboard at its own size,
+fonts embedded when their license allows it and outlines otherwise, and blur, shadows and painted layers as 300 dpi
+pictures; it needs the app running too, and \`--outlines\` draws all its text as shapes. A design made as a logo
+exports its SVG text as outlines, so it looks the same without its fonts: \`gdocs design settings post.gdesign
+--text-as-outlines on\` (or off) changes that for any design, and \`--live-text\` or \`--outlines\` on export overrides it
+once.
 
 ## Seeing the document
 
@@ -227,7 +314,7 @@ it shows the unsaved changes too.
 
 It also prints layout notes when it finds problems: a heading left at the bottom of a page, a mostly empty page, a
 table taller than a page, slide text cut off by its box or something past the slide edge. Fix them: shorten or split
-the content, resize the box, or start a section on a new page with
+the content, resize the box or start a section on a new page with
 \`gdocs doc insert <file> --before "Section heading" --page-break\`. Then look again.
 
 ## Working together through comments

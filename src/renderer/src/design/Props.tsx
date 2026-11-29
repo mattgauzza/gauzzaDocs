@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
+import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
-import type { BlendMode, Design, Layer, Override, Paint } from '../../../shared/design/types'
+import { shadowsOf } from '../../../shared/design/effects'
+import type { BlendMode, Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
+import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
+import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
 import { list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
+import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
+import { StylePick } from './Library'
+import { type Part, partsOf, withoutOverride } from './parts'
+import { normalizeRotation } from './selection'
+import { type Toggle, rangeState } from './textEdit'
+import { TEXT_STYLE_ATTR } from './textSession'
 
 const BLENDS: BlendMode[] = [
   'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
@@ -35,8 +45,15 @@ function useFamilies(): string[] | null {
  * The panel keys its fields by layer, so a field always commits to the layer it was opened on, even when the selection
  * moves on before it lets go.
  */
-function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; label: string; className?: string }) {
+function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; label: string; className?: string; focus?: number; disabled?: boolean }) {
   const [draft, setDraft] = useState<string | null>(null)
+  const el = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  // a new `focus` number takes the focus with the text selected (a double-click on an instance's text)
+  useEffect(() => {
+    if (p.focus === undefined) return
+    el.current?.focus()
+    el.current?.select()
+  }, [p.focus])
   const live = useRef({ draft, value: p.value, onCommit: p.onCommit })
   live.current = { draft, value: p.value, onCommit: p.onCommit }
   const done = () => {
@@ -47,8 +64,10 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
   }
   useEffect(() => () => done(), [])
   const props = {
+    ref: el,
     className: p.className,
     'aria-label': p.label,
+    disabled: p.disabled,
     value: draft ?? p.value,
     spellCheck: false,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(e.target.value),
@@ -67,14 +86,18 @@ function Field(p: { value: string; onCommit(v: string): void; lines?: boolean; l
   return p.lines ? <textarea rows={3} {...props} /> : <input {...props} />
 }
 
-/** A number field: what's typed is read as a number, and anything else puts the old value back. */
-function Num(p: { value: number; onCommit(v: number): void; label: string; suffix?: string }) {
+/**
+ * A number field: what's typed is read as a number, and anything else puts the old value back. A null value (layers
+ * that differ) shows empty.
+ */
+function Num(p: { value: number | null; onCommit(v: number): void; label: string; suffix?: string; name?: string; disabled?: boolean; title?: string }) {
   return (
-    <label className="de-num" title={p.label}>
+    <label className="de-num" title={p.title ?? p.name ?? p.label}>
       <span>{p.label}</span>
       <Field
-        label={p.label}
-        value={fmt(p.value)}
+        label={p.name ?? p.label}
+        disabled={p.disabled}
+        value={p.value === null ? '' : fmt(p.value)}
         onCommit={v => {
           const n = Number(v.trim())
           if (v.trim() && Number.isFinite(n)) p.onCommit(n)
@@ -92,21 +115,224 @@ function colorOf(design: Design, paint: Paint | null | undefined): string | null
   if (paint.type === 'style') return design.styles?.colors?.find(c => c.name === paint.ref)?.color ?? null
   return paint.stops?.[0]?.color ?? null
 }
+/** What text with no color of its own draws in. */
+const BLACK: Paint = { type: 'color', color: '#000000' }
+const NOT_ON_PATH = 'Not drawn on text along a path'
 const six = (c: string | null) => (c && /^#[0-9a-f]{6}/i.test(c) ? c.slice(0, 7) : '#000000')
 /** The picked color, keeping the old one's transparency (a color input has none). */
 const keepAlpha = (picked: string, old: string | null) => (old && old.length === 9 ? picked + old.slice(7) : picked)
 
-function PaintRow(p: { design: Design; label: string; paint: Paint | null | undefined; onPaint(v: string | null, live?: boolean): void }) {
-  const c = colorOf(p.design, p.paint)
-  const note = p.paint?.type === 'style' ? `Style ${p.paint.ref}` : p.paint?.type === 'linear' || p.paint?.type === 'radial' ? 'Gradient' : ''
+/** Sets a paint as one undo step; `live` changes to the same thing a moment apart (a color picker dragged) share one. */
+type OnPaint = (v: Paint | string | null, live?: boolean) => void
+/** Shows a paint on the canvas without applying it (a stop being dragged), or stops showing it (null). */
+type OnPreview = (v: Paint | null) => void
+type Gradient = Extract<Paint, { stops: unknown }>
+const PAINT_TYPES: ['color' | 'linear' | 'radial', string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
+
+/**
+ * A paint's checkbox, type (color, linear or radial), color and style picker, and for a gradient its stops. `mixed`:
+ * layers whose paints differ, shown as an empty swatch. `optional` false (text color) has no checkbox. `name` is what
+ * screen readers call it, when not its label. `target` names the layers it sets, so another selection starts the
+ * gradient editor afresh (a drag under way is cancelled).
+ */
+function PaintRow(p: {
+  design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean
+  target?: string; onPaint: OnPaint; onPreview?: OnPreview
+}) {
+  const c = p.mixed ? null : colorOf(p.design, p.paint)
+  const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial') ? (p.paint as Gradient) : null
+  const name = p.name ?? p.label
+  const note = p.mixed ? 'Mixed' : ''
+  const styleColor = (ref: string) => p.design.styles?.colors?.find(x => x.name === ref)?.color ?? null
   return (
+    <>
     <div className="de-prop-row">
-      <label className="de-check">
-        <input type="checkbox" checked={!!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
-        {p.label}
-      </label>
-      <input type="color" aria-label={`${p.label} color`} value={six(c)} disabled={!p.paint} onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)} />
+      {p.optional === false ? (
+        <span className="de-label de-paint-label">{p.label}</span>
+      ) : (
+        <label className="de-check">
+          <input type="checkbox" checked={p.mixed || !!p.paint} onChange={e => p.onPaint(e.target.checked ? six(c) : null)} />
+          {p.label}
+        </label>
+      )}
+      <select
+        className="de-paint-type"
+        aria-label={`${name} type`}
+        value={p.mixed ? '' : (gradient?.type ?? 'color')}
+        disabled={!p.mixed && !p.paint}
+        onChange={e => e.target.value && p.onPaint(paintAs(p.paint ?? null, e.target.value as 'color' | 'linear' | 'radial', six(c), styleColor))}
+      >
+        {p.mixed && <option value="">Mixed</option>}
+        {PAINT_TYPES.map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+      {!gradient && (
+        <>
+          <input
+            type="color"
+            className={p.mixed ? 'de-mixed' : undefined}
+            aria-label={`${name} color`}
+            value={six(c)}
+            disabled={!p.mixed && !p.paint}
+            onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
+          />
+          <StylePick design={p.design} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
+        </>
+      )}
       {note && <span className="muted de-note" title={note}>{note}</span>}
+    </div>
+    {p.paint?.type === 'style' && !p.mixed && (
+      <span className="muted de-note de-style-note" title="Picking a plain color here takes this layer off the style">
+        {`Style: ${p.paint.ref}`}
+      </span>
+    )}
+    {gradient && <GradientEdit key={p.target} paint={gradient} name={name} onPaint={p.onPaint} onPreview={p.onPreview ?? (() => {})} />}
+    </>
+  )
+}
+
+/** A stop's place on the bar as CSS. */
+const stopCss = (g: Gradient): string =>
+  `linear-gradient(to right, ${[...g.stops].sort((a, b) => a.offset - b.offset).map(s => `${s.color} ${Math.round(s.offset * 1000) / 10}%`).join(', ')})`
+
+/**
+ * A gradient's stops on a bar. A click on the bar adds a stop there in the color the gradient has there; a stop is
+ * picked by a click and moved by a drag. A drag only previews (the bar here, the canvas through `onPreview`) and sets
+ * the paint once, on release, so it's one undo step; Escape, a lost pointer or window, the panel closing, another
+ * selection or the paint changing under it (an agent's change) cancel it, and nothing is set. The picked stop takes a
+ * color and can be removed while three or more are left. Linear has an angle.
+ */
+function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint; onPreview: OnPreview }) {
+  const [picked, setPicked] = useState(0)
+  /** The gradient as the drag under way shows it. */
+  const [dragged, setDragged] = useState<Paint | null>(null)
+  const bar = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ stops: StopDrag; from: string; frame: number; at: number | null } | null>(null)
+  const shown = (dragged ?? p.paint) as Gradient
+  const index = Math.min(picked, shown.stops.length - 1)
+  const stop = shown.stops[index]
+  const at = (clientX: number): number => {
+    const r = bar.current?.getBoundingClientRect()
+    return r && r.width > 0 ? Math.min(1, Math.max(0, (clientX - r.left) / r.width)) : 0
+  }
+  /** The dragged stop where the pointer is, shown and previewed. */
+  const show = (d: NonNullable<typeof drag.current>) => {
+    d.frame = 0
+    if (d.at === null) return
+    const paint = d.stops.move(d.at)
+    setPicked(d.stops.index)
+    setDragged(paint)
+    p.onPreview(paint)
+  }
+  /** Ends the drag: released, its paint is set once (the canvas keeps the preview until it's in); cancelled, nothing is. */
+  const end = (cancel: boolean) => {
+    const d = drag.current
+    if (!d) return
+    drag.current = null
+    if (d.frame) cancelAnimationFrame(d.frame)
+    if (!cancel && d.at !== null) d.stops.move(d.at)
+    if (cancel) d.stops.cancel()
+    const final = d.stops.release()
+    setPicked(d.stops.index)
+    setDragged(null)
+    if (final) p.onPaint(final)
+    else p.onPreview(null)
+  }
+  const endRef = useRef(end)
+  endRef.current = end
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && drag.current && (e.stopPropagation(), endRef.current(true))
+    const blur = () => endRef.current(true)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('blur', blur)
+      // the panel closing (or another selection) mid-drag cancels it
+      endRef.current(true)
+    }
+  }, [])
+  // the paint changed under the drag (an agent's change, an undo): the drag stops rather than overwrite it
+  const paintNow = JSON.stringify(p.paint)
+  useEffect(() => {
+    if (drag.current && drag.current.from !== paintNow) end(true)
+  }, [paintNow])
+  return (
+    <div className="de-grad">
+      <div
+        ref={bar}
+        className="de-grad-bar"
+        role="group"
+        aria-label={`${p.name} gradient stops`}
+        title="Click to add a stop; drag a stop to move it"
+        onPointerDown={e => {
+          if (e.button !== 0 || e.target !== e.currentTarget || drag.current) return
+          const added = addStop(p.paint, at(e.clientX))
+          setPicked(added.index)
+          p.onPaint(added.paint)
+        }}
+      >
+        <div className="de-grad-fill" style={{ background: stopCss(shown) }} />
+        {shown.stops.map((s, i) => (
+          <button
+            key={i}
+            type="button"
+            className={`de-grad-stop${i === index ? ' on' : ''}`}
+            style={{ left: `${Math.min(1, Math.max(0, s.offset)) * 100}%`, background: s.color }}
+            aria-label={`Stop ${i + 1} at ${Math.round(s.offset * 100)}%`}
+            aria-pressed={i === index}
+            onPointerDown={e => {
+              if (e.button !== 0) return
+              e.stopPropagation()
+              e.currentTarget.setPointerCapture(e.pointerId)
+              setPicked(i)
+              drag.current = { stops: stopDrag(p.paint, i), from: paintNow, frame: 0, at: null }
+            }}
+            onPointerMove={e => {
+              const d = drag.current
+              if (!d) return
+              d.at = at(e.clientX)
+              if (!d.frame) d.frame = requestAnimationFrame(() => drag.current === d && show(d))
+            }}
+            onPointerUp={() => end(false)}
+            onPointerCancel={() => end(true)}
+            onLostPointerCapture={() => end(true)}
+          />
+        ))}
+      </div>
+      {stop && (
+        <div className="de-prop-row">
+          <span className="de-label">{`Stop ${index + 1}`}</span>
+          <input
+            type="color"
+            aria-label={`${p.name} stop ${index + 1} color`}
+            value={six(stop.color)}
+            onChange={e => p.onPaint(setStopColor(p.paint, index, keepAlpha(e.target.value, stop.color)), true)}
+          />
+          <button
+            type="button"
+            className="btn sm"
+            disabled={p.paint.stops.length <= 2}
+            title={p.paint.stops.length <= 2 ? 'A gradient needs two stops' : 'Remove this stop'}
+            onClick={() => {
+              const next = removeStop(p.paint, index)
+              if (!next) return
+              setPicked(Math.max(0, index - 1))
+              p.onPaint(next)
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      )}
+      {p.paint.type === 'linear' && (
+        <div className="de-grid">
+          <Num label="Angle" suffix="deg" value={fin(p.paint.angle, 0)} onCommit={v => p.onPaint(setAngle(p.paint, v))} />
+        </div>
+      )}
     </div>
   )
 }
@@ -119,19 +345,120 @@ function overrideWords(o: Override): string {
   if (o.stroke) parts.push('stroke')
   if (o.visible !== undefined) parts.push(o.visible ? 'shown' : 'hidden')
   if (o.asset) parts.push('image')
+  if (typeof o.d === 'string') parts.push('shape')
   return list(parts)
+}
+
+/**
+ * The text a canvas session has selected in the one selected layer (Ruling 24): its runs as typed so far and the
+ * selection. The panel's Weight, Italic, Underline, Strikethrough, All caps and Color show its styles and go on it
+ * (`apply`, with the same props `set` takes); `refocus` gives the text focus back.
+ */
+export interface TextRange {
+  runs: TextRun[]
+  start: number
+  end: number
+  apply(patch: Record<string, unknown>, refocus?: boolean): void
+  /** Shows a style on it while a gesture in the panel is under way (a gradient stop dragged); null: cancelled. */
+  preview(patch: Record<string, unknown> | null): void
+}
+
+/** A checkbox that can show mixed (some of the selected text has it). */
+function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void }) {
+  const el = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (el.current) el.current.indeterminate = p.state === 'mixed'
+  })
+  return <input ref={el} type="checkbox" disabled={p.disabled} checked={p.state === 'on'} onChange={e => p.onChange(e.target.checked)} />
 }
 
 interface Props {
   design: Design
   layers: Layer[]
+  /** The text a canvas session has selected in the one selected layer, which the text styles go on; else null. */
+  textRange?: TextRange | null
   /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
   onSet(ids: string[], props: Record<string, unknown>, live?: boolean): void
+  /**
+   * Shows props on layers on the canvas without applying them, while a gesture in the panel is under way (a gradient
+   * stop dragged); null stops showing them. The gesture ends with one onSet, or (cancelled) with null and nothing set.
+   */
+  onPreview?(ids: string[], props: Record<string, unknown> | null): void
+  /** Combines the selected shapes into one (a boolean). */
+  onCombine?(op: BooleanOp): void
+  /** Writes one part's override on an instance as one undo step (`live` changes to the same thing share one). */
+  onPart?(instance: string, part: string, props: Record<string, unknown>, live?: boolean): void
+  /** A double-click on an instance's text asks for this part's field (null: the first text part); `n` is new each time. */
+  focusPart?: { instance: string; part: string | null; n: number } | null
+  /** Flips the selected layers in place (Shift+H and Shift+V do the same). */
+  onFlip?(axis: 'x' | 'y'): void
+  /** Lines the selected layers up: to each other, or to the artboard when there's one. */
+  onAlign?(edge: AlignEdge): void
+  /** Spaces three or more selected layers evenly across (x) or down (y). */
+  onDistribute?(axis: 'x' | 'y'): void
+  /** Shown below the layer's properties (the library of styles and components). */
+  children?: React.ReactNode
 }
 
+export type AlignEdge = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
+
+/** 24px outlined glyphs for the panel's icon buttons. */
+const ICONS: Record<string, string> = {
+  flipX: 'M12 3v18M9 6L3 18h6zM15 6l6 12h-6z',
+  flipY: 'M3 12h18M6 9L18 3v6zM6 15l12 6v-6z',
+  left: 'M4 3v18M8 7h10v4H8zM8 13h6v4H8z',
+  center: 'M12 3v18M6 7h12v4H6zM9 13h6v4H9z',
+  right: 'M20 3v18M6 7h10v4H6zM10 13h6v4h-6z',
+  top: 'M3 4h18M7 8h4v10H7zM13 8h4v6h-4z',
+  middle: 'M3 12h18M7 6h4v12H7zM13 9h4v6h-4z',
+  bottom: 'M3 20h18M7 6h4v10H7zM13 10h4v6h-4z',
+  across: 'M4 4v16M20 4v16M9 8h6v8H9z',
+  down: 'M4 4h16M4 20h16M8 9h8v6H8z',
+  corners: 'M4 10V6a2 2 0 0 1 2-2h4M14 4h4a2 2 0 0 1 2 2v4M20 14v4a2 2 0 0 1-2 2h-4M10 20H6a2 2 0 0 1-2-2v-4'
+}
+function Icon({ name }: { name: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d={ICONS[name]} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+    </svg>
+  )
+}
+/** An icon button whose label is its tooltip and its name for screen readers. */
+function IconButton(p: { icon: string; label: string; on?: boolean; onClick(): void }) {
+  return (
+    <button type="button" className={`tb${p.on ? ' on' : ''}`} title={p.label} aria-label={p.label} aria-pressed={p.on} onClick={p.onClick}>
+      <Icon name={p.icon} />
+    </button>
+  )
+}
+
+const ALIGN: [AlignEdge, string][] = [
+  ['left', 'Align left'], ['center', 'Align centers'], ['right', 'Align right'],
+  ['top', 'Align top'], ['middle', 'Align middles'], ['bottom', 'Align bottom']
+]
+/** Layer types that draw a fill the panel can set on several at once. */
+const FILLED = new Set(['rect', 'ellipse', 'path', 'text'])
+/** Whether every value is the same (paints compared by what they hold; no paint and null count as the same). */
+const sameAll = (values: unknown[]): boolean => values.every(v => JSON.stringify(v ?? null) === JSON.stringify(values[0] ?? null))
+/** The value every layer shares, else null. */
+function same<T>(values: T[]): T | null {
+  return values.length && sameAll(values) ? values[0] : null
+}
+
+/** A text layer's first run, which the text fields show. */
+const run0 = (l: Layer) => (l.type === 'text' ? l.runs?.[0] : undefined)
+
+/** What a boolean can combine, and its four buttons. */
+const COMBINABLE = new Set(['rect', 'ellipse', 'path', 'text'])
+const COMBINE: [BooleanOp, string][] = [['union', 'Union'], ['subtract', 'Subtract'], ['intersect', 'Intersect'], ['exclude', 'Exclude']]
+
 /**
- * The properties panel: the selected layer's name, position, size, opacity and blend; fill, stroke, stroke width and
- * corner radius for shapes; text, font, size and color for text; and an instance's overrides with Reset overrides.
+ * The properties panel: the selected layer's name, position, size, rotation, flip, opacity and blend; fill, stroke,
+ * stroke width and dash for shapes, and a rect's corner radius (one, or each corner on its own); text, font, size,
+ * color, weight, italic, align, vertical align, letter spacing, line height and box or point for text; and an
+ * instance's overrides with Reset overrides. Two or more layers get their opacity and fill (set on all of them as one
+ * step), and two or more shapes buttons that combine them. Any selection can be aligned (one layer to the artboard),
+ * and three or more distributed. Every field is one set, so one undo step.
  */
 export function Props(p: Props) {
   const l = p.layers.length === 1 ? p.layers[0] : null
@@ -143,22 +470,131 @@ export function Props(p: Props) {
       <div className="de-props-body">
         {!p.layers.length && <p className="de-empty">Select a layer to see its properties</p>}
         {p.layers.length > 1 && <p className="de-empty">{p.layers.length} layers selected</p>}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} onSet={p.onSet} />}
+        {p.layers.length > 1 && p.onCombine && p.layers.every(x => COMBINABLE.has(x.type)) && (
+          <section>
+            <h4>Combine shapes</h4>
+            <div className="de-grid">
+              {COMBINE.map(([op, label]) => (
+                <button key={op} className="btn sm" onClick={() => p.onCombine?.(op)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
+        {l && <LayerProps key={l.id} design={p.design} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {p.layers.length > 0 && p.onAlign && (
+          <section>
+            <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
+            <div className="de-icons">
+              {ALIGN.map(([edge, label]) => (
+                <IconButton key={edge} icon={edge} label={label} onClick={() => p.onAlign?.(edge)} />
+              ))}
+            </div>
+            {p.layers.length > 2 && p.onDistribute && (
+              <div className="de-icons">
+                <span className="de-label">Distribute</span>
+                <IconButton icon="across" label="Distribute across" onClick={() => p.onDistribute?.('x')} />
+                <IconButton icon="down" label="Distribute down" onClick={() => p.onDistribute?.('y')} />
+              </div>
+            )}
+          </section>
+        )}
+        {p.children}
       </div>
     </aside>
   )
 }
 
-function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer; onSet: Props['onSet'] }) {
+/** Two or more layers: their opacity and fill, each set on all of them as one undo step. */
+function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layers: Layer[]; onSet: Props['onSet']; onPreview: Props['onPreview'] }) {
+  const filled = layers.filter(x => FILLED.has(x.type))
+  const fill = (x: Layer) => (x.type === 'text' ? (x.runs?.[0]?.color ?? x.fill) : x.fill)
+  const all = layers.map(x => x.id)
+  const opacity = same(layers.map(x => fin(x.opacity, 1)))
+  return (
+    <section>
+      <h4>Appearance</h4>
+      <div className="de-grid">
+        <Num label="Opacity" suffix="%" value={opacity === null ? null : opacity * 100} onCommit={v => onSet(all, { opacity: Math.min(100, Math.max(0, v)) / 100 })} />
+      </div>
+      {filled.length > 0 && (
+        <PaintRow
+          design={design}
+          label="Fill"
+          paint={fill(filled[0])}
+          mixed={!sameAll(filled.map(fill))}
+          target={filled.map(x => x.id).join(',')}
+          onPaint={(v, live) => onSet(filled.map(x => x.id), { fill: v }, live)}
+          onPreview={v => onPreview?.(filled.map(x => x.id), v === null ? null : { fill: v })}
+        />
+      )}
+    </section>
+  )
+}
+
+const ALIGNS: [string, string][] = [['center', 'Center'], ['inside', 'Inside'], ['outside', 'Outside']]
+const CAPS: [string, string][] = [['butt', 'Flat'], ['round', 'Round'], ['square', 'Square']]
+const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bevel', 'Bevel']]
+const ARROWS: [string, string][] = [['none', 'None'], ['start', 'Start'], ['end', 'End'], ['both', 'Both']]
+
+/** A labelled select of a few values, each shown by its own words. */
+function Choice(p: { label: string; title: string; value: string; options: [string, string][]; onPick(v: string): void }) {
+  return (
+    <label className="de-num" title={p.title}>
+      <span>{p.label}</span>
+      <select aria-label={p.label} value={p.value} onChange={e => p.onPick(e.target.value)}>
+        {p.options.map(([v, words]) => (
+          <option key={v} value={v}>
+            {words}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
+const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
+
+function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
+  /** Previews one paint prop on this layer (null: stop). */
+  const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })
+  const radii: number[] = Array.isArray(l.radii) && l.radii.length === 4 ? l.radii : Array(4).fill(fin(l.radius, 0))
+  const [corners, setCorners] = useState(() => Array.isArray(l.radii))
+  const weight = fin(run0(l)?.font?.weight, 400)
   const fams = useFamilies()
   const text = l.type === 'text' ? l : null
   const run = text?.runs?.[0]
+  // text along a path (R28)
+  const onPath = !!text?.onPath
   const family = run?.font?.family ?? ''
+  // text selected in a session: these styles show and set it, not the whole layer (Ruling 24)
+  const part = text && range ? rangeState(range.runs, range.start, range.end) : null
+  const firstOn = (has: boolean): Toggle => (has ? 'on' : 'off')
+  const shows = {
+    italic: part?.italic ?? firstOn(run?.font?.style === 'italic'),
+    underline: part?.underline ?? firstOn(run?.underline === true),
+    strike: part?.strike ?? firstOn(run?.strike === true),
+    caps: part?.caps ?? firstOn(run?.caps === true)
+  }
+  const shownWeight = part ? part.weight : weight
+  /** Sets a text style on the selected text, or on the whole layer. */
+  const setStyle = (props: Record<string, unknown>, refocus = true) => (range ? range.apply(props, refocus) : set(props))
+  // a press on a checkbox keeps focus in the text, so its selection stays and typing goes on
+  const keep = range ? (e: React.MouseEvent) => e.preventDefault() : undefined
+  const mark = { [TEXT_STYLE_ATTR]: '' }
   const comp = l.type === 'instance' ? design.components?.find(c => c.id === l.component) : undefined
   const names = new Map<string, string>()
   if (comp?.root) walk([comp.root], x => names.set(x.id, x.name))
   const overrides = l.type === 'instance' ? Object.entries(l.overrides ?? {}) : []
+  const parts = l.type === 'instance' ? partsOf(design, l) : []
+  const ask = focusPart && focusPart.instance === l.id ? focusPart : null
+  const askedFor = ask ? (ask.part ?? parts.find(x => x.text !== null)?.id ?? null) : null
+  /** Clears one field of a part's override, through the same whole-set the Reset overrides button uses. */
+  const clear = (part: string, field: 'text' | 'fill') => l.type === 'instance' && set({ overrides: withoutOverride(l.overrides ?? {}, part, field) })
   return (
     <>
       <section>
@@ -173,6 +609,18 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
       <section>
         <h4>Appearance</h4>
         <div className="de-grid">
+          {l.type !== 'connector' && (
+            <Num label="Rotation" suffix="deg" value={fin(l.rotation, 0)} onCommit={v => set({ rotation: normalizeRotation(v) })} />
+          )}
+          {l.type !== 'connector' && onFlip && (
+            <div className="de-num">
+              <span>Flip</span>
+              <div className="de-icons">
+                <IconButton icon="flipX" label="Flip horizontal (Shift+H)" onClick={() => onFlip('x')} />
+                <IconButton icon="flipY" label="Flip vertical (Shift+V)" onClick={() => onFlip('y')} />
+              </div>
+            </div>
+          )}
           <Num label="Opacity" suffix="%" value={fin(l.opacity, 1) * 100} onCommit={v => set({ opacity: Math.min(100, Math.max(0, v)) / 100 })} />
           <label className="de-num" title="Blend">
             <span>Blend</span>
@@ -189,11 +637,64 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
       {SHAPES.has(l.type) && (
         <section>
           <h4>Fill and stroke</h4>
-          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} />}
-          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} />
+          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} onPreview={preview('fill')} />}
+          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
-            {l.type === 'rect' && <Num label="Corner radius" value={fin(l.radius, 0)} onCommit={v => set({ radius: v })} />}
+            <label className="de-num" title="Dash: the lengths of each dash and gap, like 4 2">
+              <span>Dash</span>
+              <Field label="Dash" value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
+            </label>
+            {(l.type === 'rect' || l.type === 'ellipse' || (l.type === 'path' && closedPath(l.d))) && (
+              <Choice label="Align" title="Where the stroke sits on the outline" value={l.strokeAlign ?? 'center'} options={ALIGNS} onPick={v => set({ strokeAlign: v })} />
+            )}
+            {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
+              <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
+            )}
+            {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
+            {(l.type === 'line' || (l.type === 'path' && (!closedPath(l.d) || (l.arrow ?? 'none') !== 'none'))) && (
+              <Choice label="Arrows" title="An arrowhead at the start, the end or both" value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
+            )}
+          </div>
+          {l.type === 'rect' && (
+            <>
+              <div className="de-grid">
+                <Num label="Corner radius" value={same(radii)} onCommit={v => set({ radius: v })} />
+                <div className="de-num">
+                  <span>Corners</span>
+                  <div className="de-icons">
+                    <IconButton icon="corners" label="Each corner on its own" on={corners} onClick={() => setCorners(c => !c)} />
+                  </div>
+                </div>
+              </div>
+              {corners && (
+                <div className="de-grid">
+                  {CORNERS.map((label, i) => (
+                    <Num key={label} label={label} value={radii[i]} onCommit={v => set({ radius: radii.map((r, j) => (j === i ? v : r)) })} />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+      {l.type === 'path' && l.shape && (
+        <section>
+          <h4>{l.shape.kind === 'star' ? 'Star' : 'Polygon'}</h4>
+          <div className="de-grid">
+            <Num
+              label={l.shape.kind === 'star' ? 'Points' : 'Sides'}
+              value={l.shape.count}
+              onCommit={v => set({ shape: { count: Math.min(MAX_SHAPE_COUNT, Math.max(3, Math.round(v))) } })}
+            />
+            {l.shape.kind === 'star' && (
+              <Num
+                label="Inner radius"
+                suffix="%"
+                value={Math.round(fin(l.shape.ratio, DEFAULT_STAR_RATIO) * 1000) / 10}
+                onCommit={v => set({ shape: { ratio: Math.min(100, Math.max(1, v)) / 100 } })}
+              />
+            )}
           </div>
         </section>
       )}
@@ -213,24 +714,129 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
               ))}
             </select>
           </label>
+          {/* the first run's color (or the layer's fill), set on every run; or the selected text's */}
+          <div className="de-contents" {...mark}>
+            {part ? (
+              <PaintRow
+                design={design}
+                label="Color"
+                name="Text"
+                optional={false}
+                paint={part.color ?? l.fill ?? BLACK}
+                mixed={part.color === undefined}
+                onPaint={v => setStyle({ color: v }, false)}
+                onPreview={v => range?.preview(v === null ? null : { color: v })}
+              />
+            ) : (
+              <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />
+            )}
+          </div>
           <div className="de-grid">
             <Num label="Size" value={fin(run?.size, 24)} onCommit={v => set({ size: v })} />
-            <div className="de-prop-row">
-              <span className="de-label">Color</span>
-              <input
-                type="color"
-                aria-label="Text color"
-                value={six(colorOf(design, run?.color ?? l.fill))}
-                onChange={e => set({ color: keepAlpha(e.target.value, colorOf(design, run?.color ?? l.fill)) }, true)}
-              />
-            </div>
+            <label className="de-num" title="Weight" {...mark}>
+              <span>Weight</span>
+              <select aria-label="Weight" value={shownWeight === null ? '' : String(shownWeight)} onChange={e => e.target.value && setStyle({ weight: Number(e.target.value) })}>
+                {shownWeight === null && <option value="">Mixed</option>}
+                {shownWeight !== null && !WEIGHTS.includes(shownWeight) && <option value={String(shownWeight)}>{shownWeight}</option>}
+                {WEIGHTS.map(w => (
+                  <option key={w} value={String(w)}>
+                    {w}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="de-check de-grid-check" onMouseDown={keep} {...mark}>
+              <Tri state={shows.italic} onChange={on => setStyle({ italic: on })} />
+              Italic
+            </label>
+            {/* underline and strikethrough aren't drawn along a path (R28) */}
+            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined} onMouseDown={keep} {...mark}>
+              <Tri state={shows.underline} disabled={onPath} onChange={on => setStyle({ underline: on })} />
+              Underline
+            </label>
+            <label className="de-check de-grid-check" title={onPath ? NOT_ON_PATH : undefined} onMouseDown={keep} {...mark}>
+              <Tri state={shows.strike} disabled={onPath} onChange={on => setStyle({ strike: on })} />
+              Strikethrough
+            </label>
+            <label className="de-check de-grid-check" onMouseDown={keep} {...mark}>
+              <Tri state={shows.caps} onChange={on => setStyle({ caps: on })} />
+              All caps
+            </label>
+            <label className="de-num" title="Align">
+              <span>Align</span>
+              <select aria-label="Align" value={text.align || 'left'} onChange={e => set({ align: e.target.value })}>
+                {['left', 'center', 'right', 'justify'].map(a => (
+                  <option key={a} value={a}>
+                    {said(a)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {/* text along a path sits on its path, so it has no vertical alignment (R28) */}
+            {!onPath && (
+              <label className="de-num" title="Vertical align">
+                <span>Vertical align</span>
+                <select aria-label="Vertical align" value={text.valign || 'top'} onChange={e => set({ valign: e.target.value })}>
+                  {['top', 'middle', 'bottom'].map(a => (
+                    <option key={a} value={a}>
+                      {said(a)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <Num label="Letter spacing" suffix="px" value={fin(run?.letterSpacing, 0)} onCommit={v => set({ letterSpacing: v })} />
+            <Num label="Line height" value={fin(run?.lineHeight, 1.2)} onCommit={v => set({ lineHeight: v })} />
+            {!onPath && (
+              <label className="de-num" title="Box text wraps in its width; point text grows to fit its lines">
+                <span>Box or point</span>
+                <select aria-label="Box or point" value={text.mode || 'box'} onChange={e => set({ mode: e.target.value })}>
+                  <option value="box">Box</option>
+                  <option value="point">Point</option>
+                </select>
+              </label>
+            )}
           </div>
+          {onPath && (
+            <>
+              <p className="de-line">Along a path</p>
+              <div className="de-grid">
+                {/* the offset moves left text; centered and right text keep to the path's middle and end (R28) */}
+                <Num
+                  label="Offset"
+                  suffix="px"
+                  value={fin(text.onPath?.offset, 0)}
+                  disabled={text.align === 'center' || text.align === 'right'}
+                  title={text.align === 'center' || text.align === 'right' ? 'Offset moves left aligned text along the path' : 'Offset'}
+                  onCommit={v => set({ onPath: { offset: v } })}
+                />
+                <button type="button" className="btn sm" title="Make it point text on one line again" onClick={() => set({ onPath: 'none' })}>
+                  Take it off the path
+                </button>
+              </div>
+            </>
+          )}
         </section>
       )}
+      <Effects layer={l} set={set} />
       {l.type === 'instance' && (
         <section>
           <h4>Component</h4>
           <p className="de-line">{comp?.name ?? 'Missing component'}</p>
+          {parts.length > 0 && onPart && (
+            <div className="de-parts">
+              {parts.map(x => (
+                <PartRow
+                  key={x.id}
+                  part={x}
+                  focus={ask && askedFor === x.id ? ask.n : undefined}
+                  onText={v => onPart(l.id, x.id, { text: v })}
+                  onFill={(v, live) => onPart(l.id, x.id, { fill: v }, live)}
+                  onClear={f => clear(x.id, f)}
+                />
+              ))}
+            </div>
+          )}
           {overrides.length ? (
             <ul className="de-overrides">
               {overrides.map(([id, o]) => (
@@ -248,5 +854,89 @@ function LayerProps({ design, layer: l, onSet }: { design: Design; layer: Layer;
         </section>
       )}
     </>
+  )
+}
+
+/** What Add shadow adds: a soft drop shadow just below. */
+const NEW_SHADOW: Shadow = { x: 0, y: 4, blur: 8, color: '#00000040' }
+const SHADOW_KINDS: [string, string][] = [['drop', 'Drop'], ['inner', 'Inner']]
+
+/**
+ * A layer's shadows, each Drop or Inner with its offset, blur, spread, color and Remove, in paint order (the first
+ * drawn lowest), with Add shadow (up to 8); and the layer's blur. Every change sets the whole list as one undo step,
+ * a color picker dragged sharing one.
+ */
+function Effects({ layer: l, set }: { layer: Layer; set(props: Record<string, unknown>, live?: boolean): void }) {
+  const list = shadowsOf(l)
+  const write = (next: Shadow[], live?: boolean) => set({ shadows: next.length ? next : 'none' }, live)
+  const change = (i: number, patch: Partial<Shadow>, live?: boolean) => write(list.map((s, j) => (j === i ? { ...s, ...patch } : s)), live)
+  const full = list.length >= MAX_SHADOWS
+  return (
+    <section>
+      <h4>Effects</h4>
+      {list.map((s, i) => {
+        const name = `Shadow ${i + 1}`
+        return (
+          <div key={i} className="de-shadow" role="group" aria-label={name}>
+            <div className="de-prop-row">
+              <select className="de-shadow-kind" aria-label={`${name} kind`} value={s.inner ? 'inner' : 'drop'} onChange={e => change(i, { inner: e.target.value === 'inner' })}>
+                {SHADOW_KINDS.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input type="color" aria-label={`${name} color`} value={six(s.color)} onChange={e => change(i, { color: keepAlpha(e.target.value, s.color) }, true)} />
+              <button type="button" className="btn sm" title={`Remove ${name.toLowerCase()}`} onClick={() => write(list.filter((_, j) => j !== i))}>
+                Remove
+              </button>
+            </div>
+            <div className="de-grid de-grid-4">
+              <Num label="X" name={`${name} x`} value={fin(s.x, 0)} onCommit={v => change(i, { x: v })} />
+              <Num label="Y" name={`${name} y`} value={fin(s.y, 0)} onCommit={v => change(i, { y: v })} />
+              <Num label="Blur" name={`${name} blur`} value={fin(s.blur, 0)} onCommit={v => change(i, { blur: Math.max(0, v) })} />
+              <Num label="Spread" name={`${name} spread`} value={fin(s.spread, 0)} onCommit={v => change(i, { spread: v })} />
+            </div>
+          </div>
+        )
+      })}
+      <button type="button" className="btn sm" disabled={full} title={full ? `A layer can have at most ${MAX_SHADOWS} shadows` : 'Add a drop shadow'} onClick={() => write([...list, NEW_SHADOW])}>
+        Add shadow
+      </button>
+      <div className="de-grid">
+        <Num label="Blur" name="Layer blur" value={fin(l.blur, 0)} onCommit={v => set({ blur: Math.max(0, v) })} />
+      </div>
+    </section>
+  )
+}
+
+/** One part of an instance: its text field and fill color, each with Reset once this instance changed it. */
+function PartRow(p: { part: Part; focus?: number; onText(v: string): void; onFill(v: string, live?: boolean): void; onClear(field: 'text' | 'fill'): void }) {
+  const { part: x } = p
+  return (
+    <div className="de-part">
+      <b className="de-part-name" title={x.name}>{x.name}</b>
+      {x.text !== null && (
+        <div className="de-prop-row">
+          <Field className="de-part-text" label={`${x.name} text`} value={x.text} focus={p.focus} onCommit={p.onText} />
+          {x.textChanged && (
+            <button className="btn sm" aria-label={`Reset ${x.name} text`} title="Back to the component's text" onClick={() => p.onClear('text')}>
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+      {x.fill !== null && (
+        <div className="de-prop-row">
+          <span className="de-label">Fill</span>
+          <input type="color" aria-label={`${x.name} fill`} value={six(x.fill)} onChange={e => p.onFill(keepAlpha(e.target.value, x.fill), true)} />
+          {x.fillChanged && (
+            <button className="btn sm" aria-label={`Reset ${x.name} fill`} title="Back to the component's color" onClick={() => p.onClear('fill')}>
+              Reset
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }

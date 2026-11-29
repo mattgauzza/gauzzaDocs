@@ -9,21 +9,47 @@ export type BlendMode =
   | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn'
   | 'hard-light' | 'soft-light' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity'
 export interface FontRef { family: string; weight: number; style: 'normal' | 'italic'; postscript?: string; asset?: string }
-export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number }
-export interface Shadow { x: number; y: number; blur: number; color: string }
+export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number; underline?: boolean; strike?: boolean; caps?: boolean }
+/** A shadow: `inner` draws it inside the layer, over it; `spread` (px) grows it, or shrinks it when negative (R17). */
+export interface Shadow { x: number; y: number; blur: number; color: string; inner?: boolean; spread?: number }
 export interface Timing { start?: number; end?: number; in?: string; out?: string; tracks?: unknown[]; text?: unknown }
 interface Base {
   id: string; name: string; visible: boolean; locked: boolean; opacity: number; blend: BlendMode
   x: number; y: number; width: number; height: number; rotation: number; scaleX: number; scaleY: number
   fill?: Paint | null; stroke?: Paint | null; strokeWidth?: number; dash?: number[]; radius?: number
+  /** a rect's corners when they differ: top left, top right, bottom right, bottom left; wins over radius (R16) */
+  radii?: [number, number, number, number]
+  /** where a rect's, ellipse's or path's border sits on its outline; left out is center (R18) */
+  strokeAlign?: 'center' | 'inside' | 'outside'
+  /** line caps and joins on any stroke; left out are SVG's defaults, butt and miter (R20) */
+  cap?: 'butt' | 'round' | 'square'
+  join?: 'miter' | 'round' | 'bevel'
   shadow?: Shadow; blur?: number; timing?: Timing
+  /**
+   * Several shadows, or one that's inner or spread, in paint order (the first drawn lowest), at most 8; never beside
+   * `shadow`, which holds one plain drop shadow as 1a wrote it (R17). Read both through shadowsOf (effects.ts).
+   */
+  shadows?: Shadow[]
 }
+/** A polygon's or star's maker: `count` sides or points, and a star's inner radius over its outer (R22). `d` is made from it. */
+export interface ShapeSpec { kind: 'polygon' | 'star'; count: number; ratio?: number }
+/** The path a text layer runs along (R28): path data in the layer box's coordinates, and where left text starts on it. */
+export interface TextOnPath { d: string; offset?: number }
+/** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
+export type Arrow = 'none' | 'start' | 'end' | 'both'
 export type Layer =
-  | (Base & { type: 'rect' | 'ellipse' | 'line' })
-  | (Base & { type: 'path'; d: string }) // path data in the layer box's coordinates
+  | (Base & { type: 'rect' | 'ellipse' })
+  | (Base & { type: 'line'; arrow?: Arrow })
+  // path data in the layer box's coordinates; `shape` is what made it, while it's still just that (R22)
+  | (Base & { type: 'path'; d: string; arrow?: Arrow; shape?: ShapeSpec })
   | (Base & {
       type: 'text'; runs: TextRun[]; mode: 'box' | 'point'; align: 'left' | 'center' | 'right' | 'justify'
       valign: 'top' | 'middle' | 'bottom'; outlines?: boolean; glyphs?: string; missingFont?: boolean
+      /**
+       * Text along a path (R28): `d` in the layer box's coordinates, as a path layer keeps it, and the box is the path's.
+       * Point text only, one line, along the first subpath; `offset` (px) is where left text starts.
+       */
+      onPath?: TextOnPath
     })
   | (Base & { type: 'image' | 'paint'; asset: string; fit?: 'fill' | 'contain' | 'cover' })
   | (Base & { type: 'group'; children: Layer[]; clip?: boolean }) // clip: the first child masks the rest
@@ -34,24 +60,42 @@ export type Layer =
     })
   | (Base & { type: 'svg'; svg: string }) // cleaned SVG the converter couldn't map
 export interface End { layer: string; side?: 'auto' | 'top' | 'right' | 'bottom' | 'left' }
-export interface Override { text?: string; fill?: Paint; stroke?: Paint; visible?: boolean; asset?: string }
+/** What an instance changes on one of its component's layers. `d` is a path layer's data (a diagram node's icon, R9). */
+export interface Override { text?: string; fill?: Paint; stroke?: Paint; visible?: boolean; asset?: string; d?: string }
 export interface Component { id: string; name: string; root: Layer & { type: 'group' } }
 export interface Styles { colors: { name: string; color: string }[]; text: { name: string; run: Omit<TextRun, 'text'> }[] }
 export interface Diagram {
   name: string; direction: 'right' | 'down' | 'left' | 'up'; spacing: number; nodeComponent: string
+  /** the component its nodes with an icon draw (Ruling 29), while it has any: a key 0.2.0 keeps as unknown */
+  iconComponent?: string
   /** the group holding the diagram's layers */
   layer?: string
   nodes: { id: string; layer: string; container?: string; pinned?: boolean; icon?: string }[]
   links: { from: string; to: string; layer: string; label?: string }[]
   containers: { id: string; layer: string; in?: string }[]
 }
+/** A ruler guide (R25): `axis: 'x'` is a vertical line at x = `at`, in artboard coordinates. An editor aid, never drawn. */
+export interface RulerGuide { axis: 'x' | 'y'; at: number }
+/** Columns or rows of a layout grid: `count` of them between `margin`s, `gutter` apart, sharing what's left equally. */
+export interface GridTrack { count: number; gutter: number; margin: number }
+/** A layout grid (R25): square lines every `size` px, columns and rows, tinted `color` (#ff00001a when left out). */
+export interface LayoutGrid { size?: number; columns?: GridTrack; rows?: GridTrack; color?: string }
 export interface Artboard {
   id: string; name: string; width: number; height: number; background: Paint | null
   layers: Layer[]; animation?: { duration: number; fps: number; loop: boolean }; diagrams?: Diagram[]
+  /** ruler guides, at most 1,000 (R25): keys 0.2.0 keeps as unknown; only the canvas overlay draws them */
+  guides?: RulerGuide[]
+  grid?: LayoutGrid
 }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
   kit?: { kitId: string; items: { itemId: string; name: string; copy: unknown }[] }; thumbnailStale?: boolean
+  /**
+   * SVG exports draw text as outlines unless asked for live text (inserts into documents always do, and a PDF embeds
+   * its fonts either way): designs made from the logo preset start with it on, and op `settings` changes it. A key
+   * 0.2.0 keeps as unknown.
+   */
+  textAsOutlines?: boolean
 }
 export interface DesignFile { design: Design; assets: Record<string, Uint8Array>; thumbnail?: Uint8Array }
 export type TextLayer = Extract<Layer, { type: 'text' }>

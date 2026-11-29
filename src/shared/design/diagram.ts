@@ -1,15 +1,19 @@
 import type { FontSource } from './fonts'
 import { type Box, boxOf, centerOf, fin, layerIndex, transformedBounds, union } from './geometry'
+import { ICONS } from './icons'
 import { newId, walk } from './model'
+import { parsePath, pathToString, transformPath, translate } from './path'
+import { importSvg } from './svgImport'
 import { cleanText, layoutText } from './text'
 import type { Artboard, Component, Design, Diagram, ElkGraph, Layer, Paint, TextLayer, TextRun } from './types'
 import { MAX_NAME, TOO_LONG } from './validate'
 
 // Diagrams that lay themselves out. A spec names nodes, the boxes that hold them (containers) and the links between
-// them. Nodes are drawn as instances of a "Diagram node" component (a rounded rect and its centered label), boxes as
-// groups with a labeled frame, and links as connectors. ELK places everything (core/design/layout.ts, in node only)
-// and applyLayout writes the result onto the artboard, which keeps a record of each diagram (Artboard.diagrams)
-// mapping the spec's ids to layer ids. Running the same spec again updates the layers it made, by spec id.
+// them. Nodes are drawn as instances of a "Diagram node" component (a rounded rect and its centered label), or of
+// "Diagram node with icon" (an icon left of the label, each node's icon set by its override) for nodes with an icon
+// from the built-in set (R9), boxes as groups with a labeled frame, and links as connectors. ELK places everything
+// (core/design/layout.ts, in node only) and applyLayout writes the result onto the artboard, which keeps a record of
+// each diagram (Artboard.diagrams) mapping the spec's ids to layer ids. Running the same spec again updates the layers it made, by spec id.
 
 export type Direction = 'right' | 'down' | 'left' | 'up'
 export interface DiagramSpec {
@@ -49,6 +53,10 @@ const BOX_PAD = 16
 const LABEL_TOP = 12
 const LABEL_GAP = 12
 const LINK_LABEL_SIZE = 14
+// a node's icon: 24x24, 12 px in from the left and centered, with the label moved right by its room (36 px)
+const ICON_SIZE = 24
+const ICON_LEFT = 12
+const ICON_ROOM = 36
 const color = (c: string): Paint => ({ type: 'color', color: c })
 const FONT = { family: 'Arial', weight: 400, style: 'normal' as const }
 const BOX_FONT = { ...FONT, weight: 700 }
@@ -68,16 +76,46 @@ const basics = (id: string, name: string, b: Box) => ({
   rotation: 0, scaleX: 1, scaleY: 1
 })
 
+// ---------- icons ----------
+
+const iconPaths = new Map<string, string>()
+
+/**
+ * An icon from the built-in set (ICONS) as one path's data in its 24x24 box, or null for a name not in the set. It's
+ * made once with the SVG import (every shape a path, in place) and kept.
+ */
+export function iconPath(name: string): string | null {
+  if (typeof name !== 'string' || !Object.hasOwn(ICONS, name)) return null
+  const known = iconPaths.get(name)
+  if (known !== undefined) return known
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2">${ICONS[name]}</svg>`
+  const parts: string[] = []
+  walk([importSvg(svg, name).group], l => {
+    if (l.type === 'path' && typeof l.d === 'string') parts.push(pathToString(transformPath(parsePath(l.d), translate(fin(l.x, 0), fin(l.y, 0)))))
+  })
+  const d = parts.join(' ')
+  iconPaths.set(name, d)
+  return d
+}
+
+/** Why a node's icon isn't taken: it names none of the built-in icons, which it lists (the first 20). */
+function unknownIcon(name: string): string {
+  const names = Object.keys(ICONS)
+  const more = names.length > 20 ? `, and ${names.length - 20} more` : ''
+  return `Unknown icon "${name}". Try: ${names.slice(0, 20).join(', ')}${more}.`
+}
+
 // ---------- the spec ----------
 
 const ID = /^[^\s:]+$/
 const EXPECTED = 'expected "node <id>: <label>", "box <id>: <label>" or "<from> -> <to>"'
 
 /**
- * A spec from text, one item per line: `node <id>: <label> [in <box>]`, `box <id>: <label> [in <box>]` and
- * `<from> -> <to> [: <label>]`, plus `diagram <name>` and `direction <right|down|left|up>`. Ids have no spaces or
- * colons; a label left out is the id. "in <box>" at the end of a line places the item only when <box> is a box the
- * text declares, so "Check in time" stays a label. Blank lines and lines starting with # or // are skipped. Nothing
+ * A spec from text, one item per line: `node <id>: <label> [in <box>] [icon <name>]`, `box <id>: <label> [in <box>]`
+ * and `<from> -> <to> [: <label>]`, plus `diagram <name>` and `direction <right|down|left|up>`. Ids have no spaces or
+ * colons; a label left out is the id. "icon <name>" at the end of a node's line gives it that icon (checkSpec checks
+ * the name). "in <box>" at the end of a line (before any icon) places the item only when <box> is a box the text
+ * declares, so "Check in time" stays a label. Blank lines and lines starting with # or // are skipped. Nothing
  * is checked against anything else here (checkSpec does that); a line that isn't one of these fails with its number.
  */
 export function parseDiagramText(text: string): DiagramSpec {
@@ -122,9 +160,16 @@ export function parseDiagramText(text: string): DiagramSpec {
     m = /^(node|box)\s+([^\s:]+)\s*(.*)$/i.exec(line)
     if (!m) throw new Error(`${at}: ${EXPECTED}`)
     const [, kind, id, rest] = m
+    const isNode = kind.toLowerCase() === 'node'
     let label = rest
     if (rest.startsWith(':')) label = rest.slice(1).trim()
-    else if (rest && !/^in\s+\S+$/i.test(rest)) throw new Error(`${at}: ${EXPECTED}`)
+    else if (rest && !(isNode ? /^(?:in\s+\S+)?\s*(?:icon\s+\S+)?$/i : /^in\s+\S+$/i).test(rest)) throw new Error(`${at}: ${EXPECTED}`)
+    let icon: string | undefined
+    const named = isNode ? /^(?:(.*?)\s+)?icon\s+(\S+)$/i.exec(label) : null
+    if (named) {
+      icon = named[2]
+      label = (named[1] ?? '').trim()
+    }
     let inside: string | undefined
     const tail = /^(?:(.*?)\s+)?in\s+(\S+)$/i.exec(label)
     if (tail && boxes.has(tail[2])) {
@@ -132,8 +177,8 @@ export function parseDiagramText(text: string): DiagramSpec {
       label = (tail[1] ?? '').trim()
     }
     const item = { id, label: label || id, ...(inside ? { in: inside } : {}) }
-    if (kind.toLowerCase() === 'box') spec.containers!.push(item)
-    else spec.nodes.push(item)
+    if (!isNode) spec.containers!.push(item)
+    else spec.nodes.push(icon ? { ...item, icon } : item)
   })
   return spec
 }
@@ -226,6 +271,7 @@ export function checkSpec(v: unknown, name?: unknown): DiagramSpec {
     const item: DiagramSpec['nodes'][number] = { id, label: labelOf(o.label, id, `node "${id}"`), ...(at ? { in: at } : {}) }
     if (o.icon !== undefined && o.icon !== null && o.icon !== '') {
       if (typeof o.icon !== 'string' || o.icon.length > MAX_NAME) throw new Error(`node "${id}" icon must be text of at most 1,000 characters`)
+      if (!Object.hasOwn(ICONS, o.icon)) throw new Error(unknownIcon(o.icon))
       item.icon = o.icon
     }
     spec.nodes.push(item)
@@ -279,8 +325,9 @@ function textSize(text: string, style: Omit<TextRun, 'text'>, fonts?: FontSource
 
 /**
  * What diagramGraph needs measured for `spec` on `board`: every node the same size (the largest label in the node
- * component's text style, 16 px around it, at least 120x48), so instances draw their component at its own size and
- * no label is stretched; each box's label; each link's label (as the renderer draws it); and where pinned nodes are.
+ * component's text style, 16 px around it, at least 120x48), and nodes with an icon 36 px wider for it, so instances
+ * draw their component at its own size and no label is stretched; each box's label; each link's label (as the
+ * renderer draws it); and where pinned nodes are.
  */
 export function diagramSizes(design: Design, board: Artboard, spec: DiagramSpec, fonts?: FontSource): DiagramSizes {
   const old = diagramOn(board, spec.name)
@@ -294,7 +341,7 @@ export function diagramSizes(design: Design, board: Artboard, spec: DiagramSpec,
     h = Math.max(h, Math.ceil(s.height + 2 * NODE_PAD))
   }
   const sizes: DiagramSizes = { nodes: {}, containers: {}, links: [] }
-  for (const n of spec.nodes) sizes.nodes[n.id] = { width: w, height: h }
+  for (const n of spec.nodes) sizes.nodes[n.id] = { width: n.icon ? w + ICON_ROOM : w, height: h }
   for (const c of spec.containers ?? []) {
     const s = textSize(c.label, BOX_RUN, fonts)
     sizes.containers![c.id] = { width: Math.ceil(s.width), height: Math.ceil(s.height) }
@@ -478,6 +525,66 @@ function nodeComponent(design: Design, ref: unknown, size: Size, taken: Set<stri
   return { comp, label }
 }
 
+/** The icon component's icon: the path its nodes' overrides give their icon's data. */
+function iconLayer(comp: Component | undefined): (Layer & { type: 'path' }) | undefined {
+  const root: unknown = comp?.root
+  if (!isObj(root) || root.type !== 'group') return undefined
+  return list<Layer>(root.children).find((l): l is Layer & { type: 'path' } => isObj(l) && l.type === 'path')
+}
+
+/** The component a diagram's record names as its icon component (Ruling 29), whether or not it's whole. */
+function recordedIconComponent(design: Design, old: Diagram | undefined): Component | undefined {
+  const ref = old?.iconComponent
+  return typeof ref === 'string' ? (design.components ?? []).find(c => c.id === ref) : undefined
+}
+
+/**
+ * The component of the diagram's nodes with an icon, sized to them: `found` when it's given, or a new "Diagram node
+ * with icon" made like the node component (`like` gives its label's style), with an `Icon` path (24x24, 12 px from
+ * the left, centered, no fill, stroked in the label's color 2 px wide with round caps and joins, as Lucide draws)
+ * drawing `d`, and the label moved 36 px right. Its parts are fitted to `size`.
+ */
+function iconComponent(
+  design: Design, found: Component | undefined, like: TextLayer, size: Size, d: string, taken: Set<string>
+): { comp: Component; label: TextLayer; icon: Layer & { type: 'path' } } {
+  let comp = found
+  if (!comp) {
+    const name = freeName(design, 'Diagram node with icon')
+    const zero = { x: 0, y: 0, w: size.width, h: size.height }
+    const { text: _text, ...style } = structuredClone(like.runs[0] ?? { ...NODE_RUN, text: '' })
+    const label = textLayer(newId(taken), 'Label', zero, style, 'Label', { mode: 'box', align: 'center', valign: 'middle' })
+    const rect: Layer = { ...basics(newId(taken), 'Box', zero), type: 'rect', radius: 10, fill: color('#ffffff'), stroke: color('#94a3b8'), strokeWidth: 1.5 }
+    const icon: Layer = {
+      ...basics(newId(taken), 'Icon', { x: 0, y: 0, w: ICON_SIZE, h: ICON_SIZE }), type: 'path', d, fill: null,
+      stroke: structuredClone(style.color ?? NODE_RUN.color), strokeWidth: 2, cap: 'round', join: 'round'
+    }
+    comp = { id: newId(taken), name, root: { ...basics(newId(taken), name, zero), type: 'group', children: [rect, icon, label] } }
+    ;(design.components ??= []).push(comp)
+  }
+  const root = comp.root
+  const x = fin(root.x, 0)
+  const y = fin(root.y, 0)
+  Object.assign(root, { x, y, width: size.width, height: size.height })
+  const rect = root.children.find(l => isObj(l) && l.type === 'rect')
+  if (rect) Object.assign(rect, { x, y, width: size.width, height: size.height })
+  const icon = iconLayer(comp)!
+  Object.assign(icon, { x: x + ICON_LEFT, y: y + (size.height - ICON_SIZE) / 2, width: ICON_SIZE, height: ICON_SIZE })
+  const label = labelLayer(comp)!
+  Object.assign(label, { x: x + NODE_PAD / 2 + ICON_ROOM, y, width: size.width - NODE_PAD - ICON_ROOM, height: size.height })
+  return { comp, label, icon }
+}
+
+/** Whether any instance, on any artboard or in any component, draws the component `id`. */
+function inUse(design: Design, id: string): boolean {
+  let used = false
+  const look = (l: Layer): void => {
+    if (l.type === 'instance' && l.component === id) used = true
+  }
+  for (const a of design.artboards) walk(a.layers, look)
+  for (const c of design.components ?? []) if (c.root) walk([c.root], look)
+  return used
+}
+
 /** A node or box while the layout is placed: where it is, what it holds, and whether it's pinned or holds a pinned node. */
 interface Placed {
   at: Box
@@ -604,8 +711,15 @@ export function applyLayout(
     return b
   }
   const containers = spec.containers ?? []
-  const nodeSize = at('n0')
-  const size = { width: nodeSize.w, height: nodeSize.h }
+  // each kind of node is the size ELK was given for it: the first plain node's, and the first one with an icon's
+  const sizeAt = (want: (n: DiagramSpec['nodes'][number]) => boolean): Size | undefined => {
+    const i = spec.nodes.findIndex(want)
+    if (i < 0) return undefined
+    const b = at(`n${i}`)
+    return { width: b.w, height: b.h }
+  }
+  const iconSize = sizeAt(n => !!n.icon)
+  const size = sizeAt(n => !n.icon) ?? { width: Math.max(NODE_MIN.width, iconSize!.width - ICON_ROOM), height: iconSize!.height }
   const diagrams = (board.diagrams ??= [])
   const old = diagramOn(board, spec.name)
   let index = layerIndex(board.layers)
@@ -658,6 +772,12 @@ export function applyLayout(
   const moved = (b: Box): Box => ({ x: b.x + ox, y: b.y + oy, w: b.w, h: b.h })
 
   const { comp, label: compLabel } = nodeComponent(design, old?.nodeComponent, size, taken)
+  // the icon component is the one the record names (Ruling 29): reused while it's whole (an icon and a label), else a
+  // fresh one is made and recorded. No other component is ever resized, reused or removed here.
+  const hadIcons = recordedIconComponent(design, old)
+  const whole = hadIcons && iconLayer(hadIcons) && labelLayer(hadIcons) ? hadIcons : undefined
+  const firstIcon = spec.nodes.find(n => n.icon)?.icon
+  const withIcon = iconSize && firstIcon ? iconComponent(design, whole, compLabel, iconSize, iconPath(firstIcon) ?? '', taken) : undefined
 
   // what's set aside before the old layers come out: what the user added to the diagram's group and to its boxes
   const ours = new Set<string>()
@@ -710,19 +830,28 @@ export function applyLayout(
   spec.nodes.forEach(n => {
     const was = oldNodes.get(n.id)?.layer
     const b = plan.nodes.get(n.id)!
-    // a node that isn't an instance of the node component any more becomes one again, keeping its id
+    // a node with an icon draws the icon component, the others the node component; a node that isn't an instance of
+    // its one (any more) becomes one, keeping its id
+    const kind = n.icon && withIcon ? withIcon : { comp, label: compLabel, icon: undefined }
+    const own = kind === withIcon ? iconSize! : size
     const l: InstanceLayer =
-      was?.type === 'instance' && was.component === comp.id
+      was?.type === 'instance' && was.component === kind.comp.id
         ? was
-        : { ...basics(was?.id ?? newId(taken), oneLine(n.label), b), type: 'instance', component: comp.id, overrides: {} }
+        : { ...basics(was?.id ?? newId(taken), oneLine(n.label), b), type: 'instance', component: kind.comp.id, overrides: {} }
     l.x = b.x
     l.y = b.y
-    l.width = size.width
-    l.height = size.height
-    const had = isObj(l.overrides) ? l.overrides[compLabel.id] : undefined
+    l.width = own.width
+    l.height = own.height
+    const had = isObj(l.overrides) ? l.overrides[kind.label.id] : undefined
     if (had?.text !== n.label) {
-      l.overrides = { ...(isObj(l.overrides) ? l.overrides : {}), [compLabel.id]: { ...(had ?? {}), text: n.label } }
+      l.overrides = { ...(isObj(l.overrides) ? l.overrides : {}), [kind.label.id]: { ...(had ?? {}), text: n.label } }
       l.name = oneLine(n.label)
+    }
+    // each node's icon is its override of the icon's path data
+    const d = n.icon && kind.icon ? iconPath(n.icon) : null
+    if (d && kind.icon) {
+      const drawn = l.overrides[kind.icon.id]
+      if (drawn?.d !== d) l.overrides = { ...l.overrides, [kind.icon.id]: { ...(drawn ?? {}), d } }
     }
     nodeLayers.set(n.id, l)
   })
@@ -803,12 +932,14 @@ export function applyLayout(
   group.children.push(...linkLayers)
   fitGroup(group)
 
+  const { iconComponent: _was, ...kept } = old ?? ({} as Partial<Diagram>)
   const record: Diagram = {
-    ...(old ?? {}),
+    ...kept,
     name: spec.name,
     direction: spec.direction ?? 'right',
     spacing: spec.spacing ?? DEFAULT_SPACING,
     nodeComponent: comp.id,
+    ...(withIcon ? { iconComponent: withIcon.comp.id } : {}),
     layer: group.id,
     nodes: spec.nodes.map(n => ({
       id: n.id, layer: nodeLayers.get(n.id)!.id, ...(n.in ? { container: n.in } : {}), ...(pinned.has(n.id) ? { pinned: true } : {}), ...(n.icon ? { icon: n.icon } : {})
@@ -818,6 +949,9 @@ export function applyLayout(
   }
   if (old) diagrams[diagrams.indexOf(old)] = record
   else diagrams.push(record)
+  // the recorded icon component goes once the diagram stops using it (no icons, or it was broken and replaced) and
+  // nothing else draws it, so it doesn't pile up; one the record doesn't name is never touched
+  if (hadIcons && withIcon?.comp !== hadIcons && !inUse(design, hadIcons.id)) design.components = design.components.filter(c => c !== hadIcons)
   return design
 }
 
@@ -880,8 +1014,9 @@ export function pinMoved(board: Artboard, moved: Layer): void {
  */
 export function specOf(design: Design, board: Artboard, d: Diagram): DiagramSpec {
   const index = layerIndex(board.layers)
-  const comp = (design.components ?? []).find(c => c.id === d.nodeComponent)
-  const textId = labelLayer(comp)?.id
+  const comps = design.components ?? []
+  /** The text layer a node's own component (the node component, or the icon component) has its label in. */
+  const textIdOf = (l: Layer): string | undefined => (l.type === 'instance' ? labelLayer(comps.find(c => c.id === l.component))?.id : undefined)
   const boxes: NonNullable<DiagramSpec['containers']> = []
   for (const c of list<Obj>(d.containers)) {
     const g = isObj(c) && typeof c.id === 'string' ? index.get(String(c.layer)) : undefined
@@ -895,6 +1030,7 @@ export function specOf(design: Design, board: Artboard, d: Diagram): DiagramSpec
   for (const n of list<Obj>(d.nodes)) {
     const l = isObj(n) && typeof n.id === 'string' ? index.get(String(n.layer)) : undefined
     if (!l) continue
+    const textId = textIdOf(l)
     const text = l.type === 'instance' && textId ? l.overrides?.[textId]?.text : undefined
     const label = typeof text === 'string' && text ? text : l.name
     const at = typeof n.container === 'string' && boxIds.has(n.container) ? n.container : undefined

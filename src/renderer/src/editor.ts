@@ -16,7 +16,7 @@ export interface MenuItem {
   /** A size grid instead of a list (Insert > Table): hover to pick rows x columns, click to choose. */
   grid?: { rows: number; cols: number; pick(rows: number, cols: number): void }
 }
-export type MenuName = 'Edit' | 'View' | 'Insert' | 'Format' | 'Tools'
+export type MenuName = 'File' | 'Edit' | 'View' | 'Insert' | 'Format' | 'Object' | 'Tools'
 
 export interface EditorHandle {
   /** Current content, for Save / autosave / export. */
@@ -34,8 +34,16 @@ export interface EditorHandle {
    * and must call props.onChange(). Throw an Error with a helpful message for bad input. The shell handles 'save'.
    */
   agent(op: AgentOp, agent: AgentInfo): Promise<unknown>
+  /**
+   * Finishes what the person has under way (a design's text editing session) and waits for it and every change already
+   * queued to be in, so a save, a close or quitting sees it. The shell calls it before an explicit save and before it
+   * decides whether a closing tab has unsaved changes. Editors with nothing like that leave it out.
+   */
+  flush?(): Promise<void>
   /** HTML for Print and export to PDF (doc and sheet). A design's waits for its fonts, and throws when it can't print. */
   getPrintHtml?(): string | Promise<string>
+  /** A design's Text as outlines setting for SVG exports (on for logos); command('textAsOutlines') turns it over. */
+  textAsOutlines?(): boolean
   /** Plain-text access, used by plugin formatters, previews and commands. */
   getText?(): string
   setText?(text: string): void // one undoable change
@@ -78,6 +86,8 @@ export interface EditorProps {
   /** Call on every content change (user or agent). Marks the tab dirty and schedules autosave. */
   onChange(): void
   setHandle(h: EditorHandle | null): void
+  /** Asks the person in the shell's own dialog: true when they pick `yes`, false on Cancel or closing it. */
+  ask?(title: string, text: string, yes: string): Promise<boolean>
 }
 
 /** Text editor helpers for agents to see where a change landed: flash a region for a moment. */

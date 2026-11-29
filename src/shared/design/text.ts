@@ -1,13 +1,14 @@
 import type { FontSource } from './fonts'
-import { boxOf } from './geometry'
-import type { TextLayer, TextRun } from './types'
+import { type Box, boxOf } from './geometry'
+import { type PathMeasure, pathMeasure } from './path'
+import type { TextLayer, TextOnPath, TextRun } from './types'
 
 // Text layout for designs, measured with the font files themselves (fontkit), so line breaks are the same in the
 // editor, `gdocs look`, thumbnails and every export. Positions are in artboard coordinates: `x` is where a line or
-// span starts, a line's `y` is its baseline.
+// span starts, a line's `y` is its baseline, `top` where the line starts and `height` how much of the text it takes.
 
 export interface TextSpan { text: string; run: number; x: number; width: number }
-export interface TextLine { x: number; y: number; width: number; spans: TextSpan[] }
+export interface TextLine { x: number; y: number; top: number; height: number; width: number; spans: TextSpan[] }
 export interface TextLayout { lines: TextLine[]; height: number; overflow: boolean }
 
 const EPS = 1e-6
@@ -32,7 +33,7 @@ export function num(v: number, digits = 2): string {
 
 let segmenter: Intl.Segmenter | null = null
 /** User-perceived characters, so a letter and its combining marks break together. */
-function graphemes(s: string): string[] {
+export function graphemes(s: string): string[] {
   if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return Array.from(s)
   segmenter ??= new Intl.Segmenter('en', { granularity: 'grapheme' })
   return Array.from(segmenter.segment(s), x => x.segment)
@@ -47,8 +48,18 @@ export function textRuns(layer: TextLayer, overrideText?: string): TextRun[] {
   const runs = overrideText === undefined ? layer.runs : layer.runs.slice(0, 1)
   return runs.map(r => ({
     text: cleanText(String((overrideText === undefined ? r?.text : overrideText) ?? '')).replace(/\r\n?/g, '\n'),
-    font: r?.font, size: r?.size, color: r?.color, letterSpacing: r?.letterSpacing, lineHeight: r?.lineHeight
+    font: r?.font, size: r?.size, color: r?.color, letterSpacing: r?.letterSpacing, lineHeight: r?.lineHeight,
+    underline: r?.underline === true ? true : undefined, strike: r?.strike === true ? true : undefined, caps: r?.caps === true ? true : undefined
   }))
+}
+
+/**
+ * What a run draws for `text`: all caps uppercases each grapheme on its own (so a sharp s becomes SS), and the text a
+ * layer stores stays as typed (R27). Shaping, layout and every drawing go through this.
+ */
+export function shownText(run: TextRun, text: string): string {
+  if (!run.caps) return text
+  return graphemes(text).map(g => g.toUpperCase()).join('')
 }
 
 /** A run's size as layout uses it: a positive finite number, else 0. */
@@ -58,7 +69,8 @@ const sizeOf = runSize
 interface Shaped { font: any; glyphs: any[]; positions: any[]; k: number; spacing: number; width: number }
 
 /** Lays out one run's text with its font (the fallback when the font is missing). Never throws. */
-function shape(fonts: FontSource, run: TextRun, text: string): Shaped {
+function shape(fonts: FontSource, run: TextRun, typed: string): Shaped {
+  const text = shownText(run, typed)
   const font = fonts.get(run.font).font
   const k = scaleOf(font, run)
   const spacing = Number.isFinite(run.letterSpacing) ? (run.letterSpacing as number) : 0
@@ -78,6 +90,47 @@ function shape(fonts: FontSource, run: TextRun, text: string): Shaped {
 const scaleOf = (font: any, run: TextRun): number => sizeOf(run) / (font?.unitsPerEm || 1000)
 
 const advance = (g: any, p: any): number => p?.xAdvance ?? g?.advanceWidth ?? 0
+
+/** How wide `text` in `run` is, shaped as layout and drawing shape it. */
+export const textWidth = (fonts: FontSource, run: TextRun, text: string): number => shape(fonts, run, text).width
+
+/**
+ * Where each glyph of `text` in `run` is drawn, shaped as layout and drawing shape it: the UTF-16 offset of its first
+ * character and its pen x from the start of the text (the same sums glyphPath draws at), ending with the text's length
+ * at its width. null when the glyphs don't account for the text one character after another. `at` counts the typed
+ * text: with all caps, a glyph that starts partway through what a typed grapheme grew into (the second S of a sharp s)
+ * has no start of its own and is left out.
+ */
+export function glyphStarts(fonts: FontSource, run: TextRun, text: string): { at: number; x: number }[] | null {
+  const { glyphs, positions, k, spacing, width } = shape(fonts, run, text)
+  const shown = shownText(run, text)
+  // where each typed grapheme starts in the shown text
+  let typedAt: Map<number, number> | null = null
+  if (shown !== text) {
+    typedAt = new Map()
+    let s = 0
+    let t = 0
+    for (const g of graphemes(text)) {
+      typedAt.set(s, t)
+      s += shownText(run, g).length
+      t += g.length
+    }
+  }
+  const out: { at: number; x: number }[] = []
+  let at = 0
+  let pen = 0
+  for (let i = 0; i < glyphs.length; i++) {
+    const codes = glyphs[i]?.codePoints
+    if (!Array.isArray(codes) || !codes.length) return null
+    const typed = typedAt ? typedAt.get(at) : at
+    if (typed !== undefined) out.push({ at: typed, x: pen })
+    for (const c of codes) at += typeof c === 'number' && c > 0xffff ? 2 : 1
+    pen += advance(glyphs[i], positions[i]) * k + spacing
+  }
+  if (at !== shown.length) return null
+  out.push({ at: text.length, x: width })
+  return out
+}
 
 function ascentOf(fonts: FontSource, run: TextRun): number {
   const font = fonts.get(run.font).font
@@ -247,12 +300,14 @@ export function layoutText(layer: TextLayer, fonts: FontSource, overrideText?: s
     }
     const x0 = layer.align === 'center' ? box.x + (box.w - width) / 2 : layer.align === 'right' ? box.x + box.w - width : box.x
     for (const s of spans) s.x += x0
-    lines.push({ x: x0, y: 0, width, spans })
+    lines.push({ x: x0, y: 0, top: 0, height: 0, width, spans })
   }
 
   const height = metrics.reduce((a, m) => a + m.lh, 0)
   let top = layer.valign === 'middle' ? box.y + (box.h - height) / 2 : layer.valign === 'bottom' ? box.y + box.h - height : box.y
   lines.forEach((l, i) => {
+    l.top = top
+    l.height = metrics[i].lh
     l.y = top + metrics[i].ascent
     top += metrics[i].lh
   })
@@ -306,7 +361,8 @@ function seenAt(s: Seen, k: number): number {
  * its size or another, is left out before any of it is built. (A glyph's coordinates write more digits further from
  * the origin, so a text drawn further out than any glyph before it can still come to a little more.)
  */
-export function outlineEstimate(fonts: FontSource, run: TextRun, text: string, perGlyph: number, costs?: GlyphCosts): number {
+export function outlineEstimate(fonts: FontSource, run: TextRun, typed: string, perGlyph: number, costs?: GlyphCosts): number {
+  const text = shownText(run, typed)
   const font = fonts.get(run.font).font
   const seen = costsFor(costs, font, false)
   const k = scaleOf(font, run)
@@ -347,38 +403,255 @@ export function glyphPath(fonts: FontSource, run: TextRun, text: string, x: numb
     const p = positions[i]
     const ox = pen + (p?.xOffset || 0) * k
     const oy = y - (p?.yOffset || 0) * k
-    let cmds: any[] = []
-    try {
-      cmds = glyphs[i].path?.commands ?? []
-    } catch {
-      cmds = []
-    }
-    const start = budget ? budget.left : 0
-    for (const c of cmds) {
-      const a = (c.args as number[]).map((v, j) => num(j % 2 ? oy - v * k : ox + v * k)).join(' ')
-      if (budget && (budget.left -= a.length + 1) < 0) throw new OutlinesTooLong('These outlines are too long to draw.')
-      if (c.command === 'moveTo') out.push('M' + a)
-      else if (c.command === 'lineTo') out.push('L' + a)
-      else if (c.command === 'quadraticCurveTo') out.push('Q' + a)
-      else if (c.command === 'bezierCurveTo') out.push('C' + a)
-      else if (c.command === 'closePath') out.push('Z')
-    }
-    if (seen && budget) {
-      // one character's glyph (not a ligature): the most it has come to at any size, and the largest size
-      const codes = glyphs[i]?.codePoints
-      if (Array.isArray(codes) && codes.length === 1 && typeof codes[0] === 'number') {
-        const cost = start - budget.left
-        const was = seen.get(codes[0])
-        if (!was) seen.set(codes[0], { most: cost, scale: k })
-        else {
-          if (cost > was.most) was.most = cost
-          if (k > was.scale) was.scale = k
-        }
-      }
-    }
+    writeGlyph(out, glyphs[i], k, (gx, gy) => [ox + gx * k, oy - gy * k], budget, seen)
     pen += advance(glyphs[i], p) * k + spacing
   }
   return out.join('')
+}
+
+/**
+ * One glyph's outline onto `out`, each point (in font units) placed by `place`. With `budget`, it throws
+ * OutlinesTooLong once the outline passes it, and records what the glyph came to in `seen`.
+ */
+function writeGlyph(
+  out: string[], glyph: any, k: number, place: (x: number, y: number) => [number, number], budget?: OutlineBudget, seen?: Map<number, Seen>
+): void {
+  let cmds: any[] = []
+  try {
+    cmds = glyph.path?.commands ?? []
+  } catch {
+    cmds = []
+  }
+  const start = budget ? budget.left : 0
+  for (const c of cmds) {
+    const v = c.args as number[]
+    const pts: string[] = []
+    for (let j = 0; j + 1 < v.length; j += 2) {
+      const [x, y] = place(v[j], v[j + 1])
+      pts.push(num(x), num(y))
+    }
+    const a = pts.join(' ')
+    if (budget && (budget.left -= a.length + 1) < 0) throw new OutlinesTooLong('These outlines are too long to draw.')
+    if (c.command === 'moveTo') out.push('M' + a)
+    else if (c.command === 'lineTo') out.push('L' + a)
+    else if (c.command === 'quadraticCurveTo') out.push('Q' + a)
+    else if (c.command === 'bezierCurveTo') out.push('C' + a)
+    else if (c.command === 'closePath') out.push('Z')
+  }
+  if (seen && budget) {
+    // one character's glyph (not a ligature): the most it has come to at any size, and the largest size
+    const codes = glyph?.codePoints
+    if (Array.isArray(codes) && codes.length === 1 && typeof codes[0] === 'number') {
+      const cost = start - budget.left
+      const was = seen.get(codes[0])
+      if (!was) seen.set(codes[0], { most: cost, scale: k })
+      else {
+        if (cost > was.most) was.most = cost
+        if (k > was.scale) was.scale = k
+      }
+    }
+  }
+}
+
+// ---------- text along a path (R28) ----------
+
+/** A layer's path to run along, when it has one that's well formed, else null (it's laid out as point text). */
+export function onPathOf(layer: TextLayer): TextOnPath | null {
+  const p = layer?.onPath
+  return p && typeof p === 'object' && typeof p.d === 'string' ? p : null
+}
+
+/** A grapheme placed along a path: where its baseline starts and its turn, in the layer box's coordinates. */
+export interface PathGlyph { run: number; text: string; index: number; x: number; y: number; angle: number }
+
+/** How text sits along its path: every shown grapheme (drawn or past an end), every glyph drawn, and overflow. */
+export interface PathPlacement {
+  /**
+   * each shown grapheme in order: `width` its advance (letter spacing included), `ink` its first glyph's own advance
+   * (no spacing: where that glyph's center is placed), `drawn` false past an end of the path
+   */
+  graphemes: (PathGlyph & { width: number; ink: number; drawn: boolean })[]
+  /** each glyph drawn: the glyph, its run's scale, and its origin and turn in the layer box */
+  glyphs: { run: number; glyph: any; pos: any; k: number; x: number; y: number; angle: number }[]
+  /** where the line starts along the path, how wide it is, and the path measured (null when it has no length) */
+  start: number
+  width: number
+  measure: PathMeasure | null
+  overflow: boolean
+}
+
+const r9 = (v: number): number => Math.round(v * 1e9) / 1e9 + 0
+
+/**
+ * Lays text out along its path (R28): one line, a line break drawn as a space, along the first subpath. Each glyph
+ * sits by its advance center on the path, turned to the path's heading there; left (and justify) starts at `offset`,
+ * center centers on the path's middle and right ends at its end. A glyph whose center is past either end isn't drawn
+ * and the text overflows. Graphemes are the shown ones (all caps can make two of one typed, as a sharp s makes SS),
+ * each with the index of the typed grapheme it came from, in UTF-16 units of the runs' text joined.
+ */
+export function pathPlacement(layer: TextLayer, fonts: FontSource, overrideText?: string): PathPlacement {
+  const path = onPathOf(layer)
+  const measure = path ? pathMeasure(path.d) : null
+  const runs = textRuns(layer, overrideText)
+  const graphemesOut: PathPlacement['graphemes'] = []
+  const pending: { run: number; glyph: any; pos: any; k: number; at: number; adv: number }[] = []
+  let pen = 0
+  let typedAt = 0
+  runs.forEach((run, ri) => {
+    const typed = run.text.replace(/\n/g, ' ')
+    const { glyphs, positions, k, spacing, width } = shape(fonts, run, typed)
+    // each glyph's start in the shown text, and its pen x from the run's start
+    const starts: { at: number; x: number; adv: number }[] = []
+    let at = 0
+    let x = 0
+    let mapped = true
+    for (let i = 0; i < glyphs.length; i++) {
+      const adv = advance(glyphs[i], positions[i]) * k + spacing
+      starts.push({ at, x, adv })
+      pending.push({ run: ri, glyph: glyphs[i], pos: positions[i], k, at: pen + x, adv: advance(glyphs[i], positions[i]) * k })
+      const codes = glyphs[i]?.codePoints
+      if (!Array.isArray(codes) || !codes.length) mapped = false
+      else for (const c of codes) at += typeof c === 'number' && c > 0xffff ? 2 : 1
+      x += adv
+    }
+    // the shown graphemes, each with its typed index and its span in the shown text
+    const shownG: { text: string; index: number; from: number }[] = []
+    let from = 0
+    let t = 0
+    for (const g of graphemes(typed)) {
+      for (const h of graphemes(shownText(run, g))) {
+        shownG.push({ text: h, index: typedAt + t, from })
+        from += h.length
+      }
+      t += g.length
+    }
+    if (at !== from) mapped = false
+    let gi = 0
+    let end = 0
+    shownG.forEach((g, j) => {
+      let gx: number
+      let gw = 0
+      // the advance of its first glyph, without the spacing after it: the grapheme is placed (and drawn or not) where
+      // that glyph is, so drawn graphemes and drawn glyphs always agree
+      let ink = 0
+      if (mapped) {
+        const to = j + 1 < shownG.length ? shownG[j + 1].from : from
+        while (gi < starts.length && starts[gi].at < g.from) gi++
+        // a grapheme a ligature took in has no glyph of its own: it sits where the glyph before it ends
+        const own = gi < starts.length && starts[gi].at < to
+        gx = own ? starts[gi].x : end
+        if (own) ink = Math.max(0, starts[gi].adv - spacing)
+        while (gi < starts.length && starts[gi].at < to) gw += starts[gi++].adv
+      } else {
+        // glyphs that don't account for the text: graphemes share its width by their own widths
+        gx = end
+        gw = shape(fonts, run, g.text).width
+        ink = Math.max(0, gw - spacing)
+      }
+      end = gx + gw
+      graphemesOut.push({ run: ri, text: g.text, index: g.index, x: pen + gx, y: 0, angle: 0, width: gw, ink, drawn: false })
+    })
+    pen += width
+    typedAt += run.text.length
+  })
+  const total = pen
+  const length = measure?.length ?? 0
+  const offset = Number.isFinite(path?.offset) ? (path!.offset as number) : 0
+  const start = layer.align === 'center' ? (length - total) / 2 : layer.align === 'right' ? length - total : offset
+  const EDGE = 1e-6
+  const on = (c: number): boolean => !!measure && c >= -EDGE && c <= length + EDGE
+  const place = (c: number, half: number): { x: number; y: number; angle: number } => {
+    const p = measure ? measure.at(c) : { x: 0, y: 0, angle: 0 }
+    const a = (p.angle * Math.PI) / 180
+    return { x: r9(p.x - Math.cos(a) * half), y: r9(p.y - Math.sin(a) * half), angle: p.angle }
+  }
+  let overflow = false
+  for (const g of graphemesOut) {
+    // the same center its (first) glyph is drawn at, so drawn graphemes and drawn glyphs always agree
+    const c = start + g.x + g.ink / 2
+    g.drawn = on(c)
+    if (!g.drawn) overflow = true
+    // past an end, a grapheme stands at that end (where a caret can still show it)
+    const p = place(Math.min(length, Math.max(0, c)), g.drawn ? g.ink / 2 : 0)
+    Object.assign(g, p)
+  }
+  const glyphs: PathPlacement['glyphs'] = []
+  for (const q of pending) {
+    const c = start + q.at + q.adv / 2
+    if (!on(c)) continue
+    glyphs.push({ run: q.run, glyph: q.glyph, pos: q.pos, k: q.k, ...place(c, q.adv / 2) })
+  }
+  return { graphemes: graphemesOut, glyphs, start, width: total, measure, overflow }
+}
+
+/**
+ * The ink of text along its path (R28): for each grapheme drawn, its box (from the font's ascent and descent, a quarter
+ * em of room around it) turned with it, as four corners in the layout's coordinates (the box's place added). What a
+ * filter region covers and where a click catches the text.
+ */
+export function pathInk(layer: TextLayer, fonts: FontSource, overrideText?: string): [number, number][][] {
+  const b = boxOf(layer)
+  const runs = textRuns(layer, overrideText)
+  const out: [number, number][][] = []
+  for (const g of pathPlacement(layer, fonts, overrideText).graphemes) {
+    if (!g.drawn) continue
+    const run = runs[g.run]
+    const size = runSize(run)
+    const font = fonts.get(run.font).font
+    const k = size / (font?.unitsPerEm || 1000)
+    const asc = (Number.isFinite(font?.ascent) ? font.ascent : 800) * k
+    const desc = Math.abs(Number.isFinite(font?.descent) ? font.descent : -200) * k
+    const pad = size / 4
+    const a = (g.angle * Math.PI) / 180
+    const [cos, sin] = [Math.cos(a), Math.sin(a)]
+    const corners: [number, number][] = [[-pad, -asc - pad], [g.width + pad, -asc - pad], [g.width + pad, desc + pad], [-pad, desc + pad]]
+    out.push(corners.map(([x, y]) => [b.x + g.x + x * cos - y * sin, b.y + g.y + x * sin + y * cos]))
+  }
+  return out
+}
+
+/**
+ * Each grapheme drawn along a text layer's path (R28): its run, its shown text, the index of the typed text it came
+ * from (UTF-16 units of the runs' text joined), its baseline origin and its turn in degrees, in the layer box's
+ * coordinates; and whether any of the text is past an end of the path, so isn't drawn.
+ */
+export function pathGlyphs(layer: TextLayer, fonts: FontSource, overrideText?: string): { glyphs: PathGlyph[]; overflow: boolean } {
+  const p = pathPlacement(layer, fonts, overrideText)
+  return {
+    glyphs: p.graphemes.filter(g => g.drawn).map(({ run, text, index, x, y, angle }) => ({ run, text, index, x, y, angle })),
+    overflow: p.overflow
+  }
+}
+
+/**
+ * The outlines of text along its path in the layout's coordinates (the box's place added), shifted by `dx`, `dy`: each
+ * glyph turned about its origin, one path for each row of glyphs in one run.
+ */
+function pathTextPaths(
+  layer: TextLayer, fonts: FontSource, overrideText: string | undefined, dx: number, dy: number, budget?: OutlineBudget
+): { d: string; run: number }[] {
+  const b = boxOf(layer)
+  const runs = textRuns(layer, overrideText)
+  const out: { d: string; run: number }[] = []
+  for (const g of pathPlacement(layer, fonts, overrideText).glyphs) {
+    const a = (g.angle * Math.PI) / 180
+    const [cos, sin] = [Math.cos(a), Math.sin(a)]
+    const [ox, oy] = [b.x + dx + g.x, b.y + dy + g.y]
+    const [xo, yo] = [(g.pos?.xOffset || 0) * g.k, -(g.pos?.yOffset || 0) * g.k]
+    const font = fonts.get(runs[g.run].font).font
+    const parts: string[] = []
+    writeGlyph(parts, g.glyph, g.k, (gx, gy) => {
+      const lx = xo + gx * g.k
+      const ly = yo - gy * g.k
+      return [ox + lx * cos - ly * sin, oy + lx * sin + ly * cos]
+    }, budget, costsFor(budget?.costs, font, true))
+    const d = parts.join('')
+    if (!d) continue
+    const last = out[out.length - 1]
+    if (last && last.run === g.run) last.d += d
+    else out.push({ d, run: g.run })
+  }
+  return out
 }
 
 /**
@@ -388,10 +661,107 @@ export function glyphPath(fonts: FontSource, run: TextRun, text: string, x: numb
 export function textPaths(
   layer: TextLayer, fonts: FontSource, overrideText?: string, dx = 0, dy = 0, budget?: OutlineBudget
 ): { d: string; run: number }[] {
+  // text along a path is its placed glyphs, with no rules (R28)
+  if (onPathOf(layer)) return pathTextPaths(layer, fonts, overrideText, dx, dy, budget)
   const runs = textRuns(layer, overrideText)
-  return layoutText(layer, fonts, overrideText)
+  const glyphs = layoutText(layer, fonts, overrideText)
     .lines.flatMap(l => l.spans.map(s => ({ d: glyphPath(fonts, runs[s.run], s.text, s.x + dx, l.y + dy, budget), run: s.run })))
     .filter(p => p.d)
+  // each underline and strikethrough is a closed rectangle after the glyphs, wound as the run's own outlines are so
+  // that, in one path drawn nonzero, a rule over a letter never cancels it
+  const wound = new Map<number, number>()
+  for (const g of glyphs) if (!wound.has(g.run)) wound.set(g.run, windingOf(g.d))
+  const rules = decorations(layer, fonts, overrideText).map(r => {
+    const d = rectPath(r.box, dx, dy, wound.get(r.run) ?? 1)
+    if (budget && (budget.left -= d.length + 1) < 0) throw new OutlinesTooLong('These outlines are too long to draw.')
+    return { d, run: r.run }
+  })
+  return [...glyphs, ...rules]
+}
+
+/** Which way a path's first contour winds (1 or -1), from the shoelace sum of its points. */
+function windingOf(d: string): number {
+  const end = d.indexOf('Z')
+  const nums = (end < 0 ? d : d.slice(0, end)).match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi)?.map(Number) ?? []
+  let sum = 0
+  for (let i = 0; i + 3 < nums.length; i += 2) sum += nums[i] * nums[i + 3] - nums[i + 2] * nums[i + 1]
+  if (nums.length >= 4) sum += nums[nums.length - 2] * nums[1] - nums[0] * nums[nums.length - 1]
+  return sum < 0 ? -1 : 1
+}
+
+function rectPath(b: Box, dx: number, dy: number, winding: number): string {
+  const x0 = b.x + dx
+  const y0 = b.y + dy
+  const x1 = x0 + b.w
+  const y1 = y0 + b.h
+  const pts = winding < 0 ? [[x0, y0], [x0, y1], [x1, y1], [x1, y0]] : [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  return pts.map((p, i) => (i ? 'L' : 'M') + num(p[0]) + ' ' + num(p[1])).join('') + 'Z'
+}
+
+/** Underline and strikethrough rules of a font: position and thickness in font units, or null when it has none. */
+function ruleMetric(font: any, kind: 'underline' | 'strike'): { pos: number; size: number } | null {
+  try {
+    if (kind === 'underline') {
+      const pos = font?.underlinePosition
+      const size = font?.underlineThickness
+      return Number.isFinite(pos) && Number.isFinite(size) && size > 0 ? { pos, size } : null
+    }
+    const os2 = font?.['OS/2']
+    const pos = os2?.yStrikeoutPosition
+    const size = os2?.yStrikeoutSize
+    return Number.isFinite(pos) && Number.isFinite(size) && size > 0 ? { pos, size } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The rule of every underlined or struck-through span, as a box in the layout's coordinates, with its run (R27). Drawn
+ * by gauzzaDocs from the font's own metrics: an underline is centered on the post table's position (negative is below
+ * the baseline, as FreeType, Skia and browsers read it) and is as thick as that table says; a strikethrough's top is OS/2's strikeout position above the baseline
+ * and it's as thick as that table's size. A font without them gets 0.1 em below, 0.3 em above and 0.05 em thick. Spans of one run
+ * next to each other on a line (a justified line's words) share one rule.
+ */
+export function decorations(layer: TextLayer, fonts: FontSource, overrideText?: string): { run: number; box: Box }[] {
+  // underline and strikethrough aren't drawn along a path (R28)
+  if (onPathOf(layer)) return []
+  const runs = textRuns(layer, overrideText)
+  // plain text has no rules, so it isn't laid out a second time to find none
+  if (!runs.some(r => r.underline || r.strike)) return []
+  const out: { run: number; box: Box }[] = []
+  for (const line of layoutText(layer, fonts, overrideText).lines) {
+    // the rule each kind has open on this line, by the run it belongs to
+    let open: { run: number; kind: string; box: Box }[] = []
+    for (const s of line.spans) {
+      const run = runs[s.run]
+      open = open.filter(o => o.run === s.run)
+      if (!run.underline && !run.strike) continue
+      const size = runSize(run)
+      const font = fonts.get(run.font).font
+      const k = size / (font?.unitsPerEm || 1000)
+      const rules: { kind: 'underline' | 'strike'; top: number; h: number }[] = []
+      if (run.underline) {
+        const m = ruleMetric(font, 'underline')
+        const h = m ? m.size * k : 0.05 * size
+        rules.push({ kind: 'underline', top: m ? line.y - m.pos * k - h / 2 : line.y + 0.1 * size - h / 2, h })
+      }
+      if (run.strike) {
+        const m = ruleMetric(font, 'strike')
+        const h = m ? m.size * k : 0.05 * size
+        rules.push({ kind: 'strike', top: m ? line.y - m.pos * k : line.y - 0.3 * size, h })
+      }
+      for (const r of rules) {
+        const prev = open.find(o => o.kind === r.kind)
+        if (prev) prev.box.w = s.x + s.width - prev.box.x
+        else if (s.width > 0) {
+          const box = { x: s.x, y: r.top, w: s.width, h: r.h }
+          out.push({ run: s.run, box })
+          open.push({ run: s.run, kind: r.kind, box })
+        }
+      }
+    }
+  }
+  return out
 }
 
 /** A text layer's glyph outlines as one path in the layer box's coordinates: the form `glyphs` stores. */
@@ -400,10 +770,14 @@ export function textOutlines(layer: TextLayer, fonts: FontSource): string {
   return textPaths(layer, fonts, undefined, -b.x, -b.y).map(p => p.d).join('')
 }
 
-/** What later tasks show about a text layer: a font that isn't available, and text taller than its box. */
+/** Whether text overflows: box text taller than its box, or text along a path longer than the path (R28). */
+export const textOverflows = (layer: TextLayer, fonts: FontSource): boolean =>
+  onPathOf(layer) ? pathPlacement(layer, fonts).overflow : layoutText(layer, fonts).overflow
+
+/** What later tasks show about a text layer: a font that isn't available, and text that overflows (textOverflows). */
 export function textReport(layer: TextLayer, fonts: FontSource): { missingFont: boolean; overflow: boolean } {
   return {
     missingFont: layer.runs.some(r => !!fonts.get(r.font).missing),
-    overflow: layoutText(layer, fonts).overflow
+    overflow: textOverflows(layer, fonts)
   }
 }

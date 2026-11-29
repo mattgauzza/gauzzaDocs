@@ -5,12 +5,22 @@ import zlib from 'node:zlib'
 import { threadId } from 'node:worker_threads'
 import type { Author, HistoryIndex, HistoryVersion } from '../../shared/types'
 import { DEFAULT_EXCLUDE as DEFAULT_EXCLUDE_LIST, HOME, getSettings, samePath } from '../paths'
+import { joinZip, splitZip } from './split'
 
 export type { Author, HistoryIndex, HistoryVersion }
 
 /** Version history lives only here, never next to the user's files. */
 export const HISTORY_DIR = path.join(HOME, 'history')
 const OBJECTS_DIR = path.join(HISTORY_DIR, 'objects')
+/**
+ * Where the parts of a split version live (its thin zip and its cut assets), named and compressed as objects are. A
+ * folder of its own on purpose: builds from before splitting count only `hash` and only list the objects folder, so
+ * their cleanup would take every part for unused. They never look in here (and can't read a split version, which is
+ * fine).
+ */
+export const PARTS_DIR = path.join(HISTORY_DIR, 'parts')
+/** Both stores. Cleanup, recovery and forgetting go through each. */
+export const STORE_DIRS = [OBJECTS_DIR, PARTS_DIR]
 const FILES_DIR = path.join(HISTORY_DIR, 'files')
 
 export const DEFAULT_EXCLUDE: string[] = DEFAULT_EXCLUDE_LIST
@@ -89,7 +99,8 @@ export const historyKey = (file: string) => {
   return sha256(process.platform === 'win32' ? canon.toLowerCase() : canon)
 }
 
-export const objectPath = (hash: string) => path.join(OBJECTS_DIR, hash.slice(0, 2), hash)
+/** A stored object's file: in the objects folder, or with `part` in the parts folder (PARTS_DIR). */
+export const objectPath = (hash: string, part = false) => path.join(part ? PARTS_DIR : OBJECTS_DIR, hash.slice(0, 2), hash)
 export const indexPath = (key: string) => path.join(FILES_DIR, `${key}.json`)
 export const bakPath = (key: string) => `${indexPath(key)}.bak`
 /** The work history log of a file. */
@@ -157,16 +168,20 @@ async function touchLater(file: string): Promise<number> {
 /**
  * Stores bytes as an object and says what it left on disk: the object's mtime afterwards and whether this call
  * created it. An object that is already stored is never written again: it is reused, and its mtime moves strictly
- * later (touchLater). A damaged one is rewritten.
+ * later (touchLater). A damaged one is rewritten. With `part` all of this happens in the parts folder.
  * `created` is true only when the object was not there at all and this writer alone made it: its temp file is linked
  * into place, which fails when another writer got there first, and that writer then reuses the object instead of
  * replacing it. `stamp` is the created object's inode and mtime (from the temp file, before the link): while both
  * still match, no other history can have started using it. No stamp where inodes are 0 (they cannot be trusted).
  */
-export async function storeObject(bytes: Uint8Array, ext: string): Promise<{ hash: string; mtime: number; created: boolean; stamp?: ObjectStamp }> {
+export async function storeObject(
+  bytes: Uint8Array,
+  ext: string,
+  part = false,
+): Promise<{ hash: string; mtime: number; created: boolean; stamp?: ObjectStamp }> {
   const hash = sha256(bytes)
-  const dest = objectPath(hash)
-  if (await getObject(hash)) {
+  const dest = objectPath(hash, part)
+  if (await getObject(hash, part)) {
     try {
       return { hash, mtime: await touchLater(dest), created: false } // already stored and good: reuse it
     } catch {
@@ -191,7 +206,7 @@ export async function storeObject(bytes: Uint8Array, ext: string): Promise<{ has
       }
     }
     // Another writer got there first (or a damaged copy is there). Never replace a good one: reuse it.
-    if (!(await getObject(hash))) await renameRetry(tmp, dest) // damaged (or gone meanwhile): rewrite it
+    if (!(await getObject(hash, part))) await renameRetry(tmp, dest) // damaged (or gone meanwhile): rewrite it
     try {
       return { hash, mtime: await touchLater(dest), created: false }
     } catch {
@@ -205,12 +220,98 @@ export async function storeObject(bytes: Uint8Array, ext: string): Promise<{ has
 
 export const putObject = async (bytes: Uint8Array, ext: string): Promise<string> => (await storeObject(bytes, ext)).hash
 
+type Split = NonNullable<HistoryVersion['split']>
+/** A split as an index holds it, or null when it isn't one we can trust (then the version reads as unsplit). */
+const splitOf = (v: HistoryVersion): Split | null => {
+  const s = (v as { split?: unknown }).split as Split | undefined
+  return s && typeof s === 'object' && typeof s.thin === 'string' && Array.isArray(s.cuts) ? s : null
+}
+
+/**
+ * Every object a version uses: `[hash]`, or for a split version its thin part, each cut, and `hash` too. An older
+ * build that folds into a split version sets a new `hash` (a whole object in the objects folder) and leaves the stale
+ * split behind; that whole object is then what the version reads from (versionBytes). For a split version recorded
+ * here no object is named `hash`, so counting it keeps nothing extra. Every reference count (cleanup, forget, a fold's
+ * drop) goes through here, so an object any version uses is never deleted. The counts don't say which folder: a hash
+ * counted here keeps its file in the objects folder and in the parts folder alike.
+ */
+export function objectsOf(v: HistoryVersion): string[] {
+  const s = splitOf(v)
+  return s ? [s.thin, ...s.cuts.map(c => c?.hash), v.hash].filter((h): h is string => typeof h === 'string') : [v.hash]
+}
+
+/**
+ * The object a version's record made for it (what a fold may drop): its thin part (in the parts folder) when split,
+ * else `hash` (in the objects folder).
+ */
+export const mainObject = (v: HistoryVersion): { hash: string; part: boolean } => {
+  const thin = splitOf(v)?.thin
+  return thin !== undefined ? { hash: thin, part: true } : { hash: v.hash, part: false }
+}
+
+/**
+ * Stores a file's bytes as a version's objects. A .gdesign with big assets stored as they are is split (splitZip):
+ * each asset is its own part (storeObject, so fonts are gzipped and pictures kept as they are) and is kept once
+ * however many versions hold it; the rest is the thin part. Parts go in the parts folder (PARTS_DIR), where builds
+ * from before splitting never look. The split is only used once joining it back gives the exact bytes. `stored` is
+ * what storing the main object (mainObject) did, and in which folder, for the fold's drop.
+ */
+export async function storeVersion(
+  bytes: Uint8Array,
+  ext: string,
+): Promise<{ hash: string; split?: Split; stored: { hash: string; part: boolean; created: boolean; stamp?: ObjectStamp } }> {
+  const hash = sha256(bytes)
+  const kind = ext.replace(/^\./, '').toLowerCase()
+  const parts = kind === 'gdesign' ? splitZip(bytes) : null
+  if (parts && sha256(joinZip(parts.thin, parts.cuts)) === hash) {
+    const cuts: Split['cuts'] = []
+    for (const c of parts.cuts) cuts.push({ at: c.at, hash: (await storeObject(c.bytes, c.ext, true)).hash, size: c.size }) // the cuts exist before the thin part
+    const thin = await storeObject(parts.thin, kind, true)
+    return { hash, split: { thin: thin.hash, cuts }, stored: { hash: thin.hash, part: true, created: thin.created, stamp: thin.stamp } }
+  }
+  const whole = await storeObject(bytes, ext)
+  return { hash, stored: { hash: whole.hash, part: false, created: whole.created, stamp: whole.stamp } }
+}
+
+/**
+ * The exact bytes of a version: its parts joined when split, checked against `hash`. When it isn't split, or its parts
+ * don't give the file (missing, damaged, the wrong size, or a stale split an older build's fold left), the whole
+ * object named `hash`. Null when neither gives it.
+ */
+export async function versionBytes(v: HistoryVersion): Promise<Uint8Array | null> {
+  const s = splitOf(v)
+  if (s) {
+    const joined = await joinParts(s)
+    if (joined && sha256(joined) === v.hash) return joined
+  }
+  return isHash(v.hash) ? getObject(v.hash) : null
+}
+
+/** A split version's parts joined, or null when one is missing, damaged or the wrong size. */
+async function joinParts(s: Split): Promise<Uint8Array | null> {
+  if (!isHash(s.thin)) return null
+  const thin = await getObject(s.thin, true)
+  if (!thin) return null
+  const cuts: { at: number; bytes: Uint8Array }[] = []
+  for (const c of s.cuts) {
+    if (!c || !isHash(c.hash) || typeof c.at !== 'number') return null
+    const bytes = await getObject(c.hash, true)
+    if (!bytes || bytes.byteLength !== c.size) return null
+    cuts.push({ at: c.at, bytes })
+  }
+  try {
+    return joinZip(thin, cuts)
+  } catch {
+    return null
+  }
+}
+
 /**
  * Where a fold moves an object aside while it judges whether it may delete it (dropReplaced in record.ts): next to the
- * object, named after its hash. Cleanup never sweeps these: recoverDroppedObjects puts them back.
+ * object (in its own folder), named after its hash. Cleanup never sweeps these: recoverDroppedObjects puts them back.
  */
-export const asidePath = (hash: string) =>
-  path.join(path.dirname(objectPath(hash)), `.${hash}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.drop.tmp`)
+export const asidePath = (hash: string, part = false) =>
+  path.join(path.dirname(objectPath(hash, part)), `.${hash}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.drop.tmp`)
 const DROPPED = /^\.([0-9a-f]{64})\.[^.]+\.[^.]+\.drop\.tmp$/
 export const isDropped = (name: string) => DROPPED.test(name)
 
@@ -221,14 +322,14 @@ export const isDropped = (name: string) => DROPPED.test(name)
  * aside copy goes. The aside copy is only ever deleted once the object is in place. Returns false when that could not
  * be done: the aside copy stays, and recoverDroppedObjects puts it back later.
  */
-export async function putBack(aside: string, hash: string): Promise<boolean> {
-  const obj = objectPath(hash)
+export async function putBack(aside: string, hash: string, part = false): Promise<boolean> {
+  const obj = objectPath(hash, part)
   const until = Date.now() + RENAME_RETRY_MS
   for (;;) {
     if (!fs.existsSync(aside)) return fs.existsSync(obj) // someone else put it back meanwhile
     try {
       if (fs.existsSync(obj)) {
-        if (await getObject(hash)) await touchLater(obj) // reuse the copy that is there
+        if (await getObject(hash, part)) await touchLater(obj) // reuse the copy that is there
         else await fs.promises.rename(aside, obj) // that copy is damaged: this one replaces it
       } else {
         try {
@@ -250,35 +351,39 @@ export async function putBack(aside: string, hash: string): Promise<boolean> {
 /**
  * Puts back every object a fold moved aside and could not put back (the process died in between, or Windows refused
  * for over a second), so the versions that use it can be read again. Run when the app's history worker starts and by
- * every cleanup. Returns how many were put back or found in place.
+ * every cleanup. Covers the objects folder and the parts folder. Returns how many were put back or found in place.
  */
 export async function recoverDroppedObjects(): Promise<number> {
-  let dirs: string[]
-  try {
-    dirs = await fs.promises.readdir(OBJECTS_DIR)
-  } catch {
-    return 0
-  }
   let n = 0
-  for (const d of dirs) {
-    let names: string[]
+  for (const root of STORE_DIRS) {
+    const part = root === PARTS_DIR
+    let dirs: string[]
     try {
-      names = await fs.promises.readdir(path.join(OBJECTS_DIR, d))
+      dirs = await fs.promises.readdir(root)
     } catch {
       continue
     }
-    for (const name of names) {
-      const m = DROPPED.exec(name)
-      if (m && (await putBack(path.join(OBJECTS_DIR, d, name), m[1]))) n++
+    for (const d of dirs) {
+      let names: string[]
+      try {
+        names = await fs.promises.readdir(path.join(root, d))
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        const m = DROPPED.exec(name)
+        if (m && (await putBack(path.join(root, d, name), m[1], part))) n++
+      }
     }
   }
   return n
 }
 
-export async function getObject(hash: string): Promise<Uint8Array | null> {
+/** A stored object's bytes (from the parts folder with `part`), or null when it is missing or damaged. */
+export async function getObject(hash: string, part = false): Promise<Uint8Array | null> {
   let raw: Buffer
   try {
-    raw = await fs.promises.readFile(objectPath(hash))
+    raw = await fs.promises.readFile(objectPath(hash, part))
   } catch {
     return null
   }
@@ -546,8 +651,9 @@ export function listHistoryEntries(): { key: string; path: string }[] {
 }
 
 /**
- * Hashes used by every history except `key`'s (index and .bak of each; every history when `key` is left out). Null
- * when anything cannot be read with certainty: the caller must then keep every object.
+ * Objects used by every history except `key`'s (index and .bak of each; every history when `key` is left out), each
+ * version's objectsOf, so a split version's parts count. Null when anything cannot be read with certainty: the caller
+ * must then keep every object.
  */
 export function hashesUsedElsewhere(key?: string): Set<string> | null {
   let names: string[]
@@ -563,7 +669,7 @@ export function hashesUsedElsewhere(key?: string): Set<string> | null {
     try {
       const idx = parseIndex(path.join(FILES_DIR, n))
       if (idx === null) return null // corrupt: cannot tell what it uses
-      for (const v of idx?.versions ?? []) used.add(v.hash)
+      for (const v of idx?.versions ?? []) for (const o of objectsOf(v)) used.add(o)
     } catch {
       return null
     }

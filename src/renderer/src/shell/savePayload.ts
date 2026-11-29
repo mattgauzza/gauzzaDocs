@@ -24,3 +24,34 @@ export async function savePayload(
     return { payload: full, mtime: await write(full) }
   }
 }
+
+/**
+ * Has an editor finish what the person has under way (a design's text editing session) and waits for it to be in. A
+ * failure there doesn't stop what comes next: the editor already showed it.
+ */
+export async function finish(h: Pick<EditorHandle, 'flush'> | null | undefined): Promise<void> {
+  try {
+    await h?.flush?.()
+  } catch {
+    // shown by the editor
+  }
+}
+
+/**
+ * Runs `job` once the editor has finished what's under way, for anything that reads the content (export, a design's
+ * download): it then reads the content with the session's text in it.
+ */
+export async function afterFinish<T>(h: Pick<EditorHandle, 'flush'> | null | undefined, job: () => T | Promise<T>): Promise<T> {
+  await finish(h)
+  return job()
+}
+
+/**
+ * Everything an editor holds, for a copy somewhere else (Save as): what's under way finished first, then the whole
+ * content, a design's assets included (a new file has none of them yet).
+ */
+export async function fullPayload(h: Pick<EditorHandle, 'flush' | 'getPayload' | 'peekPayload'>): Promise<FilePayload> {
+  await finish(h)
+  const payload = await h.getPayload()
+  return payload.kind === 'design' && payload.partial && h.peekPayload ? h.peekPayload() : payload
+}

@@ -10,8 +10,8 @@ import path from 'node:path'
 import type { DrawCounts, Downgrade } from '../../shared/design/render'
 import { INSERT_SCALE } from '../../shared/design/insert'
 import { cleanSvg, exportLimits } from '../../shared/design/svgClean'
-import { MAX_PNG_PIXELS, MAX_PNG_SIDE } from '../../shared/ops/design'
-import { list } from '../../shared/ops/designLayers'
+import { MAX_PNG_PIXELS, MAX_PNG_SIDE, type PdfExport } from '../../shared/ops/design'
+import { list, upTo } from '../../shared/ops/designLayers'
 import type { AgentOp } from '../../shared/types'
 
 export { MAX_PNG_PIXELS, MAX_PNG_SIDE }
@@ -22,10 +22,13 @@ export const RENDER_NEEDS_APP = 'Start gauzzaDocs to render designs. Editing and
 export const BLEND_NOTE = 'Blend modes may be flattened by tools other than browsers and Inkscape.'
 export const FONTS_NOTE = "Fonts are not embedded, so text may show in another font where its font isn't installed."
 const PNG_TO_STDOUT = "A PNG can't be printed here. Give --out a file or a folder."
+const PDF_TO_STDOUT = "A PDF can't be printed here. Give --out a file or a folder."
 const several = (n: number): string => `This design has ${n} artboards. Pick one with --artboard, or give --out a folder.`
+const FORMATS = ['svg', 'png', 'pdf']
 
 export interface ExportOptions {
-  format: 'svg' | 'png'
+  /** svg or png: a file per artboard; pdf: one file, a page per artboard */
+  format: 'svg' | 'png' | 'pdf'
   /** One artboard, by id or name. Left out, every artboard is exported, each to its own file. */
   artboard?: string
   /** png: 1 or 2 (svg ignores it). */
@@ -37,6 +40,10 @@ export interface ExportOptions {
    * Left out, files go beside the design.
    */
   out?: string
+  /** Replace files that are already there (default true). False refuses, before writing anything, when one is. */
+  overwrite?: boolean
+  /** svg and pdf: text as outlines (true) or live (false). Left out, the design's own setting (on for logos). */
+  outlines?: boolean
 }
 
 export interface ExportDeps {
@@ -44,6 +51,8 @@ export interface ExportDeps {
   run(op: AgentOp): Promise<unknown>
   /** Draws SVG to PNG bytes at a size, in the app's window. Without it, PNG export refuses with RENDER_NEEDS_APP. */
   rasterize?(svg: string, width: number, height: number): Promise<Uint8Array>
+  /** Prints a page (HTML) to PDF bytes, in the app's window, at its CSS page sizes. Without it, PDF export refuses with RENDER_NEEDS_APP. */
+  pdf?(html: string): Promise<Uint8Array>
 }
 
 /** A layer the drawing left out, and the artboard it was on. */
@@ -109,6 +118,32 @@ async function artboardBytes(r: Drawn, format: 'svg' | 'png', deps: ExportDeps, 
   return clean.svg
 }
 
+/**
+ * A PDF's bytes from what the `export` op gave for it (PdfExport): each picture drawn by `rasterize` at its pixel size
+ * and put into the page in place of its token, then the page printed by `pdf`. What the reply says and the layers left
+ * out go into `out`.
+ */
+async function pdfBytes(r: unknown, deps: ExportDeps, out: ExportResult): Promise<Uint8Array> {
+  const got = r as PdfExport
+  if (got.pictures.length && !deps.rasterize) throw new Error(RENDER_NEEDS_APP)
+  const urls = new Map<string, string>()
+  for (const p of got.pictures) {
+    const png = await deps.rasterize!(p.svg, p.width, p.height)
+    urls.set(p.token, `data:image/png;base64,${Buffer.from(png).toString('base64')}`)
+  }
+  // every token swapped in one pass over the page, never a copy of it per picture (a token is a fixed pattern of
+  // letters, digits and dashes, and only its own <image> holds it)
+  const html = urls.size
+    ? got.html.replace(/xlink:href="(gdpdf-picture-[A-Za-z0-9-]+)"/g, (whole, token: string) => {
+        const url = urls.get(token)
+        return url ? `xlink:href="${url}"` : whole
+      })
+    : got.html
+  out.downgrades = [...got.notes]
+  out.leftOut = got.leftOut ?? []
+  return deps.pdf!(html)
+}
+
 /** One artboard drawn for a document (Insert > Design): nothing is written. */
 export interface DesignImage {
   /** The cleaned SVG, or the PNG's bytes. */
@@ -127,14 +162,20 @@ export interface DesignImage {
  * One artboard (the one `artboard` names, else the first) as an image for a document, by the same op and the same
  * code as an export, and written nowhere: SVG cleaned as an export file is, or a PNG at INSERT_SCALE times the
  * artboard's size, checked against the PNG limits before it's drawn. Refuses as an export does: PNG without a window to
- * draw in with RENDER_NEEDS_APP, and an artboard that isn't there or a size past the limits in the op's words.
+ * draw in with RENDER_NEEDS_APP, and an artboard that isn't there or a size past the limits in the op's words. Every
+ * id in it starts with a prefix of its own (`i` and 6 hex digits), so SVGs of the same design inlined into one document
+ * never share an id.
  */
 export async function designImage(o: { format: 'svg' | 'png'; artboard?: string }, deps: ExportDeps): Promise<DesignImage> {
   const format = o.format
   if (format !== 'svg' && format !== 'png') throw new Error('The format must be svg or png.')
   if (format === 'png' && !deps.rasterize) throw new Error(RENDER_NEEDS_APP)
   // the op sizes a PNG and refuses one past the limits before it draws anything
-  const r = (await deps.run({ op: 'export', format, scale: format === 'png' ? INSERT_SCALE : undefined, artboard: o.artboard })) as Drawn
+  const idPrefix = `i${randomBytes(3).toString('hex')}-`
+  // text always as outlines, so a document never depends on fonts its reader lacks
+  const r = (await deps.run({
+    op: 'export', format, scale: format === 'png' ? INSERT_SCALE : undefined, artboard: o.artboard, idPrefix, outlines: true
+  })) as Drawn
   const notes = new Set<string>()
   const data = await artboardBytes(r, format, deps, notes)
   return {
@@ -168,32 +209,31 @@ async function writeAll(files: { to: string; data: string | Uint8Array }[], fold
 }
 
 /**
- * Exports a design's artboards: the one `artboard` names, else every artboard. Files are named after the design, and
- * after the artboard when there are several or one was named: `<stem>.<ext>`, or `<stem> <artboard>.<ext>` (made safe
- * for a file name, by id when nothing is left of the name or two names come out the same). They go beside the design
- * unless `out` says where: into it when it's a folder (one ending in a path separator is made), else to it for one
- * artboard; a file or "-" with several artboards is refused. Every artboard's size is checked before any is drawn (a
- * PNG past its limits is refused) and every file is made before any is written. Then they're written whole
- * (writeAll), so a refusal or failure writes nothing. Every SVG is cleaned, with room for what it draws (exportLimits). A PNG is drawn
- * as the editor draws it, by `rasterize`. Returns the files, what the format can't hold and the layers the drawing left
- * out.
+ * What an export is going to do, from the `plan` op (nothing is drawn): the format and the op's options, every artboard
+ * with its size, whether `out` is a folder, and the path each artboard is written to. Refuses what exportDesign refuses
+ * before it draws.
  */
-export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
+async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
   const p = path.resolve(file)
   const format = o.format
-  if (format !== 'svg' && format !== 'png') throw new Error('The format must be svg or png.')
-  if (format === 'png' && !deps.rasterize) throw new Error(RENDER_NEEDS_APP)
-  if (format === 'png' && o.out === '-') throw new Error(PNG_TO_STDOUT)
+  if (!FORMATS.includes(format)) throw new Error('The format must be svg, png or pdf.')
+  if ((format === 'png' && !deps.rasterize) || (format === 'pdf' && !deps.pdf)) throw new Error(RENDER_NEEDS_APP)
+  if (format !== 'svg' && o.out === '-') throw new Error(format === 'png' ? PNG_TO_STDOUT : PDF_TO_STDOUT)
+  if (o.outlines !== undefined && typeof o.outlines !== 'boolean') throw new Error('outlines must be true or false')
   const toFolder = o.out !== undefined && o.out !== '-' && (/[\\/]$/.test(o.out) || isFolder(o.out))
-  const given = { format, width: o.width, scale: format === 'png' ? o.scale : undefined }
+  const given = {
+    format, width: format === 'pdf' ? undefined : o.width, scale: format === 'png' ? o.scale : undefined,
+    outlines: format === 'png' ? undefined : o.outlines
+  }
   // every artboard and its size, each checked, before anything is drawn
   const { artboards: boards } = (await deps.run({ op: 'export', ...given, artboard: o.artboard, plan: true })) as Plan
-  if (o.artboard === undefined && o.out !== undefined && !toFolder && boards.length > 1) throw new Error(several(boards.length))
+  // a PDF holds every artboard, a page each
+  if (format !== 'pdf' && o.artboard === undefined && o.out !== undefined && !toFolder && boards.length > 1) throw new Error(several(boards.length))
 
   const stem = path.basename(p, path.extname(p))
   const used = new Set<string>()
   const nameOf = (a: { id: string; name: string }): string => {
-    if (o.artboard === undefined && boards.length === 1) return stem
+    if (o.artboard === undefined && (boards.length === 1 || format === 'pdf')) return stem
     const part = fileNamePart(a.name)
     let name = part ? `${stem} ${part}` : `${stem} ${a.id}`
     if (used.has(name.toLowerCase())) name = `${name} ${a.id}`
@@ -205,8 +245,59 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
     if (o.out === undefined) return path.join(path.dirname(p), name)
     return toFolder ? path.join(path.resolve(o.out!), name) : path.resolve(o.out!)
   }
+  // names are made once each, in artboard order (nameOf keeps what it has used): so are the targets. A PDF is one file,
+  // named for the design (or the one artboard asked for)
+  const targets = new Map((format === 'pdf' ? boards.slice(0, 1) : boards).map(a => [a.id, target(a)]))
+  return { format, given, boards, toFolder, files: [...targets.values()], target: (a: { id: string }): string => targets.get(a.id)! }
+}
+
+/**
+ * What the Replace dialog says about files an export would overwrite (`files`: their paths, at least one) in the folder
+ * named `folder`: the one name, or how many and the first five names.
+ */
+export function replaceDetail(files: string[], folder: string): string {
+  const names = files.map(f => path.basename(f))
+  if (names.length === 1) return `${names[0]} is already in ${folder}.`
+  return `${names.length} of them are already in ${folder}: ${upTo(names, 5)}.`
+}
+
+/**
+ * The paths exportDesign would write for these options, in artboard order, found from the `plan` op alone: nothing is
+ * drawn and nothing is written. Empty for "-", which writes no file. Refuses as exportDesign does before it draws.
+ */
+export async function exportTargets(file: string, o: ExportOptions, deps: ExportDeps): Promise<string[]> {
+  if (o.out === '-') return []
+  return (await planExport(file, o, deps)).files
+}
+
+/**
+ * Exports a design's artboards: the one `artboard` names, else every artboard. Files are named after the design, and
+ * after the artboard when there are several or one was named: `<stem>.<ext>`, or `<stem> <artboard>.<ext>` (made safe
+ * for a file name, by id when nothing is left of the name or two names come out the same). They go beside the design
+ * unless `out` says where: into it when it's a folder (one ending in a path separator is made), else to it for one
+ * artboard; a file or "-" with several artboards is refused. With `overwrite: false`, a target that's already there is
+ * refused too (`<file name> is already there.`), before anything is drawn. Every artboard's size is checked before any is drawn (a
+ * PNG past its limits is refused) and every file is made before any is written. Then they're written whole
+ * (writeAll), so a refusal or failure writes nothing. Every SVG is cleaned, with room for what it draws (exportLimits). A PNG is drawn
+ * as the editor draws it, by `rasterize`. Returns the files, what the format can't hold and the layers the drawing left
+ * out.
+ */
+export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
+  const { format, given, boards, toFolder, files, target } = await planExport(file, o, deps)
+  // refuse before anything is drawn or written, naming the first file that's in the way
+  if (o.overwrite === false && o.out !== '-') {
+    for (const to of files) if (fs.existsSync(to)) throw new Error(`${path.basename(to)} is already there.`)
+  }
 
   const out: ExportResult = { files: [], downgrades: [], leftOut: [] }
+  if (format === 'pdf') {
+    // titled for the design, else a PDF reader would show the page's URL as its title
+    const title = path.basename(file, path.extname(file))
+    const data = await pdfBytes(await deps.run({ op: 'export', ...given, artboard: o.artboard, title }), deps, out)
+    await writeAll([{ to: files[0], data }], toFolder ? path.resolve(o.out!) : null)
+    out.files = [files[0]]
+    return out
+  }
   const notes = new Set<string>()
   const made: { to: string; data: string | Uint8Array }[] = []
   for (const a of boards) {

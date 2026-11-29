@@ -21,7 +21,7 @@ import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { LOOK_MAX, closeLook, look, rasterize } from './look'
-import { designImage, exportDesign } from '../core/design/export'
+import { designImage, exportDesign, exportTargets, replaceDetail } from '../core/design/export'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
@@ -217,21 +217,23 @@ async function rpc(method: string, params: Record<string, unknown>): Promise<unk
         loadLook
       )
     }
-    // PNG export of a design: drawn by the op (in the open editor, unsaved changes and all, else from disk), then to
-    // pixels in the hidden look window, and written here. The CLI runs SVG export itself.
+    // PNG and PDF export of a design: drawn by the op (in the open editor, unsaved changes and all, else from disk), then
+    // to pixels in the hidden look window or printed to PDF, and written here. The CLI runs SVG export itself.
     case 'designExport': {
       if (!fs.existsSync(file)) throw new Error(`No such file: ${file}`)
       if (kindOf(file) !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
       const opts = {
-        format: String(params.format ?? 'png') as 'svg' | 'png',
+        format: String(params.format ?? 'png') as 'svg' | 'png' | 'pdf',
         artboard: params.artboard as string | undefined,
         scale: params.scale as string | undefined,
         width: params.width as string | undefined,
-        out: params.out as string | undefined
+        out: params.out as string | undefined,
+        outlines: typeof params.outlines === 'boolean' ? params.outlines : undefined
       }
       return exportDesign(file, opts, {
         run: async op => ((await rpc('op', { ...params, op })) as { result: unknown }).result,
-        rasterize: drawDesign
+        rasterize: drawDesign,
+        pdf: designPdf
       })
     }
     case 'close':
@@ -459,12 +461,13 @@ async function htmlToPdf(html: string, title: string): Promise<Uint8Array> {
   const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, offscreen: true } })
   // the page may load only what a data: URL page could (PRINT_POLICY), however it's loaded
   const page = withPrintPolicy(html.startsWith('<!doctype') ? html : wrapHtml(html, title))
-  const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(page)
   // Chromium won't load a URL over 2 MB (a design with a picture, a document with big images): such a page is read
-  // from a file only this user can read, in a folder of its own in temp
+  // from a file only this user can read, in a folder of its own in temp. Encoding never shortens a page, so one that's
+  // too long already isn't encoded at all (a PDF page with embedded fonts and pictures can be tens of megabytes)
+  const url = page.length > 2_000_000 ? null : 'data:text/html;charset=utf-8,' + encodeURIComponent(page)
   let dir: string | null = null
   try {
-    if (url.length > 2_000_000) {
+    if (url === null || url.length > 2_000_000) {
       dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gauzzadocs-print-'))
       const file = path.join(dir, 'page.html')
       await fs.promises.writeFile(file, page, { mode: 0o600, flag: 'wx' })
@@ -476,6 +479,12 @@ async function htmlToPdf(html: string, title: string): Promise<Uint8Array> {
     if (dir) await fs.promises.rm(dir, { recursive: true, force: true })
   }
 }
+
+/**
+ * A design's PDF page (designPdfHtml: a named @page per artboard at its own size, embedded faces as data: fonts, which
+ * the print policy's font-src allows) printed as htmlToPdf prints any page, its CSS page sizes preferred.
+ */
+const designPdf = (html: string): Promise<Uint8Array> => htmlToPdf(html, 'Design')
 
 // ---------- the window's API (window.gd.call(method, ...args)) ----------
 const api: Record<string, (...a: any[]) => unknown> = {
@@ -513,6 +522,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
   fontFaces: () => work('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) for the kind's icon. */
   designThumbnail: (file: string) => work('designThumbnail', [file]),
+  /** A thumbnail drawn when a design opened, kept in the home folder for its Home card (the file itself isn't written). */
+  designThumbCache: (file: string, png: Uint8Array, opened?: { size: number; mtime: number }) => work('designThumbCache', [file, png, opened]),
   // ---------- a design into a document (Insert > Design): read-only ops, live when the design is open ----------
   /** A design's artboards, [{ id, name, width, height }]. */
   designArtboards: async (file: string) => ((await readDesign(file, { op: 'read' })) as { artboards: unknown[] }).artboards,
@@ -520,16 +531,19 @@ const api: Record<string, (...a: any[]) => unknown> = {
   designImage: (file: string, artboard: string | undefined, format: 'svg' | 'png') =>
     designImage({ format, artboard }, { run: op => readDesign(file, op), rasterize: drawDesign }),
   /**
-   * File > Download for a design: every artboard as SVG or PNG, drawn by the export op (in the open editor, unsaved
-   * changes and all) and written by exportDesign. One artboard asks where to save the file; several ask for a folder,
-   * and each is saved there as `<design> <artboard>.<ext>`. Null when the person cancels.
+   * File > Download for a design: every artboard as SVG or PNG, or all of them as one PDF, drawn by the export op (in
+   * the open editor, unsaved changes and all) and written by exportDesign. One artboard, or a PDF, asks where to save
+   * the file; several SVG or PNG files ask for a folder, and each is saved there as `<design> <artboard>.<ext>`.
+   * SVG follows the design's Text as outlines setting; a PDF embeds its fonts when their licenses allow. Null when the
+   * person cancels.
    */
-  designDownload: async (file: string, format: 'svg' | 'png') => {
-    if (format !== 'svg' && format !== 'png') throw new Error('The format must be svg or png.')
+  designDownload: async (file: string, format: 'svg' | 'png' | 'pdf') => {
+    if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('The format must be svg, png or pdf.')
     const run = (op: AgentOp) => readDesign(file, op)
+    const deps = { run, rasterize: drawDesign, pdf: designPdf }
     const { artboards } = (await run({ op: 'export', format, plan: true })) as { artboards: unknown[] }
     let out: string
-    if (artboards.length === 1) {
+    if (artboards.length === 1 || format === 'pdf') {
       const r = await dialog.showSaveDialog(win!, {
         defaultPath: path.join(path.dirname(file), `${stem(file)}.${format}`),
         filters: [{ name: format.toUpperCase(), extensions: [format] }]
@@ -545,8 +559,20 @@ const api: Record<string, (...a: any[]) => unknown> = {
       })
       if (r.canceled || !r.filePaths[0]) return null
       out = r.filePaths[0] + path.sep
+      // the folder may already hold files of these names: ask before replacing them
+      const there = (await exportTargets(file, { format, out }, deps)).filter(f => fs.existsSync(f))
+      if (there.length) {
+        const answer = await dialog.showMessageBox(win!, {
+          message: 'Replace these files?',
+          detail: replaceDetail(there, path.basename(r.filePaths[0])),
+          buttons: ['Replace', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1
+        })
+        if (answer.response !== 0) return null
+      }
     }
-    const r = await exportDesign(file, { format, out }, { run, rasterize: drawDesign })
+    const r = await exportDesign(file, { format, out }, deps)
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
   },
   /** ctx: who changed it since the last save ({ authors, summary }); the person when the window does not say. */

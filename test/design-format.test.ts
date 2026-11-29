@@ -7,7 +7,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign, newId, resolveLayer, walk } from '../src/shared/design/model'
 import { type Downgrade, designToSvg } from '../src/shared/design/render'
 import type { Design, DesignFile, Layer } from '../src/shared/design/types'
-import { validateDesign } from '../src/shared/design/validate'
+import { pastLimit, validateDesign } from '../src/shared/design/validate'
 import { applyDesignOp } from '../src/shared/ops/design'
 
 const base = {
@@ -818,4 +818,298 @@ test('a save refuses what reading would repair or refuse, in reading\'s own word
   const back = await readDesignZip(await saved(at, 8192))
   assert.equal(back.notes, undefined)
   assert.deepEqual(back.design.artboards[0].layers, at)
+})
+
+// ---------- Amendment 1: every new key is one 0.2.0 doesn't know, so an older build keeps it ----------
+
+/** 0.2.0's KNOWN key lists, by kind of object (git show 326d851:src/shared/design/validate.ts). */
+const KNOWN_020 = (JSON.parse(fs.readFileSync('test/fixtures/known-0.2.0.json', 'utf8')) as { known: Record<string, string[]> }).known
+/** Each key a task of Amendment 1 adds, with the kind of object it's on. Each later task adds its own. */
+const NEW_KEYS: [kind: string, key: string][] = [
+  ['rect', 'radii'],
+  // border alignment, caps and joins (Task 12b)
+  ...(['rect', 'ellipse', 'line', 'path'] as const).flatMap(kind => (['strokeAlign', 'cap', 'join'] as const).map((key): [string, string] => [kind, key])),
+  // several shadows on every kind of layer, each shadow inner or not and with a spread (Task 12c, R17)
+  ...['rect', 'ellipse', 'line', 'path', 'text', 'image', 'paint', 'group', 'instance', 'connector', 'svg'].map((kind): [string, string] => [kind, 'shadows']),
+  ['shadow', 'inner'],
+  ['shadow', 'spread'],
+  // arrowheads on lines and paths, and a polygon's or star's shape (Task 12d, R21, R22)
+  ['line', 'arrow'],
+  ['path', 'arrow'],
+  ['path', 'shape'],
+  // underline, strikethrough and all caps on a text run (Task 12e, R27)
+  ['run', 'underline'],
+  ['run', 'strike'],
+  ['run', 'caps'],
+  // ruler guides and the layout grid on an artboard (Task 12f, R25)
+  ['artboard', 'guides'],
+  ['artboard', 'grid'],
+  // text along a path (Task 12h, R28)
+  ['text', 'onPath'],
+  // text as outlines, the logo preset's default (Task 15)
+  ['design', 'textAsOutlines'],
+  // a path part's data on an instance, a diagram node's icon (Task 16, R9)
+  ['override', 'd'],
+  // the component a diagram's nodes with an icon draw (Ruling 29)
+  ['diagram', 'iconComponent']
+]
+
+test('new keys are ones 0.2.0 keeps', () => {
+  for (const [kind, key] of NEW_KEYS) {
+    assert.ok(KNOWN_020[kind], `0.2.0 has no kind ${kind}: a new kind of object is a new format, not a new key`)
+    // a key 0.2.0 doesn't check is kept as it is and written back (within the unknown bounds)
+    assert.ok(!KNOWN_020[kind].includes(key), `0.2.0 already checks ${kind}.${key}, so it would repair it as its own`)
+  }
+})
+
+/** A raw design whose one artboard also holds `more` (guides, a grid). */
+const boardWith = (more: Record<string, unknown>): any => {
+  const d = rawDesign([])
+  Object.assign(d.artboards[0], more)
+  return d
+}
+
+test('validateDesign keeps guides, drops one that is not well formed and cuts past 1,000', () => {
+  const read = (guides: unknown) => {
+    const notes: string[] = []
+    const a = validateDesign(boardWith({ guides }), notes).artboards[0]
+    return { a, notes }
+  }
+  const kept = read([{ axis: 'x', at: 100 }, { axis: 'y', at: '20.5' }])
+  assert.deepEqual(kept.a.guides, [{ axis: 'x', at: 100 }, { axis: 'y', at: 20.5 }])
+  const bad = read([{ axis: 'z', at: 4 }, { axis: 'x', at: 1e12 }, { axis: 'y' }])
+  assert.deepEqual(bad.a.guides, [{ axis: 'x', at: 1e7 }])
+  assert.ok(bad.notes.some(n => /a guide that was not well formed \(dropped\)/.test(n)), bad.notes.join('; '))
+  const many = read(Array.from({ length: 1200 }, (_, i) => ({ axis: 'x', at: i })))
+  assert.equal(many.a.guides!.length, 1000)
+  assert.ok(many.notes.some(n => /more than 1,000 guides/.test(n)), many.notes.join('; '))
+  const notList = read('lots')
+  assert.ok(!('guides' in notList.a))
+  assert.ok(notList.notes.some(n => /guides that were not a list/.test(n)))
+  // the limit check counts a list reading would cut
+  assert.equal(pastLimit(boardWith({ guides: Array.from({ length: 1001 }, () => ({ axis: 'x', at: 0 })) }))?.message, 'An artboard can have at most 1,000 guides.')
+  assert.equal(pastLimit(boardWith({ guides: Array.from({ length: 1000 }, () => ({ axis: 'x', at: 0 })) })), null)
+})
+
+test('validateDesign keeps a layout grid, drops a track with a count of 0 and holds the rest to their ranges', () => {
+  const read = (grid: unknown) => {
+    const notes: string[] = []
+    const a = validateDesign(boardWith({ grid }), notes).artboards[0]
+    return { a, notes }
+  }
+  const good = { size: 8, columns: { count: 12, gutter: 20, margin: 40 }, rows: { count: 3, gutter: 0, margin: 0 }, color: '#ff00001a' }
+  const kept = read(good)
+  assert.deepEqual(kept.a.grid, good)
+  assert.deepEqual(kept.notes, [])
+  const zero = read({ columns: { count: 0, gutter: 20, margin: 40 }, rows: { count: 2, gutter: 10, margin: 0 } })
+  assert.deepEqual(zero.a.grid, { rows: { count: 2, gutter: 10, margin: 0 } })
+  assert.ok(zero.notes.some(n => /a layout grid count that was not a whole number from 1 to 1,000 \(dropped\)/.test(n)), zero.notes.join('; '))
+  const big = read({ columns: { count: 5000, gutter: -3, margin: 1e9 }, size: 4000, color: 'pink' })
+  assert.deepEqual(big.a.grid, { columns: { count: 1000, gutter: 0, margin: 1e5 }, size: 1000 })
+  assert.ok(big.notes.some(n => /more than 1,000 columns or rows \(cut to 1,000\)/.test(n)), big.notes.join('; '))
+  assert.ok(big.notes.some(n => /color/.test(n)), big.notes.join('; '))
+  // nothing left to draw drops the grid
+  const empty = read({ columns: { count: 0 } })
+  assert.ok(!('grid' in empty.a))
+  assert.ok(!('grid' in read(7).a))
+  assert.equal(pastLimit(boardWith({ grid: { rows: { count: 1001, gutter: 0, margin: 0 } } }))?.message, 'A layout grid can have at most 1,000 columns or rows.')
+})
+
+test('validateDesign keeps per-corner radii, repairs text to numbers and drops a list that is not four numbers', () => {
+  const read = (radii: unknown) => {
+    const notes: string[] = []
+    const r = validateDesign(rawDesign([rrect('r1', 'R', { radius: 6, radii })]), notes).artboards[0].layers[0]
+    return { r, notes }
+  }
+  const kept = read([4, 4, 0, 0])
+  assert.deepEqual(kept.r.radii, [4, 4, 0, 0])
+  assert.deepEqual(kept.notes, [])
+  const text = read(['4', 4, 0, 0])
+  assert.deepEqual(text.r.radii, [4, 4, 0, 0])
+  assert.ok(text.notes.length > 0, 'a radius written as text is noted')
+  const three = read([1, 2, 3])
+  assert.equal(three.r.radii, undefined)
+  assert.equal(three.r.radius, 6)
+  assert.ok(three.notes.some(n => /corner radii/.test(n)), three.notes.join('; '))
+  // negative and huge values are held to what a radius takes
+  assert.deepEqual(read([-5, 1e9, 0, 0]).r.radii, [0, 100000, 0, 0])
+})
+
+test('a 1a design with a uniform radius reads back exactly as it was', () => {
+  const d = rawDesign([rrect('r1', 'R', { radius: 8 })])
+  const notes: string[] = []
+  assert.deepEqual(JSON.parse(JSON.stringify(validateDesign(JSON.parse(JSON.stringify(d)), notes))), d)
+  assert.deepEqual(notes, [])
+})
+
+test('validateDesign keeps border alignment, caps and joins, and drops ones it does not know with a note', () => {
+  const notes: string[] = []
+  const [r, e] = validateDesign(
+    rawDesign([rrect('r1', 'R', { strokeAlign: 'outside', cap: 'roundish', join: 'bevel' }), { ...rrect('e1', 'E', { strokeAlign: 'middle', cap: 'square' }), type: 'ellipse' }]),
+    notes
+  ).artboards[0].layers
+  assert.deepEqual([r.strokeAlign, r.cap, r.join], ['outside', undefined, 'bevel'])
+  assert.deepEqual([e.strokeAlign, e.cap], [undefined, 'square'])
+  assert.ok(notes.some(n => /cap/.test(n)), notes.join('; '))
+  assert.ok(notes.some(n => /strokeAlign/.test(n)), notes.join('; '))
+})
+
+test('validateDesign drops an inside or outside border from an open path with a note, and keeps it on a closed one', () => {
+  const notes: string[] = []
+  const path = (id: string, d: string, strokeAlign: string): Record<string, unknown> => ({ ...rrect(id, id, { strokeAlign }), type: 'path', d })
+  const [open, shut, center] = validateDesign(
+    rawDesign([path('o', 'M0 0L50 0L50 50', 'inside'), path('s', 'M0 0L50 0L50 50Z', 'outside'), path('c', 'M0 0L50 0', 'center')]),
+    notes
+  ).artboards[0].layers
+  assert.equal(open.strokeAlign, undefined)
+  assert.equal(shut.strokeAlign, 'outside')
+  assert.equal(center.strokeAlign, 'center')
+  assert.equal(notes.filter(n => /open path/.test(n)).length, 1, notes.join('; '))
+})
+
+test('validateDesign keeps up to 8 shadows, repairs a spread written as text, and keeps the list over a lone shadow (R17)', () => {
+  const read = (extra: Record<string, unknown>) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([rrect('r1', 'R', extra)]), notes).artboards[0].layers[0], notes }
+  }
+  const s = { x: 0, y: 4, blur: 8, color: '#00000040' }
+  const ten = read({ shadows: Array.from({ length: 10 }, () => s) })
+  assert.equal(ten.l.shadows?.length, 8)
+  assert.ok(ten.notes.some(n => /8 shadows/.test(n)), ten.notes.join('; '))
+  const text = read({ shadows: [{ ...s, spread: '2', inner: true }] })
+  assert.deepEqual(text.l.shadows, [{ ...s, spread: 2, inner: true }])
+  assert.ok(text.notes.some(n => /spread/.test(n)), text.notes.join('; '))
+  const both = read({ shadow: s, shadows: [s, { ...s, inner: true }] })
+  assert.equal(both.l.shadow, undefined)
+  assert.equal(both.l.shadows?.length, 2)
+  assert.ok(both.notes.some(n => /shadow/.test(n)), both.notes.join('; '))
+  // a list that isn't one, and a shadow in it without a color, go with a note
+  assert.equal(read({ shadows: 'big' }).l.shadows, undefined)
+  const bad = read({ shadows: [s, { x: 1 }] })
+  assert.deepEqual(bad.l.shadows, [s])
+  assert.ok(bad.notes.length > 0)
+  // a well-formed list reads back exactly, notes and all
+  const good = { shadows: [s, { ...s, spread: -2 }, { ...s, inner: true }] }
+  const back = read(good)
+  assert.deepEqual(back.l.shadows, good.shadows)
+  assert.deepEqual(back.notes, [])
+})
+
+test('a save refuses a layer with more than 8 shadows in reading\'s words', async () => {
+  const d = newDesign('instagram')
+  const s = { x: 0, y: 4, blur: 8, color: '#00000040' }
+  const layer = { ...rect('r', 'R'), shadows: Array.from({ length: 9 }, () => s) } as Layer
+  await assert.rejects(designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [layer] }] }, assets: {} }), { message: 'A layer can have at most 8 shadows.' })
+  const eight = { ...layer, shadows: layer.shadows!.slice(0, 8) } as Layer
+  const back = await readDesignZip(await designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [eight] }] }, assets: {} }))
+  assert.equal(back.notes, undefined)
+  assert.deepEqual(back.design.artboards[0].layers[0].shadows, eight.shadows)
+})
+
+test('validateDesign keeps arrows on lines and paths, and drops an unknown one with a note', () => {
+  const lineOf = (extra: Record<string, unknown>) => ({ ...base, id: 'l1', name: 'L', type: 'line', stroke: { type: 'color', color: '#000000' }, ...extra })
+  const read = (l: any) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([l]), notes).artboards[0].layers[0] as any, notes }
+  }
+  for (const arrow of ['none', 'start', 'end', 'both']) {
+    const r = read(lineOf({ arrow }))
+    assert.equal(r.l.arrow, arrow)
+    assert.deepEqual(r.notes, [])
+  }
+  assert.equal(read({ ...rrect('p1'), type: 'path', d: 'M0 0L1 1', arrow: 'start' }).l.arrow, 'start')
+  const bad = read(lineOf({ arrow: 'middle' }))
+  assert.equal(bad.l.arrow, undefined)
+  assert.ok(bad.notes.some(n => /arrow/.test(n)), bad.notes.join('; '))
+})
+
+test('validateDesign keeps a polygon or star shape, drops an unknown kind with a note and holds the count to 3 to 100', () => {
+  const pathOf = (shape: unknown) => ({ ...base, id: 'p1', name: 'P', type: 'path', d: 'M50 0L100 100L0 100Z', width: 100, height: 100, shape })
+  const read = (shape: unknown) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([pathOf(shape)]), notes).artboards[0].layers[0] as any, notes }
+  }
+  const good = read({ kind: 'star', count: 7, ratio: 0.5 })
+  assert.deepEqual(good.l.shape, { kind: 'star', count: 7, ratio: 0.5 })
+  assert.deepEqual(good.notes, [])
+  assert.deepEqual(read({ kind: 'polygon', count: 3 }).l.shape, { kind: 'polygon', count: 3 })
+  const hex = read({ kind: 'hexagon', count: 6 })
+  assert.equal(hex.l.shape, undefined)
+  assert.equal(hex.l.d, 'M50 0L100 100L0 100Z')
+  assert.ok(hex.notes.some(n => /shape/.test(n)), hex.notes.join('; '))
+  assert.equal(read({ kind: 'polygon', count: 500 }).l.shape.count, 100)
+  assert.equal(read({ kind: 'polygon', count: 1 }).l.shape.count, 3)
+  assert.equal(read({ kind: 'polygon', count: 4.6 }).l.shape.count, 5)
+  assert.equal(read({ kind: 'star', count: 5, ratio: 9 }).l.shape.ratio, 1)
+  assert.equal(read({ kind: 'star', count: 5, ratio: 0 }).l.shape.ratio, 0.01)
+  assert.equal(read('big').l.shape, undefined)
+  assert.equal(read({ kind: 'polygon', count: 'x' }).l.shape.count, 3)
+})
+
+test('a shape on a layer that is not a path is kept as an unknown field, never read as a shape', () => {
+  const notes: string[] = []
+  const l = validateDesign(rawDesign([{ ...rrect('r1'), shape: { kind: 'hexagon' } }]), notes).artboards[0].layers[0] as any
+  assert.deepEqual(l.shape, { kind: 'hexagon' })
+})
+
+test('reading a shape count of 500 gives 100 with a note, and a fraction or a ratio out of range is noted too', () => {
+  const pathOf = (shape: unknown) => ({ ...base, id: 'p1', name: 'P', type: 'path', d: 'M50 0L100 100L0 100Z', width: 100, height: 100, shape })
+  const read = (shape: unknown) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([pathOf(shape)]), notes).artboards[0].layers[0] as any, notes }
+  }
+  const big = read({ kind: 'polygon', count: 500 })
+  assert.equal(big.l.shape.count, 100)
+  assert.ok(big.notes.some(n => /shape count outside 3 to 100/.test(n)), big.notes.join('; '))
+  assert.ok(read({ kind: 'polygon', count: 4.6 }).notes.some(n => /not a whole number/.test(n)))
+  assert.ok(read({ kind: 'star', count: 5, ratio: 9 }).notes.some(n => /shape ratio outside 0.01 to 1/.test(n)))
+  assert.deepEqual(read({ kind: 'star', count: 5, ratio: 0.5 }).notes, [])
+})
+
+test('a save refuses a shape count that reading would change, in reading\'s words', async () => {
+  const d = newDesign('instagram')
+  const path = (count: number) =>
+    ({ ...rect('p', 'P'), type: 'path', d: 'M50 0L100 100L0 100Z', shape: { kind: 'polygon', count } }) as unknown as Layer
+  const save = (l: Layer) => designZipBytes({ design: { ...d, artboards: [{ ...d.artboards[0], layers: [l] }] }, assets: {} })
+  for (const count of [500, 2, 4.5]) await assert.rejects(save(path(count)), { message: 'shape count must be a whole number from 3 to 100' }, String(count))
+  const back = await readDesignZip(await save(path(100)))
+  assert.equal(back.notes, undefined)
+  assert.equal((back.design.artboards[0].layers[0] as any).shape.count, 100)
+})
+
+test('validateDesign repairs underline written as text and drops caps that is not true or false, with notes (R27)', () => {
+  const notes: string[] = []
+  const t = { ...rrect('t1', 'T'), type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: 'hi', font: { family: 'Arial', weight: 400, style: 'normal' }, size: 20, underline: 'true', strike: true, caps: 1 }] }
+  const run = (validateDesign(rawDesign([t]), notes).artboards[0].layers[0] as any).runs[0]
+  assert.equal(run.underline, true)
+  assert.equal(run.strike, true)
+  assert.equal(run.caps, undefined)
+  assert.ok(notes.some(n => /underline/.test(n)), notes.join('; '))
+  assert.ok(notes.some(n => /caps/.test(n)), notes.join('; '))
+})
+
+test('validateDesign keeps text along a path, and drops one whose data is not text with a note (R28)', () => {
+  const textOf = (onPath: unknown, mode = 'point') => ({
+    ...rrect('t1', 'T'), type: 'text', mode, align: 'left', valign: 'top', onPath,
+    runs: [{ text: 'hi', font: { family: 'Arial', weight: 400, style: 'normal' }, size: 20 }]
+  })
+  const read = (onPath: unknown, mode?: string) => {
+    const notes: string[] = []
+    return { l: validateDesign(rawDesign([textOf(onPath, mode)]), notes).artboards[0].layers[0] as any, notes }
+  }
+  const kept = read({ d: 'M0 0L100 0', offset: 4 })
+  assert.deepEqual(kept.l.onPath, { d: 'M0 0L100 0', offset: 4 })
+  assert.deepEqual(kept.notes, [])
+  const bad = read({ d: 5 })
+  assert.equal(bad.l.onPath, undefined)
+  assert.equal(bad.l.mode, 'point')
+  assert.ok(bad.notes.some(n => /path/.test(n)), bad.notes.join('; '))
+  // an offset written as text is read as a number; one that isn't a number goes
+  assert.deepEqual(read({ d: 'M0 0L1 0', offset: '3' }).l.onPath, { d: 'M0 0L1 0', offset: 3 })
+  assert.deepEqual(read({ d: 'M0 0L1 0', offset: 'far' }).l.onPath, { d: 'M0 0L1 0' })
+  // text along a path is point text
+  const box = read({ d: 'M0 0L1 0' }, 'box')
+  assert.equal(box.l.mode, 'point')
+  assert.ok(box.notes.some(n => /point text/.test(n)), box.notes.join('; '))
+  assert.equal(read('M0 0').l.onPath, undefined)
 })

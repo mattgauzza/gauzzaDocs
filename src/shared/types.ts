@@ -95,7 +95,8 @@ export type FilePayload =
   // ---- slides (end) ----
   // A layered design (.gdesign). With `partial`, file.assets holds only the assets added since the last save: the rest
   // are copied from the file on disk. `notes` says what opening the file repaired or dropped (validateDesign).
-  | { kind: 'design'; file: DesignFile; partial?: boolean; notes?: string[] }
+  /** `opened`: the file's size and modified time when it was read, so a thumbnail drawn from it is kept only for that file. */
+  | { kind: 'design'; file: DesignFile; partial?: boolean; notes?: string[]; opened?: { size: number; mtime: number } }
 
 // ---------- presentations (.pptx), edited by renderer/src/slides; model helpers in shared/slides ----------
 
@@ -221,7 +222,14 @@ export interface HistoryVersion {
   n: number
   firstAt: number
   at: number
+  /** SHA-256 of the whole file, split or not: every "same content" check compares this. */
   hash: string
+  /**
+   * Set when the file is stored in parts (a .gdesign's big assets kept once across versions): then no object is named
+   * `hash`, and the file is the `thin` object with each cut's bytes put back at `at` (offsets in the whole file,
+   * ascending). Indexes written before this have no split: their `hash` is the object.
+   */
+  split?: { thin: string; cuts: { at: number; hash: string; size: number }[] }
   size: number
   mtime: number
   authors: Author[]

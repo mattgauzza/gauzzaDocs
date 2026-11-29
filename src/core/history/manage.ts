@@ -16,7 +16,6 @@ import {
 import {
   bakPath,
   canonicalPath,
-  getObject,
   hashesUsedElsewhere,
   historyKey,
   indexPath,
@@ -25,8 +24,10 @@ import {
   listHistoryEntries,
   logPath,
   objectPath,
+  objectsOf,
   readIndex,
   renameRetrySync,
+  versionBytes,
   withLock,
   withLocks,
   writeAtomic,
@@ -51,7 +52,7 @@ function find(file: string, n: number): { idx: HistoryIndex; version: HistoryVer
 /** The exact bytes of a stored version. */
 export async function showVersion(file: string, n: number): Promise<Uint8Array> {
   const { version } = find(file, n)
-  const bytes = await getObject(version.hash)
+  const bytes = await versionBytes(version)
   if (!bytes) throw new Error(`Version ${n} of ${file} can't be read: its stored content is missing or damaged.`)
   return bytes
 }
@@ -74,26 +75,29 @@ export async function nameVersion(file: string, n: number, name: string, by: str
  * just been reused by a writer that has not written its index yet: they are kept and returned, for a retry.
  */
 function deleteUnused(hashes: Iterable<string>, used: Set<string>): string[] {
-  const left: string[] = []
+  const left = new Set<string>()
   for (const hash of hashes) {
     if (!isHash(hash) || used.has(hash)) continue // never build a path from anything but a hash
-    const obj = objectPath(hash)
-    try {
-      if (Date.now() - fs.statSync(obj).mtimeMs < FORGET_FRESH_MS) {
-        left.push(hash)
-        continue
+    for (const part of [false, true]) {
+      // an object, or a split version's part: the counts don't say which folder, so both go when unused
+      const obj = objectPath(hash, part)
+      try {
+        if (Date.now() - fs.statSync(obj).mtimeMs < FORGET_FRESH_MS) {
+          left.add(hash)
+          continue
+        }
+        fs.rmSync(obj, { force: true })
+      } catch {
+        continue // missing already, or held: cleanup removes it later
       }
-      fs.rmSync(obj, { force: true })
-    } catch {
-      continue // missing already, or held: cleanup removes it later
-    }
-    try {
-      fs.rmdirSync(path.dirname(obj)) // only when empty
-    } catch {
-      /* not empty */
+      try {
+        fs.rmdirSync(path.dirname(obj)) // only when empty
+      } catch {
+        /* not empty */
+      }
     }
   }
-  return left
+  return [...left]
 }
 
 /**
@@ -109,7 +113,7 @@ export async function forgetHistory(file: string): Promise<string[]> {
     const mine = new Set<string>()
     for (const f of [indexPath(key), bakPath(key)]) {
       try {
-        for (const v of (JSON.parse(fs.readFileSync(f, 'utf8')) as HistoryIndex).versions ?? []) mine.add(v.hash)
+        for (const v of (JSON.parse(fs.readFileSync(f, 'utf8')) as HistoryIndex).versions ?? []) for (const o of objectsOf(v)) mine.add(o)
       } catch {
         /* missing or unreadable: nothing known to delete from it */
       }
@@ -219,7 +223,7 @@ export async function restoreVersion(
     if (await flushPendingLocked(file))
       throw new Error(`Version history can't keep the earlier saves of ${file} right now, so it can't restore yet. Try again in a moment.`)
     const { version } = find(file, n)
-    const stored = await getObject(version.hash)
+    const stored = await versionBytes(version)
     if (!stored) throw new Error(`Version ${n} of ${file} can't be read: its stored content is missing or damaged.`)
 
     const tooBig = `${file} is over 32 MB, so its current content can't be kept. Restore anyway with discardCurrent.`

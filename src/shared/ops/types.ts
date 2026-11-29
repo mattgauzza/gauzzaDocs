@@ -21,10 +21,10 @@ export interface OpServices {
   /** False to leave layers marked "font not installed" alone (asking for their fonts would cost a font scan). */
   recheckMissing?: boolean
   /**
-   * `fonts` holds only the design's packed fonts and the fallback (the installed ones weren't looked at), so a font that
-   * isn't packed is reported missing only when the layer says so, and text drawn from stored outlines is measured by them.
+   * `fonts` holds only the design's packed fonts and the fallback (the installed ones weren't looked at): this is the
+   * fontKey of every installed family, so a font that isn't packed is reported missing only when it isn't in here.
    */
-  fontsPartial?: boolean
+  installed?: Set<string>
 }
 export type OpHandler<P extends FilePayload = FilePayload> = (
   payload: P, op: AgentOp, ctx: { path: string; services?: OpServices }

@@ -67,31 +67,104 @@ export function pickStyled<T>(
 
 /** True when the font's OS/2 fsType is 0 or 8 (installable or editable embedding). A font with no OS/2 table is not. */
 export function canPack(bytes: Uint8Array): boolean {
+  return everyFace(bytes, fsType => fsType === 0 || fsType === 8, false)
+}
+
+/**
+ * True when a PDF may embed the font (R10): its OS/2 fsType allows installable, print and preview or editable embedding.
+ * False when the low four bits are 2 (restricted license) or bit 9 is set (bitmap embedding only), wider than canPack.
+ * A font with no OS/2 table says nothing against it.
+ */
+export function canEmbedInPdf(bytes: Uint8Array): boolean {
+  return everyFace(bytes, fsType => (fsType & 0xf) !== 2 && !(fsType & 0x200), true)
+}
+
+/** Whether every face in the bytes (one font, or each face of a collection) has an fsType `allows` takes. */
+function everyFace(bytes: Uint8Array, allows: (fsType: number) => boolean, noTable: boolean): boolean {
   try {
     const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const tag = v.getUint32(0)
     if (tag === 0x74746366) {
-      // ttcf: every face in the collection must allow packing
+      // ttcf: every face in the collection must allow it
       const n = v.getUint32(8)
       if (n > MAX_COLLECTION_FACES) return false
-      for (let i = 0; i < n; i++) if (!tableAllows(v, bytes, v.getUint32(12 + i * 4))) return false
+      for (let i = 0; i < n; i++) if (!tableAllows(v, bytes, v.getUint32(12 + i * 4), allows, noTable)) return false
       return n > 0
     }
-    return tableAllows(v, bytes, 0)
+    return tableAllows(v, bytes, 0, allows, noTable)
   } catch {
     return false
   }
 }
 
-function tableAllows(v: DataView, bytes: Uint8Array, dir: number): boolean {
+function tableAllows(v: DataView, bytes: Uint8Array, dir: number, allows: (fsType: number) => boolean, noTable: boolean): boolean {
   const n = v.getUint16(dir + 4)
   for (let i = 0; i < n; i++) {
     const rec = dir + 12 + i * 16
     if (String.fromCharCode(bytes[rec], bytes[rec + 1], bytes[rec + 2], bytes[rec + 3]) !== 'OS/2') continue
-    const fsType = v.getUint16(v.getUint32(rec + 8) + 8)
-    return fsType === 0 || fsType === 8
+    return allows(v.getUint16(v.getUint32(rec + 8) + 8))
   }
-  return false
+  return noTable
+}
+
+/**
+ * One face of a collection (ttc) as a font file of its own: its table directory with every table copied after it, so a
+ * page can load it with @font-face (browsers don't take collections there). A single font is given back as it is. Null
+ * when the collection has no such face or its tables run past its end.
+ */
+export function collectionFace(bytes: Uint8Array, index: number): Uint8Array | null {
+  try {
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (v.getUint32(0) !== 0x74746366) return bytes
+    const count = v.getUint32(8)
+    if (!Number.isInteger(index) || index < 0 || index >= count || count > MAX_COLLECTION_FACES) return null
+    const dir = v.getUint32(12 + index * 4)
+    const n = v.getUint16(dir + 4)
+    const tables: { rec: number; offset: number; length: number }[] = []
+    for (let i = 0; i < n; i++) {
+      const rec = dir + 12 + i * 16
+      const offset = v.getUint32(rec + 8)
+      const length = v.getUint32(rec + 12)
+      if (offset + length > bytes.length) return null
+      tables.push({ rec, offset, length })
+    }
+    const pad = (k: number): number => (k + 3) & ~3
+    const head = 12 + 16 * n
+    const out = new Uint8Array(head + tables.reduce((s, t) => s + pad(t.length), 0))
+    const w = new DataView(out.buffer)
+    out.set(bytes.subarray(dir, dir + 12))
+    let at = head
+    tables.forEach((t, i) => {
+      out.set(bytes.subarray(t.rec, t.rec + 8), 12 + i * 16) // tag and checksum
+      w.setUint32(12 + i * 16 + 8, at)
+      w.setUint32(12 + i * 16 + 12, t.length)
+      out.set(bytes.subarray(t.offset, t.offset + t.length), at)
+      at += pad(t.length)
+    })
+    return out
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The bytes of the face a design's text draws in, as a page can load it: a single font as it is, or the face of a
+ * collection with this PostScript name (the first face when none is named) as a font of its own. Null when the
+ * collection has no such face.
+ */
+export async function embeddableFace(bytes: Uint8Array, postscript: string | undefined): Promise<Uint8Array | null> {
+  if (bytes.length < 12 || new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0) !== 0x74746366) return bytes
+  if (collectionTooBig(bytes)) return null
+  let index = 0
+  if (postscript) {
+    try {
+      const fk = await fontkit()
+      index = facesOf(fk.create(bytes)).findIndex((f: any) => f?.postscriptName === postscript)
+    } catch {
+      return null
+    }
+  }
+  return index < 0 ? null : collectionFace(bytes, index)
 }
 
 /** `gd-` plus the first 12 hex characters of the hash in an asset name (assets/<sha256>.<ext>). */
@@ -135,6 +208,8 @@ function textRefs(design: Design): FontRef[] {
 }
 
 /** A face by family, weight, style and PostScript name, whether or not it's packed: one face is packed once. */
+/** A face by family, weight and style, whatever its postscript name (how a run that names no postscript face is matched). */
+export const looseKey = (r: FontRef): string => `${String(r.family ?? '').toLowerCase()}|${r.weight}|${r.style}`
 export const faceKey = (r: FontRef): string => `${String(r.family ?? '').toLowerCase()}|${r.weight}|${r.style}|${r.postscript || ''}`
 const keyOf = (r: FontRef) => (r.asset ? `asset:${r.asset}` : faceKey(r))
 

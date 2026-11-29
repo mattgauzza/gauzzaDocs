@@ -1,4 +1,5 @@
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
+import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
 import type { Design, Layer, Override, Paint } from './types'
 
@@ -26,6 +27,15 @@ export const MAX_STOPS = 256
 /** Most lengths a dash, and points a connector, may hold; reading drops a longer one. */
 export const MAX_DASH = 1000
 export const MAX_POINTS = 10_000
+/** Most shadows one layer holds (R17); reading keeps the first 8. */
+export const MAX_SHADOWS = 8
+/** A polygon's or star's sides or points (R22). */
+export const MAX_SHAPE_COUNT = 100
+/** Most guides on one artboard, and columns or rows in one layout grid (R25); reading cuts past them. */
+export const MAX_GUIDES = 1000
+export const MAX_TRACKS = 1000
+/** A layout grid's square size, in px. */
+export const MAX_GRID_SIZE = 1000
 /** An id: letters, digits, _ and -, at most 64 of them. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i
@@ -91,7 +101,11 @@ export const TOO_LONG = {
   label: `Labels can be at most ${count(MAX_NAME)} characters.`,
   stops: `Gradients can have at most ${MAX_STOPS} stops.`,
   dash: `A dash can have at most ${count(MAX_DASH)} lengths.`,
-  points: `A connector can have at most ${count(MAX_POINTS)} points.`
+  points: `A connector can have at most ${count(MAX_POINTS)} points.`,
+  shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`,
+  shape: `shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`,
+  guides: `An artboard can have at most ${count(MAX_GUIDES)} guides.`,
+  tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`
 }
 
 // The zip itself: reading refuses one past these before it opens design.json (core/formats/design.ts).
@@ -115,6 +129,9 @@ export const OP_TOO_LARGE = {
   layer: `That would make a layer larger than ${count(MAX_SIZE)} px per side.`
 }
 
+/** Whether a shape's count is one reading keeps as it is: a whole number from 3 to 100. */
+const goodCount = (c: unknown): boolean => typeof c === 'number' && Number.isInteger(c) && c >= 3 && c <= MAX_SHAPE_COUNT
+
 /** What a design takes of each limit reading enforces, measured as reading measures it. */
 interface Usage {
   depth: number; layers: number; components: number; svg: number; side: number
@@ -122,14 +139,16 @@ interface Usage {
   runs: number; runsAt: string; layerText: number; layerTextAt: string; overrideText: number; text: number
   /**
    * How many values reading would drop or cut: svg layers over 5 MB, names and connector labels over 1,000
-   * characters, gradients over 256 stops, dashes over 1,000 lengths, connectors over 10,000 points and layer boxes
-   * over 100,000 px per side
+   * characters, gradients over 256 stops, dashes over 1,000 lengths, connectors over 10,000 points, layer boxes
+   * over 100,000 px per side and layers with more than 8 shadows, and shapes with a count reading would round or clamp,
+   * artboards with more than 1,000 guides and layout grids with more than 1,000 columns or rows
    */
-  bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number
+  bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
+  guides: number; tracks: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -180,6 +199,8 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (manyStops(l.fill)) u.stops++
     if (manyStops(l.stroke)) u.stops++
     if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
+    if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
+    if (l.type === 'path' && isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -237,6 +258,8 @@ function usageOf(design: Design): Usage {
     for (const side of [a.width, a.height]) if (typeof side === 'number' && side > u.side) u.side = side
     if (longName(a.name)) u.names++
     if (manyStops(a.background)) u.stops++
+    if (Array.isArray(a.guides) && a.guides.length > MAX_GUIDES) u.guides++
+    if (isObj(a.grid)) for (const t of [a.grid.columns, a.grid.rows]) if (isObj(t) && typeof t.count === 'number' && t.count > MAX_TRACKS) u.tracks++
     for (const d of list(a.diagrams)) if (isObj(d) && longName(d.name)) u.names++
     if (Array.isArray(a.layers)) measure(u, a.layers)
   }
@@ -285,7 +308,11 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'labels', most: 0, message: TOO_LONG.label },
   { key: 'stops', most: 0, message: TOO_LONG.stops },
   { key: 'dashes', most: 0, message: TOO_LONG.dash },
-  { key: 'points', most: 0, message: TOO_LONG.points }
+  { key: 'points', most: 0, message: TOO_LONG.points },
+  { key: 'shadows', most: 0, message: TOO_LONG.shadows },
+  { key: 'shapes', most: 0, message: TOO_LONG.shape },
+  { key: 'guides', most: 0, message: TOO_LONG.guides },
+  { key: 'tracks', most: 0, message: TOO_LONG.tracks }
 ]
 
 /**
@@ -295,7 +322,8 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
  * which reading refuses as damage (`reason`, in its words); and in a sentence of its own (`message`, reading's words
  * where it says one): an artboard over 8192 px, an svg layer over 5 MB, and anything reading would cut, drop or clamp
  * (a name or label over 1,000 characters, a gradient over 256 stops, a dash over 1,000 lengths, a connector over
- * 10,000 points, a layer box over 100,000 px per side). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
+ * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows, a shape count that isn't a whole number from 3 to 100, an artboard with more than
+ * 1,000 guides, a layout grid with more than 1,000 columns or rows). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
  * `design` takes more of it than `before` did, so an op that doesn't make a design worse (a delete, say) is never
  * refused for what it already was.
  */
@@ -426,19 +454,31 @@ export function svgMarkupOf(design: Design): number {
 const MAX_NOTES = 200
 
 const keys = (s: string): Set<string> => new Set(s.split(' '))
-const BASE_KEYS = 'id name type visible locked opacity blend x y width height rotation scaleX scaleY fill stroke strokeWidth dash radius shadow blur timing'
+// cap and join (R20) are keys 0.2.0 doesn't check, on every kind that strokes, so an older build keeps them as they are
+// shadows (R17) too: 0.2.0 keeps the list as an unknown key, and draws the layer without it
+const BASE_KEYS = 'id name type visible locked opacity blend x y width height rotation scaleX scaleY fill stroke strokeWidth dash radius shadow blur timing cap join shadows'
 /**
  * The fields this release checks, by kind of object: each is checked for its type (and bounded) wherever an object of
  * that kind is read. A field the kind doesn't list, including one another kind uses (a color paint's `stops`, a text
  * style's run `text`), is kept as it is within the unknown bounds, since nothing here checks it.
  */
 const KNOWN: Record<string, Set<string>> = {
-  design: keys('format id artboards components styles kit thumbnailStale'),
-  artboard: keys('id name width height background layers animation diagrams'),
+  // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
+  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines'),
+  // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
+  artboard: keys('id name width height background layers animation diagrams guides grid'),
+  guide: keys('axis at'),
+  layoutGrid: keys('size columns rows color'),
+  gridTrack: keys('count gutter margin'),
   component: keys('id name root'),
-  rect: keys(BASE_KEYS), ellipse: keys(BASE_KEYS), line: keys(BASE_KEYS),
-  path: keys(`${BASE_KEYS} d`),
-  text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont`),
+  // radii: per-corner radius (R16), a key 0.2.0 doesn't check, so an older build keeps it as it is
+  // strokeAlign: border alignment (R18), on the shapes that have an inside, also new to 0.2.0
+  // arrow on lines and paths, and a path's shape (R21, R22): more keys 0.2.0 keeps as unknown, so it opens these files
+  rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(`${BASE_KEYS} arrow`),
+  path: keys(`${BASE_KEYS} d strokeAlign arrow shape`),
+  // onPath: text along a path (R28), a key 0.2.0 keeps as unknown (it draws such text as plain point text)
+  text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont onPath`),
+  onPath: keys('d offset'),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
   group: keys(`${BASE_KEYS} children clip`),
   instance: keys(`${BASE_KEYS} component overrides`),
@@ -453,14 +493,17 @@ const KNOWN: Record<string, Set<string>> = {
   stylePaint: keys('type ref'),
   gradient: keys('type stops angle'),
   stop: keys('offset color'),
-  override: keys('text fill stroke visible asset'),
+  // d: a path part's data (a diagram node's icon, R9), a key 0.2.0 keeps as unknown
+  override: keys('text fill stroke visible asset d'),
   end: keys('layer side'),
-  shadow: keys('x y blur color'),
+  // inner and spread (R17): 0.2.0 keeps them on a shadow as unknown keys
+  shadow: keys('x y blur color inner spread'),
   // tracks and text effects arrive in a later release: until then their values count as unknown
   timing: keys('start end in out'),
   animation: keys('duration fps loop'),
   // direction, spacing, nodeComponent and layer aren't read here: they're kept like unknown fields, within the same bounds
-  diagram: keys('name nodes links containers'),
+  // iconComponent (Ruling 29) is checked: it must name a component, else it's dropped
+  diagram: keys('name nodes links containers iconComponent'),
   // a part's layer is checked only when it's text (a reference to follow); otherwise it's kept like an unknown field
   diagramPart: keys('layer'),
   styles: keys('colors text'),
@@ -817,6 +860,8 @@ function runStyle(v: Obj, r: Reader, kind: 'run' | 'styleRun'): Obj {
   optPaint(out, 'color', r, false)
   r.optNum(out, 'letterSpacing', -MAX_SIZE, MAX_SIZE)
   r.optNum(out, 'lineHeight', 0, MAX_SIZE)
+  // underline, strikethrough and all caps are per run of text, not of a text style (R27)
+  if (kind === 'run') for (const k of ['underline', 'strike', 'caps']) r.optBool(out, k)
   return out
 }
 
@@ -851,10 +896,97 @@ function shadow(v: unknown, r: Reader): Obj | undefined {
   out.x = r.num(v, 'x', 0, -MAX_COORD, MAX_COORD)
   out.y = r.num(v, 'y', 0, -MAX_COORD, MAX_COORD)
   out.blur = r.num(v, 'blur', 0, 0, MAX_SIZE)
+  r.optNum(out, 'spread', -MAX_SIZE, MAX_SIZE)
+  r.optBool(out, 'inner')
   return out
 }
 
+/**
+ * A layer's list of shadows (R17): the first 8 well-formed ones, cut and dropped with notes; none left drops the list.
+ * Beside it, a lone `shadow` goes (a note), as the list is what this release wrote.
+ */
+function shadows(out: Obj, r: Reader): void {
+  const v = out.shadows
+  if (!Array.isArray(v)) {
+    r.note('shadows that were not a list (dropped)')
+    delete out.shadows
+    return
+  }
+  if (v.length > MAX_SHADOWS) r.note(`a layer with more than ${MAX_SHADOWS} shadows (cut to ${MAX_SHADOWS})`)
+  const list: Obj[] = []
+  for (const s of v.slice(0, MAX_SHADOWS)) {
+    const k = shadow(s, r)
+    if (k) list.push(k)
+    else r.note('a shadow that was not well formed (dropped)')
+  }
+  if (!list.length) {
+    if (!v.length) r.note('an empty list of shadows (dropped)')
+    delete out.shadows
+    return
+  }
+  out.shadows = list
+  if (out.shadow !== undefined) {
+    r.note('a shadow beside a list of shadows (the list kept)')
+    delete out.shadow
+  }
+}
+
 // ---------- layers ----------
+
+export const STROKE_ALIGNS = ['center', 'inside', 'outside'] as const
+export const CAPS = ['butt', 'round', 'square'] as const
+export const JOINS = ['miter', 'round', 'bevel'] as const
+
+/** A rect's corner radii: four numbers, each held to what a radius takes; anything else is dropped (radius stays). */
+function radii(out: Obj, r: Reader): void {
+  const v = out.radii
+  const nums = Array.isArray(v) && v.length === 4 ? v.map(x => r.number(x, 'a corner radius')) : null
+  if (nums && nums.every(x => x !== undefined)) out.radii = nums.map(x => clamp(x as number, 0, MAX_SIZE))
+  else {
+    r.note('corner radii that were not four numbers (dropped)')
+    delete out.radii
+  }
+}
+
+export const ARROWS = ['none', 'start', 'end', 'both'] as const
+export const SHAPE_KINDS = ['polygon', 'star'] as const
+
+/**
+ * A path's shape (R22): `kind` polygon or star, `count` a whole number from 3 to 100 and a star's `ratio` from 0.01 to 1.
+ * The count and ratio are held to those; a shape that isn't one (another kind, or not an object) is dropped, and the
+ * path keeps its data and draws as it did. Anything else inside it is left out.
+ */
+function shapeSpec(out: Obj, r: Reader): void {
+  const s = out.shape
+  const kind = isObj(s) ? s.kind : undefined
+  if (!isObj(s) || typeof kind !== 'string' || !(SHAPE_KINDS as readonly string[]).includes(kind)) {
+    r.note('a shape that was not a polygon or star (dropped)')
+    delete out.shape
+    return
+  }
+  const fallback = kind === 'star' ? 5 : 3
+  const count = r.number(s.count, 'shape count')
+  if (count === undefined) r.note(`a shape count that was not a number (set to ${fallback})`)
+  let kept = count === undefined ? fallback : count
+  if (count !== undefined && !Number.isInteger(count)) {
+    r.note('a shape count that was not a whole number (rounded)')
+    kept = Math.round(count)
+  }
+  if (kept < 3 || kept > MAX_SHAPE_COUNT) {
+    r.note(`a shape count outside 3 to ${MAX_SHAPE_COUNT} (set to ${clamp(kept, 3, MAX_SHAPE_COUNT)})`)
+    kept = clamp(kept, 3, MAX_SHAPE_COUNT)
+  }
+  const spec: Obj = { kind, count: kept }
+  if (kind === 'star' && s.ratio !== undefined) {
+    const ratio = r.number(s.ratio, 'shape ratio')
+    if (ratio === undefined) r.note('a shape ratio that was not a number (dropped)')
+    else {
+      spec.ratio = clamp(ratio, 0.01, 1)
+      if (spec.ratio !== ratio) r.note(`a shape ratio outside 0.01 to 1 (set to ${spec.ratio})`)
+    }
+  }
+  out.shape = spec
+}
 
 /** A layer, checked and repaired; null when it can't be kept (it's dropped, with a note). */
 function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | null {
@@ -882,6 +1014,10 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
   optPaint(out, 'stroke', r)
   r.optNum(out, 'strokeWidth', 0, MAX_SIZE)
   r.optNum(out, 'radius', 0, MAX_SIZE)
+  if (type === 'rect' && out.radii !== undefined) radii(out, r)
+  if (type === 'rect' || type === 'ellipse' || type === 'path') r.optOneOf(out, 'strokeAlign', STROKE_ALIGNS)
+  r.optOneOf(out, 'cap', CAPS)
+  r.optOneOf(out, 'join', JOINS)
   r.optNum(out, 'blur', 0, MAX_SIZE)
   if (out.dash !== undefined) {
     const d = out.dash
@@ -900,16 +1036,24 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
       delete out.shadow
     }
   }
+  if (out.shadows !== undefined) shadows(out, r)
   if (out.timing !== undefined) {
     const t = timing(out.timing, r)
     if (t) out.timing = t
     else delete out.timing
   }
+  if (type === 'line' || type === 'path') r.optOneOf(out, 'arrow', ARROWS)
   switch (type) {
     case 'path':
       if (typeof raw.d !== 'string') {
         r.note('path data that was not text (the path draws nothing)')
         out.d = ''
+      }
+      if (out.shape !== undefined) shapeSpec(out, r)
+      // an open path has no inside or outside, so a border alignment on one is dropped, with a note (R15: read, repair)
+      if ((out.strokeAlign === 'inside' || out.strokeAlign === 'outside') && !closedPath(out.d as string)) {
+        r.note('an inside or outside border on an open path (it draws centered)')
+        delete out.strokeAlign
       }
       break
     case 'text': {
@@ -946,6 +1090,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
       out.valign = r.oneOf(raw.valign, ['top', 'middle', 'bottom'] as const, 'top', 'vertical alignment')
       r.optBool(out, 'outlines')
       r.optBool(out, 'missingFont')
+      if (out.onPath !== undefined) textOnPath(out, r)
       if (out.glyphs !== undefined && typeof out.glyphs !== 'string') {
         r.note('stored glyphs that were not text (dropped)')
         delete out.glyphs
@@ -1098,6 +1243,14 @@ function diagrams(v: unknown, scope: Scope, r: Reader): Obj[] | undefined {
     o.links = parts(d.links, 'link')
     o.containers = parts(d.containers, 'container')
     if (typeof o.nodeComponent === 'string') o.nodeComponent = follow(r.componentIds, o.nodeComponent) ?? o.nodeComponent
+    if (o.iconComponent !== undefined) {
+      const comp = typeof o.iconComponent === 'string' ? follow(r.componentIds, o.iconComponent) : undefined
+      if (comp) o.iconComponent = comp
+      else {
+        r.note("a diagram's icon component that isn't in the design (dropped)")
+        delete o.iconComponent
+      }
+    }
     // the diagram's group, kept like nodeComponent (within the unknown bounds) and following a rename
     if (typeof o.layer === 'string') o.layer = follow(scope, o.layer) ?? o.layer
     out.push(o)
@@ -1119,6 +1272,115 @@ function reserve(r: Reader, v: unknown): void {
       for (const k of ['artboards', 'layers', 'children', 'components', 'root'] as const) if (k in x) stack.push(x[k])
     }
   }
+}
+
+/**
+ * Text along a path (R28): path data (text that parses as a path, else the whole of it is dropped with a note, and the
+ * layer is point text as it was) and an offset held to a coordinate's range. Text on a path is point text, so box mode
+ * is read as point.
+ */
+function textOnPath(out: Obj, r: Reader): void {
+  const v = out.onPath
+  if (!isObj(v) || typeof v.d !== 'string' || !parsePath(v.d).length) {
+    r.note('text along a path whose path data was not path data (dropped)')
+    delete out.onPath
+    return
+  }
+  const p = kept(v, 'onPath', r)
+  r.optNum(p, 'offset', -MAX_COORD, MAX_COORD)
+  out.onPath = p
+  if (out.mode !== 'point') {
+    r.note('text along a path in box mode (read as point text)')
+    out.mode = 'point'
+  }
+}
+
+/**
+ * An artboard's ruler guides (R25): the first 1,000 (cut with a note), each an axis x or y and a number held to a
+ * coordinate's range; one that isn't is dropped with a note, and so is a list with none left.
+ */
+function guides(out: Obj, r: Reader): void {
+  const v = out.guides
+  if (!Array.isArray(v)) {
+    r.note('guides that were not a list (dropped)')
+    delete out.guides
+    return
+  }
+  if (v.length > MAX_GUIDES) r.note(`an artboard with more than ${count(MAX_GUIDES)} guides (cut to ${count(MAX_GUIDES)})`)
+  const list: Obj[] = []
+  for (const g of v.slice(0, MAX_GUIDES)) {
+    const at = isObj(g) ? r.number(g.at, 'a guide') : undefined
+    if (!isObj(g) || (g.axis !== 'x' && g.axis !== 'y') || at === undefined) {
+      r.note('a guide that was not well formed (dropped)')
+      continue
+    }
+    list.push({ ...kept(g, 'guide', r), axis: g.axis, at: clamp(at, -MAX_COORD, MAX_COORD) })
+  }
+  if (list.length) out.guides = list
+  else {
+    if (!v.length) r.note('an empty list of guides (dropped)')
+    delete out.guides
+  }
+}
+
+/** A layout grid's columns or rows: a whole count from 1 to 1,000 (cut past it; dropped below 1), gutter and margin 0 to 1e5. */
+function gridTrack(v: unknown, r: Reader): Obj | undefined {
+  const n = isObj(v) ? r.number(v.count, 'a layout grid count') : undefined
+  if (!isObj(v) || n === undefined || Math.round(n) < 1) {
+    r.note(`a layout grid count that was not a whole number from 1 to ${count(MAX_TRACKS)} (dropped)`)
+    return undefined
+  }
+  let c = Math.round(n)
+  if (c !== n) r.note('a layout grid count that was not a whole number (rounded)')
+  if (c > MAX_TRACKS) {
+    r.note(`a layout grid with more than ${count(MAX_TRACKS)} columns or rows (cut to ${count(MAX_TRACKS)})`)
+    c = MAX_TRACKS
+  }
+  const out = kept(v, 'gridTrack', r)
+  out.count = c
+  out.gutter = r.num(v, 'gutter', 0, 0, MAX_SIZE)
+  out.margin = r.num(v, 'margin', 0, 0, MAX_SIZE)
+  return out
+}
+
+/**
+ * An artboard's layout grid (R25): a square size from 1 to 1,000, columns and rows (gridTrack) and a color; a part
+ * that isn't one is dropped with a note, and so is a grid with nothing left to draw.
+ */
+function layoutGrid(out: Obj, r: Reader): void {
+  const v = out.grid
+  if (!isObj(v)) {
+    r.note('a layout grid that was not well formed (dropped)')
+    delete out.grid
+    return
+  }
+  const g = kept(v, 'layoutGrid', r)
+  if (g.size !== undefined) {
+    const size = r.number(g.size, 'a layout grid size')
+    if (size === undefined) {
+      r.note('a layout grid size that was not a number (dropped)')
+      delete g.size
+    } else {
+      g.size = clamp(size, 1, MAX_GRID_SIZE)
+      if (g.size !== size) r.note(`a layout grid size outside 1 to ${count(MAX_GRID_SIZE)} (set to ${g.size})`)
+    }
+  }
+  for (const k of ['columns', 'rows'] as const) {
+    if (g[k] === undefined) continue
+    const t = gridTrack(g[k], r)
+    if (t) g[k] = t
+    else delete g[k]
+  }
+  if (g.color !== undefined && !isColor(g.color)) {
+    r.note('a layout grid color that was not a hex color (dropped)')
+    delete g.color
+  }
+  if (g.size === undefined && g.columns === undefined && g.rows === undefined) {
+    r.note('a layout grid with nothing to draw (dropped)')
+    delete out.grid
+    return
+  }
+  out.grid = g
 }
 
 function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; scope: Scope }[]): Obj {
@@ -1158,6 +1420,8 @@ function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; sc
     }
   }
   if (out.diagrams !== undefined) pending.push({ board: out, raw: out.diagrams, scope })
+  if (out.guides !== undefined) guides(out, r)
+  if (out.grid !== undefined) layoutGrid(out, r)
   return out
 }
 
@@ -1259,6 +1523,13 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
         r.note('an override image that was not text (dropped)')
         delete out.asset
       }
+      // a path's data (a diagram node's icon): text, as a path layer's own d is (a key 0.2.0 keeps as unknown). One on a
+      // part that isn't a path is kept: nothing draws it (withOverride applies d to paths only), so it's harmless, as an
+      // unknown key is, and the ops refuse to write one
+      if (out.d !== undefined && typeof out.d !== 'string') {
+        r.note('override path data that was not text (dropped)')
+        delete out.d
+      }
       overrides[inner] = out as Override
     }
     inst.overrides = overrides
@@ -1286,6 +1557,7 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
     }
   }
   if (design.thumbnailStale !== undefined) r.optBool(design, 'thumbnailStale')
+  r.optBool(design, 'textAsOutlines')
   if (notes) {
     for (const [s, n] of r.notes) notes.push(n > 1 ? `${s} (${n} times)` : s)
     if (r.moreNotes) notes.push(`and ${r.moreNotes.toLocaleString('en-US')} more`)

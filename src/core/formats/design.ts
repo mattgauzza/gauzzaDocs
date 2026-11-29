@@ -41,6 +41,16 @@ const CENTRAL = 0x02014b50
  * outside the file, is refused as damaged. A file with no record at all is left for JSZip to refuse.
  */
 export function scanZipEntries(bytes: Uint8Array): void {
+  walkZipDirectory(bytes)
+}
+
+/**
+ * The central directory walk behind scanZipEntries, with the same checks and refusals. `visit` hears each directory
+ * header as it is walked: `pos` is where it starts in `bytes`, and `shift` is how far the directory sits from where the
+ * record says (bytes added before the zip), which local header offsets are off by too. Returns false when the file has
+ * no end of central directory record at all.
+ */
+export function walkZipDirectory(bytes: Uint8Array, visit?: (pos: number, v: DataView, shift: number) => void): boolean {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const len = bytes.byteLength
   let eocd = -1
@@ -51,7 +61,7 @@ export function scanZipEntries(bytes: Uint8Array): void {
       break
     }
   }
-  if (eocd < 0) return
+  if (eocd < 0) return false
   let declared = v.getUint16(eocd + 10, true)
   let size = v.getUint32(eocd + 12, true)
   let offset = v.getUint32(eocd + 16, true)
@@ -75,12 +85,16 @@ export function scanZipEntries(bytes: Uint8Array): void {
   if (!(pos + 4 <= end && v.getUint32(pos, true) === CENTRAL) && end - size >= 0 && end - size + 4 <= end && v.getUint32(end - size, true) === CENTRAL) {
     pos = end - size
   }
+  const shift = pos - offset
   let walked = 0
   while (pos + 46 <= end && v.getUint32(pos, true) === CENTRAL) {
     if (++walked > MAX_ENTRIES) throw new Error(TOO_MANY_ENTRIES)
-    pos += 46 + v.getUint16(pos + 28, true) + v.getUint16(pos + 30, true) + v.getUint16(pos + 32, true)
+    const next = pos + 46 + v.getUint16(pos + 28, true) + v.getUint16(pos + 30, true) + v.getUint16(pos + 32, true)
+    if (visit && next <= end) visit(pos, v, shift)
+    pos = next
   }
   if (walked !== declared || pos > end) throw new Error(NOT_A_ZIP)
+  return true
 }
 
 /**

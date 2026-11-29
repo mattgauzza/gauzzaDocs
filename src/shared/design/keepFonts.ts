@@ -1,8 +1,9 @@
-import { type FontSource, type LoadedFont, canPack, faceKey, fontExt, parseFace } from './fonts'
+import { type FontSource, type LoadedFont, canPack, faceKey, fontExt, looseKey, parseFace } from './fonts'
 import { boxOf } from './geometry'
 import { parsePath, pathBounds } from './path'
+import { fontKey } from '../pdf/fontNames'
 import { sharedAssetName } from './sha256'
-import { OutlinesTooLong, layoutText, textPaths } from './text'
+import { OutlinesTooLong, textOverflows, textPaths } from './text'
 import type { Design, DesignFile, FontRef, Layer, TextLayer, TextRun } from './types'
 import { pastZipLimit } from './validate'
 
@@ -45,18 +46,21 @@ export function textLayersOf(design: Design): TextLayer[] {
 
 const sameRun = (a: TextRun, b: TextRun): boolean =>
   a.text === b.text && faceKey(a.font) === faceKey(b.font) && a.font.asset === b.font.asset && a.size === b.size &&
-  a.letterSpacing === b.letterSpacing && a.lineHeight === b.lineHeight
+  a.letterSpacing === b.letterSpacing && a.lineHeight === b.lineHeight && !a.underline === !b.underline && !a.strike === !b.strike &&
+  !a.caps === !b.caps
 
-/** Whether what a layer's outlines depend on changed: its runs, how they lay out, or its box's size. */
+/** Whether what a layer's outlines depend on changed: its runs, how they lay out, its box's size or its path. */
 function changed(was: TextLayer, now: TextLayer): boolean {
   if (was.mode !== now.mode || was.align !== now.align || was.valign !== now.valign || was.width !== now.width || was.height !== now.height) return true
+  // the path text runs along (R28)
+  if (was.onPath?.d !== now.onPath?.d || was.onPath?.offset !== now.onPath?.offset) return true
   if (!Array.isArray(was.runs) || !Array.isArray(now.runs) || was.runs.length !== now.runs.length) return true
   return now.runs.some((r, i) => !sameRun(was.runs[i], r))
 }
 
 const has = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
-interface Face { asset?: string; font?: any }
+interface Face { asset?: string; postscript?: string; font?: any }
 
 /**
  * Packs, outlines or marks the fonts of the text layers `file` brought in or changed since `before` (see the top of this
@@ -89,7 +93,16 @@ export async function keepFonts(
   const packed = (r: TextRun): boolean => typeof r.font?.asset === 'string' && has(file.assets, r.font.asset)
   // faces already packed in this design, so one face is packed once
   const packedFaces = new Map<string, string>()
-  for (const l of all) for (const r of l.runs ?? []) if (r?.font && packed(r)) packedFaces.set(faceKey(r.font), r.font.asset!)
+  // and by family, weight and style alone, for a run that names no postscript face (a new weight or italic lets go of
+  // its old one): it takes the packed face's file and postscript name rather than looking for an installed one
+  const looseFaces = new Map<string, { asset: string; postscript?: string }>()
+  for (const l of all) {
+    for (const r of l.runs ?? []) {
+      if (!r?.font || !packed(r)) continue
+      packedFaces.set(faceKey(r.font), r.font.asset!)
+      if (!looseFaces.has(looseKey(r.font))) looseFaces.set(looseKey(r.font), { asset: r.font.asset!, postscript: r.font.postscript || undefined })
+    }
+  }
 
   const faces = new Map<string, Face>()
   const resolve = async (ref: FontRef): Promise<Face> => {
@@ -101,6 +114,12 @@ export async function keepFonts(
     const asset = packedFaces.get(key)
     if (asset) {
       face.asset = asset
+      return face
+    }
+    const loose = ref.postscript ? undefined : looseFaces.get(looseKey(ref))
+    if (loose) {
+      face.asset = loose.asset
+      face.postscript = loose.postscript
       return face
     }
     let bytes: Uint8Array | null = null
@@ -147,8 +166,8 @@ export async function keepFonts(
   // a run in a face this design already packed points to that file
   for (const l of work) {
     for (const r of l.runs) {
-      const asset = r?.font && !packed(r) ? faces.get(faceKey(r.font))?.asset : undefined
-      if (asset) r.font = { ...r.font, asset }
+      const face = r?.font && !packed(r) ? faces.get(faceKey(r.font)) : undefined
+      if (face?.asset) r.font = { ...r.font, asset: face.asset, ...(face.postscript ? { postscript: face.postscript } : {}) }
     }
   }
 
@@ -199,19 +218,24 @@ export async function keepFonts(
 }
 
 /**
- * A text layer's flags as a read reports them: "missing font" and "overflow". With `partial` fonts (only the packed
- * ones and the fallback: the installed fonts weren't looked at), a font that isn't packed counts as missing only when
- * the layer was marked so. Text drawn from its stored outlines (its font missing) overflows when they reach past the
- * bottom of its box; other text is laid out with the fonts given.
+ * A text layer's flags as a read reports them: "missing font" and "overflow". A font is missing when it's neither packed
+ * nor installed, outlined layers included. Live, `fonts` holds the installed fonts, so a run that loaded nowhere is
+ * missing. With `partial` (only the packed fonts and the fallback were loaded), a run that isn't packed is missing
+ * unless its family is in `partial.installed`. Text drawn from its stored outlines (its font missing) overflows when
+ * they reach past the bottom of its box; other text is laid out with the fonts given.
  */
-export function textFlags(layer: TextLayer, fonts: FontSource, partial = false): { missingFont: boolean; overflow: boolean } {
+export function textFlags(
+  layer: TextLayer, fonts: FontSource, partial?: { installed: Set<string> }
+): { missingFont: boolean; overflow: boolean } {
   const runs = Array.isArray(layer.runs) ? layer.runs : []
   const gone = runs.some(r => !!fonts.get(r.font).missing)
-  const missingFont = partial ? gone && layer.missingFont === true : gone
+  const missingFont = partial
+    ? runs.some(r => !!fonts.get(r.font).missing && !partial.installed.has(fontKey(r.font.family)))
+    : gone
   let overflow: boolean
   if (gone && typeof layer.glyphs === 'string' && layer.glyphs) {
     const b = layer.mode === 'box' ? pathBounds(parsePath(layer.glyphs)) : null
     overflow = !!b && b.y + b.h > boxOf(layer).h + 0.5
-  } else overflow = layoutText(layer, fonts).overflow
+  } else overflow = textOverflows(layer, fonts)
   return { missingFont, overflow }
 }

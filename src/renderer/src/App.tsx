@@ -4,6 +4,7 @@ import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVer
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
 import { type Listener, api, dirOf } from './lib'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
+import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
 import { Home } from './shell/Home'
 import { EDITORS } from './editors'
@@ -27,7 +28,7 @@ import { Participants } from './shell/Participants'
 import { SelectionBubble } from './shell/SelectionBubble'
 import { Icon, KindIcon, Logo } from './shell/icons'
 import { designSizeItems } from './design/presets'
-import { savePayload } from './shell/savePayload'
+import { afterFinish, finish, fullPayload, savePayload } from './shell/savePayload'
 import { MenuBar, MenuList } from './shell/Menus'
 import { type EditorAccess, type LoadedPlugins, fits, loadPlugins } from './shell/plugins'
 
@@ -66,6 +67,8 @@ export default function App() {
   const [plugins, setPlugins] = useState<LoadedPlugins | null>(null)
   const [dialog, setDialog] = useState<null | 'plugins' | 'settings' | 'agent' | 'shortcuts' | 'instructions' | 'donate'>(null)
   const [confirm, setConfirm] = useState<null | { title: string; text: string; buttons: { label: string; primary?: boolean; run(): void }[] }>(null)
+  // close, quit and an editor's questions share the dialog: one that replaces another answers it no (confirmSlot)
+  const slot = useRef(confirmSlot(setConfirm)).current
   const [toast, setToast] = useState('')
   const [preview, setPreview] = useState<string | null>(null) // plugin preview id shown beside the editor
   const [homeKey, setHomeKey] = useState(0)
@@ -155,6 +158,8 @@ export default function App() {
   // Version history takes the comments' place beside the file (File > Version history, Ctrl+Alt+Shift+H).
   const [historyOpen, setHistoryOpen] = useState(false)
   const showHistory = (on: boolean) => {
+    // the panel compares and restores the file as it is: what's under way goes in first (a design's text session)
+    if (on) void finish(handles.current.get(activeRef.current))
     setHistoryOpen(on)
     if (on) setCommentsOpen(false)
   }
@@ -423,6 +428,8 @@ export default function App() {
       // file already holds what the tab shows.
       if ((changeSeq.current.get(id) || 0) === loadedAt.current.get(id)) return
     }
+    // what the person has under way goes in first (a design's text session), so an explicit save holds it
+    if (opts.explicit) await finish(handles.current.get(id))
     const t = tabsRef.current.find(x => x.id === id)
     const h = handles.current.get(id)
     if (!t || !h || !t.payload || t.large) return
@@ -515,7 +522,11 @@ export default function App() {
     if (!t) return
     changeSeq.current.set(id, (changeSeq.current.get(id) || 0) + 1)
     noteChange(id)
-    if (!t.dirty) patch(id, { dirty: true })
+    if (!t.dirty) {
+      // at once in the ref too: a close deciding right after a flush must see it
+      tabsRef.current = tabsRef.current.map(x => (x.id === id ? { ...x, dirty: true } : x))
+      patch(id, { dirty: true })
+    }
     window.gd.changed(t.path, { type: 'changed' })
     if (!agentBusy.current.has(id)) userEdited(id)
     if (settingsRef.current?.autosave && !isLossy(t)) {
@@ -528,9 +539,8 @@ export default function App() {
     const to = await api.saveAsDialog(t.path)
     if (!to) return
     const h = handles.current.get(t.id)!
-    let payload = await h.getPayload()
-    // A design's save sends only its new assets, the rest coming from its own file: a new file needs all of them.
-    if (payload.kind === 'design' && payload.partial && h.peekPayload) payload = await h.peekPayload()
+    // what's under way first (a design's text session), then all of it: a design's assets too, as a new file has none
+    const payload = await fullPayload(h)
     if (kindOf(to) !== t.kind) return say('Pick a format of the same kind (use File → Download to convert)')
     await api.save(to, payload, ctxOf(t, tabAuthors.current.get(t.id))) // the tab's authors, when it was changed since its last save
     // Reopen as the new file so its editor follows the new format (e.g. .md vs .html).
@@ -564,8 +574,10 @@ export default function App() {
     if (activeRef.current === id) setActive(rest[Math.min(i, rest.length - 1)]?.id ?? HOME)
     setHomeKey(k => k + 1)
   }
-  const close = (id: number): Promise<boolean> =>
-    new Promise(resolve => {
+  /** Closes a tab, asking first when it has unsaved changes (after the editor finishes what's under way, see flush). */
+  const close = async (id: number): Promise<boolean> => {
+    await finish(handles.current.get(id))
+    return new Promise(resolve => {
       const t = tabsRef.current.find(x => x.id === id)
       if (!t) return resolve(true)
       if (!t.dirty) {
@@ -573,16 +585,29 @@ export default function App() {
         return resolve(true)
       }
       setActive(id)
-      setConfirm({
+      slot.open({
         title: 'Save changes?',
         text: `${baseName(t.path)} has changes that are not saved.`,
         buttons: [
-          { label: 'Cancel', run: () => (setConfirm(null), resolve(false)) },
-          { label: "Don't save", run: () => (setConfirm(null), closeNow(id), resolve(true)) },
-          { label: 'Save', primary: true, run: async () => (setConfirm(null), await save(id, { explicit: true }), closeNow(id), resolve(true)) }
+          { label: 'Cancel', run: () => (slot.done(), resolve(false)) },
+          { label: "Don't save", run: () => (slot.done(), closeNow(id), resolve(true)) },
+          { label: 'Save', primary: true, run: async () => (slot.done(), await save(id, { explicit: true }), closeNow(id), resolve(true)) }
         ]
-      })
+      }, () => resolve(false))
     })
+  }
+  /** A question from an editor, in the shell's dialog: Cancel is first, so closing the dialog answers no. */
+  const ask = (title: string, text: string, yes: string): Promise<boolean> =>
+    new Promise(resolve =>
+      slot.open({
+        title,
+        text,
+        buttons: [
+          { label: 'Cancel', run: () => (slot.done(), resolve(false)) },
+          { label: yes, primary: true, run: () => (slot.done(), resolve(true)) }
+        ]
+      }, () => resolve(false))
+    )
   // Editors can ask the shell to open a file in a new tab (PDF > Open as document writes a .docx and opens it).
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -595,6 +620,8 @@ export default function App() {
     return () => window.removeEventListener('gd-open-file', onOpen)
   }, [])
   useEffect(() => window.gd.on('confirm-quit', async () => {
+    // every editor finishes what's under way first, so a tab with only that unsaved still asks
+    for (const t of tabsRef.current) await finish(handles.current.get(t.id))
     for (const t of tabsRef.current.filter(x => x.dirty)) if (!(await close(t.id))) return
     api.quit()
   }), [])
@@ -661,6 +688,7 @@ export default function App() {
     let taken: { authors: Map<string, Author>; ops: string[] } | undefined
     try {
       while (inFlight.current.has(id)) await inFlight.current.get(id) // a save already on its way finishes first
+      await finish(handles.current.get(id)) // and what the person has under way goes in, kept with the unsaved edits
       const t = tabsRef.current.find(x => x.id === id)
       if (!t) throw new Error('That file is no longer open')
       const h = handles.current.get(id)
@@ -860,6 +888,7 @@ export default function App() {
   const print = async (t: Tab) => {
     const hh = handles.current.get(t.id)
     if (t.kind === 'pdf') return api.reveal(t.path)
+    await finish(hh)
     try {
       const html = (await hh?.getPrintHtml?.()) ?? `<pre style="font: 10pt Consolas, monospace; white-space: pre-wrap">${(hh?.getText?.() || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)}</pre>`
       say('Preparing to print...')
@@ -868,23 +897,26 @@ export default function App() {
       say(`Could not print ${baseName(t.path)}: ${errorText(e)}`)
     }
   }
-  const exportAs = async (t: Tab, format: string) => {
-    if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png')
-    const hh = handles.current.get(t.id)
-    if (!hh) return
-    const payload = await (hh.peekPayload ?? hh.getPayload)()
-    const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
-    if (out) say(`Saved ${baseName(out)}`)
-  }
+  // what's under way (a design's text session) goes in before either path reads the content
+  const exportAs = (t: Tab, format: string) =>
+    afterFinish(handles.current.get(t.id), async () => {
+      if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png' | 'pdf')
+      const hh = handles.current.get(t.id)
+      if (!hh) return
+      const payload = await (hh.peekPayload ?? hh.getPayload)()
+      const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
+      if (out) say(`Saved ${baseName(out)}`)
+    })
 
-  /** A design's artboards as SVG or PNG files, with what the format can't hold and any layers left out. */
-  const downloadDesign = async (t: Tab, format: 'svg' | 'png') => {
+  /** A design's artboards as SVG or PNG files, or one PDF, with what the format can't hold and any layers left out. */
+  const downloadDesign = async (t: Tab, format: 'svg' | 'png' | 'pdf') => {
     try {
       const r = await api.designDownload(t.path, format)
       if (!r) return
-      const parts = [r.files.length === 1 ? `Saved ${baseName(r.files[0])}.` : `Saved ${r.files.length} files.`]
-      if (r.leftOut) parts.push(`${r.leftOut} ${r.leftOut === 1 ? 'layer was' : 'layers were'} left out.`)
-      say([...parts, ...r.downgrades].join(' '))
+      // `Saved Post.svg; 1 layer was left out. Blend modes may be ...`: no period after a file name, then "; " and the notes
+      const notes = [...(r.leftOut ? [`${r.leftOut} ${r.leftOut === 1 ? 'layer was' : 'layers were'} left out.`] : []), ...r.downgrades]
+      const saved = r.files.length === 1 ? `Saved ${baseName(r.files[0])}` : `Saved ${r.files.length} files`
+      say(notes.length ? `${saved}; ${notes.join(' ')}` : saved)
     } catch (e) {
       say((e as Error)?.message || String(e))
     }
@@ -934,16 +966,26 @@ export default function App() {
     if (!cur) return []
     const extra = h?.menus?.() || {}
     const ed = (name: MenuName) => extra[name] || []
-    const cmd = (id: string) => () => h?.command?.(id)
+    // an editor finishes what's under way (a design's text session) before a shared command acts on it
+    const cmd = (id: string) => async () => {
+      if (h?.flush) await finish(h)
+      h?.command?.(id)
+    }
     const exportsFor: Record<Kind, [string, string][]> = {
       doc: [['Word (.docx)', 'docx'], ['PDF (.pdf)', 'pdf'], ['Markdown (.md)', 'md'], ['Web page (.html)', 'html']],
       sheet: [['Excel (.xlsx)', 'xlsx'], ['Comma separated (.csv)', 'csv'], ['Tab separated (.tsv)', 'tsv'], ['PDF (.pdf)', 'pdf']],
       pdf: [],
       text: [],
       slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md']], // slides
-      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png']]
+      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf']]
     }
     const sep: MenuItem = { label: '', sep: true }
+    // a design's Text as outlines setting, for SVG exports (inserts always outline, a PDF embeds its fonts): saved
+    // in the design and changed by an op, one undo step, after what's under way is finished (cmd)
+    const downloads: MenuItem[] = [
+      ...exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })),
+      ...(cur.kind === 'design' ? [sep, { label: 'Text as outlines in SVG', checked: !!h?.textAsOutlines?.(), run: cmd('textAsOutlines') }] : [])
+    ]
     const file: MenuItem[] = [
       { label: 'New', submenu: [
         { label: 'Document', run: () => newFile('doc') },
@@ -959,7 +1001,8 @@ export default function App() {
       { label: 'Save', shortcut: 'Ctrl+S', run: () => save(cur.id, { explicit: true }) },
       { label: 'Save as…', shortcut: 'Ctrl+Shift+S', run: () => saveAs(cur) },
       { label: 'Rename', run: () => (document.querySelector('.title-input') as HTMLInputElement)?.select() },
-      ...(exportsFor[cur.kind].length ? [{ label: 'Download', submenu: exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })) }] : []),
+      ...(exportsFor[cur.kind].length ? [{ label: 'Download', submenu: downloads }] : []),
+      ...ed('File'),
       { label: 'Show in folder', run: () => api.reveal(cur.path) },
       { label: 'Reload from disk', run: () => reloadFromDisk(cur.id) },
       { label: 'Version history', shortcut: 'Ctrl+Alt+Shift+H', run: () => showHistory(true) },
@@ -1023,7 +1066,7 @@ export default function App() {
     ]
     return [
       { name: 'File', items: file }, { name: 'Edit', items: edit }, { name: 'View', items: view },
-      { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Tools', items: tools },
+      { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') }, { name: 'Tools', items: tools },
       { name: 'Plugins', items: pluginMenu }, { name: 'Help', items: help }
     ]
   }, [cur, h, plugins, preview, settings, tabs, explorer])
@@ -1184,7 +1227,7 @@ export default function App() {
               <div key={`${t.id}:${t.version}`} className="editor-host" data-tab={t.id} style={{ display: t.id === active ? undefined : 'none' }}>
                 <TabBoundary onError={e => patch(t.id, { error: e.message })} onReload={() => reloadFromDisk(t.id)}>
                   <Suspense fallback={<EditorSkeleton kind={t.large ? 'large' : t.kind} />}>
-                    <E path={t.path} payload={t.payload} settings={settings} active={t.id === active} onChange={changeFor(t.id)} setHandle={handleSetter(t)} />
+                    <E path={t.path} payload={t.payload} settings={settings} active={t.id === active} onChange={changeFor(t.id)} setHandle={handleSetter(t)} ask={ask} />
                   </Suspense>
                 </TabBoundary>
               </div>

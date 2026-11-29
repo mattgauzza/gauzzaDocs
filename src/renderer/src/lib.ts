@@ -134,12 +134,18 @@ export const api = {
   fontFaces: () => window.gd.call<FontRef[]>('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) to show the kind's icon. */
   designThumbnail: (path: string) => window.gd.call<string | null>('designThumbnail', path),
+  /** Keeps a thumbnail drawn when a design opened, for its Home card (the design file isn't written). */
+  designThumbCache: (path: string, png: Uint8Array, opened?: { size: number; mtime: number }) =>
+    window.gd.call<void>('designThumbCache', path, png, opened),
   /** A design's artboards, from its open tab when it's open (Insert > Design). */
   designArtboards: (path: string) => window.gd.call<DesignArtboard[]>('designArtboards', path),
-  /** One artboard (the first when left out) drawn for a document as an export draws it: SVG text or PNG bytes at 2x. */
-  /** File > Download for a design: saves every artboard as SVG or PNG where the person picks (null when they cancel). */
-  designDownload: (path: string, format: 'svg' | 'png') =>
+  /**
+   * File > Download for a design: saves every artboard as SVG or PNG, or all of them as one PDF, where the person picks
+   * (null when they cancel).
+   */
+  designDownload: (path: string, format: 'svg' | 'png' | 'pdf') =>
     window.gd.call<{ files: string[]; downgrades: string[]; leftOut: number } | null>('designDownload', path, format),
+  /** One artboard (the first when left out) drawn for a document as an export draws it: SVG text or PNG bytes at 2x. */
   designImage: (path: string, artboard: string | undefined, format: 'svg' | 'png') =>
     window.gd.call<DesignImage>('designImage', path, artboard, format),
   updateReady: () => window.gd.call<string>('updateReady'),

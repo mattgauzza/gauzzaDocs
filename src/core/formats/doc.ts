@@ -156,7 +156,7 @@ async function loadDocx(file: string): Promise<DocPayload> {
   })
 
   const result = await mammoth.convertToHtml({ buffer }, { styleMap, transformDocument, includeDefaultStyleMap: true } as any)
-  let html = result.value || '<p></p>'
+  let html = withImageFacts(result.value || '<p></p>', imageFacts(docXml))
   // Run formatting classes -> inline styles the editor understands.
   html = html.replace(/<span class="gdr(\d+)">/g, (_m, n) => `<span style="${runStyles[Number(n)]}">`)
   html = html.replace(/<(p|h[1-6])((?:\s[^>]*)?)>((?:<[^>]+>)*)⟦gda:(center|right|justify)⟧/g, (_m, tag: string, attrs: string, inner: string, a: string) => {
@@ -166,6 +166,80 @@ async function loadDocx(file: string): Promise<DocPayload> {
   html = html.replace(/⟦gda:\w+⟧/g, '')
   const lossyReasons = await docxLoss(await loadZip(fs.readFileSync(file)), result.messages as any)
   return { kind: 'doc', html, lossy: lossyReasons.length > 0, lossyReasons }
+}
+
+const EMU_PER_PX = 9525
+const unXml = (s: string) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+const toXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const DRAWING = /<w:drawing\b[\s\S]*?<\/w:drawing>/g
+/** Text boxes, shapes, charts and SmartArt are drawings too, but they never become an <img>. */
+const isPicture = (drawing: string) => /<pic:pic\b/.test(drawing) && /\br:embed="/.test(drawing)
+
+/** Each picture's alt text and width in pixels, in document order (wp:docPr descr, wp:extent cx). */
+export function imageFacts(documentXml: string): { alt: string; width: number }[] {
+  return (documentXml.match(DRAWING) || []).filter(isPicture).map((d) => {
+    const cx = Number(d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/)?.[1] || 0)
+    return { alt: unXml(d.match(/<wp:docPr\b[^>]*\bdescr="([^"]*)"/)?.[1] || ''), width: Math.round(cx / EMU_PER_PX) }
+  })
+}
+
+/** Sets alt and width on the nth <img> that lacks them (mammoth keeps alt only sometimes, and never the width). */
+export function withImageFacts(html: string, facts: { alt: string; width: number }[]): string {
+  // Pairing is by position, so a count mismatch means some picture was skipped: a missing alt beats a wrong one.
+  if ((html.match(/<img\b/g) || []).length !== facts.length) return html
+  let n = 0
+  return html.replace(/<img\b([^>]*?)(\s*\/?)>/g, (m, attrs: string, end: string) => {
+    const f = facts[n++]
+    if (!f) return m
+    let a = attrs
+    if (f.alt && !/\salt="[^"]*"/.test(a)) a += ` alt="${toXml(f.alt)}"`
+    else if (f.alt && /\salt=""/.test(a)) a = a.replace(/\salt=""/, ` alt="${toXml(f.alt)}"`)
+    if (f.width > 1 && !/\swidth="/.test(a)) a += ` width="${f.width}"`
+    return `<img${a}${end}>`
+  })
+}
+
+/** The pictures' alt text and widths as written in the editor html, in order. */
+function htmlImageFacts(html: string): { alt: string; width: number }[] {
+  return (html.match(/<img\b[^>]*>/g) || []).map((tag) => {
+    const w = tag.match(/\swidth="?(\d+(?:\.\d+)?)(?:px)?"?/) || tag.match(/\bwidth:\s*(\d+(?:\.\d+)?)px/)
+    const alt = tag.match(/\salt="([^"]*)"/)?.[1] || ''
+    return { alt: unXml(alt), width: w ? Math.round(Number(w[1])) : 0 }
+  })
+}
+
+/** html-to-docx puts alt text only on pic:cNvPr, where Word ignores it. Sets wp:docPr descr (and the width when wrong). */
+export async function patchImageFacts(bytes: Buffer, html: string): Promise<Buffer> {
+  const want = htmlImageFacts(html)
+  if (!want.some((f) => f.alt || f.width)) return bytes
+  const zip = await loadZip(bytes)
+  const docXml = await zip.file('word/document.xml')?.async('string')
+  if (!docXml) return bytes
+  // Pairing is by position: if html-to-docx dropped or added a picture, patch nothing rather than the wrong ones.
+  if ((docXml.match(DRAWING) || []).filter(isPicture).length !== want.length) return bytes
+  let n = 0
+  const patched = docXml.replace(DRAWING, (d) => {
+    if (!isPicture(d)) return d
+    const f = want[n++]
+    if (!f) return d
+    if (f.alt) {
+      const descr = toXml(f.alt)
+      d = d.replace(/<wp:docPr\b([^>]*?)(\/?)>/, (_m, a: string, end: string) =>
+        `<wp:docPr${/\bdescr="/.test(a) ? a.replace(/\bdescr="[^"]*"/, `descr="${descr}"`) : `${a} descr="${descr}"`}${end}>`)
+    }
+    const ext = d.match(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/)
+    if (f.width && ext && Number(ext[1]) > 0) {
+      const cx = f.width * EMU_PER_PX
+      if (Number(ext[1]) !== cx) {
+        const cy = Math.round((Number(ext[2]) * cx) / Number(ext[1]))
+        d = d.replace(/(<(?:wp:extent|a:ext)\b[^>]*?)\bcx="\d+"([^>]*?)\bcy="\d+"/g, `$1cx="${cx}"$2cy="${cy}"`)
+      }
+    }
+    return d
+  })
+  if (patched === docXml) return bytes
+  zip.file('word/document.xml', patched)
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
 /** Editor HTML -> what html-to-docx reads best: highlights as background colors, strike as <del>, page breaks it knows. */
@@ -193,9 +267,8 @@ export async function docBytes(file: string, html: string): Promise<Buffer> {
       table: { row: { cantSplit: true } },
       pageBreak: true
     })
-    if (Buffer.isBuffer(out)) return out
-    if (out instanceof ArrayBuffer) return Buffer.from(out)
-    return Buffer.from(await (out as Blob).arrayBuffer())
+    const bytes = Buffer.isBuffer(out) ? out : out instanceof ArrayBuffer ? Buffer.from(out) : Buffer.from(await (out as Blob).arrayBuffer())
+    return patchImageFacts(bytes, html)
   }
   if (ext === 'md' || ext === 'markdown') {
     let instructions = ''

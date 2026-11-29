@@ -13,7 +13,7 @@ import { readDesignZip } from '../formats/design'
 import { withDesignLock } from '../design/lock'
 import { layoutDiagram } from '../design/layout'
 import { fallbackFontBytes } from '../design/fallbackFont'
-import { fontFaceBytes } from '../systemFonts'
+import { fontFaceBytes, installedFamilies } from '../systemFonts'
 import type { WriteContext } from '../history'
 import { findInFile, indexFile, isLarge, readLines } from '../large'
 import { docOps } from './doc'
@@ -82,7 +82,7 @@ async function watchedFonts(payload: FilePayload & { kind: 'design' }, touched: 
 /**
  * Works an op out on a design on disk. The installed fonts cost a scan of every font file the first time (seconds), and
  * only an op that measures or draws text needs them: `info` gets no fonts, `read` gets the design's packed fonts and
- * the fallback only (fontsPartial: its flags come from those, the layers' stored outlines and their missingFont marks),
+ * the fallback only (its flags come from those, the layers' stored outlines and the installed family names),
  * and any other op is first worked out with the fallback font watched. If it used a font, or asked for one to pack
  * (keepFonts), or failed after using one, it's worked out again with the installed fonts, and once more when that
  * brings in a font the file didn't use (a font it packed, say), so its text is measured in it.
@@ -92,7 +92,7 @@ async function applyOffline(payload: FilePayload & { kind: 'design' }, op: Agent
   if (op.op === 'read') {
     const { design, assets } = payload.file
     const fonts = await fontsFor(design, assets, async () => null, await fallbackFontBytes())
-    return designOps(payload, op, { path: p, services: { fonts, fontsPartial: true, layout: layoutDiagram } })
+    return designOps(payload, op, { path: p, services: { fonts, installed: await installedFamilies(), layout: layoutDiagram } })
   }
   let used = false
   const watched: OpServices = {

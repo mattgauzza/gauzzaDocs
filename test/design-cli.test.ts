@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
+import { readDesignZip } from '../src/core/formats/design'
 
 // The real CLI, bundled and run as a process against a throwaway app data folder: no app is running there, so every
 // command works on the file on disk.
@@ -70,6 +71,123 @@ test('apply - with 3 ops reports 3 ids', () => {
   for (const id of ids) assert.match(out, new RegExp(id))
   const results = (JSON.parse(ok(['design', 'apply', file, '-', '--json'], JSON.stringify(ops))) as { results: { ids: string[] }[] }).results
   assert.equal(results.flatMap(r => r.ids).length, 3)
+})
+
+test('boolean --op union combines two shapes offline, and mask then unmask a group', () => {
+  const file = newDesign('Shapes')
+  ok(['design', 'add', file, '--type', 'ellipse', '--name', 'Dot', '--x', '0', '--y', '0', '--w', '100', '--h', '100'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Bar', '--x', '50', '--y', '25', '--w', '150', '--h', '50'])
+  const out = ok(['design', 'boolean', file, '--layers', 'Dot,Bar', '--op', 'union', '--name', 'Mark'])
+  const lines = layerLines(file)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /Mark {2}path {2}0,0 200x100/)
+  assert.match(out, new RegExp(`Combined them as ${idOf(lines[0])}\\.`))
+  const bad = gdocs(['design', 'boolean', file, '--layers', 'Mark', '--op', 'union'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /Pick two or more shapes for a boolean\./)
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Fill', '--w', '300', '--h', '300'])
+  ok(['design', 'move', file, '--layer', 'Fill', '--to', 'back'])
+  ok(['design', 'mask', file, '--layers', 'Fill,Mark', '--name', 'Clip'])
+  assert.match(layerLines(file)[0], /Clip {2}group .*clips to its first layer/)
+  assert.match(ok(['design', 'unmask', file, '--layer', 'Clip']), /Released the mask/)
+  assert.doesNotMatch(layerLines(file)[0], /clips/)
+})
+
+test('flip --axis y mirrors layers, a bad axis is refused, and set --radius takes four corners', async () => {
+  const file = newDesign('Flip')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'A', '--x', '0', '--y', '0', '--w', '100', '--h', '50'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'B', '--x', '0', '--y', '100', '--w', '100', '--h', '50'])
+  const out = ok(['design', 'flip', file, '--layers', 'A,B', '--axis', 'y'])
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  const [a, b] = await layersOf()
+  assert.deepEqual([a.scaleY, b.scaleY, a.y, b.y], [-1, -1, 100, 0])
+  assert.match(out, new RegExp(`Flipped ${a.id} and ${b.id}\\.`))
+  assert.match(layerLines(file)[0], /flipped vertically/)
+  const bad = gdocs(['design', 'flip', file, '--layers', 'A', '--axis', 'z'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--axis must be x or y/)
+  ok(['design', 'set', file, '--layer', 'A', '--radius', '8 8 0 0'])
+  const [r] = await layersOf()
+  assert.deepEqual(r.radii, [8, 8, 0, 0])
+  assert.equal(r.radius, undefined)
+})
+
+test('text-path puts text along a circle, and --props onPath takes it off again', async () => {
+  const file = newDesign('Round')
+  ok(['design', 'add', file, '--type', 'ellipse', '--name', 'Circle', '--x', '100', '--y', '100', '--w', '300', '--h', '300'])
+  const out = ok(['design', 'text-path', file, '--layer', 'Circle', '--text', 'Round we go'])
+  const lines = layerLines(file)
+  assert.equal(lines.length, 1)
+  const id = idOf(lines[0])
+  assert.match(out, new RegExp(id))
+  assert.match(lines[0], /text {2}.*"Round we go"/)
+  assert.match(lines[0], /along a path/)
+  const [t] = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers as any[]
+  // from the middle of the circle's bottom, so centered text sits on top (Ruling 23)
+  assert.match(t.onPath.d, /^M150 300/)
+  assert.equal(t.align, 'center')
+  ok(['design', 'set', file, '--layer', id, '--props', '{"onPath":"none"}'])
+  assert.doesNotMatch(layerLines(file)[0], /along a path/)
+  const bad = gdocs(['design', 'text-path', file, '--layer', id])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /Text goes along a rectangle, an ellipse or a path\./)
+})
+
+test('design guide adds, moves, removes and clears guides, and refuses an axis it does not know', async () => {
+  const file = newDesign('Guides')
+  const boardOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0]
+  assert.match(ok(['design', 'guide', file, '--add', 'y:50']), /Added guide 0\./)
+  assert.deepEqual((await boardOf()).guides, [{ axis: 'y', at: 50 }])
+  ok(['design', 'guide', file, '--add', 'x:100'])
+  assert.match(ok(['design', 'guide', file, '--move', '1:120']), /Moved guide 1\./)
+  assert.deepEqual((await boardOf()).guides, [{ axis: 'y', at: 50 }, { axis: 'x', at: 120 }])
+  assert.match(ok(['design', 'read', file]), /1000x1000, 2 guides/)
+  assert.match(ok(['design', 'guide', file, '--remove', '0']), /Removed guide 0\./)
+  assert.deepEqual((await boardOf()).guides, [{ axis: 'x', at: 120 }])
+  assert.match(ok(['design', 'guide', file, '--clear']), /Cleared the guides\./)
+  assert.equal((await boardOf()).guides, undefined)
+  const bad = gdocs(['design', 'guide', file, '--add', 'q:1'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--add takes x:<px> or y:<px>/)
+  const none = gdocs(['design', 'guide', file])
+  assert.notEqual(none.code, 0)
+  assert.match(none.stderr, /Give one of --add, --move, --remove or --clear/)
+})
+
+test('design grid --columns 4,10,0 stores 4 columns, and --none takes the grid away', async () => {
+  const file = newDesign('Grid')
+  const gridOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].grid
+  assert.match(ok(['design', 'grid', file, '--columns', '4,10,0']), /Set the layout grid\./)
+  assert.deepEqual(await gridOf(), { columns: { count: 4, gutter: 10, margin: 0 } })
+  ok(['design', 'grid', file, '--size', '8', '--rows', '2', '--color', '#0000ff22'])
+  assert.deepEqual(await gridOf(), { columns: { count: 4, gutter: 10, margin: 0 }, size: 8, rows: { count: 2, gutter: 0, margin: 0 }, color: '#0000ff22' })
+  assert.match(ok(['design', 'read', file]), /1000x1000, 8 px grid, grid 4 columns and 2 rows/)
+  const bad = gdocs(['design', 'grid', file, '--columns', 'four'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--columns takes <count>,<gutter>,<margin>/)
+  assert.match(ok(['design', 'grid', file, '--none']), /Removed the layout grid\./)
+  assert.equal(await gridOf(), undefined)
+})
+
+test('copy-style --from Red --layers Blue gives Blue the look of Red, and --style takes properties as JSON', async () => {
+  const file = newDesign('Style')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Red', '--fill', '#ff0000', '--props', '{"shadows":[{"y":4,"blur":8},{"inner":true,"y":2,"blur":4}]}'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Blue', '--fill', '#0000ff'])
+  const out = ok(['design', 'copy-style', file, '--from', 'Red', '--layers', 'Blue'])
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  const [red, blue] = await layersOf()
+  assert.deepEqual(blue.fill, { type: 'color', color: '#ff0000' })
+  assert.deepEqual(blue.shadows, red.shadows)
+  assert.match(out, new RegExp(`Pasted the style onto ${blue.id}\\.`))
+  ok(['design', 'copy-style', file, '--style', '{"opacity":0.5}', '--layers', 'Blue'])
+  assert.equal((await layersOf())[1].opacity, 0.5)
+  const either = /Give either --from \(a layer\) or --style \(its properties\)/
+  const neither = gdocs(['design', 'copy-style', file, '--layers', 'Blue'])
+  assert.notEqual(neither.code, 0)
+  assert.match(neither.stderr, either)
+  const both = gdocs(['design', 'copy-style', file, '--from', 'Red', '--style', '{"opacity":0.5}', '--layers', 'Blue'])
+  assert.notEqual(both.code, 0)
+  assert.match(both.stderr, either)
 })
 
 test('svg --name Mark - with a script inside reports that it removed a script', () => {
@@ -186,6 +304,35 @@ test('export --format png fails without the app with the Global Constraints mess
   assert.equal(fs.existsSync(path.join(work, 'Poster.png')), false)
 })
 
+test('export --format pdf needs the app; --outlines and --live-text choose how SVG text is drawn', () => {
+  const file = newDesign('Flyer', 'instagram')
+  const r = gdocs(['design', 'export', file, '--format', 'pdf'])
+  assert.notEqual(r.code, 0)
+  assert.equal(r.stderr.trim(), 'error: Start gauzzaDocs to render designs. Editing and SVG export work without it.')
+  assert.equal(fs.existsSync(path.join(work, 'Flyer.pdf')), false)
+  ok(['design', 'add', file, '--type', 'text', '--name', 'Title', '--text', 'Sale', '--font', 'Liberation Sans'])
+  const svg = (...more: string[]) => fs.readFileSync(ok(['design', 'export', file, ...more]).trim(), 'utf8')
+  assert.match(svg(), /<text/)
+  assert.doesNotMatch(svg('--outlines'), /<text/)
+  // a logo outlines its text unless --live-text
+  const logo = newDesign('Mark', 'logo')
+  ok(['design', 'add', logo, '--type', 'text', '--name', 'Word', '--text', 'Acme', '--font', 'Liberation Sans'])
+  const logoSvg = (...more: string[]) => fs.readFileSync(ok(['design', 'export', logo, ...more]).trim(), 'utf8')
+  assert.doesNotMatch(logoSvg(), /<text/)
+  assert.match(logoSvg('--live-text'), /<text/)
+  // design settings turns the logo's default off, saved in the file, and on again for any design
+  assert.equal(ok(['design', 'settings', logo, '--text-as-outlines', 'off']).trim(), 'Text as outlines is off.')
+  assert.match(logoSvg(), /<text/)
+  ok(['design', 'settings', file, '--text-as-outlines', 'on'])
+  assert.doesNotMatch(svg(), /<text/)
+  const bad = gdocs(['design', 'settings', file, '--text-as-outlines', 'maybe'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--text-as-outlines must be on or off/)
+  const both = gdocs(['design', 'export', file, '--outlines', '--live-text'])
+  assert.notEqual(both.code, 0)
+  assert.match(both.stderr, /Use --outlines or --live-text, not both\./)
+})
+
 test('a bad --layer lists the choices', () => {
   const file = newDesign('Choices')
   ok(['design', 'add', file, '--type', 'rect', '--name', 'Box'])
@@ -232,4 +379,64 @@ test('add --image and set --image place a picture from a file on disk, as does d
   assert.match(missing.stderr, /Can't read the image file nope\.png\./)
   fs.writeFileSync(path.join(work, 'not.png'), 'just text')
   assert.match(gdocs(['design', 'add', file, '--type', 'image', '--image', 'not.png']).stderr, /An image must be a PNG, JPEG, GIF or WebP/)
+})
+
+test('imageFile decides on a picture file from its size and first megabyte, never reading the whole of a big one', async () => {
+  const { imageFile } = await import('../src/cli/design')
+  const { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE } = await import('../src/shared/design/svgClean')
+  assert.equal(MAX_IMAGE_FILE, 100 * 1024 * 1024)
+  // a sparse file just over the limit, and one that says it is 9000x9000 with 2 MB of nothing after the header
+  const huge = path.join(work, 'huge.png')
+  const fd = fs.openSync(huge, 'w')
+  fs.ftruncateSync(fd, MAX_IMAGE_FILE + 1024 * 1024)
+  fs.closeSync(fd)
+  const header = Buffer.alloc(24)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header)
+  header.writeUInt32BE(9000, 16)
+  header.writeUInt32BE(9000, 20)
+  const wide = path.join(work, 'wide.png')
+  fs.writeFileSync(wide, Buffer.concat([header, Buffer.alloc(2 * 1024 * 1024)]))
+  const small = path.join(work, 'small.png')
+  fs.writeFileSync(small, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+
+  const real = fs.readFileSync
+  let wholeReads = 0
+  ;(fs as { readFileSync: unknown }).readFileSync = () => {
+    wholeReads++
+    throw new Error('read the whole file')
+  }
+  try {
+    assert.throws(() => imageFile(huge), { message: IMAGE_FILE_TOO_LARGE })
+    assert.throws(() => imageFile(wide), { message: "Images over 50 megapixels can't be placed." })
+    assert.equal(wholeReads, 0, 'neither was read whole')
+  } finally {
+    ;(fs as { readFileSync: unknown }).readFileSync = real
+  }
+  // a small good picture is still read and sent whole
+  assert.match(imageFile(small), /^data:;base64,iVBORw0KGgo/)
+  assert.throws(() => imageFile(path.join(work, 'nope.png')), /Can't read the image file/)
+  assert.equal(IMAGE_FILE_TOO_LARGE, "Pictures over 100 MB can't be placed.")
+})
+
+test('component makes a component from layers, then detach, rename and delete it', () => {
+  const file = newDesign('Parts')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'A', '--x', '0', '--y', '0', '--w', '50', '--h', '50'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'B', '--x', '60', '--y', '0', '--w', '50', '--h', '50'])
+  assert.match(ok(['design', 'component', file, '--layers', 'A,B', '--name', 'Pair']), /Made component/)
+  const lines = layerLines(file)
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /Pair {2}instance/)
+  assert.match(ok(['design', 'component', 'rename', file, '--component', 'Pair', '--name', 'Duo']), /Renamed component/)
+  const bad = gdocs(['design', 'component', 'delete', file, '--component', 'Duo'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /Instances use the component "Duo"/)
+  assert.match(ok(['design', 'component', 'detach', file, '--layer', 'Pair']), /Detached it as group/)
+  assert.match(layerLines(file)[0], /Pair {2}group/)
+  assert.match(ok(['design', 'component', 'delete', file, '--component', 'Duo']), /Deleted component/)
+  // "create" is an action word too
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'C', '--x', '0', '--y', '100', '--w', '50', '--h', '50'])
+  assert.match(ok(['design', 'component', 'create', file, '--layers', 'C', '--name', 'Solo']), /Made component/)
+  const noName = gdocs(['design', 'component', 'rename', file, '--component', 'Solo'])
+  assert.notEqual(noName.code, 0)
+  assert.match(noName.stderr, /needs --name/)
 })
