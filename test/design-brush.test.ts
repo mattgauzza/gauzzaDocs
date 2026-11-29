@@ -187,3 +187,83 @@ test('a closed round join keeps its visible fan when one side tapers to zero', (
   const d = strokeOutline('M0 0H10Z', oneSided, 6)
   assert.notEqual(winding(d, -0.8, 0), 0)
 })
+
+const ribbon = BUILTIN_BRUSHES.find(b => b.id === 'ribbon')!
+const dryBrush = BUILTIN_BRUSHES.find(b => b.id === 'dry-brush')!
+const rectangleArt: BrushDef = { ...ribbon, art: { d: 'M0 0H10V4H0Z', width: 10, height: 4 } }
+
+test('ribbon stretches to the centerline length and brush size', () => {
+  const bounds = pathBounds(parsePath(strokeOutline('M0 0L200 0', ribbon, 20)))
+  assert.ok(bounds && Math.abs(bounds.w - 200) <= 0.5 && Math.abs(bounds.h - 20) <= 0.5)
+})
+
+test('ribbon contours follow the centerline arc', () => {
+  const segs = parsePath(strokeOutline('M0 100A100 100 0 0 1 200 100', ribbon, 20))
+  assert.deepEqual(segs[0], { c: 'M', v: [0, 100] })
+  assert.equal(segs.at(-1)?.c, 'Z')
+  assert.ok(segs.every(s => !s.v.length || Math.abs(Math.hypot(s.v[0] - 100, s.v[1] - 100) - 100) <= 10.5))
+})
+
+test('a straight art edge bends around a curved centerline', () => {
+  const d = strokeOutline('M0 100A100 100 0 0 1 200 100', rectangleArt, 20)
+  assert.notEqual(winding(d, 100, 0), 0)
+  assert.deepEqual(pathBounds(parsePath(d))?.h, 110)
+  assert.equal(winding(d, 100, 50), 0)
+})
+
+test('art edges reach the exact centerline turn even between regular samples', () => {
+  const d = strokeOutline('M0 0H10.1V-0.12H20', rectangleArt, 0.02)
+  assert.notEqual(winding(d, 10.1, -0.06), 0)
+  assert.equal(pathBounds(parsePath(d))?.x, 0)
+  assert.equal(winding(d, 10.16, -0.06), 0)
+})
+
+test('dry brush repeats full tiles and squeezes its last tile to the end', () => {
+  const size = 30
+  const d = strokeOutline('M0 0L300 0', dryBrush, size)
+  const segs = parsePath(d)
+  assert.equal(segs.filter(s => s.c === 'M').length, 4 * 3)
+  assert.equal(segs.filter(s => s.c === 'Z').length, 4 * 3)
+  assert.deepEqual(segs.filter(s => s.c === 'M').map(s => s.v[0]).filter(x => x % 90 === 0), [0, 0, 90, 90, 180, 180, 270, 270])
+  assert.deepEqual(pathBounds(segs), { x: 0, y: -15, w: 300, h: 30 })
+})
+
+test('a short path still draws one complete pattern tile', () => {
+  const segs = parsePath(strokeOutline('M0 0H1', dryBrush, 20))
+  assert.equal(segs.filter(s => s.c === 'M').length, 3)
+  assert.equal(pathBounds(segs)?.w, 1)
+})
+
+test('art pressure only scales the normal offset across drawn subpaths', () => {
+  const d = strokeOutline('M0 0H100M200 0H300', { ...rectangleArt, pressure: true }, 20, [0, 1])
+  assert.deepEqual(yRange(d, 100), [-5, 5])
+  assert.deepEqual(yRange(d, 200), [-5, 5])
+  assert.deepEqual(yRange(d, 300), [-10, 10])
+})
+
+test('art arcs and open contours become closed polylines and retain holes', () => {
+  const art = { ...rectangleArt, art: { d: 'M0 0H10V4H0M6 2A1 1 0 0 0 4 2A1 1 0 0 0 6 2Z', width: 10, height: 4 } }
+  const d = strokeOutline('M0 0H10', art, 4)
+  assert.deepEqual(parsePath(d).filter(s => s.c !== 'L').map(s => s.c), ['M', 'Z', 'M', 'Z'])
+  assert.ok(parsePath(d).length > 12)
+  assert.equal(winding(d, 5, 0), 0)
+  assert.notEqual(winding(d, 2, 0), 0)
+})
+
+test('tiny pattern sizes on long paths have bounded finite output', () => {
+  const segs = parsePath(strokeOutline('M0 0H10000000', dryBrush, Number.MIN_VALUE))
+  assert.ok(segs.length > 20 && segs.length <= 100000)
+  assert.ok(segs.filter(s => s.c === 'M').length > 3)
+  assert.ok(segs.every(s => s.v.every(Number.isFinite)))
+  assert.equal(pathBounds(segs)?.w, 10000000)
+})
+
+test('art produces no outline for a centerline without length', () => {
+  assert.equal(strokeOutline('M5 5H5', ribbon, 20), '')
+})
+
+test('a decimal pattern length does not create a remainder tile from floating-point rounding', () => {
+  const segs = parsePath(strokeOutline('M0 0H2.7', dryBrush, 0.3))
+  assert.equal(segs.filter(s => s.c === 'M').length, 3 * 3)
+  assert.equal(pathBounds(segs)?.w, 2.7)
+})

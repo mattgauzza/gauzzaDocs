@@ -1,4 +1,4 @@
-import { parsePath, pathMeasure, pathToString, type PathPoint, type Seg } from './path'
+import { parsePath, pathMeasure, pathToString, withoutArcs, type PathMeasure, type PathPoint, type Seg } from './path'
 import { num } from './text'
 import type { BrushDef } from './types'
 
@@ -128,7 +128,173 @@ function cap(center: Sample, side: number): Point[] {
   return points
 }
 
-/** The nonzero outline of a taper or calligraphic stroke, with a closed contour per drawn subpath. */
+
+// Bound extra subdivision and pattern repetition without dropping any source contours.
+const MAX_ART_POINTS = 100_000
+const MAX_TILES = 2000
+const ART_FLATNESS = 0.25
+
+function writeContour(points: Point[]): string {
+  return points.map(([x, y], i) => (i ? 'L' : 'M') + num(x) + ' ' + num(y)).join('') + 'Z'
+}
+
+function between(a: Point, b: Point, t: number): Point {
+  return [a[0] * (1 - t) + b[0] * t, a[1] * (1 - t) + b[1] * t]
+}
+
+function artContours(d: string): Point[][] {
+  const segs = withoutArcs(parsePath(d))
+  const contours: Point[][] = []
+  let current: Point = [0, 0]
+  let points: Point[] = [current]
+  const finish = () => {
+    if (points.length >= 3) contours.push(points)
+  }
+  // Leave room for every source edge even when the definition contains many curves.
+  const maxPieces = Math.max(1, Math.min(1000, Math.floor(MAX_ART_POINTS / segs.length)))
+  for (const seg of segs) {
+    if (seg.c === 'M') {
+      finish()
+      current = [seg.v[0], seg.v[1]]
+      points = [current]
+    } else if (seg.c === 'Z') {
+      finish()
+      current = points[0]
+      points = [current]
+    } else if (seg.c === 'L') {
+      current = [seg.v[0], seg.v[1]]
+      points.push(current)
+    } else if (seg.c === 'Q' || seg.c === 'C') {
+      const controls = [current]
+      for (let i = 0; i < seg.v.length; i += 2) controls.push([seg.v[i], seg.v[i + 1]])
+      const difference = (i: number) => Math.hypot(
+        (controls[i][0] - controls[i + 1][0]) - (controls[i + 1][0] - controls[i + 2][0]),
+        (controls[i][1] - controls[i + 1][1]) - (controls[i + 1][1] - controls[i + 2][1])
+      )
+      // Bound the chord error by the curve's largest second difference.
+      const error = seg.c === 'Q' ? difference(0) / 4 : Math.max(difference(0), difference(1)) * 0.75
+      const count = Math.min(maxPieces, Math.max(2, Math.ceil(Math.sqrt(error / ART_FLATNESS))))
+      for (let i = 1; i < count; i++) {
+        const t = i / count
+        const first = between(controls[0], controls[1], t)
+        const second = between(controls[1], controls[2], t)
+        const left = between(first, second, t)
+        points.push(seg.c === 'Q' ? left : between(left, between(second, between(controls[2], controls[3], t), t), t))
+      }
+      current = controls[controls.length - 1]
+      points.push(current)
+    }
+  }
+  finish()
+  return contours
+}
+
+interface ArtPoint { s: number; across: number }
+
+function artOutline(
+  contours: Point[][], art: NonNullable<BrushDef['art']>, pattern: boolean, size: number, measure: PathMeasure,
+  pressureAt: (s: number) => number | null, pressureStops: number[], pointBudget: number
+): string[] {
+  const { length } = measure
+  const { width, height } = art
+  const sourcePoints = contours.reduce((sum, points) => sum + points.length, 0)
+  if (!sourcePoints) return []
+  const tileLimit = Math.max(1, Math.min(MAX_TILES, Math.floor(pointBudget / sourcePoints)))
+  let tileWidth = size * (width / height)
+  if (!(tileWidth > 0 && Number.isFinite(tileWidth))) {
+    tileWidth = Math.exp(Math.log(size) + Math.log(width) - Math.log(height))
+  }
+  if (!pattern) tileWidth = length
+  // Space capped repetitions across the full path so tiny sizes still reach its end.
+  else tileWidth = Math.max(length / tileLimit, tileWidth)
+  const ratio = length / tileWidth
+  // A quotient one rounding step above an integer has no drawable remainder tile.
+  const tiles = Math.max(1, Math.min(tileLimit, Math.ceil(ratio - ratio * Number.EPSILON)))
+  const extraPerTile = Math.floor((pointBudget - sourcePoints * tiles) / tiles)
+  const turns = measure.turns
+  const breaks = [...turns.map(turn => turn.s), ...pressureStops].sort((a, b) => a - b)
+  const turnAt = new Map(turns.map(turn => [turn.s, turn]))
+  const maxStep = Math.max(8, length / 2000)
+  const map = ({ s, across }: ArtPoint, direction = 0): Point => {
+    const turn = turnAt.get(s)
+    const center = turn && direction
+      ? { x: turn.x, y: turn.y, angle: direction < 0 ? turn.incoming : turn.outgoing }
+      : measure.at(s)
+    return offset(center, center.angle + 90, across * (pressureAt(s) ?? 1))
+  }
+  const result: string[] = []
+  for (let tile = 0; tile < tiles; tile++) {
+    // Avoid 0 * Infinity for tiles wider than the whole path.
+    const start = tile === 0 ? 0 : tile * tileWidth
+    const span = tile === tiles - 1 ? length - start : tileWidth
+    let extra = extraPerTile
+    const place = ([u, v]: Point): ArtPoint => ({
+      s: Math.min(length, Math.max(0, start + (u / width) * span)),
+      across: (v / height - 0.5) * size
+    })
+    for (const contour of contours) {
+      const vertices = contour.map(place)
+      if (!vertices.every(p => Number.isFinite(p.s) && Number.isFinite(p.across))) continue
+      const points: Point[] = []
+      const append = (p: Point) => {
+        const prev = points.at(-1)
+        if (!prev || prev[0] !== p[0] || prev[1] !== p[1]) points.push(p)
+      }
+      // Source lines also need subdivision when a straight edge becomes curved after mapping.
+      const trace = (a: ArtPoint, b: ArtPoint, from: Point, to: Point, depth: number): void => {
+        if (extra > 0 && depth < 16 && a.s !== b.s) {
+          const middle = { s: mix(a.s, b.s, 0.5), across: mix(a.across, b.across, 0.5) }
+          if (middle.s !== a.s && middle.s !== b.s) {
+            const mapped = map(middle)
+            const chord = between(from, to, 0.5)
+            if (Math.abs(a.s - b.s) > maxStep || Math.hypot(mapped[0] - chord[0], mapped[1] - chord[1]) > ART_FLATNESS) {
+              extra--
+              trace(a, middle, from, mapped, depth + 1)
+              trace(middle, b, mapped, to, depth + 1)
+              return
+            }
+          }
+        }
+        append(to)
+      }
+      for (let i = 0; i < vertices.length; i++) {
+        const a = vertices[i]
+        const b = vertices[(i + 1) % vertices.length]
+        const direction = Math.sign(b.s - a.s)
+        let prev = a
+        let from = map(a, direction || (a.s === start ? 1 : -1))
+        append(from)
+        if (direction && extra >= 2) {
+          // Find only the pressure knots and sharp centerline turns that this edge crosses.
+          let lo = 0
+          let hi = breaks.length
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1
+            if (breaks[mid] < a.s || (direction > 0 && breaks[mid] === a.s)) lo = mid + 1
+            else hi = mid
+          }
+          for (let j = direction > 0 ? lo : lo - 1; extra >= 2 && j >= 0 && j < breaks.length; j += direction) {
+            const s = breaks[j]
+            if (direction * (b.s - s) <= 0) break
+            if (s === prev.s) continue
+            const hit = { s, across: mix(a.across, b.across, (s - a.s) / (b.s - a.s)) }
+            const to = map(hit, -direction)
+            extra -= 2
+            trace(prev, hit, from, to, 0)
+            from = map(hit, direction)
+            append(from)
+            prev = hit
+          }
+        }
+        trace(prev, b, from, map(b, -direction || (b.s === start ? 1 : -1)), 0)
+      }
+      if (points.every(p => p.every(Number.isFinite))) result.push(writeContour(points))
+    }
+  }
+  return result
+}
+
+/** A brush stroke as closed contours for nonzero fill. */
 export function strokeOutline(d: string, def: BrushDef, size: number, pressure?: number[]): string {
   if (!(size > 0 && Number.isFinite(size))) return ''
   const subpaths: Seg[][] = []
@@ -144,16 +310,29 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
   let before = 0
   const samples = def.pressure ? pressure ?? [] : []
   const outlines: string[] = []
+  const art = def.kind === 'art' || def.kind === 'pattern' ? def.art : undefined
+  const contours = art ? artContours(art.d) : []
+  const pressureStops = samples.slice(1, -1).map((_, i) => total * ((i + 1) / (samples.length - 1)))
+  const pointBudget = Math.floor(MAX_ART_POINTS / measured.length)
   for (const { measure, closed } of measured) {
     const { length } = measure
-    const sample = (s: number, point = measure.at(s)): Sample => {
+    const pressureAt = (s: number): number | null => {
       let p: number | null = null
       if (samples.length) {
         const at = Math.min(samples.length - 1, (before + s) / total * (samples.length - 1))
         const prev = Math.floor(at)
         p = mix(samples[prev], samples[Math.min(prev + 1, samples.length - 1)], at - prev)
       }
-      return { ...point, s, radius: brushWidth(def, size, s, length, point.angle, p) / 2 }
+      return p
+    }
+    if (art) {
+      const stops = pressureStops.filter(s => s > before && s - before < length).map(s => s - before)
+      for (const outline of artOutline(contours, art, def.kind === 'pattern', size, measure, pressureAt, stops, pointBudget)) outlines.push(outline)
+      before += length
+      continue
+    }
+    const sample = (s: number, point = measure.at(s)): Sample => {
+      return { ...point, s, radius: brushWidth(def, size, s, length, point.angle, pressureAt(s)) / 2 }
     }
     let prev = sample(0)
     const sweep = [prev]
@@ -192,7 +371,7 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
       if (s > prev.s) add(sample(s))
     }
     const points = closed ? closedOutline(sweep, joins) : openOutline(sweep, joins)
-    outlines.push(points.map(([x, y], i) => (i ? 'L' : 'M') + num(x) + ' ' + num(y)).join('') + 'Z')
+    outlines.push(writeContour(points))
     before += length
   }
   return outlines.join('')

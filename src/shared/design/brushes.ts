@@ -13,7 +13,7 @@ export const BUILTIN_BRUSHES: BrushDef[] = [
   { id: 'pressure-taper', name: 'Pressure taper', kind: 'taper', taper: { ...TAPER }, pressure: true },
   { id: 'calligraphy', name: 'Calligraphy', kind: 'calligraphic', nib: { angle: 45, roundness: 0.15 }, pressure: true },
   { id: 'marker', name: 'Marker', kind: 'calligraphic', nib: { angle: 0, roundness: 1 } },
-  { id: 'ribbon', name: 'Ribbon', kind: 'art', art: { d: 'M0 50C30 0 70 0 100 50C70 100 30 100 0 50Z', width: 100, height: 100 } },
+  { id: 'ribbon', name: 'Ribbon', kind: 'art', art: { d: 'M0 50C30 -16.6666667 70 -16.6666667 100 50C70 116.6666667 30 116.6666667 0 50Z', width: 100, height: 100 } },
   { id: 'dry-brush', name: 'Dry brush', kind: 'pattern', art: {
     d: 'M0 3L54 0L60 2L12 6ZM4 10L60 7L53 12L0 13ZM0 18L48 14L60 17L22 20Z', width: 60, height: 20
   } }
