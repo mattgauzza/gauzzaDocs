@@ -210,6 +210,9 @@ export function Layers(p: Props) {
           draggable={renaming !== l.id}
           onClick={e => pick(e, l, parent)}
           onDoubleClick={() => onRename(l.id)}
+          onMouseDown={e => {
+            if (e.button === 2 && !(e.target as Element).closest('input')) e.preventDefault()
+          }}
           onContextMenu={e => {
             if ((e.target as Element).closest('input')) return
             p.onContextMenu(e, on ? p.sel : { board: p.board.id, ids: [l.id], scope: parent })

@@ -398,20 +398,25 @@ export default function DesignEditor(props: EditorProps) {
    * The person's ops on one artboard, as one undo step named for what they did; several go as one apply. A refusal shows
    * as a message. Resolves with the result, or null when nothing changed.
    */
-  const userOps = (board: string, action: CanvasOps, merge?: string, label?: string): Promise<unknown> => {
+  const applyUserOps = (board: string, action: CanvasOps, merge?: string, label?: string): Promise<unknown> => {
     if (typeof action !== 'function' && !action.length) return Promise.resolve(null)
     const opFor = (file: DesignFile): AgentOp | null => {
       const ops = typeof action === 'function' ? action(file) : action
       if (!ops.length) return null
       return ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
     }
-    return enqueue(() => applyOp(opFor, s => label ?? s, merge)).then(
+    return applyOp(opFor, s => label ?? s, merge).then(
       r => r?.result ?? null,
       e => {
         say((e as Error)?.message || String(e))
         return null
       }
     )
+  }
+  const userOps = (...args: Parameters<typeof applyUserOps>): Promise<unknown> => {
+    const [, ops] = args
+    if (typeof ops !== 'function' && !ops.length) return Promise.resolve(null)
+    return enqueue(() => applyUserOps(...args))
   }
 
   // ---------- the selection and what it can do ----------
@@ -438,9 +443,9 @@ export default function DesignEditor(props: EditorProps) {
     }
     void userOps(board, ops, `nudge:${layers.map(p => p.layer.id).join(',')}`)
   }
-  const remove = () => {
+  const remove = (submit = userOps) => {
     const { board, layers } = tops()
-    void userOps(board, layers.map(p => ({ op: 'delete', layer: p.layer.id })))
+    return submit(board, layers.map(p => ({ op: 'delete', layer: p.layer.id })))
   }
   const newLayer = async () => {
     await flush()
@@ -454,19 +459,19 @@ export default function DesignEditor(props: EditorProps) {
     const [id] = idsIn(r)
     if (id) select({ board, ids: [id], scope: id })
   }
-  const duplicate = async (inPlace = false) => {
+  const duplicate = async (inPlace = false, submit = userOps) => {
     const { board, layers } = tops()
     const originals = layers.map(p => p.layer.id)
-    const r = await userOps(board, duplicateOps(originals, inPlace, COPY_OFFSET))
+    const r = await submit(board, duplicateOps(originals, inPlace, COPY_OFFSET))
     if (r) {
       const ids = idsIn(r)
       select({ board, ids, scope: scopeAfterDuplicate(selRef.current.scope, originals, ids) })
     }
   }
-  const arrange = (to: ArrangeDirection) => {
+  const arrange = (to: ArrangeDirection, submit = userOps) => {
     const { board, ids } = selRef.current
     if (!ids.length) return
-    void userOps(board, file => {
+    return submit(board, file => {
       const artboard = file.design.artboards.find(a => a.id === board)
       if (!artboard) return []
       const selected = new Set(ids)
@@ -477,18 +482,18 @@ export default function DesignEditor(props: EditorProps) {
       return layerIds.length ? [{ op: 'apply', ops: [{ op: 'move', layerIds, to }] }] : []
     })
   }
-  const group = async () => {
+  const group = async (submit = userOps) => {
     const { board, ids } = selRef.current
     const artboard = boardOf(board)
     const layers = artboard ? groupTargets(artboard, ids) : []
     if (!layers.length) return
-    const r = await userOps(board, [{ op: 'group', layers }])
+    const r = await submit(board, [{ op: 'group', layers }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
-  const ungroup = async () => {
+  const ungroup = async (submit = userOps) => {
     const { board, layers } = tops()
     const groups = layers.filter(p => p.layer.type === 'group')
-    const r = await userOps(board, groups.map(p => ({ op: 'ungroup', layer: p.layer.id })))
+    const r = await submit(board, groups.map(p => ({ op: 'ungroup', layer: p.layer.id })))
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   /** The selected shapes combined into one path, selected (booleans need two or more). */
@@ -511,10 +516,10 @@ export default function DesignEditor(props: EditorProps) {
     await convertToPath(board, layers.map(p => p.layer.id))
   }
   /** The selected layers grouped with the bottom one as the mask, and the group selected. */
-  const mask = async () => {
+  const mask = async (submit = userOps) => {
     const { board, layers } = tops()
     if (layers.length < 2) return say('Pick two or more layers: the bottom one becomes the mask.')
-    const r = await userOps(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
+    const r = await submit(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   /** A text layer the canvas is asked to edit, all of its text selected (numbered, so each ask starts one session). */
@@ -652,16 +657,16 @@ export default function DesignEditor(props: EditorProps) {
     void userOps(board, [{ op: 'pasteStyle', layers: ids, style }])
   }
   /** Every selected mask group stops clipping. */
-  const unmask = () => {
+  const unmask = (submit = userOps) => {
     const { board, layers } = tops()
     const masks = layers.filter(p => p.layer.type === 'group' && p.layer.clip)
-    void userOps(board, masks.map(p => ({ op: 'unmask', layer: p.layer.id })))
+    return submit(board, masks.map(p => ({ op: 'unmask', layer: p.layer.id })))
   }
   /** The selected layers become a component and an instance takes their place, selected. */
-  const createComponent = async () => {
+  const createComponent = async (submit = userOps) => {
     const { board, layers } = tops()
     if (!layers.length) return say('Select the layers to make a component of.')
-    const r = await userOps(board, [{ op: 'component', action: 'create', layers: layers.map(p => p.layer.id) }])
+    const r = await submit(board, [{ op: 'component', action: 'create', layers: layers.map(p => p.layer.id) }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   /** Every selected instance becomes a plain group of copies. */
@@ -684,13 +689,14 @@ export default function DesignEditor(props: EditorProps) {
   const contextItems = ({ target, file: openedOn }: NonNullable<typeof context>): MenuItem[] => {
     const b = boardOf(target.board)
     if (!b) return []
-    const command = (run: () => void): (() => void) => () => {
-      // A live edit already queued may remove a layer or its scope before the command reaches the editor.
-      void enqueue(() => {
+    const command = (run: (submit: typeof applyUserOps) => unknown): (() => void) => () => {
+      // The guard, session completion and action share one queue slot, ahead of later agent edits.
+      void enqueue(async () => {
         if (fileRef.current !== openedOn || !propsRef.current.active) return
-        void texts.end()
+        await texts.end(applyUserOps)
+        if (!propsRef.current.active) return
         if (selRef.current !== target) select(target)
-        run()
+        await run(applyUserOps)
         if (!target.ids.length) scroller.current?.focus({ preventScroll: true })
       })
     }
@@ -700,25 +706,25 @@ export default function DesignEditor(props: EditorProps) {
     walk(b.layers, layer => { if (ids.has(layer.id)) selected.push(layer) })
     if (!selected.length) return []
     const effective = tops(target).layers
-    const update = (property: 'visible' | 'locked', value: boolean) => {
+    const update = (submit: typeof applyUserOps, property: 'visible' | 'locked', value: boolean) => {
       const layerIds = selected.filter(layer => layer[property] !== value).map(layer => layer.id)
-      if (layerIds.length) void userOps(b.id, [{ op: 'set', layerIds, props: { [property]: value } }])
+      if (layerIds.length) return submit(b.id, [{ op: 'set', layerIds, props: { [property]: value } }])
     }
     const actions = {
       rename: () => {
         select({ ...target })
         setRenaming(selected[0].id)
       },
-      duplicate: () => void duplicate(),
+      duplicate: (submit: typeof applyUserOps) => duplicate(false, submit),
       delete: remove,
-      group: () => void group(),
-      ungroup: () => void ungroup(),
-      visible: () => update('visible', selected.every(layer => !layer.visible)),
-      locked: () => update('locked', !selected.every(layer => layer.locked)),
-      forward: () => arrange('forward'),
-      backward: () => arrange('backward'),
-      component: () => void createComponent(),
-      mask: () => void mask(),
+      group,
+      ungroup,
+      visible: (submit: typeof applyUserOps) => update(submit, 'visible', selected.every(layer => !layer.visible)),
+      locked: (submit: typeof applyUserOps) => update(submit, 'locked', !selected.every(layer => layer.locked)),
+      forward: (submit: typeof applyUserOps) => arrange('forward', submit),
+      backward: (submit: typeof applyUserOps) => arrange('backward', submit),
+      component: createComponent,
+      mask,
       unmask
     }
     return layerMenu(selected, groupTargets(b, target.ids).length > 0).map(({ label, id, enabled }) => {
@@ -1296,10 +1302,10 @@ export default function DesignEditor(props: EditorProps) {
             onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: [{ op: 'set', layerIds: ids, props: p }] }])}
             onMove={(id, parent, index) => void userOps(board.id, [{ op: 'move', layer: id, to: { parent, index } }])}
             onNewLayer={newLayer}
-            onGroup={group}
-            onUngroup={ungroup}
+            onGroup={() => void group()}
+            onUngroup={() => void ungroup()}
             onDuplicate={() => void duplicate(true)}
-            onDelete={remove}
+            onDelete={() => void remove()}
             onMoveRows={arrange}
           />
         )}
@@ -1398,7 +1404,7 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
-      {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} onClose={() => setContext(null)} />}
+      {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} preserveFocus onClose={() => setContext(null)} />}
       {msg && (
         <div className="toast" role="status">
           {msg}

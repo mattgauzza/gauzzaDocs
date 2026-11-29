@@ -20,7 +20,9 @@ export function openEntry(p: string, onOpen: (p: string) => void) {
 }
 
 /** A right-click menu at the mouse, built from the same MenuList as the menu bar. */
-export function ContextMenu({ at, items, onClose }: { at: { x: number; y: number }; items: MenuItem[]; onClose(): void }) {
+export function ContextMenu({ at, items, onClose, preserveFocus }: {
+  at: { x: number; y: number }; items: MenuItem[]; onClose(): void; preserveFocus?: boolean
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState(at)
   useEffect(() => {
@@ -29,7 +31,10 @@ export function ContextMenu({ at, items, onClose }: { at: { x: number; y: number
     if (r) setPos({ x: Math.min(at.x, window.innerWidth - r.width - 8), y: Math.min(at.y, window.innerHeight - r.height - 8) })
   }, [at])
   return (
-    <div className="ctx-scrim" onMouseDown={onClose} onContextMenu={e => (e.preventDefault(), onClose())}>
+    <div className="ctx-scrim" onMouseDown={e => {
+      if (preserveFocus) e.preventDefault()
+      onClose()
+    }} onContextMenu={e => (e.preventDefault(), onClose())}>
       <div ref={ref} style={{ position: 'fixed', left: pos.x, top: pos.y }} onMouseDown={e => e.stopPropagation()}>
         <MenuList items={items} close={onClose} />
       </div>

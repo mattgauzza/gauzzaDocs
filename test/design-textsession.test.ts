@@ -87,6 +87,17 @@ const typeAtEnd = (ed: ReturnType<typeof editor>, text: string) => {
   ed.texts.input(next, next.length)
 }
 
+test('ending inside an operation slot writes the canvas session and text through the slot in order', async () => {
+  const ed = editor()
+  ed.texts.start(ed.board, { id: 't1' })
+  typeAtEnd(ed, '!')
+  ed.texts.onEnd(apply => apply?.(ed.board, [{ op: 'add', type: 'rect' }]).then(() => {}))
+  await ed.texts.end((_board, ops) => ed.op(ops[0], ops[0].op))
+  assert.deepEqual(ed.log, ['commit add', 'commit set'])
+  assert.equal(ed.text(), 'Hello world!')
+  assert.equal(ed.past.length, 2)
+})
+
 test('textChange finds the change ending at the caret', () => {
   assert.deepEqual(textChange('Hello', 'Helllo', 4), { start: 3, end: 3, insert: 'l' })
   assert.deepEqual(textChange('Hello', 'Hello', 5), { start: 5, end: 5, insert: '' })

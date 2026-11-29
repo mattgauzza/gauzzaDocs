@@ -25,7 +25,7 @@ import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
 import { type Gap, type Guide, type Targets, dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
 import { type CaretStop, caretLine, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
-import { type Fresh, TEXT_STYLE_ATTR, type TextSession, type TextSessions, freshOp } from './textSession'
+import { type Fresh, type SessionHost, TEXT_STYLE_ATTR, type TextSession, type TextSessions, freshOp } from './textSession'
 import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
@@ -923,7 +923,7 @@ export function Canvas(p: Props) {
    * Finishes the pen path: one add (closed when asked), or nothing with fewer than two anchors. Back to the select tool
    * with the new path selected (unless another tool was picked, which is what finished it).
    */
-  const finishPen = (closed: boolean, keepTool = false) => {
+  const finishPen = (closed: boolean, keepTool = false, apply: SessionHost['apply'] = pr.current.onOps) => {
     const s = penRef.current
     if (!s) return
     penRef.current = null
@@ -934,7 +934,7 @@ export function Canvas(p: Props) {
     const P = pr.current
     if (P.tool === 'pen' && !keepTool) P.onTool('select')
     // the preview stays until the op is in, so the path never blinks out for a frame
-    void P.onOps(s.board, [op]).then(r => {
+    return apply(s.board, [op]).then(r => {
       const ids = idsOf(r)
       if (ids.length) pr.current.onSelect({ board: s.board, ids, scope: s.parent })
     }).finally(() => dropPreview(s.n))
@@ -1143,12 +1143,12 @@ export function Canvas(p: Props) {
   }
   // The editor's sessions ending (a flush, an undo, a menu, another tool) finishes the pen path (open) and cancels a drag
   // of a point: they hang on the text sessions' end, so every command that flushes them flushes these.
-  const endOthers = useRef(() => {})
-  endOthers.current = () => {
+  const endOthers = useRef<(apply?: SessionHost['apply']) => void | Promise<void>>(() => {})
+  endOthers.current = apply => {
     if (nodeDrag.current || guideDrag.current) stopDrag.current?.()
-    finishPen(false)
+    return finishPen(false, false, apply)
   }
-  useEffect(() => p.texts.onEnd(() => endOthers.current()), [p.texts])
+  useEffect(() => p.texts.onEnd(apply => endOthers.current(apply)), [p.texts])
   // Escape leaves the points (the editor doesn't also clear the selection), and Delete removes the chosen one.
   useEffect(() => {
     if (!nodes) return
