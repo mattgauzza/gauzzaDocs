@@ -150,10 +150,13 @@ export function refit(board: Artboard, ids: Set<string>): void {
  * Fits every connector's box to the route it draws (the renderer's connectorPath: its own points, or between its ends),
  * so the box stays right after an end moves, resizes, rotates or goes, and a single-layer export (svg get) isn't cut
  * off. A connector with an end missing draws nothing and keeps its box. The route's size is held to what reading keeps.
+ * On an artboard, the groups holding a connector whose box changed are fitted again too (the op's own refit ran
+ * before), so a group's frame and its svg --get hold the whole route.
  */
 export function fitConnectors(design: Design): void {
-  const fit = (layers: Layer[], artboard: Artboard): void => {
+  const fit = (layers: Layer[], artboard: Artboard): Set<string> => {
     const index = layerIndex(layers)
+    const moved = new Set<string>()
     walk(layers, l => {
       if (l.type !== 'connector') return
       const pts = connectorPath(design, artboard, l, index)
@@ -163,10 +166,17 @@ export function fitConnectors(design: Design): void {
         x: Math.min(MAX_COORD, Math.max(-MAX_COORD, b.x)), y: Math.min(MAX_COORD, Math.max(-MAX_COORD, b.y)),
         width: Math.min(MAX_SIZE, b.w), height: Math.min(MAX_SIZE, b.h)
       }
-      if (next.x !== l.x || next.y !== l.y || next.width !== l.width || next.height !== l.height) Object.assign(l, next)
+      if (next.x !== l.x || next.y !== l.y || next.width !== l.width || next.height !== l.height) {
+        Object.assign(l, next)
+        moved.add(l.id)
+      }
     })
+    return moved
   }
-  for (const a of design.artboards) fit(a.layers, a)
+  for (const a of design.artboards) {
+    const moved = fit(a.layers, a)
+    if (moved.size) refit(a, moved)
+  }
   for (const c of design.components ?? []) if (c.root) fit([c.root], EMPTY_ARTBOARD)
 }
 const EMPTY_ARTBOARD: Artboard = { id: '', name: '', width: 0, height: 0, background: null, layers: [] }

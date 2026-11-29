@@ -980,6 +980,22 @@ test('a connector box follows its ends after they move, resize or rotate (so svg
   }
 })
 
+test('a group holding a connector grows with it when an end moves, so its frame and svg --get keep the whole route', async () => {
+  const { file, services } = await fresh()
+  const setup = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'A', x: 100, y: 100, width: 100, height: 60 } },
+    { op: 'add', type: 'rect', props: { name: 'B', x: 400, y: 100, width: 100, height: 60 } },
+    { op: 'add', type: 'rect', props: { name: 'Tag', x: 250, y: 300, width: 20, height: 20 } },
+    { op: 'add', type: 'connector', props: { name: 'Link', from: 'A', to: 'B', route: 'orthogonal' } },
+    { op: 'group', layers: ['Link', 'Tag'], name: 'G' })
+  const far = await run(setup.file, services, { op: 'set', layer: 'B', props: { x: 600, y: 700 } })
+  const g = byName(far.file, 'G')
+  const l = byName(far.file, 'Link')
+  assert.ok(l.height > 500, 'the connector reaches the far end')
+  assert.ok(g.x <= l.x + 0.01 && g.y <= l.y + 0.01 && g.x + g.width >= l.x + l.width - 0.01 && g.y + g.height >= l.y + l.height - 0.01,
+    `group ${JSON.stringify(box(g))} holds connector ${JSON.stringify(box(l))}`)
+})
+
 // ---------- components ----------
 
 type Mat = [number, number, number, number, number, number]
