@@ -20,7 +20,7 @@ import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
+import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -386,8 +386,11 @@ export default function DesignEditor(props: EditorProps) {
    */
   type AppliedOp = Awaited<ReturnType<typeof applyDesignOp>>
   function applyOp(op: AgentOp, name: (summary: string) => string, merge?: string): Promise<AppliedOp>
-  function applyOp(op: (file: DesignFile) => AgentOp | null, name: (summary: string) => string, merge?: string): Promise<AppliedOp | null>
-  async function applyOp(action: AgentOp | ((file: DesignFile) => AgentOp | null), name: (summary: string) => string, merge?: string): Promise<AppliedOp | null> {
+  function applyOp(op: (file: DesignFile) => AgentOp | null, name: (summary: string) => string, merge?: string, preserveMaskOrder?: boolean): Promise<AppliedOp | null>
+  async function applyOp(
+    action: AgentOp | ((file: DesignFile) => AgentOp | null), name: (summary: string) => string,
+    merge?: string, preserveMaskOrder = false
+  ): Promise<AppliedOp | null> {
     if (!fontsRef.current) await firstFonts.current
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
@@ -403,7 +406,7 @@ export default function DesignEditor(props: EditorProps) {
         built = f.design
       }
       // fetchFace: the installed font files ops pack into the design (or outline), fetched once per face
-      const services = (): OpServices => ({ fonts, layout: api.designLayout, fontBytes: fetchFace })
+      const services = (): OpServices => ({ fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
       if (r.file && newFonts(built, r.file.design)) {
@@ -441,7 +444,7 @@ export default function DesignEditor(props: EditorProps) {
       if (!ops.length) return null
       return ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
     }
-    return applyOp(opFor, s => label ?? s, merge).then(
+    return applyOp(opFor, s => label ?? s, merge, true).then(
       r => r?.result ?? null,
       e => {
         say((e as Error)?.message || String(e))
@@ -1347,7 +1350,10 @@ export default function DesignEditor(props: EditorProps) {
             onBoard={id => select({ board: id, ids: [], scope: null })}
             onSet={(ids, p) => void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })))}
             onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: [{ op: 'set', layerIds: ids, props: p }] }])}
-            onMove={(id, parent, index) => void userOps(board.id, [{ op: 'move', layer: id, to: { parent, index } }])}
+            onMove={(id, target, open) => void userOps(board.id, file => {
+              const current = file.design.artboards.find(a => a.id === board.id)
+              return current ? layerDropOps(current, id, target, open) : []
+            })}
             onNewLayer={newLayer}
             onGroup={() => void group()}
             onUngroup={() => void ungroup()}

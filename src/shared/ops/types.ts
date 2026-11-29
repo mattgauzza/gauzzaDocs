@@ -25,6 +25,8 @@ export interface OpServices {
    * fontKey of every installed family, so a font that isn't packed is reported missing only when it isn't in here.
    */
   installed?: Set<string>
+  /** The editor's arrange commands keep the active mask at the bottom of its group. */
+  preserveMaskOrder?: boolean
 }
 export type OpHandler<P extends FilePayload = FilePayload> = (
   payload: P, op: AgentOp, ctx: { path: string; services?: OpServices }

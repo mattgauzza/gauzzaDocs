@@ -773,7 +773,7 @@ function moveOp(d: Draft, op: AgentOp): unknown {
     arrangeRows(board.layers, new Set(layers.map(layer => layer.id)), to, (siblings, ordered, rows) => {
       for (let i = 0; i < ordered.length; i++) siblings[i] = ordered[i]
       for (const row of rows) moved.push(row)
-    })
+    }, d.services.preserveMaskOrder)
     // Only stacking changed, so diagram nodes, geometry and routes stay as they were.
     if (moved.length) d.changes.push({ verb: 'moved', names: moved.map(layer => layer.name) })
     return { ids: moved.map(layer => layer.id) }

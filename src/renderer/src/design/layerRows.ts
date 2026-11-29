@@ -1,8 +1,8 @@
 import { arrangeRows, type ArrangeDirection } from '../../../shared/design/arrange'
 import { walk } from '../../../shared/design/model'
 import type { Artboard, Layer } from '../../../shared/design/types'
+import { contains, locate } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
-
 
 export type LayerRow = {
   layer: Layer
@@ -41,6 +41,49 @@ export function rowDropZone(row: LayerRow, next: LayerRow | undefined, open: Set
   }
   if (fraction < 0.5) return next?.role === 'mask' ? null : 'before'
   return canDropBelow(row) ? 'after' : null
+}
+
+export function layerDragSource(board: Artboard, id: string | null) {
+  if (!id) return null
+  try {
+    const src = locate(board, id)
+    return src.parent?.clip && src.index === 0 ? null : src
+  } catch {
+    return null
+  }
+}
+
+export type LayerDropTarget = { id: string; zone: RowDropZone }
+
+/** Resolve a row drop by ID on the board that will receive the move. */
+export function layerDropOps(board: Artboard, from: string, target: LayerDropTarget | null, open: Set<string>): AgentOp[] {
+  const src = layerDragSource(board, from)
+  if (!src) return []
+
+  let parent = ''
+  let index = 0
+  if (target) {
+    const rows = layerRows(board, open)
+    const at = rows.findIndex(row => row.layer.id === target.id)
+    const row = rows[at]
+    if (!row || contains(src.list[src.index], row.layer.id)) return []
+    if (target.zone === 'into') {
+      if (row.layer.type !== 'group') return []
+      parent = row.layer.id
+      index = row.layer.children.length
+    } else {
+      if (target.zone === 'after' ? !canDropBelow(row) : rows[at + 1]?.role === 'mask') return []
+      const destination = locate(board, target.id)
+      parent = destination.parent?.id ?? ''
+      index = destination.index + (target.zone === 'before' ? 1 : 0)
+    }
+  }
+  if ((src.parent?.id ?? '') === parent) {
+    // The move removes its subject before inserting at the destination.
+    if (src.index < index) index--
+    if (src.index === index) return []
+  }
+  return [{ op: 'move', layer: from, to: { parent, index } }]
 }
 
 export function drawTarget(board: Artboard, sel: { ids: string[]; scope: string | null }): string | null {
@@ -127,9 +170,12 @@ export const ARRANGE_KEYS: { code: 'BracketRight' | 'BracketLeft'; shift: boolea
 export function moveRowOps(board: Artboard, ids: string[], to: ArrangeDirection): AgentOp[] {
   const ops: AgentOp[] = []
   if (ids.length) {
-    arrangeRows(board.layers, new Set(ids), to, (_siblings, _ordered, moved) => {
-      for (const row of moved) ops.push({ op: 'move', layer: row.id, to })
-    })
+    arrangeRows(board.layers, new Set(ids), to, (_siblings, _ordered, moved, first) => {
+      const destination = first && to === 'back'
+        ? { parent: locate(board, moved[0].id).parent?.id, index: first }
+        : to
+      for (const row of moved) ops.push({ op: 'move', layer: row.id, to: destination })
+    }, true)
   }
   return ops
 }

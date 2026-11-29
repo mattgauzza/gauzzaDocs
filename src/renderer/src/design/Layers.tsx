@@ -4,7 +4,7 @@ import { walk } from '../../../shared/design/model'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
 import { BLENDS, contains, locate } from '../../../shared/ops/designLayers'
 import type { Sel } from './Canvas'
-import { groupTargets, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, sharedValue, type LayerRow, type RowDropZone } from './layerRows'
+import { groupTargets, layerDragSource, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, sharedValue, type LayerDropTarget, type LayerRow } from './layerRows'
 
 /** 24px glyphs: filled ones (eye, lock, caret) and outlined ones for each layer type. */
 const FILLED: Record<string, string> = {
@@ -56,8 +56,7 @@ interface Props {
   onBoard(id: string): void
   onSet(ids: string[], props: Record<string, unknown>): void
   onSetMany(ids: string[], props: Record<string, unknown>): void
-  /** Puts a layer into `parent` (a group's id, or '' for the artboard) at `index` (0 is the back). */
-  onMove(id: string, parent: string, index: number): void
+  onMove(id: string, target: LayerDropTarget | null, open: Set<string>): void
   onNewLayer(): void
   onGroup(): void
   onUngroup(): void
@@ -108,7 +107,7 @@ function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onC
 export function Layers(p: Props) {
   const [open, setOpen] = useState<Set<string>>(() => new Set())
   const { renaming, onRename } = p
-  const [drop, setDrop] = useState<{ id: string; zone: RowDropZone } | null>(null)
+  const [drop, setDrop] = useState<LayerDropTarget | null>(null)
   const dragging = useRef<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const ids = p.sel.board === p.board.id ? p.sel.ids : []
@@ -147,51 +146,8 @@ export function Layers(p: Props) {
     setOpen(next)
   }
 
-  /** Where a layer sits now, or null when it's gone (an agent deleted it while it was being dragged). */
-  const where = (id: string) => {
-    try {
-      return locate(p.board, id)
-    } catch {
-      return null
-    }
-  }
-
-  /**
-   * Where the dragged layer lands: in front of (above) or behind (below) a row, or at the front inside a group. Nothing
-   * happens when either layer is gone.
-   */
-  const land = (from: string, target: Layer, zone: RowDropZone) => {
-    let parent: string
-    let index: number
-    if (zone === 'into' && target.type === 'group') {
-      parent = target.id
-      index = target.children.length
-    } else {
-      const at = where(target.id)
-      if (!at) return
-      parent = at.parent?.id ?? ''
-      index = zone === 'before' ? at.index + 1 : at.index
-    }
-    const was = where(from)
-    if (!was) return
-    // the move takes the layer out first, so a place after it in the same list is one less
-    if ((was.parent?.id ?? '') === parent) {
-      if (was.index < index) index--
-      if (was.index === index) return
-    }
-    p.onMove(from, parent, index)
-  }
-
-  const dragSource = () => {
-    const from = dragging.current
-    const src = from ? where(from) : null
-    // Recheck the mask slot in case the board changed during the drag.
-    if (src?.parent?.clip && src.index === 0) return null
-    return src
-  }
-
-  const zoneOf = (e: React.DragEvent, row: LayerRow, next: LayerRow | undefined): RowDropZone | null => {
-    const src = dragSource()
+  const zoneOf = (e: React.DragEvent, row: LayerRow, next: LayerRow | undefined) => {
+    const src = layerDragSource(p.board, dragging.current)
     // A group can't go inside itself.
     if (!src || contains(src.list[src.index], row.layer.id)) return null
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -249,7 +205,7 @@ export function Layers(p: Props) {
           e.preventDefault()
           e.stopPropagation()
           setDrop(null)
-          if (zone && from) land(from, l, zone)
+          if (zone && from) p.onMove(from, { id: l.id, zone }, open)
         }}
       >
         {group ? (
@@ -366,16 +322,16 @@ export function Layers(p: Props) {
         ref={listRef}
         onDragOver={e => {
           // below the last row: to the back of the artboard
-          if (!dragSource()) return
+          if (!layerDragSource(p.board, dragging.current)) return
           e.preventDefault()
           if (drop?.id !== '') setDrop({ id: '', zone: 'after' })
         }}
         onDragLeave={e => e.target === e.currentTarget && setDrop(null)}
         onDrop={e => {
           e.preventDefault()
-          const src = dragSource()
+          const from = dragging.current
           setDrop(null)
-          if (src && (src.parent || src.index !== 0)) p.onMove(src.list[src.index].id, '', 0)
+          if (from) p.onMove(from, null, open)
         }}
       >
         {p.board.layers.length ? rows.map((row, index) => renderRow(row, rows[index + 1])) : <p className="de-empty">No layers yet</p>}

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { ARRANGE_KEYS, canDropBelow, drawTarget, duplicateOps, groupTargets, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { ARRANGE_KEYS, canDropBelow, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
 import { hitTest } from '../src/renderer/src/design/selection'
 
 const layer: Layer = {
@@ -43,6 +43,58 @@ test('drop zones reject dropping below a mask or before the row above it', () =>
   assert.equal(rowDropZone(group, mask, open, 0.1), null)
   assert.equal(rowDropZone(group, mask, open, 0.5), 'into')
   assert.equal(rowDropZone(back, undefined, open, 0.75), 'after')
+})
+
+
+test('a queued row drop leaves a layer that became the active mask in place', async () => {
+  const board = maskedBoard()
+  const design = { ...newDesign('logo'), artboards: [board] }
+  const file = { design, assets: {} }
+  const open = new Set(['G'])
+  const target = { id: 'R', zone: 'before' as const }
+  assert.equal(layerDropOps(board, 'A', target, open).length, 1)
+
+  // A previously queued move completes before the drop is resolved.
+  const prior = await applyDesignOp(file, { op: 'move', layer: 'A', to: 'back' }, {})
+  const current = prior.file!.design.artboards[0]
+  const group = current.layers[0]
+  assert.equal(group.type, 'group')
+  assert.equal(group.children[0].id, 'A')
+  assert.deepEqual(layerDropOps(current, 'A', target, open), [])
+})
+
+test('a queued row drop resolves its target index on the current board', async () => {
+  const board = maskedBoard()
+  const design = { ...newDesign('logo'), artboards: [board] }
+  const file = { design, assets: {} }
+  const open = new Set(['G'])
+  const target = { id: 'B', zone: 'after' as const }
+  const prior = await applyDesignOp(file, { op: 'move', layer: 'B', to: 'backward' }, {})
+  const current = prior.file!.design.artboards[0]
+  const ops = layerDropOps(current, 'R', target, open)
+  const drop = await applyDesignOp(prior.file!, ops[0], {})
+  const group = drop.file!.design.artboards[0].layers[0]
+  assert.equal(group.type, 'group')
+  assert.deepEqual(group.children.map(child => child.id), ['M', 'R', 'B', 'A'])
+})
+
+test('editor arrangement keeps the mask out of the movable sibling range', async () => {
+  const board = maskedBoard()
+  const design = { ...newDesign('logo'), artboards: [board] }
+  const file = { design, assets: {} }
+  assert.deepEqual(moveRowOps(board, ['M'], 'forward'), [])
+  assert.deepEqual(moveRowOps(board, ['A'], 'backward'), [])
+  assert.deepEqual(moveRowOps(board, ['M', 'A'], 'back'), [])
+  const move = { op: 'move', layerIds: ['B'], to: 'back' }
+  const editedOrder = async (op: { op: string; [key: string]: unknown }, preserveMaskOrder: boolean) => {
+    const applied = await applyDesignOp(file, op, { preserveMaskOrder })
+    const group = applied.file!.design.artboards[0].layers[0]
+    assert.equal(group.type, 'group')
+    return group.children.map(child => child.id)
+  }
+  assert.deepEqual(await editedOrder(move, true), ['M', 'B', 'A'])
+  assert.deepEqual(await editedOrder(move, false), ['B', 'M', 'A'])
+  assert.deepEqual(await editedOrder({ op: 'apply', ops: moveRowOps(board, ['B'], 'back') }, false), ['M', 'B', 'A'])
 })
 
 test('drawing goes into the scope or the one selected plain group', () => {
