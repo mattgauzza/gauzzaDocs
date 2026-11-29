@@ -6,7 +6,7 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, nodePathProps, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth,
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, nodeMatrix, nodePathProps, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth,
   toLayerPath
 } from '../src/renderer/src/design/pen'
 import { fitPencilPath } from '../src/renderer/src/design/tools'
@@ -486,7 +486,7 @@ test('splitting and moving points on a magnified Pencil path preserves local pre
   const getSubs = (q: ReturnType<typeof placedPath>) => anchorsOf((q.layer as PathLayer).d, q.box)!
   const measure = (q: ReturnType<typeof placedPath>) => {
     const local = transformPath(parsePath((q.layer as PathLayer).d), translate(q.box.x, q.box.y))
-    return pathMeasure(pathToString(transformPath(local, q.matrix)))!
+    return pathMeasure(pathToString(transformPath(local, nodeMatrix(q))))!
   }
   const before = placedPath()
   const split = insertAnchor(getSubs(before)[0], 0, 0.5)
@@ -514,4 +514,33 @@ test('splitting and moving points on a magnified Pencil path preserves local pre
   const middle = getSubs(placedPath())[0].anchors[1]
   near(middle.x * 10000, 211.3)
   near(middle.y * 10000, 311.4)
+})
+
+test('editing a rotated Pencil path preserves its rendered pivot under a magnified parent', async () => {
+  const design = newDesign('instagram')
+  const board = design.artboards[0]
+  let file: DesignFile = { design, assets: {} }
+  const grouped = await applyDesignOp(file, { op: 'add', type: 'group', props: { scaleX: 10000, scaleY: 10000 } }, {})
+  file = grouped.file!
+  const parent = file.design.artboards[0].layers[0].id
+  const fitted = fitPencilPath([{ x: 201.3, y: 307.3 }, { x: 221.3, y: 307.3 }], 2.5, [0.0001, 0, 0, 0.0001, 0, 0])!
+  const added = await applyDesignOp(file, { op: 'add', type: 'path', parent, props: { ...fitted, rotation: 30 } }, {})
+  file = added.file!
+  const placedPath = () => placeAll(file.design.artboards[0].layers, board).find(q => q.layer.type === 'path')!
+  const getSub = (q: ReturnType<typeof placedPath>) => anchorsOf((q.layer as PathLayer).d, q.box)![0]
+  const before = placedPath()
+  const sub = insertAnchor(getSub(before), 0, 0.5)
+  const original = sub.anchors.map(({ x, y }) => apply(nodeMatrix(before), [x, y]))
+  for (const delta of [0.001, 0.014]) {
+    const target: Point = [sub.anchors[1].x, sub.anchors[1].y + delta]
+    const wanted = apply(nodeMatrix(before), target)
+    const moved = moveAnchor(sub.anchors, 1, target)
+    const changed = await applyDesignOp(added.file!, { op: 'set', layer: before.layer.id, props: nodePathProps(before, [{ ...sub, anchors: moved }]) }, {})
+    file = changed.file!
+    const after = placedPath()
+    const actual = getSub(after).anchors.map(({ x, y }) => apply(nodeMatrix(after), [x, y]))
+    samePoint(actual[0], original[0])
+    samePoint(actual[1], wanted)
+    samePoint(actual[2], original[2])
+  }
 })

@@ -76,14 +76,13 @@ export const toLayerPath = (anchors: Anchor[], closed: boolean): LayerPath => la
  * `from` of its old box. A new box has a new center, and the turn is about that, so the whole path would slip; the
  * anchors are shifted by exactly the slip, so every anchor not touched stays where it is drawn.
  */
-export function layerPathKeeping(subs: Sub[], linear: [number, number, number, number], from: Point, precise = false): LayerPath {
-  const path = precise ? (paths: Sub[]) => preciseLayerPath(pathSegs(paths)) : layerPathOf
-  const first = path(subs)
+export function layerPathKeeping(subs: Sub[], linear: [number, number, number, number], from: Point): LayerPath {
+  const first = layerPathOf(subs)
   const [dx, dy] = [first.x + first.width / 2 - from[0], first.y + first.height / 2 - from[1]]
   const [a, b, c, d] = linear
   const [sx, sy] = [(a - 1) * dx + c * dy, b * dx + (d - 1) * dy]
-  if (precise ? sx === 0 && sy === 0 : Math.abs(sx) < 1e-6 && Math.abs(sy) < 1e-6) return first
-  return path(subs.map(s => ({ ...s, anchors: mapAnchors(s.anchors, ([x, y]) => [x + sx, y + sy]) })))
+  if (Math.abs(sx) < 1e-6 && Math.abs(sy) < 1e-6) return first
+  return layerPathOf(subs.map(s => ({ ...s, anchors: mapAnchors(s.anchors, ([x, y]) => [x + sx, y + sy]) })))
 }
 
 /** The composed transform the SVG renderer actually writes for this chain. */
@@ -106,21 +105,23 @@ export function nodeMatrix(q: Placed): Matrix {
   return multiply(renderedTransform([...q.ancestors, q.layer]), translate(Number(num(x)) - x, Number(num(y)) - y))
 }
 
-/** The props a node edit writes. A split preserves the existing box and transform of a precise path. */
+/** The props a node edit writes. Precise edits keep the old box when refitting would move the rendered pivot. */
 export function nodePathProps(q: Placed, subs: Sub[], split = false): Pick<LayerPath, 'd'> & Partial<LayerPath> {
-  const precise = needsPreciseNodes(q)
-  if (precise && split) {
-    const { x, y } = q.box
-    return { d: pathToString(transformPath(pathSegs(subs), translate(-x, -y)), String) }
+  const { x, y, w, h } = boxOf(q.layer)
+  if (!needsPreciseNodes(q)) {
+    const [a, b, c, d] = ownMatrix(q.layer)
+    return layerPathKeeping(subs, [a, b, c, d], [x + w / 2, y + h / 2])
   }
-  const m = ownMatrix(q.layer)
-  const b = boxOf(q.layer)
-  const dx = Number(num(b.x)) - b.x
-  const dy = Number(num(b.y)) - b.y
-  const drawn = precise && (dx || dy)
-    ? subs.map(s => ({ ...s, anchors: mapAnchors(s.anchors, ([x, y]) => [x + dx, y + dy]) }))
-    : subs
-  return layerPathKeeping(drawn, [m[0], m[1], m[2], m[3]], [b.x + b.w / 2, b.y + b.h / 2], precise)
+  const segs = pathSegs(subs)
+  const dx = Number(num(x)) - x
+  const dy = Number(num(y)) - y
+  if (!split) {
+    const fitted = preciseLayerPath(transformPath(segs, translate(dx, dy)))
+    // The SVG rounds a layer's pivot as well as its origin. Keep the current box if the actual transform
+    // would change at the new center. Moving the point can then extend the curve past the selection box.
+    if (transformOf({ ...q.layer, ...fitted }) === transformOf(q.layer)) return fitted
+  }
+  return { d: pathToString(transformPath(segs, translate(-x, -y)), String) }
 }
 
 /** Every point of the anchors (positions and handles) through `f`. */
