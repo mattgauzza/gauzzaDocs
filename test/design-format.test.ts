@@ -829,6 +829,7 @@ test('a save refuses what reading would repair or refuse, in reading\'s own word
 const KNOWN_020 = (JSON.parse(fs.readFileSync('test/fixtures/known-0.2.0.json', 'utf8')) as { known: Record<string, string[]> }).known
 /** Each key a task of Amendment 1 adds, with the kind of object it's on. Each later task adds its own. */
 const NEW_KEYS: [kind: string, key: string][] = [
+  ['design', 'brushes'], ['path', 'brush'], ['path', 'pressure'],
   ['rect', 'radii'],
   // border alignment, caps and joins (Task 12b)
   ...(['rect', 'ellipse', 'line', 'path'] as const).flatMap(kind => (['strokeAlign', 'cap', 'join'] as const).map((key): [string, string] => [kind, key])),
@@ -1143,20 +1144,25 @@ test('reading a soft mask keeps supported settings and drops settings that canno
   assert.ok(invertOnly.notes.some(n => /mask invert.*dropped/.test(n)))
 })
 
-test('an older validator keeps both soft mask keys through a save as unknown group fields', () => {
-  // Run the real unknown-field copier and group reader with the 0.2.0 key lists and without the new mask checks.
+/** Run the real unknown-field copier with the 0.2.0 key lists and without the newer field readers under test. */
+function legacyValidator(): typeof validateDesign {
   const file = 'src/shared/design/validate.ts'
   const source = fs.readFileSync(file, 'utf8')
     .replace(/const KNOWN: [\s\S]*?\r?\nconst NONE/, `const KNOWN = Object.fromEntries(Object.entries(${JSON.stringify(KNOWN_020)}).map(([k, v]) => [k, new Set(v)]))\nconst NONE`)
     .replace(/(r\.optBool\(out, 'clip'\))[\s\S]*?(\r?\n +break)/, '$1$2')
+    .replace(/^ +readBrush(?:es|Stroke)\(.*\)\r?\n/gm, '')
   const { outputFiles: [bundle] } = buildSync({
     stdin: { contents: source, loader: 'ts', resolveDir: 'src/shared/design', sourcefile: file },
     bundle: true, write: false, platform: 'node', packages: 'external', format: 'cjs'
   })
   const legacy = { exports: {} as { validateDesign: typeof validateDesign } }
   runInNewContext(bundle.text, { module: legacy, require: createRequire(import.meta.url), Buffer, TextEncoder, TextDecoder })
+  return legacy.exports.validateDesign
+}
+
+test('an older validator keeps both soft mask keys through a save as unknown group fields', () => {
   const input = rawDesign([{ ...base, id: 'g', name: 'G', type: 'group', children: [], clip: true, maskMode: 'alpha', maskInvert: true }])
-  const written = JSON.stringify(legacy.exports.validateDesign(validateDesign(input)))
+  const written = JSON.stringify(legacyValidator()(validateDesign(input)))
   const notes: string[] = []
   const [g] = validateDesign(JSON.parse(written), notes).artboards[0].layers
   assert.match(written, /"maskMode":"alpha"/)
@@ -1164,5 +1170,64 @@ test('an older validator keeps both soft mask keys through a save as unknown gro
   assert.equal(g.type, 'group')
   assert.equal(g.maskMode, 'alpha')
   assert.equal(g.maskInvert, true)
+  assert.deepEqual(notes, [])
+})
+
+
+const brushFixture = { id: 'taper', name: 'Taper', kind: 'taper' as const, taper: { start: 0.2, end: 0.2, min: 0.1 } }
+const brushPath = { ...base, id: 'p1', name: 'Stroke', type: 'path' as const, d: 'M0 0L10 10', brush: 'taper', pressure: [0, 1] }
+
+test('brush definitions and pressure round trip through a design zip', async () => {
+  const design = newDesign('x')
+  design.brushes = [brushFixture]
+  design.artboards[0].layers = [brushPath]
+  assert.deepEqual((await readDesignZip(await designZipBytes({ design, assets: {} }))).design, design)
+})
+
+test('the reader keeps a missing brush reference and renders the plain stroke without a note', async () => {
+  const design = newDesign('x')
+  design.artboards[0].layers = [{ ...brushPath, stroke: { type: 'color', color: '#000000' }, strokeWidth: 2 }]
+  const notes: string[] = []
+  const read = validateDesign(design, notes)
+  assert.deepEqual(read, design)
+  assert.deepEqual(notes, [])
+  const fonts = await fontsFor(read, {}, async () => liberation, liberation)
+  const draw = () => designToSvg(read, read.artboards[0].id, { mode: 'export', assets: {}, fonts })
+  const svg = draw()
+  const [path] = read.artboards[0].layers
+  assert.equal(path.type, 'path')
+  delete path.brush
+  assert.equal(draw(), svg)
+})
+
+test('brush count and pressure limits are reported by reading and saving', () => {
+  const design = newDesign('x')
+  design.brushes = Array.from({ length: 1001 }, (_, i) => ({ ...brushFixture, id: 'brush-' + i }))
+  assert.equal(pastLimit(design)?.message, 'A design can have at most 1,000 brushes.')
+  const notes: string[] = []
+  assert.equal(validateDesign(design, notes).brushes?.length, 1000)
+  assert.ok(notes.includes('A design can have at most 1,000 brushes.'))
+
+  delete design.brushes
+  design.artboards[0].layers = [{ ...brushPath, pressure: Array(300).fill(0.5) }]
+  assert.equal(pastLimit(design)?.message, 'A stroke can have at most 256 pressure samples.')
+  const pressureNotes: string[] = []
+  const [path] = validateDesign(design, pressureNotes).artboards[0].layers
+  assert.equal(path.type, 'path')
+  assert.deepEqual(path.pressure, Array(256).fill(0.5))
+  assert.ok(pressureNotes.includes('A stroke can have at most 256 pressure samples.'))
+})
+
+
+test('an older validator keeps brush definitions, references and pressure through a save', () => {
+  const design = newDesign('x')
+  const brush = { ...brushFixture, taper: { ...brushFixture.taper, futureTaperOption: true }, futureBrushOption: 7 }
+  design.brushes = [brush]
+  design.artboards[0].layers = [brushPath]
+  const written = JSON.stringify(legacyValidator()(design))
+  const notes: string[] = []
+  const read = validateDesign(JSON.parse(written), notes)
+  assert.deepEqual(read.brushes, [brush])
+  assert.deepEqual(read.artboards[0].layers, [brushPath])
   assert.deepEqual(notes, [])
 })

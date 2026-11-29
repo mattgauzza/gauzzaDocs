@@ -116,7 +116,19 @@ const ARGS: Record<string, number> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4,
  * goes on after Z starts with an explicit M. Like a browser, it keeps everything up to the first error.
  */
 export function parsePath(d: string | null | undefined): Seg[] {
-  const s = String(d ?? '')
+  return readPath(String(d ?? ''), false)!
+}
+
+/** Whether the whole string is SVG path data, with at least one segment that draws. */
+export function validDrawingPath(d: string): boolean {
+  const segments = readPath(d, true)
+  return !!segments && segments.some(s => s.c !== 'M' && s.c !== 'Z') &&
+    segments.every(s => s.v.every(Number.isFinite))
+}
+
+const SVG_SPACE = /[ \t\n\r]*/y
+
+function readPath(s: string, strict: boolean): Seg[] | null {
   const out: Seg[] = []
   let i = 0
   let cmd = ''
@@ -126,19 +138,25 @@ export function parsePath(d: string | null | undefined): Seg[] {
   let sy = 0
   let lastC: [number, number] | null = null // the second control point of the last C, for S
   let lastQ: [number, number] | null = null // the control point of the last Q, for T
+  const skip = (commaAllowed: boolean): boolean => {
+    const separator = strict ? SVG_SPACE : SEP
+    separator.lastIndex = i
+    separator.exec(s)
+    i = separator.lastIndex
+    if (!strict || !commaAllowed || s[i] !== ',') return false
+    i++
+    separator.lastIndex = i
+    separator.exec(s)
+    i = separator.lastIndex
+    return true
+  }
   const flag = (): number | null => {
-    SEP.lastIndex = i
-    SEP.exec(s)
-    i = SEP.lastIndex
     const ch = s[i]
     if (ch !== '0' && ch !== '1') return null
     i++
     return +ch
   }
   const number = (): number | null => {
-    SEP.lastIndex = i
-    SEP.exec(s)
-    i = SEP.lastIndex
     NUM.lastIndex = i
     const m = NUM.exec(s)
     if (!m) return null
@@ -147,16 +165,15 @@ export function parsePath(d: string | null | undefined): Seg[] {
     return Number.isFinite(v) ? v : null
   }
   while (i < s.length) {
-    SEP.lastIndex = i
-    SEP.exec(s)
-    i = SEP.lastIndex
-    if (i >= s.length) break
+    const comma = skip(!!cmd && cmd.toUpperCase() !== 'Z')
+    if (i >= s.length) return comma ? null : out
     const ch = s[i]
-    if (/[a-zA-Z]/.test(ch)) {
-      if (!(ch.toUpperCase() in ARGS)) break
+    const explicit = /[a-zA-Z]/.test(ch)
+    if (explicit) {
+      if (comma || !(ch.toUpperCase() in ARGS)) return strict ? null : out
       cmd = ch
       i++
-      if (!out.length && cmd.toUpperCase() !== 'M') break
+      if (!out.length && cmd.toUpperCase() !== 'M') return strict ? null : out
       if (cmd === 'Z' || cmd === 'z') {
         if (out.length && out[out.length - 1].c !== 'Z') out.push({ c: 'Z', v: [] })
         cx = sx
@@ -164,13 +181,15 @@ export function parsePath(d: string | null | undefined): Seg[] {
         lastC = lastQ = null
         continue
       }
-    } else if (!cmd || cmd === 'Z' || cmd === 'z') break
+    } else if (!cmd || cmd === 'Z' || cmd === 'z') return strict ? null : out
     const up = cmd.toUpperCase()
     const rel = cmd !== up
     const a: number[] = []
     for (let k = 0; k < ARGS[up]; k++) {
+      skip(k > 0)
       const v = up === 'A' && (k === 3 || k === 4) ? flag() : number()
-      if (v === null) return out
+      if (v === null) return strict ? null : out
+      if (strict && up === 'A' && k < 2 && v < 0) return null
       a.push(v)
     }
     const ox = rel ? cx : 0

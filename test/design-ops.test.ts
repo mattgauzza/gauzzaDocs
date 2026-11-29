@@ -2100,3 +2100,63 @@ test('adding a sampled path rejects SVG data, oversized strokes and invalid samp
   await assert.rejects(add({ points: Array.from({ length: 10001 }, (_, i) => [i, 0]) }), /A stroke can have at most 10,000 points\./)
   await assert.rejects(add({ points: [[0, 0], [NaN, 10]] }), /Stroke points/)
 })
+
+
+test('assigning a built-in brush saves one definition, and clearing the brush also clears pressure', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
+  const set: AgentOp = { op: 'set', layer: 'Stroke', props: { brush: 'taper', pressure: [0, 2] } }
+  const applied = await run(added.file, services, set, set)
+  assert.deepEqual(applied.file.design.brushes, [
+    { id: 'taper', name: 'Taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  ])
+  const path = byName(applied.file, 'Stroke')
+  assert.equal(path.type, 'path')
+  assert.equal(path.brush, 'taper')
+  assert.deepEqual(path.pressure, [0, 1])
+  const cleared = await run(applied.file, services, { op: 'set', layer: 'Stroke', props: { brush: 'none', pressure: [0.5] } })
+  const plain = byName(cleared.file, 'Stroke')
+  assert.equal(plain.type, 'path')
+  assert.equal(plain.brush, undefined)
+  assert.equal(plain.pressure, undefined)
+})
+
+test('brush is an unknown property on a rectangle', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'rect', props: { name: 'Box' } })
+  await assert.rejects(run(added.file, services, { op: 'set', layer: 'Box', props: { brush: 'taper' } }), /Unknown property "brush"/)
+})
+
+test('setting an inline definition reserves its id without replacing a different saved brush', async () => {
+  const { file, services } = await fresh()
+  const brush = { id: 'custom', name: 'Custom', kind: 'taper', taper: { start: 0.1, end: 0.2, min: 0.1 } }
+  const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10', brush } })
+  const repeated = await run(added.file, services, { op: 'set', layer: 'Stroke', props: { brush: { ...brush } } })
+  assert.deepEqual(repeated.file.design.brushes, [brush])
+  const changed = await run(repeated.file, services, { op: 'set', layer: 'Stroke', props: { brush: { ...brush, name: 'Different' } } })
+  const [saved, other] = changed.file.design.brushes!
+  assert.deepEqual(saved, brush)
+  assert.notEqual(other.id, brush.id)
+  assert.equal(other.name, 'Different')
+  const path = byName(changed.file, 'Stroke')
+  assert.equal(path.type, 'path')
+  assert.equal(path.brush, other.id)
+})
+
+
+test('brush and pressure ops reject inputs the reader would drop or trim', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
+  const set = (props: Record<string, unknown>) => run(added.file, services, { op: 'set', layer: 'Stroke', props })
+  await assert.rejects(set({ brush: 'missing' }), {
+    message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush'
+  })
+  await assert.rejects(set({ pressure: [0, '0.5'] }), { message: 'pressure must be a list of numbers' })
+  await assert.rejects(set({ pressure: Array(257).fill(0) }), { message: 'A stroke can have at most 256 pressure samples.' })
+
+  added.file.design.brushes = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'brush-' + i, name: 'Brush', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 }
+  }))
+  await assert.rejects(set({ brush: 'taper' }), { message: 'A design can have at most 1,000 brushes.' })
+  await set({ brush: 'brush-0' })
+})

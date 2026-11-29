@@ -1,13 +1,14 @@
+import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, checkBrush, clampPressure, isPressure } from '../design/brushes'
 import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
-import { walk } from '../design/model'
+import { newId, walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
 import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
 import type {
-  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
+  Artboard, BlendMode, BrushDef, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
 } from '../design/types'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
@@ -239,7 +240,7 @@ const BY_TYPE: Record<string, string[]> = {
   rect: ['radius', 'strokeAlign'],
   ellipse: ['strokeAlign'],
   line: ['arrow'],
-  path: ['d', 'strokeAlign', 'arrow', 'shape'],
+  path: ['d', 'strokeAlign', 'arrow', 'shape', 'brush', 'pressure'],
   text: [...TEXT_PROPS, 'onPath'],
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
@@ -810,6 +811,9 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         // data that's been edited is no longer what a shape makes (R22)
         if (l.type === 'path') delete l.shape
         break
+      case 'brush':
+      case 'pressure':
+        break // apply together below so clearing a brush always clears its pressure
       case 'text':
         if (l.type === 'text') l.runs = [{ ...(l.runs[0] ?? { font: DEFAULT_FONT, size: 24 }), text: text('text', v) }]
         break
@@ -943,11 +947,53 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
   if (props.shape !== undefined) writeShape(l, props.shape)
+  if (l.type === 'path') writeBrushStroke(doc.design, l, props)
   // a path left open has no inside or outside, and reading would drop the border alignment: it goes now (R15)
   if (l.type === 'path' && l.strokeAlign && !closedPath(l.d)) delete l.strokeAlign
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
+}
+
+function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>, props: Record<string, unknown>): void {
+  const { brush, pressure } = props
+  let samples: number[] | undefined
+  if (pressure !== undefined) {
+    if (!Array.isArray(pressure)) throw new OpError('pressure must be a list of numbers')
+    if (pressure.length > MAX_PRESSURE) throw new OpError(TOO_LONG.pressure)
+    samples = []
+    for (const sample of pressure) {
+      if (!isPressure(sample)) throw new OpError('pressure must be a list of numbers')
+      samples.push(clampPressure(sample))
+    }
+  }
+  if (brush === 'none') {
+    delete path.brush
+    delete path.pressure
+    return
+  }
+  if (brush !== undefined) path.brush = brushIdFor(design, brush)
+  if (samples) path.pressure = samples
+}
+
+function brushIdFor(design: Design, value: unknown): string {
+  const saved = design.brushes ?? []
+  const ids = new Set([...saved, ...BUILTIN_BRUSHES].map(brush => brush.id))
+  let def: BrushDef | string
+  if (typeof value === 'string') {
+    if (saved.some(brush => brush.id === value)) return value
+    const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === value)
+    if (!builtIn) throw new OpError(`No brush "${value}". Brushes: ${[...ids].join(', ')}`)
+    def = checkBrush(builtIn)
+  } else def = checkBrush(value)
+  if (typeof def === 'string') throw new OpError(def)
+  const existing = saved.find(brush => brush.id === def.id)
+  if (existing && JSON.stringify(checkBrush(existing)) === JSON.stringify(def)) return def.id
+  if (saved.length >= MAX_BRUSHES) throw new OpError(TOO_LONG.brushes)
+  if (existing) def.id = newId(ids)
+  const list = design.brushes ??= []
+  list.push(def)
+  return def.id
 }
 
 /** Fits the transient input for a path add and places the result in its own box. */

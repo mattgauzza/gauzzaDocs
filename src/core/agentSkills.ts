@@ -164,6 +164,7 @@ gdocs design read post.gdesign
 
 Draw a hand-made line by giving points, which gauzzaDocs smooths into curves:
 \`gdocs design add post.gdesign --type path --props '{"points":[[10,20],[25,35],[45,30]],"smoothing":2.5,"fill":"none","stroke":"#000000","strokeWidth":2}'\`.
+A path takes a saved brush id, a built-in id or an inline definition in \`brush\`. Built-in ids are \`taper\`, \`pressure-taper\`, \`calligraphy\`, \`marker\`, \`ribbon\` and \`dry-brush\`. Set \`pressure\` to up to 256 numbers evenly spaced along the path. Set \`brush\` to "none" to clear both properties.
 
 A layer is a group. Make an empty layer with \`gdocs design add post.gdesign --type group --props '{"name":"Layer 1"}'\`.
 Give an add op --parent "Layer 1" to put a new item in that layer.

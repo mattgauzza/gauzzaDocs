@@ -37,11 +37,18 @@ export interface ShapeSpec { kind: 'polygon' | 'star'; count: number; ratio?: nu
 export interface TextOnPath { d: string; offset?: number }
 /** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
 export type Arrow = 'none' | 'start' | 'end' | 'both'
+export interface BrushDef {
+  id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern'
+  taper?: { start: number; end: number; min: number }
+  nib?: { angle: number; roundness: number }
+  art?: { d: string; width: number; height: number }
+  pressure?: boolean
+}
 export type Layer =
   | (Base & { type: 'rect' | 'ellipse' })
   | (Base & { type: 'line'; arrow?: Arrow })
   // path data in the layer box's coordinates; `shape` is what made it, while it's still just that (R22)
-  | (Base & { type: 'path'; d: string; arrow?: Arrow; shape?: ShapeSpec })
+  | (Base & { type: 'path'; d: string; arrow?: Arrow; shape?: ShapeSpec; brush?: string; pressure?: number[] })
   | (Base & {
       type: 'text'; runs: TextRun[]; mode: 'box' | 'point'; align: 'left' | 'center' | 'right' | 'justify'
       valign: 'top' | 'middle' | 'bottom'; outlines?: boolean; glyphs?: string; missingFont?: boolean
@@ -90,6 +97,7 @@ export interface Artboard {
 }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
+  brushes?: BrushDef[]
   kit?: { kitId: string; items: { itemId: string; name: string; copy: unknown }[] }; thumbnailStale?: boolean
   /**
    * SVG exports draw text as outlines unless asked for live text (inserts into documents always do, and a PDF embeds

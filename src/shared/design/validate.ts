@@ -1,3 +1,4 @@
+import { BRUSH_PATH_TOO_LONG, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
@@ -105,7 +106,10 @@ export const TOO_LONG = {
   shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`,
   shape: `shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`,
   guides: `An artboard can have at most ${count(MAX_GUIDES)} guides.`,
-  tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`
+  tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`,
+  brushes: `A design can have at most ${count(MAX_BRUSHES)} brushes.`,
+  pressure: `A stroke can have at most ${MAX_PRESSURE} pressure samples.`,
+  brushPath: BRUSH_PATH_TOO_LONG
 }
 
 // The zip itself: reading refuses one past these before it opens design.json (core/formats/design.ts).
@@ -144,11 +148,11 @@ interface Usage {
    * artboards with more than 1,000 guides and layout grids with more than 1,000 columns or rows
    */
   bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
-  guides: number; tracks: number
+  guides: number; tracks: number; brushes: number; pressure: number; brushPaths: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, brushes: 0, pressure: 0, brushPaths: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -200,7 +204,10 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (manyStops(l.stroke)) u.stops++
     if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
     if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
-    if (l.type === 'path' && isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
+    if (l.type === 'path') {
+      if (isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
+      if (Array.isArray(l.pressure) && l.pressure.length > MAX_PRESSURE) u.pressure++
+    }
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -249,6 +256,11 @@ function measure(u: Usage, roots: readonly unknown[]): void {
 function usageOf(design: Design): Usage {
   const u = noUsage()
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  const brushList = list(design.brushes)
+  u.brushes = brushList.length
+  for (const brush of brushList.slice(0, MAX_BRUSHES)) {
+    if (isObj(brush) && isObj(brush.art) && typeof brush.art.d === 'string' && brush.art.d.length > MAX_BRUSH_PATH) u.brushPaths++
+  }
   const comps = list(design.components)
   u.components = comps.length
   measure(u, comps.map(c => (isObj(c) ? c.root : undefined)))
@@ -312,7 +324,10 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'shadows', most: 0, message: TOO_LONG.shadows },
   { key: 'shapes', most: 0, message: TOO_LONG.shape },
   { key: 'guides', most: 0, message: TOO_LONG.guides },
-  { key: 'tracks', most: 0, message: TOO_LONG.tracks }
+  { key: 'tracks', most: 0, message: TOO_LONG.tracks },
+  { key: 'brushes', most: MAX_BRUSHES, message: TOO_LONG.brushes },
+  { key: 'pressure', most: 0, message: TOO_LONG.pressure },
+  { key: 'brushPaths', most: 0, message: TOO_LONG.brushPath }
 ]
 
 /**
@@ -464,7 +479,11 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
  */
 const KNOWN: Record<string, Set<string>> = {
   // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
-  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines'),
+  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines brushes'),
+  brush: keys('id name kind taper nib art pressure'),
+  brushTaper: keys('start end min'),
+  brushNib: keys('angle roundness'),
+  brushArt: keys('d width height'),
   // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
   artboard: keys('id name width height background layers animation diagrams guides grid'),
   guide: keys('axis at'),
@@ -475,7 +494,7 @@ const KNOWN: Record<string, Set<string>> = {
   // strokeAlign: border alignment (R18), on the shapes that have an inside, also new to 0.2.0
   // arrow on lines and paths, and a path's shape (R21, R22): more keys 0.2.0 keeps as unknown, so it opens these files
   rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(`${BASE_KEYS} arrow`),
-  path: keys(`${BASE_KEYS} d strokeAlign arrow shape`),
+  path: keys(`${BASE_KEYS} d strokeAlign arrow shape brush pressure`),
   // onPath: text along a path (R28), a key 0.2.0 keeps as unknown (it draws such text as plain point text)
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont onPath`),
   onPath: keys('d offset'),
@@ -1045,6 +1064,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
   if (type === 'line' || type === 'path') r.optOneOf(out, 'arrow', ARROWS)
   switch (type) {
     case 'path':
+      readBrushStroke(out, r)
       if (typeof raw.d !== 'string') {
         r.note('path data that was not text (the path draws nothing)')
         out.d = ''
@@ -1199,6 +1219,55 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
 }
 
 // ---------- the design ----------
+
+function readBrushStroke(out: Obj, r: Reader): void {
+  if (out.brush !== undefined && !isBrushId(out.brush)) {
+    r.note('a stroke brush id that was not valid (dropped)')
+    delete out.brush
+  }
+  if (out.pressure === undefined) return
+  if (Array.isArray(out.pressure)) {
+    if (out.pressure.length > MAX_PRESSURE) r.note(TOO_LONG.pressure)
+    const samples = out.pressure.slice(0, MAX_PRESSURE)
+    if (Array.from(samples).every(isPressure)) {
+      if (samples.some(v => v < 0 || v > 1)) r.note('pressure samples outside 0 to 1 (clamped)')
+      out.pressure = samples.map(clampPressure)
+      return
+    }
+  }
+  r.note('stroke pressure that was not a list of numbers (dropped)')
+  delete out.pressure
+}
+
+function readBrushes(design: Obj, r: Reader): void {
+  if (design.brushes === undefined) return
+  if (!Array.isArray(design.brushes)) {
+    r.note('brushes that were not a list (dropped)')
+    delete design.brushes
+    return
+  }
+  if (design.brushes.length > MAX_BRUSHES) r.note(TOO_LONG.brushes)
+  const seen = new Set<string>()
+  const brushes: Obj[] = []
+  for (const raw of design.brushes.slice(0, MAX_BRUSHES)) {
+    const brush = checkBrush(raw)
+    if (typeof brush === 'string') {
+      r.note(brush + ' The brush was dropped.')
+      continue
+    }
+    if (seen.has(brush.id)) {
+      r.note('a duplicate brush id (the first definition was kept)')
+      continue
+    }
+    seen.add(brush.id)
+    const out = kept(raw, 'brush', r)
+    for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt']] as const) {
+      if (brush[key]) out[key] = kept(raw[key], kind, r)
+    }
+    brushes.push(out)
+  }
+  design.brushes = brushes
+}
 
 function styles(v: unknown, r: Reader): Obj {
   if (!isObj(v)) {
@@ -1556,6 +1625,7 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
   design.artboards = artboards
   design.components = components
   design.styles = styles(raw.styles, r)
+  readBrushes(design, r)
   if (design.kit !== undefined) {
     const k = design.kit
     // its items are a later release's data, kept like any unknown field (so within the same bounds); a kit whose items
