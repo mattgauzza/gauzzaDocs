@@ -2,7 +2,7 @@ import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
 import { artboardOf, walk } from './model'
-import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, pathBounds, pathToString, transformPath, translate } from './path'
+import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, parseTransform, pathBounds, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
@@ -624,21 +624,23 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   return grow(b, strokeReach(l))
 }
 
-/** Ink bounds for a leaf in a soft mask, including path data that can extend outside its stored box. */
+/** Ink bounds for a leaf in a soft mask, including outlines that can extend past the layer's box. */
 function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[]): Box {
-  let b = extentOf(ctx, l, overrideText, pts)
-  if (l.type === 'path') {
-    const ink = pathBounds(parsePath(l.d))
-    if (ink) b = grow({ ...ink, x: ink.x + fin(l.x, 0), y: ink.y + fin(l.y, 0) }, strokeReach(l))
-  }
+  const glyphs = l.type === 'text' ? storedGlyphs(ctx.opts.fonts, l, overrideText, textRuns(l, overrideText)) : null
+  const d = l.type === 'path' ? l.d : glyphs
+  const ink = d ? pathBounds(parsePath(d)) : null
+  // Path layers and stored glyphs write a translate in the same precision as the SVG box attributes.
+  const origin = glyphs ? boxOf(l) : l
+  const b = ink
+    ? grow({ ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) }, strokeReach(l))
+    : extentOf(ctx, l, overrideText, pts)
   const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
-  if (stroke && !offCenter(l) && (l.type === 'rect' || l.type === 'ellipse' || l.type === 'line' || l.type === 'path')) {
-    const w = Math.max(0, fin(l.strokeWidth, 1))
-    // A centered path's miter can extend up to four times the stroke's half width.
-    const reach = l.type === 'path' && (!l.join || l.join === 'miter') ? 2 * w : w
-    b = grow(b, Math.max(0, reach - strokeReach(l)))
-  }
-  return b
+  const outlined = l.type === 'path' || glyphs !== null
+  if (!stroke || offCenter(l) || !(outlined || l.type === 'rect' || l.type === 'ellipse' || l.type === 'line')) return b
+  const w = Number(n(Math.max(0, fin(l.strokeWidth, 1))))
+  // A centered path's miter can extend up to four times the stroke's half width.
+  const reach = outlined && (!l.join || l.join === 'miter') ? 2 * w : w
+  return grow(b, Math.max(0, reach - strokeReach(l)))
 }
 
 /**
@@ -802,7 +804,8 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     }
     if (scope.extent && !hidden && inner) {
       const b = drawnExtent()
-      if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, ownMatrix(l)))
+      // The rendered transform rounds its pivot, rotation and scale separately.
+      if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, parseTransform(tf) ?? IDENTITY))
     }
     return `<g ${a}>${inner}</g>`
   } catch (e) {
@@ -1139,7 +1142,7 @@ function instanceSvg(ctx: Ctx, l: Layer & { type: 'instance' }, key: string, sco
   }
   const body = renderLayer(ctx, comp.root, inner)
   if (inner.extent?.box) {
-    include(scope.extent, mappedBox(inner.extent.box, [sx, 0, 0, sy, b.x - sx * r.x, b.y - sy * r.y]))
+    include(scope.extent, mappedBox(inner.extent.box, parseTransform(tf) ?? IDENTITY))
   }
   return `<g transform="${tf}">${body}</g>`
 }

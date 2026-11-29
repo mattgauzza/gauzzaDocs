@@ -6,7 +6,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import { designToSvg, type RenderOptions } from '../src/shared/design/render'
 import { cleanSvg } from '../src/shared/design/svgClean'
-import type { Layer } from '../src/shared/design/types'
+import type { Component, Layer } from '../src/shared/design/types'
 
 type Group = Extract<Layer, { type: 'group' }>
 const base = { visible: true, locked: false, opacity: 1, blend: 'normal', x: 0, y: 0, width: 100, height: 50,
@@ -17,10 +17,11 @@ const ellipse: Layer = { ...base, type: 'ellipse', id: 'fade', name: 'Fade',
 const group = (props: Partial<Group> = {}): Group =>
   ({ ...base, type: 'group', id: 'masked', name: 'Masked', clip: true, children: [ellipse, red], ...props })
 
-async function draw(g: Group, opts: Partial<RenderOptions> = {}): Promise<string> {
+async function draw(g: Group, opts: Partial<RenderOptions> = {}, components: Component[] = []): Promise<string> {
   const d = newDesign('100x50')
   d.artboards[0].background = null
   d.artboards[0].layers = [g]
+  d.components = components
   return designToSvg(d, d.artboards[0].id, { fonts: await fontsFor(d, {}, async () => null, readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf')), assets: {}, mode: 'export', ...opts })
 }
 
@@ -76,6 +77,42 @@ test('the mask region includes nested transformed ink and effects in the masked 
   // [62,88] x [374,426]. Union with the ellipse at [0,100] x [0,50] yields [0,100] x [0,426].
   const svg = await draw(group({ maskMode: 'luminance', rotation: 45, children: [ellipse, nested] }))
   assert.deepEqual(maskAttrs(svg), [0, 0, 100, 426])
+})
+
+test('mask bounds follow the serialized pivot, rotation and scale of a nested group', async () => {
+  const nested = group({ id: 'nested', clip: false, x: 0.004, y: 0.006, width: 10, height: 10,
+    scaleX: 20.1234567, scaleY: 0.98765436, rotation: 90.000049,
+    children: [{ ...red, x: 20, y: 2, width: 10, height: 10 }] })
+  const svg = await draw(group({ maskMode: 'alpha', maskInvert: true, children: [ellipse, nested] }))
+  assert.match(svg, /rotate\(90 5 5\.01\) translate\(5 5\.01\) scale\(20\.123457 0\.987654\) translate\(-5 -5\.01\)/)
+  // The 90-degree rotation maps the far edges to x = 5 - (12 - 5.01) * 0.987654
+  // and y = 5.01 + (30 - 5) * 20.123457. The mask rounds outward and includes the ellipse.
+  assert.deepEqual(maskAttrs(svg), [-1.91, 0, 101.91, 508.1])
+})
+
+test('mask bounds follow the serialized placement of a component instance', async () => {
+  const root = group({ id: 'root', clip: false, x: 0.0049, y: 0.004, width: 3.0000001, height: 10,
+    children: [{ ...red, x: 40, y: 3, width: 10, height: 10 }] })
+  const instance: Layer = { ...base, type: 'instance', id: 'instance', name: 'Instance', x: 0.006, width: 30.0000005,
+    height: 10, component: 'component', overrides: {} }
+  const svg = await draw(group({ maskMode: 'alpha', maskInvert: true, children: [ellipse, instance] }), {},
+    [{ id: 'component', name: 'Component', root }])
+  assert.match(svg, /translate\(0\.01 0\) scale\(10 1\) translate\(0 0\)/)
+  assert.deepEqual(maskAttrs(svg), [0, 0, 500.01, 50])
+})
+
+test('stored missing-font outlines and their stroke and blur set mask and filter bounds', async () => {
+  const text: Layer = { ...base, type: 'text', id: 'stored', name: 'Stored glyphs', mode: 'point', align: 'left', valign: 'top',
+    x: 120.0049, y: 15.0051, width: 5, height: 5, blur: 2, strokeWidth: 10, stroke: { type: 'color', color: '#ff0000' },
+    glyphs: 'M500 0H700V25H500Z', runs: [{ text: 'A', size: 12, font: { family: 'Missing', weight: 400, style: 'normal' } }] }
+  const svg = await draw(group({ maskMode: 'alpha', maskInvert: true, children: [ellipse, text] }))
+  assert.match(svg, /d="M500 0H700V25H500Z" transform="translate\(120 15\.01\)"/)
+  // The outline ends at x=820. Centered miter stroke reach is 20 px, and effect reach for blur 2 is 8 px.
+  assert.deepEqual(maskAttrs(svg), [0, -12.99, 848, 81])
+  const glyphFilter = elements(svg, 'filter').find(f => f.getAttribute('id') === 'f-stored-1')
+  assert.ok(glyphFilter)
+  assert.equal(glyphFilter.getAttribute('x'), '592')
+  assert.equal(glyphFilter.getAttribute('width'), '256')
 })
 
 test('two raster drawings have disjoint ids and their own mask references', async () => {
