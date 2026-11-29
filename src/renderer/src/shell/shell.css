@@ -99,6 +99,8 @@
 .tpl-art .plus { display: grid; place-items: center; position: relative; }
 .tpl-art .plus-badge { position: absolute; right: -9px; bottom: -5px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px var(--surface); }
 .tpl-art .plus-badge svg { color: var(--surface); }
+/* white on the slides yellow is about 1.9:1, so its plus takes dark ink in either theme */
+.tpl-art.slides .plus-badge svg { color: #202124; }
 .tpl-art.doc .plus { color: var(--doc); }
 .tpl-art.sheet .plus { color: var(--sheet); }
 .tpl-art.sheet { background-image: linear-gradient(var(--line-soft) 1px, transparent 1px), linear-gradient(90deg, var(--line-soft) 1px, transparent 1px); background-size: 24px 18px; }

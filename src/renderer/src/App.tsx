@@ -4,6 +4,7 @@ import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVer
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
 import { type Listener, api, dirOf } from './lib'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
+import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
 import { Home } from './shell/Home'
 import { EDITORS } from './editors'
@@ -66,6 +67,8 @@ export default function App() {
   const [plugins, setPlugins] = useState<LoadedPlugins | null>(null)
   const [dialog, setDialog] = useState<null | 'plugins' | 'settings' | 'agent' | 'shortcuts' | 'instructions' | 'donate'>(null)
   const [confirm, setConfirm] = useState<null | { title: string; text: string; buttons: { label: string; primary?: boolean; run(): void }[] }>(null)
+  // close, quit and an editor's questions share the dialog: one that replaces another answers it no (confirmSlot)
+  const slot = useRef(confirmSlot(setConfirm)).current
   const [toast, setToast] = useState('')
   const [preview, setPreview] = useState<string | null>(null) // plugin preview id shown beside the editor
   const [homeKey, setHomeKey] = useState(0)
@@ -582,28 +585,28 @@ export default function App() {
         return resolve(true)
       }
       setActive(id)
-      setConfirm({
+      slot.open({
         title: 'Save changes?',
         text: `${baseName(t.path)} has changes that are not saved.`,
         buttons: [
-          { label: 'Cancel', run: () => (setConfirm(null), resolve(false)) },
-          { label: "Don't save", run: () => (setConfirm(null), closeNow(id), resolve(true)) },
-          { label: 'Save', primary: true, run: async () => (setConfirm(null), await save(id, { explicit: true }), closeNow(id), resolve(true)) }
+          { label: 'Cancel', run: () => (slot.done(), resolve(false)) },
+          { label: "Don't save", run: () => (slot.done(), closeNow(id), resolve(true)) },
+          { label: 'Save', primary: true, run: async () => (slot.done(), await save(id, { explicit: true }), closeNow(id), resolve(true)) }
         ]
-      })
+      }, () => resolve(false))
     })
   }
   /** A question from an editor, in the shell's dialog: Cancel is first, so closing the dialog answers no. */
   const ask = (title: string, text: string, yes: string): Promise<boolean> =>
     new Promise(resolve =>
-      setConfirm({
+      slot.open({
         title,
         text,
         buttons: [
-          { label: 'Cancel', run: () => (setConfirm(null), resolve(false)) },
-          { label: yes, primary: true, run: () => (setConfirm(null), resolve(true)) }
+          { label: 'Cancel', run: () => (slot.done(), resolve(false)) },
+          { label: yes, primary: true, run: () => (slot.done(), resolve(true)) }
         ]
-      })
+      }, () => resolve(false))
     )
   // Editors can ask the shell to open a file in a new tab (PDF > Open as document writes a .docx and opens it).
   useEffect(() => {
