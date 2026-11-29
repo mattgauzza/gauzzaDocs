@@ -5,7 +5,8 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, insertAnchor, nearestSegment, penPress, toggleSmooth, toLayerPath
+  type Anchor, type Sub, anchorsOf, deleteAnchor, insertAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, toggleSmooth,
+  toLayerPath
 } from '../src/renderer/src/design/pen'
 import { apply, ownMatrix } from '../src/renderer/src/design/selection'
 import { TextSessions } from '../src/renderer/src/design/textSession'
@@ -331,4 +332,80 @@ test('toggleSmooth makes a corner smooth along its neighbours and back to a corn
   assert.ok(!back.anchors[1].in && !back.anchors[1].out)
   const lone = toggleSmooth({ closed: false, anchors: [{ x: 0, y: 0, out: [5, 5] }, { x: 9, y: 9 }] }, 0)
   assert.ok(!lone.anchors[0].out)
+})
+
+test('insertAnchor at t=0.3 on an asymmetric cubic, and on a closing cubic, traces the original', () => {
+  const sub: Sub = { closed: false, anchors: [{ x: 0, y: 0, out: [10, 80] }, { x: 100, y: 20, in: [60, -30] }] }
+  const orig: Point[] = [[0, 0], [10, 80], [60, -30], [100, 20]]
+  const next = insertAnchor(sub, 0, 0.3)
+  const [a, b, c] = next.anchors
+  for (let k = 0; k <= 10; k++) {
+    const t = k / 10
+    samePoint(cubicAt([a.x, a.y], a.out!, b.in!, [b.x, b.y], t), cubicAt(orig[0], orig[1], orig[2], orig[3], t * 0.3))
+    samePoint(cubicAt([b.x, b.y], b.out!, c.in!, [c.x, c.y], t), cubicAt(orig[0], orig[1], orig[2], orig[3], 0.3 + t * 0.7))
+  }
+  const closed: Sub = { closed: true, anchors: [{ x: 0, y: 0, in: [-30, 40] }, { x: 100, y: 0 }, { x: 50, y: 60, out: [90, 90] }] }
+  const split = insertAnchor(closed, 2, 0.4)
+  assert.equal(split.anchors.length, 4)
+  assert.equal(split.closed, true)
+  const [s, m, e] = [split.anchors[2], split.anchors[3], split.anchors[0]]
+  for (let k = 0; k <= 10; k++) {
+    const t = k / 10
+    samePoint(cubicAt([s.x, s.y], s.out!, m.in!, [m.x, m.y], t), cubicAt([50, 60], [90, 90], [-30, 40], [0, 0], t * 0.4))
+    samePoint(cubicAt([m.x, m.y], m.out!, e.in!, [e.x, e.y], t), cubicAt([50, 60], [90, 90], [-30, 40], [0, 0], 0.4 + t * 0.6))
+  }
+})
+
+test('insertAnchor ignores t at the ends and a segment out of range', () => {
+  const sub = anchorsOf('M0 0L100 0', { x: 0, y: 0 })![0]
+  for (const t of [0, 1, -0.2, 1.5, NaN]) assert.equal(insertAnchor(sub, 0, t), sub)
+  assert.equal(insertAnchor(sub, 1, 0.5), sub)
+  assert.equal(insertAnchor(sub, -1, 0.5), sub)
+})
+
+test('nearestSegment on a curve, a closing segment and a second sub', () => {
+  const curve = anchorsOf('M0 0C0 50 100 50 100 0', { x: 0, y: 0 })!
+  const top = nearestSegment(curve, [50, 40], 5)
+  assert.ok(top)
+  near(top!.t, 0.5)
+  near(top!.dist, 2.5)
+  const tri = anchorsOf('M0 0L100 0L50 100Z', { x: 0, y: 0 })!
+  const closing = nearestSegment(tri, [20, 41], 3)
+  assert.ok(closing)
+  assert.equal(closing!.seg, 2)
+  const two = anchorsOf('M0 0L10 0M200 200L300 200', { x: 0, y: 0 })!
+  const second = nearestSegment(two, [250, 203], 5)
+  assert.ok(second)
+  assert.equal(second!.sub, 1)
+  assert.equal(second!.seg, 0)
+  near(second!.t, 0.5)
+})
+
+test('toggleSmooth handles are never empty, and follow uneven neighbours', () => {
+  const tri: Sub = { closed: true, anchors: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 50 }] }
+  const s = toggleSmooth(tri, 1).anchors[1]
+  assert.ok(s.in && s.out)
+  assert.ok(Math.hypot(s.in![0] - 100, s.in![1]) > 1)
+  assert.ok(Math.hypot(s.out![0] - 100, s.out![1]) > 1)
+  assert.equal(isSmooth(s), true)
+  const uneven: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 30, y: 30 }, { x: 130, y: 0 }] }
+  const u = toggleSmooth(uneven, 1).anchors[1]
+  assert.equal(isSmooth(u), true)
+  assert.ok(Math.hypot(u.out![0] - 30, u.out![1] - 30) > Math.hypot(u.in![0] - 30, u.in![1] - 30))
+})
+
+test('toggleSmooth on the end of an open sub keeps the one handle that draws, and on a closed wrap uses both neighbours', () => {
+  const open: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 90, y: 0 }, { x: 90, y: 90 }] }
+  const first = toggleSmooth(open, 0).anchors[0]
+  assert.ok(!first.in)
+  samePoint(first.out, [30, 0])
+  const last = toggleSmooth(open, 2).anchors[2]
+  assert.ok(!last.out)
+  samePoint(last.in, [90, 60])
+  assert.ok(toLayerPath(toggleSmooth(open, 0).anchors, false).d.includes('C'))
+  const ring: Sub = { closed: true, anchors: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }] }
+  const w = toggleSmooth(ring, 0).anchors[0]
+  assert.equal(isSmooth(w), true)
+  samePoint(w.out, [16.67, -16.67])
+  samePoint(w.in, [-16.67, 16.67])
 })

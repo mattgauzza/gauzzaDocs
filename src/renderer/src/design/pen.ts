@@ -223,6 +223,8 @@ export function nearestSegment(subs: Sub[], pt: Point, tolerance: number): { sub
  * goes last.
  */
 export function insertAnchor(sub: Sub, seg: number, t: number): Sub {
+  const count = sub.closed ? sub.anchors.length : sub.anchors.length - 1
+  if (!(t > 0 && t < 1) || !Number.isInteger(seg) || seg < 0 || seg >= count) return sub
   const [p0, p1, p2, p3] = segPoints(sub, seg)
   const [ab, bc, cd] = [lerp(p0, p1, t), lerp(p1, p2, t), lerp(p2, p3, t)]
   const [abc, bcd] = [lerp(ab, bc, t), lerp(bc, cd, t)]
@@ -257,11 +259,19 @@ export function toggleSmooth(sub: Sub, i: number): Sub {
   const next = i < n - 1 ? sub.anchors[i + 1] : sub.closed ? sub.anchors[0] : null
   const [from, to] = [prev ?? p, next ?? p]
   const len = Math.hypot(to.x - from.x, to.y - from.y)
-  if (!len || (prev === null && next === null)) return sub
+  if (!len) return sub
   const u: Point = [(to.x - from.x) / len, (to.y - from.y) / len]
-  const along = (q: Anchor | null): number => (q ? Math.abs((q.x - p.x) * u[0] + (q.y - p.y) * u[1]) / 3 : 0)
-  const [lin, lout] = [prev ? along(prev) : along(next), next ? along(next) : along(prev)]
-  const smooth: Anchor = { x: p.x, y: p.y, in: [p.x - u[0] * lin, p.y - u[1] * lin], out: [p.x + u[0] * lout, p.y + u[1] * lout] }
+  // A third of the neighbour's distance along the chord, never behind the point and never under a twelfth of the distance
+  // (a neighbour square to the chord would otherwise leave a handle of no length).
+  const reach = (q: Anchor, sign: 1 | -1): number => {
+    const d = Math.hypot(q.x - p.x, q.y - p.y)
+    return Math.max(sign * ((q.x - p.x) * u[0] + (q.y - p.y) * u[1]), d / 12) / 3
+  }
+  const [lin, lout] = [prev ? reach(prev, -1) : reach(next!, 1), next ? reach(next, 1) : reach(prev!, -1)]
+  // An end of an open sub has one side only; its other handle would draw nothing and be lost on the way back from data.
+  const smooth: Anchor = { x: p.x, y: p.y }
+  if (prev) smooth.in = [p.x - u[0] * lin, p.y - u[1] * lin]
+  if (next) smooth.out = [p.x + u[0] * lout, p.y + u[1] * lout]
   return { ...sub, anchors: sub.anchors.map((a, k) => (k === i ? smooth : a)) }
 }
 
