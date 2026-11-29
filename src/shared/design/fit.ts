@@ -47,7 +47,7 @@ function evaluate([a, b, c, d]: Cubic, t: number): Vector {
 }
 
 // Solve for the two handle lengths with the endpoints and tangent directions held fixed.
-function leastSquares(pts: StrokePoint[], lo: number, hi: number, ts: number[], left: Vector, right: Vector): Cubic {
+function leastSquares(pts: StrokePoint[], lo: number, hi: number, ts: number[], left: Vector, right: Vector, span: number): Cubic {
   const a = pts[lo]
   const d = pts[hi]
   const chord = sub(d, a)
@@ -67,10 +67,43 @@ function leastSquares(pts: StrokePoint[], lo: number, hi: number, ts: number[], 
   const third = gap(a, d) / 3
   const l = (ly * rr - ry * lr) / det
   const r = (ll * ry - lr * ly) / det
-  if (det <= 1e-12 * ll * rr || !Number.isFinite(l) || !Number.isFinite(r) || l <= third * 1e-6 || r <= third * 1e-6) {
+  // Uneven samples can yield very long handles even when the determinant is nonzero.
+  if (det <= 1e-12 * ll * rr || !(l > third * 1e-6 && r > third * 1e-6 && l + r <= 2 * span)) {
     return [a, offset(a, left, third), offset(d, right, third), d]
   }
   return [a, offset(a, left, l), offset(d, right, r), d]
+}
+
+function tangent([a, b, c, d]: Cubic, t: number): Vector {
+  const u = 1 - t
+  return {
+    x: 3 * (u * u * (b.x - a.x) + 2 * u * t * (c.x - b.x) + t * t * (d.x - c.x)),
+    y: 3 * (u * u * (b.y - a.y) + 2 * u * t * (c.y - b.y) + t * t * (d.y - c.y))
+  }
+}
+
+// A curve can hit every sample yet loop between them. The controls of each parameter
+// interval bound the whole subcurve by convexity. Allow some bend on sparse edges.
+function badInterval(curve: Cubic, pts: StrokePoint[], lo: number, ts: number[], tolerance: number): number | null {
+  let start = curve[0], incoming = tangent(curve, 0)
+  for (let i = 1; i < ts.length; i++) {
+    const a = pts[lo + i - 1], b = pts[lo + i]
+    const chord = gap(a, b)
+    const direction = toward(a, b)
+    const maxDeviation = tolerance + chord / 4
+    const nearEdge = (point: Vector): boolean => {
+      const along = Math.min(chord, Math.max(0, dot(sub(point, a), direction)))
+      return gap(point, offset(a, direction, along)) <= maxDeviation
+    }
+    const end = evaluate(curve, ts[i]), outgoing = tangent(curve, ts[i])
+    const step = (ts[i] - ts[i - 1]) / 3
+    if (!nearEdge(offset(start, incoming, step)) || !nearEdge(offset(end, outgoing, -step))) {
+      return lo + Math.min(i, ts.length - 2)
+    }
+    start = end
+    incoming = outgoing
+  }
+  return null
 }
 
 // One Newton step per interior point, using the first and second derivatives of the cubic.
@@ -82,10 +115,7 @@ function refine(curve: Cubic, pts: StrokePoint[], lo: number, ts: number[]): num
   for (let i = 1; i < ts.length - 1; i++) {
     const t = ts[i], u = 1 - t
     const difference = sub(evaluate(curve, t), pts[lo + i])
-    const velocity = {
-      x: 3 * (u * u * ab.x + 2 * u * t * bc.x + t * t * cd.x),
-      y: 3 * (u * u * ab.y + 2 * u * t * bc.y + t * t * cd.y)
-    }
+    const velocity = tangent(curve, t)
     const acceleration = { x: 6 * (u * bendA.x + t * bendB.x), y: 6 * (u * bendA.y + t * bendB.y) }
     const divisor = dot(velocity, velocity) + dot(difference, acceleration)
     const updated = divisor === 0 ? t : t - dot(difference, velocity) / divisor
@@ -121,7 +151,7 @@ export function fitStroke(pts: StrokePoint[], tolerance: number): { d: string; l
     let split = lo + 1
     let bestError = Infinity
     for (let iteration = 0; iteration <= 4; iteration++) {
-      const curve = leastSquares(points, lo, hi, ts, left, right)
+      const curve = leastSquares(points, lo, hi, ts, left, right, span)
       let worstError = -1
       let worstPoint = lo + 1
       for (let i = lo + 1; i < hi; i++) {
@@ -132,8 +162,12 @@ export function fitStroke(pts: StrokePoint[], tolerance: number): { d: string; l
         }
       }
       if (worstError <= tolerance) {
-        segments.push(curveSegment(curve))
-        return
+        const unstableEdge = badInterval(curve, points, lo, ts, tolerance)
+        if (unstableEdge === null) {
+          segments.push(curveSegment(curve))
+          return
+        }
+        worstPoint = unstableEdge
       }
       if (worstError < bestError) {
         bestError = worstError

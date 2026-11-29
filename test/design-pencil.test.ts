@@ -84,3 +84,48 @@ test('a long uneven coil stays compact when worst-error splits are unbalanced', 
   const [, ...curves] = parsePath(fit.d)
   assert.ok(curves.length <= 256, `too many curves: ${curves.length}`)
 })
+
+function assertNearSampledStroke(pts: { x: number; y: number }[], d: string, maxDistance: number): void {
+  const measured = pathMeasure(d)
+  assert.ok(measured)
+  for (let i = 0; i <= 100; i++) {
+    const point: PathPoint = measured.at(measured.length * i / 100)
+    const nearSampledStroke = pts.slice(1).some((b, j) => {
+      const a = pts[j], dx = b.x - a.x, dy = b.y - a.y
+      const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy)))
+      return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t)) <= maxDistance
+    })
+    assert.ok(nearSampledStroke, `fitted point strays from the input: ${point.x}, ${point.y}`)
+  }
+}
+
+test('uneven spacing cannot send a fitted curve far outside the sampled stroke', () => {
+  const pts = [
+    [0, 0],
+    [-2.171299184131371, 25.488761120772825],
+    [-0.6501240241394504, 27.804342265341784],
+    [-3.486435752197018, 40.97125736477664],
+    [-0.26776022750781037, 59.48121928177225],
+    [1.0506528435189515, 66.39025041839216],
+    [4.093547054494793, 69.78930230859497],
+    [28.001397069252004, 78.7275930948993],
+    [42.17075908165278, 71.52632144825718]
+  ].map(([x, y]) => ({ x, y }))
+  const fitted = fitStroke(pts, 1)
+  assert.ok(fitted)
+  assertNearSampledStroke(pts, fitted.d, 4)
+})
+
+test('a nearly straight five-point stroke fits without retracing its length', () => {
+  const pts = [[0, 0], [-2, 25], [-1, 28], [-3, 41], [0, 59]].map(([x, y]) => ({ x, y }))
+  const fitted = fitStroke(pts, 1)
+  assert.ok(fitted)
+  assert.ok(fitted.length <= 62, `fitted length is ${fitted.length} for a sampled length of about 60`)
+})
+
+test('a fit must stay near the stroke between its samples', () => {
+  const pts = [[0, 0], [8, -1], [31, 6], [33, 5], [34, 5], [57, 14], [58, 16]].map(([x, y]) => ({ x, y }))
+  const fitted = fitStroke(pts, 1)
+  assert.ok(fitted)
+  assertNearSampledStroke(pts, fitted.d, 2)
+})
