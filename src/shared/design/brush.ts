@@ -1,5 +1,5 @@
 import { fin } from './geometry'
-import { parsePath, pathMeasure, pathToString, withoutArcs, type PathMeasure, type PathPoint, type Seg } from './path'
+import { measureSubpath, parsePath, withoutArcs, type PathMeasure, type PathPoint, type Seg } from './path'
 import { num } from './text'
 import type { BrushDef, Design, Layer } from './types'
 
@@ -22,6 +22,10 @@ export function brushWidth(def: BrushDef, size: number, s: number, length: numbe
 
 interface Sample extends PathPoint { s: number; radius: number }
 type Point = [number, number]
+type Spend = (points?: number) => void
+
+const MAX_SWEEP_GEOMETRY = 100_000
+class SweepBudgetExceeded extends Error {}
 
 function offset(point: PathPoint, angle: number, radius: number): Point {
   return [point.x + Math.cos(angle * radians) * radius, point.y + Math.sin(angle * radians) * radius]
@@ -52,16 +56,18 @@ function liesBetween(prev: Sample, point: Sample, next: Sample): boolean {
   return near(point.x, prev.x, next.x) && near(point.y, prev.y, next.y) && near(point.radius, prev.radius, next.radius)
 }
 
-function closedOutline(sweep: Sample[], joins: Set<Sample>): Point[] {
+function closedOutline(sweep: Sample[], joins: Set<Sample>, spend: Spend): Point[] {
   // One cell can represent a straight run with linearly varying width.
   const samples = sweep.filter((point, i) => i === 0 || i === sweep.length - 1 || joins.has(point) ||
     !liesBetween(sweep[i - 1], point, sweep[i + 1]))
   const start: Point = [samples[0].x, samples[0].y]
+  spend()
   const points: Point[] = [start]
   const spine: Point[] = [start]
   let center = start
   const addPiece = (piece: Point[], area: number) => {
     if (!area) return
+    spend(piece.length + 2)
     if (area > 0) piece.reverse() // Match the winding of the open outline.
     points.push(...piece, piece[0], center)
   }
@@ -91,6 +97,7 @@ function closedOutline(sweep: Sample[], joins: Set<Sample>): Point[] {
       }
     }
     if (next.x !== center[0] || next.y !== center[1]) {
+      spend()
       center = [next.x, next.y]
       points.push(center)
       spine.push(center)
@@ -100,11 +107,12 @@ function closedOutline(sweep: Sample[], joins: Set<Sample>): Point[] {
     right = nextRight
   }
   // Retrace the centerline bridges to give the whole sweep one closed subpath.
+  spend(Math.max(0, spine.length - 2))
   for (let i = spine.length - 2; i > 0; i--) points.push(spine[i])
   return points
 }
 
-function openOutline(samples: Sample[], joins: Set<Sample>): Point[] {
+function openOutline(samples: Sample[], joins: Set<Sample>, spend: Spend): Point[] {
   const positive: Point[] = []
   const negative: Point[] = []
   let prev = samples[0]
@@ -112,13 +120,19 @@ function openOutline(samples: Sample[], joins: Set<Sample>): Point[] {
     if (joins.has(point)) {
       const turn = turnAngle(prev.angle, point.angle)
       const outside = turn > 0 ? negative : positive
-      outside.push(...roundJoin(prev, point, turn > 0 ? -90 : 90, turn))
+      const arc = roundJoin(prev, point, turn > 0 ? -90 : 90, turn)
+      spend(arc.length)
+      outside.push(...arc)
     }
+    spend(2)
     positive.push(offset(point, point.angle + 90, point.radius))
     negative.push(offset(point, point.angle - 90, point.radius))
     prev = point
   }
-  return positive.concat(cap(prev, 90), negative.reverse(), cap(samples[0], -90))
+  const end = cap(prev, 90)
+  const start = cap(samples[0], -90)
+  spend(end.length + start.length)
+  return positive.concat(end, negative.reverse(), start)
 }
 
 function cap(center: Sample, side: number): Point[] {
@@ -308,37 +322,55 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
 }
 
 /** Undefined uses the ordinary path stroke. An empty string is a brush that draws no ink. */
-export function pathBrushOutline(design: Design, layer: Extract<Layer, { type: 'path' }>): string | undefined {
+export function pathBrushOutline(design: Design, layer: Extract<Layer, { type: 'path' }>, sweepBudget = MAX_SWEEP_GEOMETRY): string | undefined {
   const brush = layer.brush && design.brushes?.find(def => def.id === layer.brush)
   if (!brush) return undefined
   if (!layer.stroke) return ''
-  return outline(layer.d, brush, fin(layer.strokeWidth, 1), layer.pressure) ?? undefined
+  return outline(layer.d, brush, fin(layer.strokeWidth, 1), layer.pressure, sweepBudget) ?? undefined
 }
 
-/** Null means the minimum art outline would exceed the command budget. */
-function outline(d: string, def: BrushDef, size: number, pressure?: number[]): string | null {
+/** Null means generating the outline would exceed its geometry budget. */
+function outline(d: string, def: BrushDef, size: number, pressure?: number[], sweepBudget = MAX_SWEEP_GEOMETRY): string | null {
+  try {
+    return generateOutline(d, def, size, pressure, sweepBudget)
+  } catch (error) {
+    if (error instanceof SweepBudgetExceeded) return null
+    throw error
+  }
+}
+
+function generateOutline(d: string, def: BrushDef, size: number, pressure: number[] | undefined, sweepBudget: number): string | null {
   if (!(size > 0 && Number.isFinite(size))) return ''
   const samples = def.pressure ? pressure ?? [] : []
   if (samples.length && samples.every(p => p === 0)) return ''
-  const subpaths: Seg[][] = []
-  for (const seg of parsePath(d)) {
-    if (seg.c === 'M') subpaths.push([])
-    subpaths.at(-1)?.push(seg)
-  }
   const art = def.kind === 'art' || def.kind === 'pattern' ? def.art : undefined
   const contours = art ? artContours(art) : []
   // Each contour needs a start, a mapped endpoint for every edge and a closing command.
   const tileCost = contours.reduce((sum, points) => sum + points.length + 2, 0)
   const maxSubpaths = art ? Math.floor(MAX_ART_POINTS / tileCost) : Infinity
   if (art && !tileCost) return ''
-  const measured: { measure: PathMeasure; closed: boolean }[] = []
-  for (const segs of subpaths) {
-    const measure = pathMeasure(pathToString(segs, String))
-    if (!measure) continue
-    // A full copy could not fit for every drawn subpath. Refuse the outline before generating tiles.
-    if (measured.length >= maxSubpaths) return null
-    measured.push({ measure, closed: segs.at(-1)?.c === 'Z' })
+  // Charge one budget across the whole tapered/nib path: measured lines, sweep samples and written commands.
+  const spend: Spend = (points = 1) => {
+    sweepBudget -= points
+    if (sweepBudget < 0) throw new SweepBudgetExceeded()
   }
+  const measured: { measure: PathMeasure; closed: boolean }[] = []
+  let subpath: Seg[] = []
+  const finishSubpath = () => {
+    const measure = measureSubpath(subpath, art ? undefined : spend)
+    if (!measure) return
+    // A full copy could not fit for every drawn subpath. Refuse the outline before generating tiles.
+    if (measured.length >= maxSubpaths) throw new SweepBudgetExceeded()
+    measured.push({ measure, closed: subpath.at(-1)?.c === 'Z' })
+  }
+  for (const seg of parsePath(d)) {
+    if (seg.c === 'M') {
+      finishSubpath()
+      subpath = []
+    }
+    subpath.push(seg)
+  }
+  finishSubpath()
   const total = measured.reduce((sum, { measure }) => sum + measure.length, 0)
   let before = 0
   const outlines: string[] = []
@@ -364,6 +396,7 @@ function outline(d: string, def: BrushDef, size: number, pressure?: number[]): s
     const sample = (s: number, point = measure.at(s)): Sample => {
       return { ...point, s, radius: brushWidth(def, size, s, length, point.angle, pressureAt(s)) / 2 }
     }
+    spend()
     let prev = sample(0)
     const sweep = [prev]
     const joins = new Set<Sample>()
@@ -382,10 +415,17 @@ function outline(d: string, def: BrushDef, size: number, pressure?: number[]): s
           if (Math.abs(turnAngle(prev.angle, mid.angle)) < 90) a = mid
           else b = mid
         }
-        if (a !== prev) sweep.push(a)
+        if (a !== prev) {
+          spend()
+          sweep.push(a)
+        }
         if (Math.abs(turnAngle(a.angle, b.angle)) > 150) joins.add(b)
-        if (b !== next) sweep.push(b)
+        if (b !== next) {
+          spend()
+          sweep.push(b)
+        }
       }
+      spend()
       sweep.push(next)
       prev = next
     }
@@ -400,7 +440,8 @@ function outline(d: string, def: BrushDef, size: number, pressure?: number[]): s
       }
       if (s > prev.s) add(sample(s))
     }
-    const points = closed ? closedOutline(sweep, joins) : openOutline(sweep, joins)
+    spend() // The closing Z.
+    const points = closed ? closedOutline(sweep, joins, spend) : openOutline(sweep, joins, spend)
     outlines.push(writeContour(points))
     before += length
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BUILTIN_BRUSHES, checkBrush } from '../src/shared/design/brushes'
-import { brushWidth, strokeOutline } from '../src/shared/design/brush'
+import { brushWidth, pathBrushOutline, strokeOutline } from '../src/shared/design/brush'
 import { parsePath, pathBounds } from '../src/shared/design/path'
 import { newDesign } from '../src/shared/design/model'
 import { designToSvg, rasterBox, type RenderOptions } from '../src/shared/design/render'
@@ -344,4 +344,30 @@ test('a brush with zero pressure or zero width supplies no stroke paint', () => 
     assert.equal(svg().match(/<path[^>]*\/>/g)?.length, 1)
     assert.doesNotMatch(svg(), /(?:fill|stroke)="#000000"/)
   }
+})
+
+test('taper subpaths share one generated-geometry budget', () => {
+  const { design, layer } = brushDesign({ brush: 'taper', d: 'M0 0H0.5' })
+  const single = pathBrushOutline(design, layer)
+  assert.ok(single)
+  assert.equal(pathBrushOutline(design, layer, 30), single)
+  layer.d += 'M2 0H2.5'
+  assert.equal(pathBrushOutline(design, layer, 30), undefined)
+})
+
+test('closed sweep cells and round joins count against the nib budget', () => {
+  const { design, layer } = brushDesign({ brush: marker.id })
+  design.brushes = [marker]
+  for (const d of ['M0 0H0.25V0.25H0Z', 'M0 0H0.25H0']) {
+    layer.d = d
+    const ink = pathBrushOutline(design, layer)
+    assert.ok(ink)
+    assert.equal(pathBrushOutline(design, layer, 80), ink)
+    assert.equal(pathBrushOutline(design, layer, 30), undefined)
+  }
+})
+
+test('zero pressure needs no generated-geometry budget', () => {
+  const { design, layer } = brushDesign({ brush: 'pressure', pressure: [0, 0] })
+  assert.equal(pathBrushOutline(design, layer, 1), '')
 })

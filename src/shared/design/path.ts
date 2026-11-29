@@ -369,7 +369,10 @@ export function arcToCubics(
 
 /** Every arc as cubic curves. */
 export function withoutArcs(segs: Seg[]): Seg[] {
-  const out: Seg[] = []
+  return [...arcFreeSegments(segs)]
+}
+
+function* arcFreeSegments(segs: Seg[]): Generator<Seg> {
   let cx = 0
   let cy = 0
   let sx = 0
@@ -377,11 +380,10 @@ export function withoutArcs(segs: Seg[]): Seg[] {
   for (const s of segs) {
     if (s.c === 'A') {
       const [rx, ry, rot, large, sweep, x, y] = s.v
-      for (const c of arcToCubics(cx, cy, rx, ry, rot, !!large, !!sweep, x, y)) out.push({ c: 'C', v: c })
-    } else out.push(s)
+      for (const c of arcToCubics(cx, cy, rx, ry, rot, !!large, !!sweep, x, y)) yield { c: 'C', v: c }
+    } else yield s
     ;[cx, cy, sx, sy] = advance(s, cx, cy, sx, sy)
   }
-  return out
 }
 
 /** The current point and subpath start after a segment. */
@@ -505,7 +507,11 @@ const MOST_PIECES = 1000
  * between them, so a glyph on a curve sits square to it. Null for a path that draws no length.
  */
 export function pathMeasure(d: string): PathMeasure | null {
-  const segs = withoutArcs(firstSubpath(parsePath(d)))
+  return measureSubpath(firstSubpath(parsePath(d)))
+}
+
+/** Measure absolute segments, optionally charging for each generated line before retaining it. */
+export function measureSubpath(segs: Seg[], beforeLine?: () => void): PathMeasure | null {
   // each line: where it starts and ends, how far along it starts, its length, and the heading at each end
   const lines: { x0: number; y0: number; x1: number; y1: number; s: number; len: number; a0: number; a1: number }[] = []
   let total = 0
@@ -517,6 +523,7 @@ export function pathMeasure(d: string): PathMeasure | null {
   const push = (x1: number, y1: number, a0: number, a1: number) => {
     const len = Math.hypot(x1 - cx, y1 - cy)
     if (len > 0) {
+      beforeLine?.()
       lines.push({ x0: cx, y0: cy, x1, y1, s: total, len, a0, a1 })
       total += len
     }
@@ -536,7 +543,7 @@ export function pathMeasure(d: string): PathMeasure | null {
     }
     return Math.hypot(dx, dy) > 1e-9 ? deg(dx, dy) : chord
   }
-  for (const s of segs) {
+  for (const s of arcFreeSegments(segs)) {
     if (s.c === 'M') {
       ;[cx, cy, sx, sy] = [s.v[0], s.v[1], s.v[0], s.v[1]]
     } else if (s.c === 'L' || s.c === 'Z') {
