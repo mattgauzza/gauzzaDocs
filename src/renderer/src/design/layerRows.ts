@@ -19,6 +19,31 @@ export function duplicateOps(ids: string[], inPlace: boolean, offset: number): A
   return ids.map(layer => ({ op: 'duplicate', layer, ...(inPlace ? {} : { dx: offset, dy: offset }) }))
 }
 
+export function scopeAfterDuplicate(scope: string | null, originals: string[], copies: string[]): string | null {
+  if (!scope || !originals.includes(scope)) return scope
+  return copies.length === 1 ? copies[0] : null
+}
+
+/** An explicitly selected group already carries all of its descendants. */
+export function groupTargets(board: Artboard, ids: string[]): string[] {
+  if (ids.length < 2) return []
+  const selected = new Set(ids)
+  const targets = new Set<string>()
+  const parents = new Set<Layer | null>()
+  const visit = (siblings: Layer[], parent: Layer | null) => {
+    for (const layer of siblings) {
+      if (selected.has(layer.id)) {
+        targets.add(layer.id)
+        parents.add(parent)
+      } else if (layer.type === 'group') {
+        visit(layer.children, layer)
+      }
+    }
+  }
+  visit(board.layers, null)
+  return targets.size >= 2 && parents.size === 1 ? ids.filter(id => targets.has(id)) : []
+}
+
 /** Move each selected run one row, keeping it in its own sibling list. */
 export function moveRowOps(board: Artboard, ids: string[], to: 'forward' | 'backward'): AgentOp[] {
   const selected = new Set(ids)

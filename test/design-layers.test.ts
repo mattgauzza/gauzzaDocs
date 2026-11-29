@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { drawTarget, duplicateOps, moveRowOps, opacityEdit, rowFlags, sharedValue } from '../src/renderer/src/design/layerRows'
+import { drawTarget, duplicateOps, groupTargets, moveRowOps, opacityEdit, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
 
 const layer: Layer = {
   id: 'rect', name: 'Rectangle', type: 'rect', visible: true, locked: false, opacity: 0.5,
@@ -33,6 +33,27 @@ test('duplicate ops put copies in place or offset each layer', () => {
   assert.deepEqual(duplicateOps(['a', 'b'], false, 10), [
     { op: 'duplicate', layer: 'a', dx: 10, dy: 10 }, { op: 'duplicate', layer: 'b', dx: 10, dy: 10 }
   ])
+})
+
+test('grouping uses effective siblings when a selected parent covers a selected child', () => {
+  const board = newDesign('logo').artboards[0]
+  board.layers = [
+    { ...layer, type: 'group', id: 'g', children: [layer] },
+    { ...layer, id: 'other' }
+  ]
+  assert.deepEqual(groupTargets(board, ['g', layer.id, 'other']), ['g', 'other'])
+  assert.deepEqual(groupTargets(board, ['g', layer.id]), [])
+  assert.deepEqual(groupTargets(board, [layer.id, 'other']), [])
+})
+
+test('duplicating an entered group makes its copy the drawing target', () => {
+  const board = newDesign('logo').artboards[0]
+  board.layers = ['entered', 'copy'].map(id => ({ ...layer, type: 'group', id, children: [] }))
+  const ids = ['copy']
+  const scope = scopeAfterDuplicate('entered', ['entered'], ids)
+  assert.equal(drawTarget(board, { ids, scope }), 'copy')
+  assert.equal(scopeAfterDuplicate('entered', [layer.id], ['child-copy']), 'entered')
+  assert.equal(scopeAfterDuplicate('entered', ['entered', 'other'], ['group-copy', 'other-copy']), null)
 })
 
 test('move up and down keep the order of selected siblings and stop at the ends', async () => {

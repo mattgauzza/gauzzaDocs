@@ -4,7 +4,7 @@ import { walk } from '../../../shared/design/model'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
 import { BLENDS, contains, locate } from '../../../shared/ops/designLayers'
 import type { Sel } from './Canvas'
-import { moveRowOps, opacityEdit, rowFlags, sharedValue } from './layerRows'
+import { groupTargets, moveRowOps, opacityEdit, rowFlags, sharedValue } from './layerRows'
 
 /** 24px glyphs: filled ones (eye, lock, caret) and outlined ones for each layer type. */
 const FILLED: Record<string, string> = {
@@ -111,14 +111,9 @@ export function Layers(p: Props) {
   const listRef = useRef<HTMLDivElement>(null)
   const ids = p.sel.board === p.board.id ? p.sel.ids : []
   const selected: Layer[] = []
-  const parents = new Set<Layer | null>()
   if (ids.length) {
     const selectedIds = new Set(ids)
-    walk(p.board.layers, (l, parent) => {
-      if (!selectedIds.has(l.id)) return
-      selected.push(l)
-      parents.add(parent)
-    })
+    walk(p.board.layers, l => { if (selectedIds.has(l.id)) selected.push(l) })
   }
   const opacity = sharedValue(selected, l => fin(l.opacity, 1))
   const blend = sharedValue(selected, l => l.blend ?? 'normal')
@@ -299,7 +294,7 @@ export function Layers(p: Props) {
   const boards = p.design.artboards
   const buttons = [
     { icon: 'newLayer', title: 'New layer (Ctrl+Shift+N)', run: p.onNewLayer },
-    { icon: 'groupLayers', title: 'Group (Ctrl+G)', run: p.onGroup, disabled: selected.length < 2 || parents.size !== 1 },
+    { icon: 'groupLayers', title: 'Group (Ctrl+G)', run: p.onGroup, disabled: !groupTargets(p.board, ids).length },
     { icon: 'ungroup', title: 'Ungroup (Ctrl+Shift+G)', run: p.onUngroup, disabled: !selected.some(l => l.type === 'group') },
     { icon: 'duplicate', title: 'Duplicate in place (Ctrl+J)', run: p.onDuplicate, disabled: !selected.length },
     { icon: 'delete', title: 'Delete', run: p.onDelete, disabled: !selected.length },

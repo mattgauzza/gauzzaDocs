@@ -18,7 +18,7 @@ import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { drawTarget, duplicateOps, moveRowOps } from './layerRows'
+import { drawTarget, duplicateOps, groupTargets, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -432,8 +432,12 @@ export default function DesignEditor(props: EditorProps) {
   }
   const duplicate = async (inPlace = false) => {
     const { board, layers } = tops()
-    const r = await userOps(board, duplicateOps(layers.map(p => p.layer.id), inPlace, COPY_OFFSET))
-    if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+    const originals = layers.map(p => p.layer.id)
+    const r = await userOps(board, duplicateOps(originals, inPlace, COPY_OFFSET))
+    if (r) {
+      const ids = idsIn(r)
+      select({ board, ids, scope: scopeAfterDuplicate(selRef.current.scope, originals, ids) })
+    }
   }
   const moveRows = (to: 'forward' | 'backward') => {
     const { board, ids } = selRef.current
@@ -443,9 +447,11 @@ export default function DesignEditor(props: EditorProps) {
     })
   }
   const group = async () => {
-    const { board, layers } = tops()
+    const { board, ids } = selRef.current
+    const artboard = boardOf(board)
+    const layers = artboard ? groupTargets(artboard, ids) : []
     if (!layers.length) return
-    const r = await userOps(board, [{ op: 'group', layers: layers.map(p => p.layer.id) }])
+    const r = await userOps(board, [{ op: 'group', layers }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   const ungroup = async () => {
