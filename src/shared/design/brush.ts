@@ -1,6 +1,7 @@
+import { fin } from './geometry'
 import { parsePath, pathMeasure, pathToString, withoutArcs, type PathMeasure, type PathPoint, type Seg } from './path'
 import { num } from './text'
-import type { BrushDef } from './types'
+import type { BrushDef, Design, Layer } from './types'
 
 const radians = Math.PI / 180
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t
@@ -303,7 +304,22 @@ function artOutline(
 
 /** A brush stroke as closed contours for nonzero fill. */
 export function strokeOutline(d: string, def: BrushDef, size: number, pressure?: number[]): string {
+  return outline(d, def, size, pressure) ?? ''
+}
+
+/** Undefined uses the ordinary path stroke. An empty string is a brush that draws no ink. */
+export function pathBrushOutline(design: Design, layer: Extract<Layer, { type: 'path' }>): string | undefined {
+  const brush = layer.brush && design.brushes?.find(def => def.id === layer.brush)
+  if (!brush) return undefined
+  if (!layer.stroke) return ''
+  return outline(layer.d, brush, fin(layer.strokeWidth, 1), layer.pressure) ?? undefined
+}
+
+/** Null means the minimum art outline would exceed the command budget. */
+function outline(d: string, def: BrushDef, size: number, pressure?: number[]): string | null {
   if (!(size > 0 && Number.isFinite(size))) return ''
+  const samples = def.pressure ? pressure ?? [] : []
+  if (samples.length && samples.every(p => p === 0)) return ''
   const subpaths: Seg[][] = []
   for (const seg of parsePath(d)) {
     if (seg.c === 'M') subpaths.push([])
@@ -320,12 +336,11 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
     const measure = pathMeasure(pathToString(segs, String))
     if (!measure) continue
     // A full copy could not fit for every drawn subpath. Refuse the outline before generating tiles.
-    if (measured.length >= maxSubpaths) return ''
+    if (measured.length >= maxSubpaths) return null
     measured.push({ measure, closed: segs.at(-1)?.c === 'Z' })
   }
   const total = measured.reduce((sum, { measure }) => sum + measure.length, 0)
   let before = 0
-  const samples = def.pressure ? pressure ?? [] : []
   const outlines: string[] = []
   const pressureStops = samples.slice(1, -1).map((_, i) => total * ((i + 1) / (samples.length - 1)))
   const pointBudget = Math.floor(MAX_ART_POINTS / measured.length)

@@ -3,7 +3,10 @@ import { test } from 'node:test'
 import { BUILTIN_BRUSHES, checkBrush } from '../src/shared/design/brushes'
 import { brushWidth, strokeOutline } from '../src/shared/design/brush'
 import { parsePath, pathBounds } from '../src/shared/design/path'
-import type { BrushDef } from '../src/shared/design/types'
+import { newDesign } from '../src/shared/design/model'
+import { designToSvg, rasterBox, type RenderOptions } from '../src/shared/design/render'
+import { cleanSvg } from '../src/shared/design/svgClean'
+import type { BrushDef, Layer } from '../src/shared/design/types'
 
 test('all six built-in brushes pass definition validation', () => {
   assert.deepEqual(BUILTIN_BRUSHES.map(b => b.id), ['taper', 'pressure-taper', 'calligraphy', 'marker', 'ribbon', 'dry-brush'])
@@ -282,4 +285,63 @@ test('a tiny single-cubic art loop preserves its filled shape when stretched', (
 test('art outlines refuse a minimum contour count beyond the stroke output budget', () => {
   const centerline = 'M0 0H1'.repeat(20001)
   assert.equal(strokeOutline(centerline, rectangleArt, 4).length, 0)
+})
+
+function brushDesign(props: Partial<Extract<Layer, { type: 'path' }>> = {}) {
+  const design = newDesign('instagram')
+  const board = design.artboards[0]
+  const layer: Extract<Layer, { type: 'path' }> = {
+    type: 'path', id: 'path', name: 'Path', d: 'M0 0H100', x: 10, y: 20, width: 100, height: 0,
+    rotation: 0, scaleX: 1, scaleY: 1, visible: true, locked: false, opacity: 1, blend: 'normal',
+    fill: { type: 'color', color: '#ff0000' }, stroke: { type: 'color', color: '#000000' },
+    strokeWidth: 10, ...props
+  }
+  board.layers = [layer]
+  design.brushes = [taper, rectangleArt, { ...taper, id: 'pressure', pressure: true }]
+  const fonts = {} as RenderOptions['fonts']
+  const svg = (mode: RenderOptions['mode'] = 'export') => designToSvg(design, board.id, { mode, assets: {}, fonts })
+  return { design, board, layer, svg, fonts }
+}
+
+test('a taper exports the fill and a separate nonzero outline painted in the stroke color', () => {
+  const { svg, layer } = brushDesign()
+  const plain = svg()
+  assert.deepEqual(plain.match(/<path[^>]*\/>/g), [
+    '<path d="M0 0H100" transform="translate(10 20)" fill="#ff0000" stroke="#000000" stroke-width="10"/>'
+  ])
+  layer.brush = 'missing'
+  assert.equal(svg(), plain)
+  layer.brush = 'taper'
+  for (const output of [svg(), svg('raster'), cleanSvg(svg()).svg]) {
+    const paths = output.match(/<path[^>]*\/>/g) ?? []
+    assert.equal(paths.length, 2)
+    assert.match(paths[0], /fill="#ff0000"/)
+    assert.match(paths[1], /fill="#000000"/)
+    assert.match(paths[1], /fill-rule="nonzero"/)
+    assert.doesNotMatch(paths[1], /stroke[-=]/)
+  }
+})
+
+test('a brush adds half the size to the raster extent', () => {
+  const { design, board, layer, fonts } = brushDesign({ brush: 'taper', height: 1 })
+  // The raster box also includes the existing two-pixel antialiasing margin.
+  assert.deepEqual(rasterBox(design, board, layer, fonts), { x: 3, y: 13, w: 114, h: 15 })
+})
+
+test('an over-budget art outline draws the same plain stroke as a missing brush', () => {
+  const { svg, layer } = brushDesign({ brush: 'missing', d: 'M0 0H1'.repeat(20001), fill: null })
+  const plain = svg()
+  assert.match(plain, /stroke="#000000"/)
+  layer.brush = rectangleArt.id
+  assert.equal(svg(), plain)
+  layer.d = 'M0 0H1'
+  assert.doesNotMatch(svg(), /stroke="#000000"/)
+})
+
+test('a brush with zero pressure or zero width supplies no stroke paint', () => {
+  for (const props of [{ pressure: [0, 0] }, { strokeWidth: 0 }]) {
+    const { svg } = brushDesign({ brush: 'pressure', ...props })
+    assert.equal(svg().match(/<path[^>]*\/>/g)?.length, 1)
+    assert.doesNotMatch(svg(), /(?:fill|stroke)="#000000"/)
+  }
 })

@@ -1,3 +1,4 @@
+import { pathBrushOutline } from './brush'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, intersectBoxes, layerIndex, midpoint, transformedBounds, union } from './geometry'
@@ -126,6 +127,7 @@ interface Ctx {
   design: Design; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
   paints: Map<string, { sig: string; id: string }>
+  lastBrush?: { layer: Layer; outline: string | undefined }
   /** keys of the gradients in the order they were added, so a layer left out can take its own back */
   paintLog: string[]
   /** svg layers inlined so far, which numbers each one's id prefix */
@@ -620,12 +622,29 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   let b = l.type === 'text' ? textExtent(ctx.opts.fonts, l, overrideText) : boxOf(l)
   if (l.type === 'group') {
     walk(l.children ?? [], d => {
-      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), strokeReach(d))
+      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : shapeExtent(ctx, d, boxOf(d))
       // a child's own shadows and blur draw inside the group's filter too, so its region holds them
       b = union(b, transformedBounds(hasEffects(d) ? grow(own, effectReach(d)) : own, d))
     })
   }
-  return grow(b, strokeReach(l))
+  return shapeExtent(ctx, l, b)
+}
+
+function brushOutline(ctx: Ctx, l: Layer): string | undefined {
+  if (l.type !== 'path' || !l.brush) return undefined
+  if (ctx.lastBrush?.layer === l) return ctx.lastBrush.outline
+  const outline = pathBrushOutline(ctx.design, l)
+  ctx.lastBrush = { layer: l, outline }
+  return outline
+}
+
+function shapeExtent(ctx: Ctx, l: Layer, box: Box): Box {
+  const outline = brushOutline(ctx, l)
+  if (outline === undefined) return grow(box, strokeReach(l))
+  if (!outline) return box
+  const padded = grow(box, fin(l.strokeWidth, 1) / 2)
+  const ink = pathBounds(parsePath(outline))
+  return ink ? union(padded, { ...ink, x: ink.x + Number(n(fin(l.x, 0))), y: ink.y + Number(n(fin(l.y, 0))) }) : padded
 }
 
 /** Ink bounds for a leaf in a soft mask, including outlines that can extend past the layer's box. */
@@ -636,8 +655,9 @@ function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pt
   // Path layers and stored glyphs write a translate in the same precision as the SVG box attributes.
   const origin = glyphs ? boxOf(l) : l
   const b = ink
-    ? grow({ ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) }, strokeReach(l))
+    ? shapeExtent(ctx, l, { ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) })
     : extentOf(ctx, l, overrideText, pts)
+  if (brushOutline(ctx, l) !== undefined) return b
   const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
   const outlined = l.type === 'path' || glyphs !== null
   if (!stroke || offCenter(l) || !(outlined || l.type === 'rect' || l.type === 'ellipse' || l.type === 'line')) return b
@@ -904,6 +924,11 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
         return `<path d="${esc(pathData ?? l.d)}"${t(l.x || l.y ? `translate(${n(fin(l.x, 0))} ${n(fin(l.y, 0))})` : '')}${attrs}/>`
     }
     return ''
+  }
+  const outline = paint ? brushOutline(ctx, l) : undefined
+  if (outline !== undefined) {
+    const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
+    return fill + (outline ? el(`${paintAttr(ctx, l.stroke, 'fill', key, pb)} fill-rule="nonzero"`, outline) : '')
   }
   // an inside or outside border: the fill on its own, then the stroke at twice its width through a clip, so half of it
   // shows on the side asked for (R18). Clip paths, never masks, so a PDF keeps it vector.

@@ -6,6 +6,7 @@ import { after, test } from 'node:test'
 import { RENDER_NEEDS_APP, exportDesign, exportTargets, type ExportDeps } from '../src/core/design/export'
 import { canEmbedInPdf, collectionFace, type FontSource, fontsFor } from '../src/shared/design/fonts'
 import { parseTransform } from '../src/shared/design/path'
+import { BUILTIN_BRUSHES } from '../src/shared/design/brushes'
 import { newDesign } from '../src/shared/design/model'
 import {
   LABELS_NOTE, RASTER_NOTE, SHAPES_NOTE, designPdfHtml, licenseNote, missingNote, pdfPlan, pdfFaceKey, unreadableNote
@@ -81,6 +82,21 @@ async function inMemory(file: DesignFile, extra: Partial<ExportDeps> = {}): Prom
 const blurred = (): Layer => rect('blurry', { blur: 6 })
 
 // ---------- the brief's tests ----------
+
+test('a brushed stroke stays a filled vector path in the PDF page HTML', async () => {
+  const layer: Layer = {
+    ...base, id: 'brush', name: 'Brush', type: 'path', x: 10, y: 20, width: 100, height: 1,
+    d: 'M0 0H100', brush: 'taper', fill: null, stroke: { type: 'color', color: '#123456' }, strokeWidth: 10
+  }
+  const d = designOf([{ width: 150, height: 50, layers: [layer] }])
+  d.brushes = BUILTIN_BRUSHES.filter(b => b.id === 'taper')
+  const fonts = await fontsOf(d)
+  const plan = await pdfPlan(d, ids(d), fonts, installed)
+  assert.ok(!plan.raster.includes(layer.id))
+  const html = designPdfHtml(d, ids(d), { fonts, assets: {}, plan, images: new Map() })
+  assert.match(html, /<path d="M[^"]+Z"[^>]+fill="#123456" fill-rule="nonzero"\/>/)
+  assert.doesNotMatch(html, /stroke="#123456"/)
+})
 
 test('pdfPlan: one face, a locked font and a missing one outlined, the blurred rect a picture, both notes', async () => {
   const d = designOf([{

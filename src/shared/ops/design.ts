@@ -1,5 +1,5 @@
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
-import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '../design/boolean'
+import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers, newId, walk } from '../design/model'
@@ -977,8 +977,8 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   const operation = oneOf('operation', op.operation, BOOLEAN_OPS)
   const fonts = d.services.fonts
   if (!fonts && layers.some(l => l.type === 'text')) throw new OpError('Combining text needs fonts to draw it, and none were given.')
-  const shapes = layers.map(l => outlineOf(d.design, board, l, fonts as FontSource))
-  const out = await booleanPaths(operation, shapes)
+  const shapes = layers.map(l => booleanOutlineOf(d.design, board, l, fonts as FontSource))
+  const out = await booleanPaths(operation, shapes.map(shape => shape.d))
   if (!out) {
     throw new OpError(
       operation === 'subtract' ? 'Nothing is left once the shapes on top are taken away.'
@@ -992,18 +992,22 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   if (!back) throw new OpError(`The group holding ${named(bottom.name)} is scaled to nothing, so the result has nowhere to go.`)
   const segs = transformPath(parsePath(out), back)
   const b = pathBounds(segs) ?? { x: 0, y: 0, w: 0, h: 0 }
-  const fill: Paint | null = bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
+  const brushed = shapes[0].brushed
+  const fill: Paint | null = brushed ? bottom.stroke ?? null
+    : bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
   const layer: Layer = {
     id: newId(d.taken), name: op.name === undefined ? bottom.name : nameOf('name', op.name), type: 'path', visible: bottom.visible,
     locked: false, opacity: bottom.opacity, blend: bottom.blend, x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1,
-    scaleY: 1, d: pathToString(transformPath(segs, translate(-b.x, -b.y))), fill, stroke: bottom.stroke ?? null
+    scaleY: 1, d: pathToString(transformPath(segs, translate(-b.x, -b.y))), fill, stroke: brushed ? null : bottom.stroke ?? null
   }
-  if (bottom.strokeWidth !== undefined) layer.strokeWidth = bottom.strokeWidth
-  if (Array.isArray(bottom.dash)) layer.dash = [...bottom.dash]
-  // the bottom layer's whole stroke look goes with its stroke: borders never change what's combined (R19)
-  if (bottom.strokeAlign !== undefined) layer.strokeAlign = bottom.strokeAlign
-  if (bottom.cap !== undefined) layer.cap = bottom.cap
-  if (bottom.join !== undefined) layer.join = bottom.join
+  if (!brushed) {
+    // Ordinary borders keep their stroke look and never change what's combined (R19).
+    if (bottom.strokeWidth !== undefined) layer.strokeWidth = bottom.strokeWidth
+    if (Array.isArray(bottom.dash)) layer.dash = [...bottom.dash]
+    if (bottom.strokeAlign !== undefined) layer.strokeAlign = bottom.strokeAlign
+    if (bottom.cap !== undefined) layer.cap = bottom.cap
+    if (bottom.join !== undefined) layer.join = bottom.join
+  }
   const at = locate(board, bottom.id)
   at.list.splice(at.index, 1, layer)
   const gone = new Set([bottom.id])
