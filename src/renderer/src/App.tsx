@@ -1017,7 +1017,7 @@ export default function App() {
       { label: 'Cut', shortcut: 'Ctrl+X', run: cmd('cut') },
       { label: 'Copy', shortcut: 'Ctrl+C', run: cmd('copy') },
       { label: 'Paste', shortcut: 'Ctrl+V', run: cmd('paste') },
-      { label: 'Select all', shortcut: 'Ctrl+A', run: cmd('selectAll') },
+      ...(ed('Select').length ? [] : [{ label: 'Select all', shortcut: 'Ctrl+A', run: cmd('selectAll') }]),
       sep,
       { label: 'Find and replace', shortcut: 'Ctrl+H', run: cmd('replace') },
       ...(ed('Edit').length ? [sep, ...ed('Edit')] : [])
@@ -1066,7 +1066,8 @@ export default function App() {
     ]
     return [
       { name: 'File', items: file }, { name: 'Edit', items: edit }, { name: 'View', items: view },
-      { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') }, { name: 'Tools', items: tools },
+      { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') },
+      { name: 'Select', items: ed('Select') }, { name: 'Tools', items: tools },
       { name: 'Plugins', items: pluginMenu }, { name: 'Help', items: help }
     ]
   }, [cur, h, plugins, preview, settings, tabs, explorer])

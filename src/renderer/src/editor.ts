@@ -16,7 +16,7 @@ export interface MenuItem {
   /** A size grid instead of a list (Insert > Table): hover to pick rows x columns, click to choose. */
   grid?: { rows: number; cols: number; pick(rows: number, cols: number): void }
 }
-export type MenuName = 'File' | 'Edit' | 'View' | 'Insert' | 'Format' | 'Object' | 'Tools'
+export type MenuName = 'File' | 'Edit' | 'View' | 'Insert' | 'Format' | 'Object' | 'Select' | 'Tools'
 
 export interface EditorHandle {
   /** Current content, for Save / autosave / export. */

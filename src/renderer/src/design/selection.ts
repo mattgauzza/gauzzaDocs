@@ -255,10 +255,30 @@ function overlaps(poly: Point[], r: Box): boolean {
  * whose boxes it touches, as they're drawn (turned and scaled). Hidden and locked layers are left out.
  */
 export function marquee(board: Artboard, rect: Box, scope?: string | null): Layer[] {
-  return placeAll(board.layers, board)
-    .filter(p => (scope ? p.ancestors.at(-1)?.id === scope : !p.ancestors.length) && !p.hidden && !p.locked)
+  return selectableInScope(board, scope ?? null)
     .filter(p => overlaps(corners(p), rect))
     .map(p => p.layer)
+}
+
+/** The visible, unlocked layers immediately inside the current artboard or group. */
+export function selectableInScope(board: Artboard, scope: string | null): Placed[] {
+  return placeAll(board.layers, board)
+    .filter(p => (p.ancestors.at(-1)?.id ?? null) === scope && !p.hidden && !p.locked)
+}
+
+/** Paints match by their stored values, including the name of any style reference. */
+export function sameStyle(board: Artboard, like: Layer, key: 'fill' | 'stroke', scope: string | null): string[] {
+  if (!like[key]) return []
+  const paint = JSON.stringify(like[key])
+  return selectableInScope(board, scope).filter(p => JSON.stringify(p.layer[key]) === paint).map(p => p.layer.id)
+}
+
+/** The artboard and the group path to the current scope. */
+export function crumbs(board: Artboard, scope: string | null): { id: string | null; name: string }[] {
+  const root = { id: null, name: board.name }
+  if (scope === null) return [root]
+  const found = placeAll(board.layers).find(p => p.layer.id === scope && p.layer.type === 'group')
+  return found ? [root, ...[...found.ancestors, found.layer].map(({ id, name }) => ({ id, name }))] : [root]
 }
 
 /** Rounded to a millionth of a pixel, so the arithmetic leaves no 1e-14 behind. */

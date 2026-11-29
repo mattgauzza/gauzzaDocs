@@ -14,7 +14,7 @@ import { applyDesignOp } from '../../../shared/ops/design'
 import { type DesignDoc, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
-import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
+import type { EditorHandle, EditorProps, MenuItem, MenuName, StatusItem } from '../editor'
 import { api } from '../lib'
 import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
@@ -31,7 +31,7 @@ import { TextSessions, runsIn } from './textSession'
 import { type LastChange, joinsStep, previewSlot, serial, trimUndo } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { copyStyle, styleToPaste } from './styleClipboard'
-import { type Placed, deltaIn, placeAll } from './selection'
+import { type Placed, crumbs, deltaIn, placeAll, sameStyle, selectableInScope } from './selection'
 import './design.css'
 
 /**
@@ -720,11 +720,9 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     const b = boardOf(s.board)
     if (!b) return
-    const ids = placeAll(b.layers, b)
-      .filter(p => (s.scope ? p.ancestors.at(-1)?.id === s.scope : !p.ancestors.length) && !p.hidden && !p.locked)
-      .map(p => p.layer.id)
-    select({ ...s, ids })
+    select({ ...s, ids: selectableInScope(b, s.scope).map(p => p.layer.id) })
   }
+  const deselect = () => select({ ...selRef.current, ids: [] })
   const contextItems = ({ target, file: openedOn }: NonNullable<typeof context>): MenuItem[] => {
     const b = boardOf(target.board)
     if (!b) return []
@@ -789,6 +787,28 @@ export default function DesignEditor(props: EditorProps) {
     const out: Layer[] = []
     if (b) walk(b.layers, l => s.ids.includes(l.id) && out.push(l))
     return out
+  }
+  const samePaint = (key: 'fill' | 'stroke'): Layer | undefined => {
+    const [layer] = selRef.current.ids.length === 1 ? chosen() : []
+    return layer?.[key] ? layer : undefined
+  }
+  const selectSame = (key: 'fill' | 'stroke') => {
+    const s = selRef.current
+    const b = boardOf(s.board)
+    const like = samePaint(key)
+    if (b && like) select({ ...s, ids: sameStyle(b, like, key, s.scope) })
+  }
+  const leaveTo = async (scope: string | null) => {
+    const before = selRef.current
+    if (before.scope === scope) return
+    await flush()
+    const s = selRef.current
+    const b = boardOf(s.board)
+    if (!b || !propsRef.current.active || s.board !== before.board || s.scope !== before.scope) return
+    const trail = crumbs(b, s.scope)
+    const at = trail.findIndex(c => c.id === scope)
+    const child = at >= 0 ? trail[at + 1]?.id : null
+    if (child) select({ ...s, ids: [child], scope })
   }
   // ---------- tools ----------
   /** Picks a tool. The picture tool opens the file picker instead. */
@@ -1022,6 +1042,9 @@ export default function DesignEditor(props: EditorProps) {
         else if (here && key === 'j' && !e.shiftKey) run = () => void L.duplicate(true)
         else if (here && e.code === 'KeyN' && e.shiftKey) run = L.newLayer
         else if (here && key === 'a' && !e.shiftKey) run = L.selectAll
+        else if (here && e.code === 'KeyA' && e.shiftKey) run = () => {
+          void L.flush().then(() => { if (propsRef.current.active) L.deselect() })
+        }
         else if (here && key === 'k' && e.shiftKey) run = () => L.setTool('image')
         // the 7 key by its place, as in Illustrator (a layout may type another character there)
         else if (here && e.code === 'Digit7' && !e.shiftKey) run = () => void L.mask()
@@ -1087,14 +1110,33 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
-  const menus = (): Partial<Record<'File' | 'Edit' | 'View' | 'Insert' | 'Object', MenuItem[]>> => {
-    // a menu keeps focus where it was, so a text session is still going: Edit, Insert and Object end it first
-    const ending = (items: MenuItem[]): MenuItem[] =>
-      items.map(i => (i.run ? { ...i, run: () => {
-        if (pendingContext.current) return
-        void live.current.texts.end()
-        i.run!()
-      } } : i))
+  const menus = (): Partial<Record<MenuName, MenuItem[]>> => {
+    // These menus keep focus where it was, so end any text session before running the item.
+    const ending = (items: MenuItem[], wait = false): MenuItem[] =>
+      items.map(i => i.run ? {
+        ...i,
+        get disabled() { return i.disabled },
+        run: () => {
+          if (pendingContext.current || i.disabled) return
+          if (wait) {
+            void live.current.flush().then(() => { if (propsRef.current.active) i.run!() })
+          } else {
+            void live.current.texts.end()
+            i.run!()
+          }
+        }
+      } : i)
+    // The shell keeps the menu items between selections. Evaluate their availability when it opens the menu.
+    const selectItems: MenuItem[] = [
+      { label: 'Select all', shortcut: 'Ctrl+A', run: () => live.current.selectAll() },
+      { label: 'Deselect', shortcut: 'Ctrl+Shift+A', get disabled() { return !selRef.current.ids.length }, run: () => live.current.deselect() },
+      { label: '', sep: true },
+      ...(['fill', 'stroke'] as const).map(key => ({
+        label: `Select same ${key}`,
+        get disabled() { return !live.current.samePaint(key) },
+        run: () => live.current.selectSame(key)
+      }))
+    ]
     const m = {
       File: [{ label: 'Import SVG...', run: () => live.current.pickSvg() }],
       Edit: [
@@ -1154,15 +1196,15 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
       ]
     }
-    return { ...m, File: ending(m.File), Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
+    return { ...m, File: ending(m.File), Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object), Select: ending(selectItems, true) }
   }
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   })
   live.current = {
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   }
 
@@ -1249,6 +1291,8 @@ export default function DesignEditor(props: EditorProps) {
     walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
     return out
   })() : []
+  const trail = board && sel.scope ? crumbs(board, sel.scope) : []
+  const groupable = board ? groupTargets(board, sel.ids).length : 0
   // the text a session on the one picked layer has selected, which the panel's text styles go on (Ruling 24)
   const session = texts.current
   const textRange: TextRange | null =
@@ -1363,49 +1407,62 @@ export default function DesignEditor(props: EditorProps) {
             onMoveRows={arrange}
           />
         )}
-        <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>
-          {view.rulers && <div className="de-rulers" ref={setRulerHost} />}
-          <div className="de-canvas" ref={scroller} tabIndex={-1}>
-            {failed ? (
-              <div className="editor-placeholder">{failed}</div>
-            ) : !drawn || !fonts ? (
-              <div className="editor-placeholder">Loading fonts</div>
-            ) : (
-              <Canvas
-                ref={canvas}
-                file={file}
-                fonts={fonts}
-                draw={draw}
-                boards={drawn.boards}
-                zoom={z}
-                ready={zoom !== null}
-                pad={PAD}
-                gap={GAP}
-                sel={sel}
-                flash={flash}
-                reveal={reveal}
-                active={props.active}
-                snap={snapOn}
-                rulers={view.rulers ? rulerHost : null}
-                guides={view.guides}
-                grid={view.grid}
-                onShowGuides={() => toggleView('guides', true)}
-                tool={tool}
-                onTool={setTool}
-                onSay={say}
-                scroller={scroller}
-                onSelect={select}
-                contextOpen={!!context || contextBusy}
-                contextBusy={contextBusy}
-                onContextMenu={openContext}
-                onOps={userOps}
-                texts={texts}
-                onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
-                panelEdit={panelEdit}
-                editRequest={editRequest}
-                onPreviewFonts={loadPreviewFonts}
-              />
-            )}
+        <div className="de-workspace">
+          {trail.length > 1 && (
+            <nav className="de-crumbs" aria-label="Group path">
+              {trail.map(({ id, name }, i) => (
+                <span key={id ?? ''}>
+                  {i > 0 && <span aria-hidden="true">&gt;</span>}
+                  <button type="button" className="btn sm" aria-current={id === sel.scope ? 'location' : undefined}
+                    onClick={() => void leaveTo(id)}>{name}</button>
+                </span>
+              ))}
+            </nav>
+          )}
+          <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>
+            {view.rulers && <div className="de-rulers" ref={setRulerHost} />}
+            <div className="de-canvas" ref={scroller} tabIndex={-1}>
+              {failed ? (
+                <div className="editor-placeholder">{failed}</div>
+              ) : !drawn || !fonts ? (
+                <div className="editor-placeholder">Loading fonts</div>
+              ) : (
+                <Canvas
+                  ref={canvas}
+                  file={file}
+                  fonts={fonts}
+                  draw={draw}
+                  boards={drawn.boards}
+                  zoom={z}
+                  ready={zoom !== null}
+                  pad={PAD}
+                  gap={GAP}
+                  sel={sel}
+                  flash={flash}
+                  reveal={reveal}
+                  active={props.active}
+                  snap={snapOn}
+                  rulers={view.rulers ? rulerHost : null}
+                  guides={view.guides}
+                  grid={view.grid}
+                  onShowGuides={() => toggleView('guides', true)}
+                  tool={tool}
+                  onTool={setTool}
+                  onSay={say}
+                  scroller={scroller}
+                  onSelect={select}
+                  contextOpen={!!context || contextBusy}
+                  contextBusy={contextBusy}
+                  onContextMenu={openContext}
+                  onOps={userOps}
+                  texts={texts}
+                  onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
+                  panelEdit={panelEdit}
+                  editRequest={editRequest}
+                  onPreviewFonts={loadPreviewFonts}
+                />
+              )}
+            </div>
           </div>
         </div>
         <Props
@@ -1423,6 +1480,8 @@ export default function DesignEditor(props: EditorProps) {
           }}
           onPreview={(ids, p) => panelSlot.show(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
           onCombine={op => void combine(op)}
+          onGroup={groupable ? () => void group() : undefined}
+          onMask={groupable >= 2 && groupable === picked.length ? () => void mask() : undefined}
           onEditMask={async group => {
             if (!board) return
             await flush()

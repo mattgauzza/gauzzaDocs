@@ -382,6 +382,8 @@ interface Props {
   onPreview?(ids: string[], props: Record<string, unknown> | null): void
   /** Combines the selected shapes into one (a boolean). */
   onCombine?(op: BooleanOp): void
+  onGroup?(): void
+  onMask?(): void
   /** Writes one part's override on an instance as one undo step (`live` changes to the same thing share one). */
   onPart?(instance: string, part: string, props: Record<string, unknown>, live?: boolean): void
   /** A double-click on an instance's text asks for this part's field (null: the first text part); `n` is new each time. */
@@ -467,11 +469,19 @@ export function Props(p: Props) {
   return (
     <aside className="de-panel de-props">
       <header>
-        <b>Properties</b>
+        <b>{p.layers.length > 1 ? `${p.layers.length} layers selected` : 'Properties'}</b>
       </header>
       <div className="de-props-body">
         {!p.layers.length && <p className="de-empty">Select a layer to see its properties</p>}
-        {p.layers.length > 1 && <p className="de-empty">{p.layers.length} layers selected</p>}
+        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
+        {p.layers.length > 1 && (
+          <section>
+            <div className="de-icons">
+              <button type="button" className="btn sm" disabled={!p.onGroup} onClick={p.onGroup}>Group</button>
+              {p.onMask && <button type="button" className="btn sm" onClick={p.onMask}>Use as mask</button>}
+            </div>
+          </section>
+        )}
         {p.layers.length > 1 && p.onCombine && p.layers.every(x => COMBINABLE.has(x.type)) && (
           <section>
             <h4>Combine shapes</h4>
@@ -484,7 +494,6 @@ export function Props(p: Props) {
             </div>
           </section>
         )}
-        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
         {l && ['rect', 'ellipse', 'line', 'path'].includes(l.type) && p.onEditPoints && (
           <section>
             <button type="button" className="btn sm" onClick={() => p.onEditPoints?.(l.id)}>Edit points</button>

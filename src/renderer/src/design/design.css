@@ -54,6 +54,11 @@
 .de-rguide-g:hover .de-rguide { stroke-width: 2; }
 
 /* the rulers, along the top and left of the canvas, which leaves them a strip on each side */
+.de-workspace { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.de-crumbs { display: flex; align-items: center; gap: 4px; flex: none; overflow-x: auto; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
+.de-crumbs > span { display: flex; align-items: center; gap: 4px; flex: none; color: var(--muted); }
+.de-crumbs .btn { white-space: nowrap; }
+.de-crumbs [aria-current] { font-weight: 600; }
 .de-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
 .de-stage.rulers .de-canvas { margin: 20px 0 0 20px; }
 .de-points-hint { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--line); color: var(--text); text-align: center; font-size: 12px; pointer-events: none; }
