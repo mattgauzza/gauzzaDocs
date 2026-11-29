@@ -3,6 +3,46 @@ import { walk } from '../../../shared/design/model'
 import type { Artboard, Layer } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
 
+
+export type LayerRow = {
+  layer: Layer
+  depth: number
+  role: 'layer' | 'masked' | 'mask' | 'clipped'
+  parent: string | null
+}
+
+export function layerRows(board: Artboard, open: Set<string>): LayerRow[] {
+  const rows: LayerRow[] = []
+  function visit(layer: Layer, depth: number, parent: string | null, role: LayerRow['role']) {
+    const masked = layer.type === 'group' && !!layer.clip
+    rows.push({ layer, depth, role: masked && role !== 'mask' ? 'masked' : role, parent })
+    if (layer.type !== 'group' || !open.has(layer.id)) return
+
+    const children = layer.children
+    if (masked && children.length) visit(children[0], depth + 1, layer.id, 'mask')
+    for (let i = children.length - 1; i >= (masked ? 1 : 0); i--) {
+      visit(children[i], depth + (masked ? 2 : 1), layer.id, masked ? 'clipped' : 'layer')
+    }
+  }
+  for (let i = board.layers.length - 1; i >= 0; i--) visit(board.layers[i], 0, null, 'layer')
+  return rows
+}
+
+export type RowDropZone = 'before' | 'after' | 'into'
+
+export function canDropBelow(row: LayerRow): boolean {
+  return row.role !== 'mask'
+}
+
+export function rowDropZone(row: LayerRow, next: LayerRow | undefined, open: Set<string>, fraction: number): RowDropZone | null {
+  if (fraction >= 0.75 && !canDropBelow(row)) return null
+  if (row.layer.type === 'group' && ((fraction > 0.25 && fraction < 0.75) || (fraction >= 0.75 && open.has(row.layer.id)))) {
+    return 'into'
+  }
+  if (fraction < 0.5) return next?.role === 'mask' ? null : 'before'
+  return canDropBelow(row) ? 'after' : null
+}
+
 export function drawTarget(board: Artboard, sel: { ids: string[]; scope: string | null }): string | null {
   const selected = sel.ids.length === 1 ? sel.ids[0] : null
   if (!sel.scope && !selected) return null

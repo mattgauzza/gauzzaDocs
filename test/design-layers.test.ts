@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, layerMenu, moveRowOps, opacityEdit, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { ARRANGE_KEYS, canDropBelow, drawTarget, duplicateOps, groupTargets, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
 import { hitTest } from '../src/renderer/src/design/selection'
 
 const layer: Layer = {
@@ -11,6 +11,39 @@ const layer: Layer = {
   blend: 'normal', x: 0, y: 0, width: 10, height: 10, rotation: 0, scaleX: 1, scaleY: 1
 }
 const opacityOf = (l: Layer) => l.opacity
+
+const maskedBoard = () => {
+  const board = newDesign('logo').artboards[0]
+  board.layers = [
+    { ...layer, type: 'group', id: 'G', clip: true, children: ['M', 'A', 'B'].map(id => ({ ...layer, id })) },
+    { ...layer, id: 'R' }
+  ]
+  return board
+}
+
+test('an expanded masked group puts the mask first and indents the clipped rows', () => {
+  const board = maskedBoard()
+  const rows = (open: string[]) => layerRows(board, new Set(open)).map(row => [row.layer.id, row.role, row.depth, row.parent])
+  assert.deepEqual(rows(['G']), [
+    ['R', 'layer', 0, null], ['G', 'masked', 0, null], ['M', 'mask', 1, 'G'],
+    ['B', 'clipped', 2, 'G'], ['A', 'clipped', 2, 'G']
+  ])
+  assert.deepEqual(rows([]), [['R', 'layer', 0, null], ['G', 'masked', 0, null]])
+  const group = board.layers[0]
+  assert.equal(group.type, 'group')
+  assert.deepEqual(group.children.map(child => child.id), ['M', 'A', 'B'])
+})
+
+test('drop zones reject dropping below a mask or before the row above it', () => {
+  const open = new Set(['G'])
+  const [, group, mask, front, back] = layerRows(maskedBoard(), open)
+  assert.equal(canDropBelow(mask), false)
+  assert.equal(canDropBelow(back), true)
+  assert.equal(rowDropZone(mask, front, open, 0.75), null)
+  assert.equal(rowDropZone(group, mask, open, 0.1), null)
+  assert.equal(rowDropZone(group, mask, open, 0.5), 'into')
+  assert.equal(rowDropZone(back, undefined, open, 0.75), 'after')
+})
 
 test('drawing goes into the scope or the one selected plain group', () => {
   const board = newDesign('logo').artboards[0]

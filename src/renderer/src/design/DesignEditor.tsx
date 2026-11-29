@@ -1351,6 +1351,7 @@ export default function DesignEditor(props: EditorProps) {
             onNewLayer={newLayer}
             onGroup={() => void group()}
             onUngroup={() => void ungroup()}
+            onMask={() => void mask()}
             onDuplicate={() => void duplicate(true)}
             onDelete={() => void remove()}
             onMoveRows={arrange}
