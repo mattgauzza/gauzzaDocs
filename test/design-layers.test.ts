@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, moveRowOps, opacityEdit, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, layerMenu, moveRowOps, opacityEdit, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { hitTest } from '../src/renderer/src/design/selection'
 
 const layer: Layer = {
   id: 'rect', name: 'Rectangle', type: 'rect', visible: true, locked: false, opacity: 0.5,
@@ -194,4 +195,43 @@ test('setting by layer ids rejects malformed targets, incompatible options and u
     await assert.rejects(applyDesignOp(file, { op: 'set', layerIds: [layer.id], props: { opacity: 0.25 }, ...option }, {}), /can't also use/)
   }
   await assert.rejects(applyDesignOp(file, { op: 'set', layerIds: [layer.id], props: { x: 5 } }, {}), /takes opacity or blend/)
+})
+
+test('a hidden locked layer offers Show, Unlock and Rename in the layer menu', () => {
+  const menu = layerMenu([{ ...layer, visible: false, locked: true }], true)
+  assert.deepEqual(menu.map(item => item.label || item.id), [
+    'Rename', 'Duplicate', 'Delete', '-', 'Group', 'Ungroup', '-', 'Show', 'Unlock', '-',
+    'Bring forward', 'Send backward', '-', 'Create component', 'Use as mask', 'Release mask'
+  ])
+  assert.deepEqual(menu.filter(item => item.enabled).map(item => item.label), [
+    'Rename', 'Duplicate', 'Delete', 'Show', 'Unlock', 'Bring forward', 'Send backward', 'Create component'
+  ])
+})
+
+test('grouping and masking require siblings, and rename requires one layer', () => {
+  const selected: Layer[] = [layer, { ...layer, id: 'other', visible: false, locked: true }]
+  for (const siblings of [false, true]) {
+    const menu = layerMenu(selected, siblings)
+    for (const [label, enabled] of [['Group', siblings], ['Use as mask', siblings], ['Rename', false], ['Hide', true], ['Lock', true]]) {
+      assert.equal(menu.find(item => item.label === label)?.enabled, enabled)
+    }
+  }
+})
+
+test('a mask group can be released or ungrouped', () => {
+  const group: Layer = { ...layer, id: 'masked', type: 'group', children: [layer], clip: true }
+  const menu = layerMenu([group], false)
+  assert.equal(menu.find(item => item.label === 'Release mask')?.enabled, true)
+  assert.equal(menu.find(item => item.label === 'Ungroup')?.enabled, true)
+  assert.equal(layerMenu([{ ...group, clip: false }], false).find(item => item.label === 'Release mask')?.enabled, false)
+})
+
+test('context hits can find locked objects and selected members outside the current group scope', () => {
+  const board = newDesign('logo').artboards[0]
+  const locked = { ...layer, id: 'locked', locked: true, x: 20 }
+  board.layers = [{ ...layer, id: 'group', type: 'group', children: [layer] }, locked]
+  assert.equal(hitTest(board, [25, 5]), null)
+  assert.equal(hitTest(board, [25, 5], { includeLocked: true })?.id, 'locked')
+  assert.equal(hitTest(board, [5, 5])?.id, 'group')
+  assert.equal(hitTest(board, [5, 5], { preferred: [layer.id] })?.id, layer.id)
 })

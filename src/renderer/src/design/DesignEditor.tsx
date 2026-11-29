@@ -16,10 +16,11 @@ import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { api } from '../lib'
+import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, scopeAfterDuplicate } from './layerRows'
+import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -159,11 +160,32 @@ export default function DesignEditor(props: EditorProps) {
   const canvas = useRef<CanvasHandle>(null)
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
+  const [context, setContext] = useState<{ at: { x: number; y: number }; target: Sel } | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
   const selRef = useRef(sel)
   const select = (s: Sel) => {
     selRef.current = s
     setSelState(s)
   }
+  const openContext = (e: React.MouseEvent, target: Sel) => {
+    e.preventDefault()
+    if (target.ids.length && target !== selRef.current) select(target)
+    setContext({ at: { x: e.clientX, y: e.clientY }, target })
+  }
+  useEffect(() => {
+    if (!props.active) setContext(null)
+  }, [props.active])
+  useEffect(() => {
+    if (!context) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setContext(null)
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [context])
   const [flash, setFlash] = useState<{ ids: string[]; n: number } | null>(null)
   const [reveal, setReveal] = useState(0)
   /** A double-click on an instance's text: the panel focuses that part's field. */
@@ -393,8 +415,7 @@ export default function DesignEditor(props: EditorProps) {
   // ---------- the selection and what it can do ----------
   const boardOf = (id: string): Artboard | undefined => fileRef.current.design.artboards.find(a => a.id === id)
   /** The selected layers that can be acted on: any inside a selected group goes with it. */
-  const tops = (): { board: string; layers: Placed[] } => {
-    const s = selRef.current
+  const tops = (s = selRef.current): { board: string; layers: Placed[] } => {
     const b = boardOf(s.board)
     if (!b) return { board: s.board, layers: [] }
     const placed = new Map(placeAll(b.layers, b).map(p => [p.layer.id, p]))
@@ -658,6 +679,50 @@ export default function DesignEditor(props: EditorProps) {
       .map(p => p.layer.id)
     select({ ...s, ids })
   }
+  const contextItems = (target: Sel): MenuItem[] => {
+    const b = boardOf(target.board)
+    if (!b) return []
+    const command = (run: () => void): (() => void) => () => {
+      void texts.end()
+      if (selRef.current !== target) select(target)
+      run()
+      if (!target.ids.length) scroller.current?.focus({ preventScroll: true })
+    }
+    if (!target.ids.length) return [{ label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
+    const selected: Layer[] = []
+    const ids = new Set(target.ids)
+    walk(b.layers, layer => { if (ids.has(layer.id)) selected.push(layer) })
+    if (!selected.length) return []
+    const effective = tops(target).layers
+    const update = (property: 'visible' | 'locked', value: boolean) => {
+      void userOps(b.id, selected.filter(layer => layer[property] !== value)
+        .map(layer => ({ op: 'set', layer: layer.id, props: { [property]: value } })))
+    }
+    const actions = {
+      rename: () => {
+        select({ ...target })
+        setRenaming(selected[0].id)
+      },
+      duplicate: () => void duplicate(),
+      delete: remove,
+      group: () => void group(),
+      ungroup: () => void ungroup(),
+      visible: () => update('visible', selected.every(layer => !layer.visible)),
+      locked: () => update('locked', !selected.every(layer => layer.locked)),
+      forward: () => arrange('forward'),
+      backward: () => arrange('backward'),
+      component: () => void createComponent(),
+      mask: () => void mask(),
+      unmask
+    }
+    return layerMenu(selected, groupTargets(b, target.ids).length > 0).map(({ label, id, enabled }) => {
+      if (id === '-') return { label, sep: true }
+      if (id === 'component') enabled ||= effective.length === 1
+      if (id === 'unmask') enabled = effective.some(({ layer }) => layer.type === 'group' && !!layer.clip)
+      if (id === 'forward' || id === 'backward') enabled &&= moveRowOps(b, target.ids, id).length > 0
+      return { label, disabled: !enabled, run: command(actions[id]) }
+    })
+  }
   /** Escape: out of the group entered (selecting it), else nothing selected. */
   const escape = () => {
     const s = selRef.current
@@ -888,6 +953,7 @@ export default function DesignEditor(props: EditorProps) {
   useEffect(() => {
     if (!props.active) return
     const k = (e: KeyboardEvent) => {
+      if (context) return
       if (typing(e.target)) return
       const L = live.current
       const mod = e.ctrlKey || e.metaKey
@@ -947,7 +1013,7 @@ export default function DesignEditor(props: EditorProps) {
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [props.active])
+  }, [props.active, context])
 
   // ---------- the handle the shell and agents use ----------
   /** The first artboard as a PNG thumbnail, THUMBNAIL_SIDE px on its long side, drawn as the canvas draws it. */
@@ -1215,7 +1281,10 @@ export default function DesignEditor(props: EditorProps) {
             design={file.design}
             board={board}
             sel={sel}
+            renaming={renaming}
+            onRename={setRenaming}
             onSelect={select}
+            onContextMenu={openContext}
             onBoard={id => select({ board: id, ids: [], scope: null })}
             onSet={(ids, p) => void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })))}
             onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: [{ op: 'set', layerIds: ids, props: p }] }])}
@@ -1260,6 +1329,8 @@ export default function DesignEditor(props: EditorProps) {
                 onSay={say}
                 scroller={scroller}
                 onSelect={select}
+                contextOpen={!!context}
+                onContextMenu={openContext}
                 onOps={userOps}
                 texts={texts}
                 onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
@@ -1321,6 +1392,7 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
+      {props.active && context && <ContextMenu at={context.at} items={contextItems(context.target)} onClose={() => setContext(null)} />}
       {msg && (
         <div className="toast" role="status">
           {msg}

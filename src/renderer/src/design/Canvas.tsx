@@ -72,6 +72,8 @@ interface Props {
   onSay(message: string): void
   scroller: React.RefObject<HTMLDivElement | null>
   onSelect(sel: Sel): void
+  contextOpen: boolean
+  onContextMenu(e: React.MouseEvent, target: Sel): void
   /** Applies ops the person made on one artboard as one undo step; settles once they're in. */
   onOps(board: string, ops: CanvasOps): Promise<unknown>
   /** The editor's text sessions: the canvas starts them, shows them and feeds them what's typed. */
@@ -1151,6 +1153,7 @@ export function Canvas(p: Props) {
   useEffect(() => {
     if (!nodes) return
     const key = (e: KeyboardEvent) => {
+      if (pr.current.contextOpen) return
       const t = e.target as HTMLElement | null
       if (nodeDrag.current || e.altKey || e.ctrlKey || e.metaKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '')))) return
       if (e.key === 'Escape') setNodes(null)
@@ -1566,6 +1569,28 @@ export function Canvas(p: Props) {
     startMarquee(e, board, null, [], before)
   }
 
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (cur()) return
+    if (stopDrag.current) {
+      e.preventDefault()
+      return
+    }
+    const P = pr.current
+    const over = boardAt(e.clientX, e.clientY)
+    const board = over ?? P.sel.board
+    const b = boardOf(board)
+    if (!b) return
+    const same = board === P.sel.board
+    const scope = same ? P.sel.scope : null
+    const hit = over ? hitTest(b, toBoard(board, e.clientX, e.clientY), {
+      scope, tolerance: REACH / P.zoom, fonts: P.fonts, includeLocked: true, preferred: same ? P.sel.ids : undefined
+    }) : null
+    const target = hit ? (
+      same && P.sel.ids.includes(hit.id) ? P.sel : { board, ids: [hit.id], scope: parentOf(committed(board), hit.id) }
+    ) : { board, ids: [], scope }
+    P.onContextMenu(e, target)
+  }
+
   // A double-click on a group enters it, selecting the layer inside under the pointer. On a text layer it edits it, the
   // caret under the pointer; on a path it edits its points; in the text being edited it selects a word.
   const onDoubleClick = (e: React.MouseEvent) => {
@@ -1670,6 +1695,7 @@ export function Canvas(p: Props) {
       ref={rowRef}
       style={{ padding: p.pad, gap: p.gap, visibility: p.ready ? undefined : 'hidden' }}
       onPointerDown={onPointerDown}
+      onContextMenu={onContextMenu}
       onPointerMove={penHover}
       onMouseDown={e => {
         // the middle button doesn't autoscroll, and a press placing the caret keeps focus in the text

@@ -176,15 +176,15 @@ function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, in
 }
 
 /**
- * The topmost visible, unlocked layer that draws under `pt`, with the groups holding it (outermost first, the layer
+ * The topmost visible layer that draws under `pt`, with the groups holding it (outermost first, the layer
  * last). A clipping group's mask isn't drawn, and what the group holds only shows inside it.
  */
-function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource): Layer[] | null {
+function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource, includeLocked = false): Layer[] | null {
   const index = layerIndex(board.layers)
   const go = (list: Layer[], outer: Matrix): Layer[] | null => {
     for (let i = list.length - 1; i >= 0; i--) {
       const l = list[i]
-      if (!l || !l.visible || l.locked) continue
+      if (!l || !l.visible || (l.locked && !includeLocked)) continue
       const m = multiply(outer, ownMatrix(l))
       if (l.type === 'group') {
         let kids = Array.isArray(l.children) ? l.children : []
@@ -209,10 +209,13 @@ function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource): L
  * `fonts`, text along a path also catches on its glyphs.
  */
 export function hitTest(
-  board: Artboard, pt: Point, opts: { scope?: string | null; tolerance?: number; fonts?: FontSource } = {}
+  board: Artboard, pt: Point,
+  opts: { scope?: string | null; tolerance?: number; fonts?: FontSource; includeLocked?: boolean; preferred?: string[] } = {}
 ): Layer | null {
-  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts)
+  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts, opts.includeLocked)
   if (!chain) return null
+  const preferred = chain.findLast(layer => opts.preferred?.includes(layer.id))
+  if (preferred) return preferred
   const i = opts.scope ? chain.findIndex(l => l.id === opts.scope) : -1
   return i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0]
 }

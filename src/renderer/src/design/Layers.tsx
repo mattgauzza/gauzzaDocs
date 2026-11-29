@@ -51,7 +51,10 @@ interface Props {
   design: Design
   board: Artboard
   sel: Sel
+  renaming: string | null
+  onRename(id: string | null): void
   onSelect(sel: Sel): void
+  onContextMenu(e: React.MouseEvent, target: Sel): void
   onBoard(id: string): void
   onSet(ids: string[], props: Record<string, unknown>): void
   onSetMany(ids: string[], props: Record<string, unknown>): void
@@ -105,7 +108,7 @@ function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onC
  */
 export function Layers(p: Props) {
   const [open, setOpen] = useState<Set<string>>(() => new Set())
-  const [renaming, setRenaming] = useState<string | null>(null)
+  const { renaming, onRename } = p
   const [drop, setDrop] = useState<{ id: string; zone: Zone } | null>(null)
   const dragging = useRef<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -206,7 +209,11 @@ export function Layers(p: Props) {
           style={{ paddingLeft: 6 + depth * 14 }}
           draggable={renaming !== l.id}
           onClick={e => pick(e, l, parent)}
-          onDoubleClick={() => setRenaming(l.id)}
+          onDoubleClick={() => onRename(l.id)}
+          onContextMenu={e => {
+            if ((e.target as Element).closest('input')) return
+            p.onContextMenu(e, on ? p.sel : { board: p.board.id, ids: [l.id], scope: parent })
+          }}
           onDragStart={e => {
             dragging.current = l.id
             e.dataTransfer.effectAllowed = 'move'
@@ -262,7 +269,7 @@ export function Layers(p: Props) {
               }}
               onBlur={e => {
                 const name = e.target.value.trim()
-                setRenaming(null)
+                onRename(null)
                 if (name && name !== l.name) p.onSet([l.id], { name })
               }}
             />

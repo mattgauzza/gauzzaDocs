@@ -45,6 +45,37 @@ export function groupTargets(board: Artboard, ids: string[]): string[] {
   return targets.size >= 2 && parents.size === 1 ? ids.filter(id => targets.has(id)) : []
 }
 
+type LayerAction = 'rename' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'visible' | 'locked'
+  | 'forward' | 'backward' | 'component' | 'mask' | 'unmask'
+
+export function layerMenu(sel: Layer[], siblings: boolean): { label: string; id: LayerAction | '-'; enabled: boolean }[] {
+  const any = sel.length > 0
+  const one = sel.length === 1
+  const canGroup = sel.length >= 2 && siblings
+  const group = sel.some(layer => layer.type === 'group')
+  const show = sel.every(layer => !layer.visible)
+  const unlock = sel.every(layer => layer.locked)
+  const sep = { id: '-', label: '', enabled: false } as const
+  return [
+    { id: 'rename', label: 'Rename', enabled: one },
+    { id: 'duplicate', label: 'Duplicate', enabled: any },
+    { id: 'delete', label: 'Delete', enabled: any },
+    sep,
+    { id: 'group', label: 'Group', enabled: canGroup },
+    { id: 'ungroup', label: 'Ungroup', enabled: group },
+    sep,
+    { id: 'visible', label: show ? 'Show' : 'Hide', enabled: any },
+    { id: 'locked', label: unlock ? 'Unlock' : 'Lock', enabled: any },
+    sep,
+    { id: 'forward', label: 'Bring forward', enabled: any },
+    { id: 'backward', label: 'Send backward', enabled: any },
+    sep,
+    { id: 'component', label: 'Create component', enabled: one || canGroup },
+    { id: 'mask', label: 'Use as mask', enabled: canGroup },
+    { id: 'unmask', label: 'Release mask', enabled: sel.some(layer => layer.type === 'group' && !!layer.clip) }
+  ]
+}
+
 export const ARRANGE_KEYS: { code: 'BracketRight' | 'BracketLeft'; shift: boolean; to: ArrangeDirection }[] = [
   { code: 'BracketRight', shift: false, to: 'forward' },
   { code: 'BracketRight', shift: true, to: 'front' },
