@@ -184,7 +184,7 @@ test('offline read measures with packed fonts and stored outlines, never listing
   assert.match(line('Packed'), /  overflow$/)
   assert.doesNotMatch(line('Packed'), /missing font/)
   // the same rule as live: its font isn't installed here, so it says so even though outlines draw it
-  assert.match(line('Outlined'), /missing font/)
+  assert.match(line('Outlined'), /missing font.*overflow$/)
   assert.match(line('Gone'), /missing font/)
   assert.doesNotMatch(line('Roomy'), /overflow|missing font/)
 })

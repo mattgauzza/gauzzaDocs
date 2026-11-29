@@ -616,15 +616,10 @@ function busyGraph(n: number) {
 
 test('layoutDiagram runs ELK on a thread of its own: the calling thread keeps answering while it lays out', async () => {
   await layoutDiagram(busyGraph(3)) // started, so starting isn't timed
-  let ticks = 0
-  let gap = 0
-  let last = performance.now()
+  const at: number[] = []
   let going = true
   const tick = () => {
-    const now = performance.now()
-    gap = Math.max(gap, now - last)
-    last = now
-    ticks++
+    at.push(performance.now())
     if (going) setImmediate(tick)
   }
   setImmediate(tick)
@@ -633,8 +628,15 @@ test('layoutDiagram runs ELK on a thread of its own: the calling thread keeps an
   const took = performance.now() - t0
   going = false
   assert.equal(out.children!.length, 300)
-  assert.ok(ticks > 0, 'a callback ran before the layout came back')
-  assert.ok(gap < Math.max(100, took / 3), `the thread stalled ${Math.round(gap)} ms of a ${Math.round(took)} ms layout`)
+  // No absolute time: the calling thread must have run in most quarters of the layout. A layout on this thread blocks
+  // it from just after the start to just before the end, so it runs in two quarters at most (the first and the last);
+  // off the thread it runs in all four, and one quarter is spared for a busy runner that doesn't schedule it for a while.
+  const during = at.filter(t => t > t0 && t < t0 + took)
+  const quarters = new Set(during.map(t => Math.min(3, Math.floor(((t - t0) / took) * 4))))
+  const edges = [t0, ...during, t0 + took]
+  let gap = 0
+  for (let i = 1; i < edges.length; i++) gap = Math.max(gap, edges[i] - edges[i - 1])
+  assert.ok(quarters.size >= 3, `the thread ran in quarters ${[...quarters].sort().join(', ') || 'none'} of a ${Math.round(took)} ms layout (longest stall ${Math.round(gap)} ms)`)
 })
 
 test('a layout past the time limit stops ELK and fails in plain words, and the next one works', async () => {

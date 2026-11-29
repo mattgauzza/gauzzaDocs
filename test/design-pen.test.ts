@@ -98,7 +98,7 @@ test('data written by hand: quadratics become cubics, arcs convert, and a line b
   samePoint(q[0].anchors[0].out, [100 / 3, 200 / 3])
   samePoint(q[0].anchors[1].in, [200 / 3, 200 / 3])
   const arc = anchorsOf('M0 0A50 50 0 0 1 100 0', { x: 0, y: 0 })!
-  assert.ok(arc[0].anchors.length >= 2 && arc[0].anchors.every(p => p.out || p.in || true))
+  assert.ok(arc[0].anchors.length >= 2)
   assert.ok(arc[0].anchors.some(p => p.out || p.in), 'an arc has handles')
   const sq = anchorsOf('M0 0L10 0L10 10L0 0Z', { x: 0, y: 0 })!
   assert.equal(sq[0].closed, true)
@@ -174,7 +174,7 @@ test('deleting the middle of three anchors leaves two', () => {
 test('editing a turned path keeps the anchors you did not touch where they were drawn', () => {
   const layer = { x: 100, y: 50, width: 200, height: 100, rotation: 30, scaleX: 1.5, scaleY: 1 }
   const old = ownMatrix({ ...layer } as unknown as PathLayer)
-  const subs = anchorsOf('M0 0L200 0L200 100L0 100Z', layer && { x: layer.x, y: layer.y })!
+  const subs = anchorsOf('M0 0L200 0L200 100L0 100Z', { x: layer.x, y: layer.y })!
   const before = subs[0].anchors
   const moved = moveAnchor(before, 2, [340, 190])
   const cx = layer.x + layer.width / 2
@@ -254,7 +254,8 @@ test('a node edit of a path whose data sits off its origin (an import) keeps the
 test('setting d with a size that does not fit it still scales, as before', async () => {
   const { file, board } = fresh()
   const added = await applyDesignOp(file, { op: 'add', artboard: board, type: 'path', props: { name: 'P', d: 'M0 0L10 10' } }, services)
-  const r = await applyDesignOp(added.file!, { op: 'set', artboard: board, layer: 'P', props: { width: 20 } }, services)
+  // new data 10 wide given with a width of 20: it doesn't fill that width, so it's scaled to it
+  const r = await applyDesignOp(added.file!, { op: 'set', artboard: board, layer: 'P', props: { d: 'M0 0L10 10', width: 20 } }, services)
   assert.equal((r.file!.design.artboards[0].layers[0] as PathLayer).d, 'M0 0L20 10')
 })
 
