@@ -6,6 +6,16 @@ import type { Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import { TOOLS, TOOL_KEYS, TOOL_LABELS, type Tool, boardInView, handlesFor, parentSpace, shapeFromDrag } from '../src/renderer/src/design/tools'
 import { corners, placeAll } from '../src/renderer/src/design/selection'
+import { ICONS as ICON_MARKUP } from '../src/shared/design/icons'
+import { PEN_ICON } from '../src/renderer/src/design/ToolStrip'
+
+test('the pen tool draws the pen-tool nib', () => {
+  const nib = ICON_MARKUP['pen-tool']
+  assert.equal(typeof nib, 'string')
+  assert.ok(nib.length > 0)
+  assert.ok(nib.includes('<path'))
+  assert.equal(PEN_ICON, nib)
+})
 
 // The drawing tools' pure part: which key picks which tool, and the shape a drag (or a click) draws.
 
