@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Point } from '../src/shared/design/geometry'
+import { parsePath, pathMeasure, pathToString, transformPath, translate } from '../src/shared/design/path'
 import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth,
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, nodePathProps, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth,
   toLayerPath
 } from '../src/renderer/src/design/pen'
-import { apply, ownMatrix } from '../src/renderer/src/design/selection'
+import { fitPencilPath } from '../src/renderer/src/design/tools'
+import { apply, ownMatrix, placeAll } from '../src/renderer/src/design/selection'
 import { TextSessions } from '../src/renderer/src/design/textSession'
 
 // The pen's pure part: anchors with handles to path data in a layer's own box, and back; and the edits made to them.
@@ -466,4 +468,50 @@ test('undoing an insertion clears the selected index before it can target an end
   const undone = selectedPointOn(selected, before)
   assert.equal(undone, null)
   assert.equal(selectedPointOn(undone, after), null)
+})
+
+test('splitting and moving points on a magnified Pencil path preserves local precision through set', async () => {
+  const design = newDesign('instagram')
+  const board = design.artboards[0]
+  let file: DesignFile = { design, assets: {} }
+  const grouped = await applyDesignOp(file, { op: 'add', type: 'group', props: { name: 'Magnified', scaleX: 10000, scaleY: 10000 } }, {})
+  file = grouped.file!
+  const parent = file.design.artboards[0].layers[0].id
+  const start = { x: 201.3, y: 307.3 }
+  const end = { x: 221.3, y: 307.3 }
+  const fitted = fitPencilPath([start, end], 2.5, [0.0001, 0, 0, 0.0001, 0, 0])!
+  const added = await applyDesignOp(file, { op: 'add', type: 'path', parent, props: fitted }, {})
+  file = added.file!
+  const placedPath = () => placeAll(file.design.artboards[0].layers, board).find(q => q.layer.type === 'path')!
+  const getSubs = (q: ReturnType<typeof placedPath>) => anchorsOf((q.layer as PathLayer).d, q.box)!
+  const measure = (q: ReturnType<typeof placedPath>) => {
+    const local = transformPath(parsePath((q.layer as PathLayer).d), translate(q.box.x, q.box.y))
+    return pathMeasure(pathToString(transformPath(local, q.matrix)))!
+  }
+  const before = placedPath()
+  const split = insertAnchor(getSubs(before)[0], 0, 0.5)
+  const edited = await applyDesignOp(file, { op: 'set', layer: before.layer.id, props: nodePathProps(before, [split], true) }, {})
+  file = edited.file!
+  const after = placedPath()
+  assert.deepEqual(after.box, before.box)
+  assert.equal(getSubs(after)[0].anchors.length, 3)
+  const curve = measure(after)
+  near(curve.length, 20)
+  near(curve.at(0).x, start.x)
+  near(curve.at(0).y, start.y)
+  near(curve.at(curve.length).x, end.x)
+  near(curve.at(curve.length).y, end.y)
+
+  const sub = getSubs(after)[0]
+  const moved = moveAnchor(sub.anchors, 1, [0.02113, 0.03114])
+  const changed = await applyDesignOp(file, { op: 'set', layer: after.layer.id, props: nodePathProps(after, [{ ...sub, anchors: moved }]) }, {})
+  file = changed.file!
+  const movedCurve = measure(placedPath())
+  near(movedCurve.at(0).x, start.x)
+  near(movedCurve.at(0).y, start.y)
+  near(movedCurve.at(movedCurve.length).x, end.x)
+  near(movedCurve.at(movedCurve.length).y, end.y)
+  const middle = getSubs(placedPath())[0].anchors[1]
+  near(middle.x * 10000, 211.3)
+  near(middle.y * 10000, 311.4)
 })

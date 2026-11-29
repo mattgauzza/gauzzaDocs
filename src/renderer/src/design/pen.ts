@@ -1,6 +1,9 @@
-import type { Box, Point } from '../../../shared/design/geometry'
-import { type Seg, parsePath, pathBounds, pathToString, transformPath, withoutArcs } from '../../../shared/design/path'
-import { type Matrix, apply, invert } from './selection'
+import { type Box, type Point, boxOf } from '../../../shared/design/geometry'
+import { type Seg, parsePath, parseTransform, pathBounds, pathToString, transformPath, translate, withoutArcs } from '../../../shared/design/path'
+import { transformOf } from '../../../shared/design/render'
+import { num } from '../../../shared/design/text'
+import type { Layer } from '../../../shared/design/types'
+import { IDENTITY, type Matrix, type Placed, apply, invert, multiply, ownMatrix } from './selection'
 
 // The pen's pure part: anchors with handles, the path data they make in a layer's own box, the anchors back from path
 // data, and the edits made to them. No DOM. Points are in whatever space the caller keeps them (the canvas uses the
@@ -54,6 +57,17 @@ export function layerPathOf(subs: Sub[]): LayerPath {
   return { x, y, width: r3(b.w), height: r3(b.h), d: pathToString(transformPath(segs, [1, 0, 0, 1, -x, -y])) }
 }
 
+/**
+ * The renderer emits path x and y in hundredths. Store any fractional remainder in the curves and give the path
+ * a box that contains them. Keep the controls' precision so a parent transform does not magnify rounding errors.
+ */
+export function preciseLayerPath(segs: Seg[], fullPrecision = true): LayerPath {
+  const b = pathBounds(segs) ?? { x: 0, y: 0, w: 0, h: 0 }
+  const x = Math.floor(b.x * 100) / 100
+  const y = Math.floor(b.y * 100) / 100
+  return { x, y, width: b.x + b.w - x, height: b.y + b.h - y, d: pathToString(transformPath(segs, translate(-x, -y)), fullPrecision ? String : undefined) }
+}
+
 /** The layer one subpath makes. */
 export const toLayerPath = (anchors: Anchor[], closed: boolean): LayerPath => layerPathOf([{ anchors, closed }])
 
@@ -62,13 +76,51 @@ export const toLayerPath = (anchors: Anchor[], closed: boolean): LayerPath => la
  * `from` of its old box. A new box has a new center, and the turn is about that, so the whole path would slip; the
  * anchors are shifted by exactly the slip, so every anchor not touched stays where it is drawn.
  */
-export function layerPathKeeping(subs: Sub[], linear: [number, number, number, number], from: Point): LayerPath {
-  const first = layerPathOf(subs)
+export function layerPathKeeping(subs: Sub[], linear: [number, number, number, number], from: Point, precise = false): LayerPath {
+  const path = precise ? (paths: Sub[]) => preciseLayerPath(pathSegs(paths)) : layerPathOf
+  const first = path(subs)
   const [dx, dy] = [first.x + first.width / 2 - from[0], first.y + first.height / 2 - from[1]]
   const [a, b, c, d] = linear
   const [sx, sy] = [(a - 1) * dx + c * dy, b * dx + (d - 1) * dy]
-  if (Math.abs(sx) < 1e-6 && Math.abs(sy) < 1e-6) return first
-  return layerPathOf(subs.map(s => ({ ...s, anchors: mapAnchors(s.anchors, ([x, y]) => [x + sx, y + sy]) })))
+  if (precise ? sx === 0 && sy === 0 : Math.abs(sx) < 1e-6 && Math.abs(sy) < 1e-6) return first
+  return path(subs.map(s => ({ ...s, anchors: mapAnchors(s.anchors, ([x, y]) => [x + sx, y + sy]) })))
+}
+
+/** The composed transform the SVG renderer actually writes for this chain. */
+export function renderedTransform(layers: Layer[]): Matrix {
+  return layers.reduce((m, layer) => multiply(m, parseTransform(transformOf(layer)) ?? IDENTITY), IDENTITY)
+}
+
+function needsPreciseNodes(q: Placed): boolean {
+  if (q.layer.type !== 'path') return false
+  const [a, b, c, d] = q.matrix
+  // Past 10x, three-decimal local rounding can change the artboard fit's hundredths.
+  return Math.max(Math.hypot(a, b), Math.hypot(c, d)) > 10 ||
+    parsePath(q.layer.d).some(seg => seg.v.some(v => Math.abs(v - r3(v)) > 1e-9))
+}
+
+/** Maps anchors to the curve as drawn, accounting for the origin the renderer emitted. */
+export function nodeMatrix(q: Placed): Matrix {
+  if (!needsPreciseNodes(q)) return q.matrix
+  const { x, y } = q.box
+  return multiply(renderedTransform([...q.ancestors, q.layer]), translate(Number(num(x)) - x, Number(num(y)) - y))
+}
+
+/** The props a node edit writes. A split preserves the existing box and transform of a precise path. */
+export function nodePathProps(q: Placed, subs: Sub[], split = false): Pick<LayerPath, 'd'> & Partial<LayerPath> {
+  const precise = needsPreciseNodes(q)
+  if (precise && split) {
+    const { x, y } = q.box
+    return { d: pathToString(transformPath(pathSegs(subs), translate(-x, -y)), String) }
+  }
+  const m = ownMatrix(q.layer)
+  const b = boxOf(q.layer)
+  const dx = Number(num(b.x)) - b.x
+  const dy = Number(num(b.y)) - b.y
+  const drawn = precise && (dx || dy)
+    ? subs.map(s => ({ ...s, anchors: mapAnchors(s.anchors, ([x, y]) => [x + dx, y + dy]) }))
+    : subs
+  return layerPathKeeping(drawn, [m[0], m[1], m[2], m[3]], [b.x + b.w / 2, b.y + b.h / 2], precise)
 }
 
 /** Every point of the anchors (positions and handles) through `f`. */

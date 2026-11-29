@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, layerIndex } from '../../../shared/design/geometry'
-import { IDENTITY, parsePath, parseTransform, pathToString, transformPath } from '../../../shared/design/path'
-import { type RenderOptions, designToSvg, transformOf } from '../../../shared/design/render'
+import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
+import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
@@ -17,8 +17,8 @@ import {
   placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
-  type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, mapAnchors,
-  moveAnchor, moveHandle, pathSegs, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth, toLayerPath
+  type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, mapAnchors, nodeMatrix, nodePathProps,
+  moveAnchor, moveHandle, pathSegs, penPress, pointPress, renderedTransform, segmentAt, selectedPointOn, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
 import { drawTarget } from './layerRows'
@@ -1023,9 +1023,7 @@ export function Canvas(p: Props) {
     const P = pr.current
     const board = b.id
     const group = drawingGroup(b)
-    const rendered = group && [...group.ancestors, group.layer].reduce(
-      (matrix, layer) => multiply(matrix, parseTransform(transformOf(layer)) ?? IDENTITY), IDENTITY
-    )
+    const rendered = group && renderedTransform([...group.ancestors, group.layer])
     const toParent = rendered ? invert(rendered) : null
     const parent = toParent ? group!.layer.id : null
     const { size, smoothing } = P.pencil
@@ -1086,20 +1084,8 @@ export function Canvas(p: Props) {
   }
 
   // ---------- editing a path by its points: anchors and handles drawn through the layer's matrix ----------
-  /** A path's own matrix as a turn and scale about its box center: what a node edit keeps still (pen.ts layerPathKeeping). */
-  const keeping = (l: Layer): { linear: [number, number, number, number]; from: Point } => {
-    const m = ownMatrix(l)
-    const b = boxOf(l)
-    return { linear: [m[0], m[1], m[2], m[3]], from: [b.x + b.w / 2, b.y + b.h / 2] }
-  }
   /** A path's subpaths in the space its x and y are read in. */
   const subsOf = (l: Layer): Sub[] | null => (l.type === 'path' ? anchorsOf(l.d, { x: fin(l.x, 0), y: fin(l.y, 0) }) : null)
-  /** The props one node edit sets: the new data and its box. */
-  const nodeProps = (l: Layer, subs: Sub[]) => {
-    const k = keeping(l)
-    const lp = layerPathKeeping(subs, k.linear, k.from)
-    return { d: lp.d, x: lp.x, y: lp.y, width: lp.width, height: lp.height }
-  }
   /** Starts editing the points of a path layer (selecting it). */
   const startNodes = (board: string, id: string, file?: DesignFile) => {
     const placed = committed(board, file)
@@ -1124,7 +1110,7 @@ export function Canvas(p: Props) {
       current?.session === session && nodeSelection.current === selection ? { ...current, sel: chosen } : current)
   }
 
-  const changeNode = (nd: Nodes, change: (q: Placed, subs: Sub[]) => { s: number; i: number; next: Sub } | null) => {
+  const changeNode = (nd: Nodes, change: (q: Placed, subs: Sub[]) => { s: number; i: number; next: Sub; split?: boolean } | null) => {
     const selection = nodeSelection.current
     let chosen: Nodes['sel'] = null
     void pr.current.onOps(nd.board, file => {
@@ -1134,7 +1120,7 @@ export function Canvas(p: Props) {
       const edit = change(q, subs)
       if (!edit || edit.next === subs[edit.s]) return []
       const { s, i, next } = edit
-      const props = nodeProps(q.layer, subs.map((sub, k) => (k === s ? next : sub)))
+      const props = nodePathProps(q, subs.map((sub, k) => (k === s ? next : sub)), edit.split)
       chosen = { s, i, d: props.d }
       return [{ op: 'set', layer: nd.id, props }]
     }).then(result => {
@@ -1174,7 +1160,8 @@ export function Canvas(p: Props) {
     const nd = nodesRef.current
     const l = q.layer
     if (!nd || l.type !== 'path') return
-    const inv = invert(q.matrix)
+    const matrix = nodeMatrix(q)
+    const inv = invert(matrix)
     const subs = subsOf(l)
     const b = boardOf(board)
     if (!inv || !subs || !b) return
@@ -1184,9 +1171,9 @@ export function Canvas(p: Props) {
     const start = toBoard(board, e.clientX, e.clientY)
     const grabbed = part === 'anchor' ? ([subs[s].anchors[i].x, subs[s].anchors[i].y] as Point) : subs[s].anchors[i][part]
     if (!grabbed) return
-    const held = apply(q.matrix, grabbed)
+    const held = apply(matrix, grabbed)
     const targets = targetsOf(b, new Set([l.id]))
-    let props: ReturnType<typeof nodeProps> | null = null
+    let props: ReturnType<typeof nodePathProps> | null = null
     nodeDrag.current = true
     track(
       ev => {
@@ -1202,7 +1189,7 @@ export function Canvas(p: Props) {
         const p = apply(inv, to)
         const a = subs[s].anchors
         const moved = part === 'anchor' ? moveAnchor(a, i, p) : moveHandle(a, i, part, p, !ev.altKey && isSmooth(a[i]))
-        const next = nodeProps(l, subs.map((x, k) => (k === s ? { ...x, anchors: moved } : x)))
+        const next = nodePathProps(q, subs.map((x, k) => (k === s ? { ...x, anchors: moved } : x)))
         props = next
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])))
       },
@@ -1241,7 +1228,7 @@ export function Canvas(p: Props) {
       if (!current || current.locked || !sameNodePath(q, current)) return []
       const left = subs.map((x, k) => (k === s ? { ...x, anchors: deleteAnchor(x.anchors, i) } : x)).filter(x => x.anchors.length >= 2)
       removedLayer = !left.length
-      return removedLayer ? [{ op: 'delete', layer: nd.id }] : [{ op: 'set', layer: nd.id, props: nodeProps(current.layer, left) }]
+      return removedLayer ? [{ op: 'delete', layer: nd.id }] : [{ op: 'set', layer: nd.id, props: nodePathProps(current, left) }]
     }).then(result => {
       if (result) setNodes(current =>
         current?.session === nd.session && nodeSelection.current === selection ? (removedLayer ? null : { ...current, sel: null }) : current)
@@ -1635,15 +1622,15 @@ export function Canvas(p: Props) {
       if (q && !q.locked && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         const subs = subsOf(q.layer)
         const zoom = P.zoom
-        if (subs && segmentAt(subs, pt, zoom, q.matrix) && pointPress(false, false, true, e.altKey, false) === 'insert') {
+        if (subs && segmentAt(subs, pt, zoom, nodeMatrix(q)) && pointPress(false, false, true, e.altKey, false) === 'insert') {
           startMove(e, board, [editing.id], {
             click: () => {
               if (nodesRef.current?.session !== editing.session) return
               changeNode(editing, (current, paths) => {
-                const hit = segmentAt(paths, pt, zoom, current.matrix)
+                const hit = segmentAt(paths, pt, zoom, nodeMatrix(current))
                 if (!hit) return null
                 const { sub: s, seg, t } = hit
-                return { s, i: seg + 1, next: insertAnchor(paths[s], seg, t) }
+                return { s, i: seg + 1, next: insertAnchor(paths[s], seg, t), split: true }
               })
             },
             drag: () => {
@@ -1784,6 +1771,7 @@ export function Canvas(p: Props) {
 
   /** The path whose points are being edited, as drawn now (a drag's preview too), and its subpaths. */
   const nodeQ = nodes ? placedBy.get(nodes.board)?.get(nodes.id) : undefined
+  const nodeEditMatrix = nodeQ ? nodeMatrix(nodeQ) : null
   const nodeSubs = nodeQ?.layer.type === 'path' && !nodeQ.locked ? subsOf(nodeQ.layer) : null
   const nodeData = useMemo(() => {
     if (!nodes) return undefined
@@ -1971,18 +1959,18 @@ export function Canvas(p: Props) {
                     })}
                   </>
                 )}
-                {nodes?.board === a.id && nodeQ && nodeSubs &&
+                {nodes?.board === a.id && nodeQ && nodeEditMatrix && nodeSubs &&
                   nodeSubs.map((sub, si) => (
                     <g key={si}>
-                      <path className="de-pen-line" d={pathToString(transformPath(pathSegs([sub]), [nodeQ.matrix[0] * z, nodeQ.matrix[1] * z, nodeQ.matrix[2] * z, nodeQ.matrix[3] * z, nodeQ.matrix[4] * z, nodeQ.matrix[5] * z]))} />
+                      <path className="de-pen-line" d={pathToString(transformPath(pathSegs([sub]), [nodeEditMatrix[0] * z, nodeEditMatrix[1] * z, nodeEditMatrix[2] * z, nodeEditMatrix[3] * z, nodeEditMatrix[4] * z, nodeEditMatrix[5] * z]))} />
                       {sub.anchors.map((q, i) => {
                         const chosen = nodeSel?.s === si && nodeSel.i === i
-                        const [x, y] = apply(nodeQ.matrix, [q.x, q.y])
+                        const [x, y] = apply(nodeEditMatrix, [q.x, q.y])
                         return (
                           <g key={i}>
                             {chosen && [['in', q.in], ['out', q.out]].map(([which, h]) => {
                               if (!h) return null
-                              const [hx, hy] = apply(nodeQ.matrix, h as Point)
+                              const [hx, hy] = apply(nodeEditMatrix, h as Point)
                               return (
                                 <g key={which as string}>
                                   <line className="de-node-arm" x1={x * z} y1={y * z} x2={hx * z} y2={hy * z} />
