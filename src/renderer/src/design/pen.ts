@@ -169,6 +169,102 @@ export function isSmooth(p: Anchor): boolean {
   return scale > 0 && Math.abs(ax * by - ay * bx) <= 1e-3 * scale && ax * bx + ay * by < 0
 }
 
+/** The cubic of segment `seg` of a sub (from anchor seg to the next, wrapping when closed): its four points. */
+function segPoints(sub: Sub, seg: number): [Point, Point, Point, Point] {
+  const [p, q] = [sub.anchors[seg], sub.anchors[(seg + 1) % sub.anchors.length]]
+  return [at(p), p.out ?? at(p), q.in ?? at(q), at(q)]
+}
+
+const lerp = (a: Point, b: Point, t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+const cubicPoint = (c: [Point, Point, Point, Point], t: number): Point => {
+  const [ab, bc, cd] = [lerp(c[0], c[1], t), lerp(c[1], c[2], t), lerp(c[2], c[3], t)]
+  return lerp(lerp(ab, bc, t), lerp(bc, cd, t), t)
+}
+
+/**
+ * The point of the subpaths' segments nearest `pt` within `tolerance`: which sub and segment (segment i runs from anchor
+ * i to i+1; a closed sub's closing segment is the last), the parameter t on it, and the distance. Each segment is sampled
+ * at 64 steps and the best t refined by 8 bisection steps. null when nothing is that near.
+ */
+export function nearestSegment(subs: Sub[], pt: Point, tolerance: number): { sub: number; seg: number; t: number; dist: number } | null {
+  let best: { sub: number; seg: number; t: number; dist: number } | null = null
+  subs.forEach((sub, si) => {
+    const n = sub.anchors.length
+    const count = sub.closed && n > 1 ? n : n - 1
+    for (let seg = 0; seg < count; seg++) {
+      const c = segPoints(sub, seg)
+      const d = (t: number): number => {
+        const q = cubicPoint(c, t)
+        return Math.hypot(q[0] - pt[0], q[1] - pt[1])
+      }
+      let [bt, bd] = [0, d(0)]
+      for (let k = 1; k <= 64; k++) {
+        const dk = d(k / 64)
+        if (dk < bd) [bt, bd] = [k / 64, dk]
+      }
+      let step = 1 / 64
+      for (let k = 0; k < 8; k++) {
+        const [lo, hi] = [Math.max(0, bt - step), Math.min(1, bt + step)]
+        const [dl, dh] = [d(lo), d(hi)]
+        if (dl < bd && dl <= dh) [bt, bd] = [lo, dl]
+        else if (dh < bd) [bt, bd] = [hi, dh]
+        step /= 2
+      }
+      if (bd <= tolerance && (!best || bd < best.dist)) best = { sub: si, seg, t: bt, dist: bd }
+    }
+  })
+  return best
+}
+
+/**
+ * The sub with a new anchor on segment `seg` at `t`: the cubic is split with de Casteljau (a straight segment is a cubic
+ * with its handles on its ends) and the handles of the new anchor and of its two neighbours are set from the split, so the
+ * drawn curve is unchanged. A split of a straight segment stays straight. On a closed sub's closing segment the new anchor
+ * goes last.
+ */
+export function insertAnchor(sub: Sub, seg: number, t: number): Sub {
+  const [p0, p1, p2, p3] = segPoints(sub, seg)
+  const [ab, bc, cd] = [lerp(p0, p1, t), lerp(p1, p2, t), lerp(p2, p3, t)]
+  const [abc, bcd] = [lerp(ab, bc, t), lerp(bc, cd, t)]
+  const mid = lerp(abc, bcd, t)
+  const straight = !sub.anchors[seg].out && !sub.anchors[(seg + 1) % sub.anchors.length].in
+  const anchors = sub.anchors.map(a => ({ ...a }))
+  const [a, b] = [anchors[seg], anchors[(seg + 1) % anchors.length]]
+  const fresh: Anchor = { x: mid[0], y: mid[1] }
+  if (!straight) {
+    a.out = ab
+    b.in = cd
+    fresh.in = abc
+    fresh.out = bcd
+  }
+  anchors.splice(seg + 1, 0, fresh)
+  return { ...sub, anchors }
+}
+
+/**
+ * Anchor `i` switched: smooth (or with a lone handle) becomes a corner with both handles removed; a corner becomes smooth,
+ * its handles along the line from the previous anchor to the next (an end anchor of an open sub has only its one
+ * neighbour) and a third as long as the distance to each neighbour, taken along that line.
+ */
+export function toggleSmooth(sub: Sub, i: number): Sub {
+  const p = sub.anchors[i]
+  if (p.in || p.out) {
+    const { in: _in, out: _out, ...corner } = p
+    return { ...sub, anchors: sub.anchors.map((a, k) => (k === i ? corner : a)) }
+  }
+  const n = sub.anchors.length
+  const prev = i > 0 ? sub.anchors[i - 1] : sub.closed ? sub.anchors[n - 1] : null
+  const next = i < n - 1 ? sub.anchors[i + 1] : sub.closed ? sub.anchors[0] : null
+  const [from, to] = [prev ?? p, next ?? p]
+  const len = Math.hypot(to.x - from.x, to.y - from.y)
+  if (!len || (prev === null && next === null)) return sub
+  const u: Point = [(to.x - from.x) / len, (to.y - from.y) / len]
+  const along = (q: Anchor | null): number => (q ? Math.abs((q.x - p.x) * u[0] + (q.y - p.y) * u[1]) / 3 : 0)
+  const [lin, lout] = [prev ? along(prev) : along(next), next ? along(next) : along(prev)]
+  const smooth: Anchor = { x: p.x, y: p.y, in: [p.x - u[0] * lin, p.y - u[1] * lin], out: [p.x + u[0] * lout, p.y + u[1] * lout] }
+  return { ...sub, anchors: sub.anchors.map((a, k) => (k === i ? smooth : a)) }
+}
+
 /**
  * What a pen press does: with no path under way it starts one; on the artboard the path is on it adds an anchor; on
  * another artboard it finishes that path and starts a new one at the press (Ruling 13), keeping the pen.

@@ -5,7 +5,7 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, penPress, toLayerPath
+  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, insertAnchor, nearestSegment, penPress, toggleSmooth, toLayerPath
 } from '../src/renderer/src/design/pen'
 import { apply, ownMatrix } from '../src/renderer/src/design/selection'
 import { TextSessions } from '../src/renderer/src/design/textSession'
@@ -279,4 +279,56 @@ test('a pen press on another artboard finishes the path under way and starts a n
   assert.equal(penPress(null, 'a'), 'start')
   assert.equal(penPress({ board: 'a' }, 'a'), 'add')
   assert.equal(penPress({ board: 'a' }, 'b'), 'switch')
+})
+
+const cubicAt = (p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point => {
+  const u = 1 - t
+  return [0, 1].map(k => u * u * u * p0[k] + 3 * u * u * t * p1[k] + 3 * u * t * t * p2[k] + t * t * t * p3[k]) as Point
+}
+
+test('nearestSegment finds the closest point on a segment within the tolerance', () => {
+  const subs = anchorsOf('M0 0L100 0', { x: 0, y: 0 })!
+  const hit = nearestSegment(subs, [50, 4], 6)
+  assert.ok(hit)
+  assert.equal(hit!.sub, 0)
+  assert.equal(hit!.seg, 0)
+  near(hit!.t, 0.5)
+  near(hit!.dist, 4)
+  assert.equal(nearestSegment(subs, [50, 10], 6), null)
+})
+
+test('insertAnchor splits a cubic without changing the curve', () => {
+  const sub = anchorsOf('M0 0C0 50 100 50 100 0', { x: 0, y: 0 })![0]
+  const next = insertAnchor(sub, 0, 0.5)
+  assert.equal(next.anchors.length, 3)
+  near(next.anchors[1].x, 50)
+  near(next.anchors[1].y, 37.5)
+  const [a, b, c] = next.anchors
+  for (let k = 0; k <= 20; k++) {
+    const t = k / 20
+    samePoint(cubicAt([a.x, a.y], a.out!, b.in!, [b.x, b.y], t), cubicAt([0, 0], [0, 50], [100, 50], [100, 0], t / 2))
+    samePoint(cubicAt([b.x, b.y], b.out!, c.in!, [c.x, c.y], t), cubicAt([0, 0], [0, 50], [100, 50], [100, 0], 0.5 + t / 2))
+  }
+})
+
+test('insertAnchor on the closing segment of a closed triangle keeps it closed on the same lines', () => {
+  const sub = anchorsOf('M0 0L100 0L50 100Z', { x: 0, y: 0 })![0]
+  assert.equal(sub.anchors.length, 3)
+  const next = insertAnchor(sub, 2, 0.5)
+  assert.equal(next.closed, true)
+  assert.equal(next.anchors.length, 4)
+  samePoint([next.anchors[3].x, next.anchors[3].y], [25, 50])
+  for (const a of next.anchors) assert.ok(!a.in && !a.out)
+})
+
+test('toggleSmooth makes a corner smooth along its neighbours and back to a corner', () => {
+  const sub: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 50, y: 50 }, { x: 100, y: 0 }] }
+  const smooth = toggleSmooth(sub, 1)
+  samePoint(smooth.anchors[1].in, [33.33, 50])
+  samePoint(smooth.anchors[1].out, [66.67, 50])
+  assert.equal(isSmooth(smooth.anchors[1]), true)
+  const back = toggleSmooth(smooth, 1)
+  assert.ok(!back.anchors[1].in && !back.anchors[1].out)
+  const lone = toggleSmooth({ closed: false, anchors: [{ x: 0, y: 0, out: [5, 5] }, { x: 9, y: 9 }] }, 0)
+  assert.ok(!lone.anchors[0].out)
 })
