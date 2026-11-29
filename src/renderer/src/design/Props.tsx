@@ -389,6 +389,8 @@ interface Props {
   /** Flips the selected layers in place (Shift+H and Shift+V do the same). */
   onFlip?(axis: 'x' | 'y'): void
   onEditPoints?(id: string): void
+  onEditMask?(group: string): void
+  onReleaseMask?(group: string): void
   /** Lines the selected layers up: to each other (selection) or to the artboard; one layer always goes to the artboard. */
   onAlign?(edge: AlignEdge, to: 'selection' | 'artboard'): void
   /** What several layers line up to, and a change of it (the editor keeps it, so Alt+H and Alt+V agree with the panel). */
@@ -489,6 +491,21 @@ export function Props(p: Props) {
           </section>
         )}
         {l && <LayerProps key={l.id} design={p.design} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {l?.type === 'group' && l.clip && (
+          <section>
+            <h4>Mask</h4>
+            <div className="de-grid">
+              <Choice label="Mode" title="How the bottom layer masks the group" value={l.maskMode ?? 'clip'}
+                options={MASK_MODES} onPick={maskMode => p.onSet([l.id], { maskMode })} />
+              <label className="de-check">
+                <Tri state={l.maskInvert ? 'on' : 'off'} disabled={!l.maskMode} onChange={maskInvert => p.onSet([l.id], { maskInvert })} />
+                Invert
+              </label>
+              <button type="button" className="btn sm" disabled={!l.children.length} onClick={() => p.onEditMask?.(l.id)}>Edit mask</button>
+              <button type="button" className="btn sm" onClick={() => p.onReleaseMask?.(l.id)}>Release mask</button>
+            </div>
+          </section>
+        )}
         {p.layers.length > 0 && p.onAlign && (
           <section>
             <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
@@ -555,6 +572,7 @@ function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layer
   )
 }
 
+const MASK_MODES: [string, string][] = [['clip', 'Clip'], ['luminance', 'Brightness'], ['alpha', 'Transparency']]
 const ALIGNS: [string, string][] = [['center', 'Center'], ['inside', 'Inside'], ['outside', 'Outside']]
 const CAPS: [string, string][] = [['butt', 'Flat'], ['round', 'Round'], ['square', 'Square']]
 const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bevel', 'Bevel']]

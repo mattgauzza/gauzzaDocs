@@ -94,7 +94,7 @@ test('pdfPlan: one face, a locked font and a missing one outlined, the blurred r
   assert.equal(plan.faces[0].bytes, liberation)
   assert.deepEqual([...plan.outlined].sort(), ['gone', 'licensed'])
   assert.deepEqual(plan.raster, ['blurry'])
-  assert.equal(RASTER_NOTE, 'Blur, shadows and painted layers are pictures at 300 dpi in the PDF.')
+  assert.equal(RASTER_NOTE, 'Blur, shadows, soft masks and painted layers are pictures at 300 dpi in the PDF.')
   assert.equal(licenseNote('Locked Sans'), "Text in Locked Sans is drawn as shapes, since its license doesn't allow embedding it.")
   assert.ok(plan.notes.includes(RASTER_NOTE), plan.notes.join('\n'))
   assert.ok(plan.notes.includes(licenseNote('Locked Sans')), plan.notes.join('\n'))
@@ -497,4 +497,38 @@ test('R28: op settings turns text as outlines on and off, one undo step, saved i
   assert.equal((await readDesignZip(new Uint8Array(fs.readFileSync(p)))).design.textAsOutlines, true)
   await runOffline(p, { op: 'settings', textAsOutlines: false })
   assert.equal((await readDesignZip(new Uint8Array(fs.readFileSync(p)))).design.textAsOutlines, undefined)
+})
+
+test('pdfPlan pictures a soft-masked group and leaves a clip mask as vector', async () => {
+  const masked = (id: string, maskMode?: 'luminance'): Layer => ({
+    ...base, id, name: id, type: 'group', clip: true, maskMode, x: 0, y: 0, width: 300, height: 300,
+    children: [rect(id + '-mask'), rect(id + '-ink')]
+  })
+  const d = designOf([{ width: 600, height: 400, layers: [masked('soft', 'luminance'), masked('clip')] }])
+  const plan = await planOf(d)
+  assert.deepEqual(plan.raster, ['soft'])
+  assert.ok(plan.notes.includes('Blur, shadows, soft masks and painted layers are pictures at 300 dpi in the PDF.'))
+})
+
+test('a soft mask PDF picture includes transformed ink beyond group bounds', async () => {
+  const picture: Layer = {
+    ...base, id: 'soft', name: 'Soft', type: 'group', x: 100, y: 100, width: 100, height: 100, clip: true,
+    maskMode: 'alpha', maskInvert: true,
+    children: [rect('fade', { x: 100, y: 100, width: 100, height: 100 }),
+      rect('ink', { x: 100, y: 100, width: 200, height: 100, scaleX: 2 })]
+  }
+  const parent: Layer = {
+    ...base, id: 'parent', name: 'Parent', type: 'group', x: 100, y: 100, width: 100, height: 100, rotation: 90,
+    children: [picture]
+  }
+  const d = designOf([{ width: 600, height: 600, layers: [parent] }])
+  const fonts = await fontsOf(d)
+  const out = (await applyDesignOp({ design: d, assets: {} }, { op: 'export', format: 'pdf' }, { fonts })).result as {
+    html: string; pictures: { svg: string; width: number; height: number }[]
+  }
+  assert.equal(out.pictures.length, 1)
+  assert.match(out.pictures[0].svg, /viewBox="100 0 100 400"/)
+  assert.match(out.pictures[0].svg, /<mask /)
+  assert.deepEqual([out.pictures[0].width, out.pictures[0].height], [313, 1250])
+  assert.match(out.html, /<image [^>]*x="100" y="0" width="100" height="400"/)
 })

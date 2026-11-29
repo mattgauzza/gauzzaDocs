@@ -2,12 +2,12 @@ import { hasEffects } from './effects'
 import { type FontSource, canEmbedInPdf, faceKey } from './fonts'
 import { fin, type Box } from './geometry'
 import { artboardOf } from './model'
-import { type Downgrade, designToSvg, esc } from './render'
+import { type Downgrade, type RasterPicture, designToSvg, esc } from './render'
 import { cleanText, num as n, textRuns } from './text'
 import type { Component, Design, FontRef, Layer, TextLayer } from './types'
 
 // A design as a PDF (Global Constraints: vector, one page per artboard at its own size; blur, shadows and painted
-// layers as 300 dpi pictures; fonts embedded when their license allows, outlines otherwise). This module plans it and
+// layers and soft masks as 300 dpi pictures; fonts embedded when their license allows, outlines otherwise). This module plans it and
 // writes the page the app prints: every artboard drawn by designToSvg in export mode, live text naming the faces the
 // page embeds (gdpdf-1, gdpdf-2, ...), the text it can't embed as outlines, and the planned layers as pictures. The
 // app draws the pictures (core/design/export.ts) and prints the page to PDF in a window, where Chromium subsets the
@@ -15,7 +15,7 @@ import type { Component, Design, FontRef, Layer, TextLayer } from './types'
 
 /** Pixels in a 300 dpi picture per CSS pixel (96 to the inch). */
 export const PDF_PICTURE_SCALE = 300 / 96
-export const RASTER_NOTE = 'Blur, shadows and painted layers are pictures at 300 dpi in the PDF.'
+export const RASTER_NOTE = 'Blur, shadows, soft masks and painted layers are pictures at 300 dpi in the PDF.'
 /** What the reply says once for each family whose license doesn't allow embedding it. */
 export const licenseNote = (family: string): string => `Text in ${family} is drawn as shapes, since its license doesn't allow embedding it.`
 /** What the reply says once for each family that isn't installed here (nor packed in the design). */
@@ -36,20 +36,25 @@ export interface PdfPlan {
   faces: PdfFace[]
   /** text layers (by id) drawn as outlines: a font of theirs is missing or can't be embedded */
   outlined: Set<string>
-  /** layers (by id) drawn as pictures: a shadow or blur, or a painted layer */
+  /** layers (by id) drawn as pictures */
   raster: string[]
+  /** Pictures containing a soft mask, which are fitted to the renderer's ink bounds. */
+  softRaster: Set<string>
   notes: string[]
 }
 
 /** The face a run's font is embedded as, by family, weight, style, PostScript name and packed asset. */
 export const pdfFaceKey = (ref: FontRef): string => `${faceKey(ref)}|${typeof ref?.asset === 'string' ? ref.asset : ''}`
 
-/** Whether a layer is drawn as a picture in a PDF: a shadow (inner and spread ones too) or a blur, or a painted layer. */
-const picture = (l: Layer): boolean => hasEffects(l) || l.type === 'paint'
+const softMask = (l: Layer): boolean =>
+  l.type === 'group' && l.clip === true && (l.maskMode === 'luminance' || l.maskMode === 'alpha')
+
+/** Whether the layer itself needs to be a picture in a PDF. */
+const picture = (l: Layer): boolean => hasEffects(l) || l.type === 'paint' || softMask(l)
 
 /**
  * What a PDF of these artboards needs: the faces to embed, the text to outline and the layers to draw as pictures, with
- * what the reply says about them. A visible layer with a shadow or blur, or a painted one, is a picture (and so is an
+ * what the reply says about them. A visible layer with a shadow, blur, paint or a soft mask is a picture (and so is an
  * instance whose component holds one, as instances aren't looked into); a layer inside one needs nothing more. A
  * visible text layer stays live when every run's font is here and `faceBytes` gives bytes whose license allows
  * embedding (canEmbedInPdf); otherwise it's outlined, and the reply says why once per family. Text drawn as outlines
@@ -61,18 +66,24 @@ export function pdfPlan(
   const faces = new Map<string, PdfFace>()
   const outlined = new Set<string>()
   const raster: string[] = []
+  const softRaster = new Set<string>()
   const notes = new Set<string>()
   const comps = new Map<string, Component>()
   for (const c of Array.isArray(design.components) ? design.components : []) if (c && !comps.has(c.id)) comps.set(c.id, c)
 
-  /** Whether a component (or one its instances use) holds a layer drawn as a picture. */
-  const holdsPicture = (id: string, seen: Set<string>): boolean => {
-    const c = comps.get(id)
-    if (!c?.root || seen.has(id)) return false
-    seen.add(id)
-    const look = (ls: Layer[]): boolean =>
-      ls.some(l => !!l && l.visible !== false && (picture(l) || (l.type === 'group' && look(l.children ?? [])) || (l.type === 'instance' && holdsPicture(l.component, seen))))
-    return look([c.root])
+  /** Test visible layers in a picture, expanding each component at most once per search. */
+  const hasLayer = (root: Layer, test: (layer: Layer) => boolean): boolean => {
+    const seen = new Set<string>()
+    const visit = (l: Layer): boolean => {
+      if (!l || l.visible === false) return false
+      if (test(l)) return true
+      if (l.type === 'group') return l.children?.some(visit) ?? false
+      if (l.type !== 'instance' || seen.has(l.component)) return false
+      seen.add(l.component)
+      const c = comps.get(l.component)
+      return c?.root ? visit(c.root) : false
+    }
+    return visit(root)
   }
 
   const text = (l: TextLayer): void => {
@@ -115,8 +126,9 @@ export function pdfPlan(
     for (const l of ls) {
       if (!l || typeof l !== 'object' || l.visible === false) continue
       // a picture is drawn whole: what it holds needs nothing more (nothing in an instance is drawn as a picture)
-      if (!inside.length && (picture(l) || (l.type === 'instance' && holdsPicture(l.component, new Set())))) {
+      if (!inside.length && (picture(l) || (l.type === 'instance' && hasLayer(l, picture)))) {
         raster.push(l.id)
+        if (hasLayer(l, softMask)) softRaster.add(l.id)
         continue
       }
       if (l.type === 'text') text(l)
@@ -130,7 +142,7 @@ export function pdfPlan(
   }
   for (const id of artboards) visit(artboardOf(design, id).layers, [])
 
-  return { faces: [...faces.values()], outlined, raster, notes: [...(raster.length ? [RASTER_NOTE] : []), ...notes] }
+  return { faces: [...faces.values()], outlined, raster, softRaster, notes: [...(raster.length ? [RASTER_NOTE] : []), ...notes] }
 }
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -158,7 +170,7 @@ export interface PdfHtmlOptions {
   assets: Record<string, Uint8Array>
   plan: PdfPlan
   /** the pictures drawn for plan.raster, by layer id: a layer without one is drawn as it is */
-  images: Map<string, { href: string; box: Box }>
+  images: Map<string, RasterPicture>
   /** the page's title */
   title?: string
   /** each layer a drawing leaves out is added here, with its artboard's name */

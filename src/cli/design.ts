@@ -271,13 +271,14 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   })
 
   liveOptions(
-    layersOption(onArtboard(d.command('mask <file>').description('group layers so the bottom one masks the rest').option('--name <name>', 'group name')))
+    layersOption(onArtboard(d.command('mask <file>').description('group layers so the bottom one masks the rest')
+      .option('--name <name>', 'group name').option('--mode <mode>', 'clip, luminance or alpha').option('--invert', 'invert a brightness or transparency mask')))
   ).action(async (file: string, o) => {
-    const r = (await ctx.run(design(file), { op: 'mask', layers: o.layers, name: o.name, artboard: o.artboard }, o)) as Ids
+    const r = (await ctx.run(design(file), { op: 'mask', layers: o.layers, name: o.name, mode: o.mode, invert: o.invert, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Masked them as group ${r.id}.`)
   })
 
-  liveOptions(layerOption(onArtboard(d.command('unmask <file>').description('stop a group clipping to its bottom layer')))).action(async (file: string, o) => {
+  liveOptions(layerOption(onArtboard(d.command('unmask <file>').description('release a group mask')))).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'unmask', layer: o.layer, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Released the mask on ${r.id}.`)
   })

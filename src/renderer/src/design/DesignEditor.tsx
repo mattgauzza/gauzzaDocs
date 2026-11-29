@@ -1423,6 +1423,21 @@ export default function DesignEditor(props: EditorProps) {
           }}
           onPreview={(ids, p) => panelSlot.show(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
           onCombine={op => void combine(op)}
+          onEditMask={async group => {
+            if (!board) return
+            await flush()
+            if (!propsRef.current.active || selRef.current.board !== board.id) return
+            const current = boardOf(board.id)
+            const layer = current && placeAll(current.layers, current).find(p => p.layer.id === group)?.layer
+            if (layer?.type === 'group' && layer.clip && layer.children[0]) {
+              select({ board: board.id, ids: [layer.children[0].id], scope: group })
+            }
+          }}
+          onReleaseMask={async group => {
+            if (!board) return
+            await flush()
+            if (propsRef.current.active) await userOps(board.id, [{ op: 'unmask', layer: group }])
+          }}
           onFlip={flip}
           onEditPoints={async id => {
             if (!board) return

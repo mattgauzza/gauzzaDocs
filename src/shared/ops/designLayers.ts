@@ -242,7 +242,7 @@ const BY_TYPE: Record<string, string[]> = {
   text: [...TEXT_PROPS, 'onPath'],
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
-  group: ['clip'],
+  group: ['clip', 'maskMode', 'maskInvert'],
   instance: ['component', 'overrides'],
   connector: ['from', 'to', 'label', 'route', 'arrow', 'points'],
   svg: []
@@ -908,6 +908,23 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         } else throw new OpError('points must be a list of [x, y]')
         break
     }
+  }
+  if (l.type === 'group' && ('clip' in props || 'maskMode' in props || 'maskInvert' in props)) {
+    // Clip has already been written, so changing both keys in one set works in either order.
+    if (props.maskMode !== undefined) {
+      if (!l.clip) throw new OpError('maskMode needs a group that masks: use mask first')
+      const mode = oneOf('maskMode', props.maskMode, ['clip', 'luminance', 'alpha'])
+      if (mode === 'clip') delete l.maskMode
+      else l.maskMode = mode
+    }
+    if (!l.clip) delete l.maskMode
+    if (props.maskInvert !== undefined) {
+      if (bool('maskInvert', props.maskInvert)) {
+        if (!l.maskMode) throw new OpError('Invert works on brightness and transparency masks.')
+        l.maskInvert = true
+      } else delete l.maskInvert
+    }
+    if (!l.maskMode) delete l.maskInvert
   }
   if (props.overrides !== undefined) {
     if (l.type !== 'instance') throw new OpError('Only an instance has overrides')

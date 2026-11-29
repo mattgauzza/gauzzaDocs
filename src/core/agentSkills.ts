@@ -294,6 +294,8 @@ gdocs design add mark.gdesign --type rect --name Bar --x 280 --y 470 --w 440 --h
 gdocs design boolean mark.gdesign --layers Mark,Bar --op subtract
 \`\`\`
 
+A gradient filled shape as a brightness mask fades a photo. Use \`mask --mode luminance\`, or pick \`alpha\` to use the mask's transparency. Use \`--invert\` to reverse either soft mask. Change a group's settings with \`maskMode\` and \`maskInvert\` in set props.
+
 Show a photo inside a shape with mask. The bottom layer becomes the mask and the layers above it show only inside it;
 \`unmask --layer <group>\` takes the mask off again:
 

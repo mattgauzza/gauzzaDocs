@@ -22,6 +22,9 @@ export { connectorPath } from './geometry'
 // is an image in raster mode (the window never inlines outside SVG) and its cleaned fragment inline in export mode.
 // One budget bounds what a drawing writes, so it never throws: past it, layers are left out and listed.
 
+/** A PDF picture and its placement in artboard coordinates. */
+export interface RasterPicture { href: string; box: Box; at?: Matrix }
+
 /** A layer a drawing left out, and why, for the reply. */
 export interface Downgrade { layer: string; name: string; reason: string }
 
@@ -61,7 +64,7 @@ export interface RenderOptions {
    * shadowed and painted layers, drawn at 300 dpi). The picture holds the layer's own opacity, transform and effects;
    * its blend mode stays on its group.
    */
-  asImage?: Map<string, { href: string; box: Box }>
+  asImage?: Map<string, RasterPicture>
   /**
    * Draw only this layer (by id), inside its groups' transforms and nothing else of theirs, with no background: what a
    * picture for asImage is drawn from. Nothing when no layer on the artboard has the id.
@@ -69,6 +72,8 @@ export interface RenderOptions {
   only?: string
   /** The view box, in artboard coordinates, instead of the whole artboard (with `only`, rasterBox's). */
   viewBox?: Box
+  /** Fit an isolated raster layer to its rendered ink. A null size declines the picture. */
+  fitRaster?: (box: Box, at: Matrix) => { width: number; height: number } | null
 }
 
 /**
@@ -772,7 +777,7 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     const picture = scope.comps.length ? undefined : ctx.opts.asImage?.get(l.id)
     if (picture) {
       const svg = pictureOf(ctx, l, a, scope, picture, out)
-      const back = scope.extent && !hidden && svg ? invert(scope.at) : null
+      const back = scope.extent && !hidden && svg ? invert(picture.at ?? scope.at) : null
       if (back) include(scope.extent, mappedBox(picture.box, back))
       return svg
     }
@@ -822,11 +827,11 @@ const BASE64_URL = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*$/
  * the layer's opacity, transform and effects.
  */
 function pictureOf(
-  ctx: Ctx, l: Layer, attrs: string, scope: Scope, pic: { href: string; box: Box }, out: (reason: string) => string
+  ctx: Ctx, l: Layer, attrs: string, scope: Scope, pic: RasterPicture, out: (reason: string) => string
 ): string {
   let a = attrs
   if (BLENDS.has(l.blend)) a += ` style="mix-blend-mode:${l.blend}"`
-  const back = invert(scope.at)
+  const back = invert(pic.at ?? scope.at)
   const m = back ?? IDENTITY
   const tf = m.every((v, i) => v === IDENTITY[i]) ? '' : ` transform="matrix(${[0, 1, 2, 3].map(i => n(m[i], 6)).join(' ')} ${n(m[4])} ${n(m[5])})"`
   const href = typeof pic.href === 'string' ? pic.href : ''
@@ -1047,6 +1052,15 @@ function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Sc
   return kids.map(k => renderLayer(ctx, k, inner)).join('')
 }
 
+/** Round both edges outward to the renderer's precision. */
+function rasterFrame(b: Box): Box {
+  const down = (v: number) => Math.floor(v * 100 + 1e-7) / 100
+  const up = (v: number) => -down(-v)
+  const x = down(b.x)
+  const y = down(b.y)
+  return { x, y, w: Math.max(0.01, up(b.x + b.w) - x), h: Math.max(0.01, up(b.y + b.h) - y) }
+}
+
 const WHITE_MATRIX = '0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0'
 const INVERT_MATRIX = '-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0'
 
@@ -1063,12 +1077,7 @@ function softMaskSvg(
   include(scope.extent, drawn.box)
   include(drawn, maskExtent.box)
   const b = drawn.box ?? boxOf(g)
-  // Round the ends outward to the renderer's precision, with positive dimensions for empty ink.
-  const down = (v: number) => Math.floor(v * 100 + 1e-7) / 100
-  const up = (v: number) => -down(-v)
-  const x = down(b.x)
-  const y = down(b.y)
-  const region = boxAttrs({ x, y, w: Math.max(0.01, up(b.x + b.w) - x), h: Math.max(0.01, up(b.y + b.h) - y) })
+  const region = boxAttrs(rasterFrame(b))
   const matrixFilter = (values: string): string => {
     const fid = nextId(ctx, 'f', key)
     addDef(ctx, `<filter id="${fid}" filterUnits="userSpaceOnUse" ${region} color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${values}"/></filter>`)
@@ -1259,11 +1268,8 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
   const ctx = newCtx(design, opts)
   const W = n(fin(board.width, 0))
   const H = n(fin(board.height, 0))
-  const vb = opts.viewBox
-  const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
-  const shown = opts.size
-    ? `width="${n(fin(opts.size.width, 0))}" height="${n(fin(opts.size.height, 0))}"`
-    : vb ? `width="${n(fin(vb.w, 0))}" height="${n(fin(vb.h, 0))}"` : `width="${W}" height="${H}"`
+  let vb = opts.viewBox
+  let size = opts.size
   const scope: Scope = { prefix: '', overrides: [], top: true, ends: { layers: board.layers }, comps: [], at: IDENTITY }
   let bg = ''
   let body: string
@@ -1275,7 +1281,15 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
       const layer = chain[chain.length - 1]
       const groups = chain.slice(0, -1)
       const at = groups.reduce((m, g) => mul(m, ownMatrix(g)), IDENTITY)
-      body = renderLayer(ctx, layer, { ...scope, top: !groups.length, at })
+      const extent: Extent | undefined = opts.fitRaster ? {} : undefined
+      body = renderLayer(ctx, layer, { ...scope, top: !groups.length, at, extent })
+      if (opts.fitRaster) {
+        const serialized = groups.reduce((m, g) => mul(m, parseTransform(transformOf(g)) ?? IDENTITY), IDENTITY)
+        if (extent?.box) vb = rasterFrame(mappedBox(extent.box, serialized))
+        const fitted = opts.fitRaster(vb ?? { x: 0, y: 0, w: 0, h: 0 }, serialized)
+        if (!fitted) return ''
+        size = fitted
+      }
       for (const g of [...groups].reverse()) {
         const tf = transformOf(g)
         if (tf) body = `<g transform="${tf}">${body}</g>`
@@ -1286,6 +1300,10 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
     body = board.layers.map(l => renderLayer(ctx, l, scope)).join('')
   }
   if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
+  const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
+  const shown = size
+    ? `width="${n(fin(size.width, 0))}" height="${n(fin(size.height, 0))}"`
+    : vb ? `width="${n(fin(vb.w, 0))}" height="${n(fin(vb.h, 0))}"` : `width="${W}" height="${H}"`
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" ${shown} viewBox="${view}">` +

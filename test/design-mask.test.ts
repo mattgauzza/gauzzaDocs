@@ -6,6 +6,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import { designToSvg, type RenderOptions } from '../src/shared/design/render'
 import { cleanSvg } from '../src/shared/design/svgClean'
+import { applyDesignOp } from '../src/shared/ops/design'
 import type { Component, Layer } from '../src/shared/design/types'
 
 type Group = Extract<Layer, { type: 'group' }>
@@ -129,4 +130,44 @@ test('two raster drawings have disjoint ids and their own mask references', asyn
 test('a mask group without a mode draws the exact legacy clipping SVG', async () => {
   const svg = await draw(group())
   assert.equal(svg, '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="100" height="50" viewBox="0 0 100 50"><g id="l-masked" data-name="Masked" inkscape:label="Masked" inkscape:groupmode="layer"><g id="l-fade" data-name="Fade" inkscape:label="Fade"><clipPath id="c-masked-1"><ellipse cx="50" cy="25" rx="50" ry="25"/></clipPath></g><g clip-path="url(#c-masked-1)"><g id="l-red" data-name="Red" inkscape:label="Red"><rect x="0" y="0" width="100" height="50" fill="#ff0000"/></g></g></g></svg>')
+})
+
+test('set switches a mask to brightness and clears soft keys when switching back to clip', async () => {
+  const design = newDesign('100x50')
+  design.artboards[0].layers = [group()]
+  const changed = await applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'masked', props: { maskInvert: true, maskMode: 'luminance' } })
+  assert.ok(changed.file)
+  const masked = changed.file.design.artboards[0].layers[0] as Group
+  assert.equal(masked.maskMode, 'luminance')
+  assert.equal(masked.maskInvert, true)
+  const clipped = await applyDesignOp(changed.file, { op: 'set', layer: 'masked', props: { maskMode: 'clip' } })
+  assert.ok(clipped.file)
+  const layer = clipped.file.design.artboards[0].layers[0] as Group
+  assert.equal(layer.clip, true)
+  assert.equal('maskMode' in layer, false)
+  assert.equal('maskInvert' in layer, false)
+})
+
+test('set rejects a mask mode on a plain group and inversion on a clip mask', async () => {
+  const design = newDesign('100x50')
+  design.artboards[0].layers = [group({ clip: undefined })]
+  await assert.rejects(applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'masked', props: { maskMode: 'luminance' } }),
+    { message: 'maskMode needs a group that masks: use mask first' })
+  design.artboards[0].layers = [group()]
+  await assert.rejects(applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'masked', props: { maskInvert: true } }),
+    { message: 'Invert works on brightness and transparency masks.' })
+})
+
+test('mask creates an inverted transparency mask and unmask clears the mask keys', async () => {
+  const design = newDesign('100x50')
+  design.artboards[0].layers = [ellipse, red]
+  const changed = await applyDesignOp({ design, assets: {} }, { op: 'mask', layers: ['red', 'fade'], mode: 'alpha', invert: true })
+  assert.ok(changed.file)
+  const masked = changed.file.design.artboards[0].layers[0] as Group
+  assert.deepEqual([masked.clip, masked.maskMode, masked.maskInvert], [true, 'alpha', true])
+  const released = await applyDesignOp(changed.file, { op: 'unmask', layer: masked.id })
+  assert.ok(released.file)
+  const layer = released.file.design.artboards[0].layers[0] as Group
+  for (const key of ['clip', 'maskMode', 'maskInvert']) assert.equal(key in layer, false)
+  assert.deepEqual(layer.children.map(l => l.id), ['fade', 'red'])
 })

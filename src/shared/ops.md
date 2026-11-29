@@ -77,7 +77,7 @@ edit, or a whole `apply` batch, is one undo step.
   shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
   new width or height scales `d` and keeps the shape. When `d` and a width or height come in one set and the new `d`
   already reaches that size, it isn't scaled again; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
-  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
+  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group); maskMode (a masked group: `clip`, `luminance` for brightness or `alpha` for transparency); maskInvert (a soft mask: true or false);
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
@@ -95,8 +95,10 @@ edit, or a whole `apply` batch, is one undo step.
   name (or `name`), fill, stroke (with its width, dash, alignment, caps and joins), opacity and blend; the others are
   deleted. Borders never change the shape a boolean makes. They're worked bottom to top: subtract
   takes every layer above away from the bottom one. A result with nothing left is refused
-- `mask { layers, name? }` -> `{ id }` groups layers (as `group` does) so the bottom one masks the rest (`clip`);
-  `unmask { layer }` -> `{ id }` stops a group masking
+- `mask { layers, name?, mode?, invert? }` -> `{ id }` groups layers so the bottom one masks the rest. The default is
+  `clip`. The CLI takes `design mask <file> --layers a,b [--mode clip|luminance|alpha] [--invert]`. Use `set --props`
+  to change `maskMode` or `maskInvert`. Choosing Clip clears both soft mask properties.
+  `unmask { layer }` -> `{ id }` releases the mask and clears its settings.
 - `component { action: "create", layers, name? }` -> `{ component, id }` makes the layers (siblings) a component, whose
   root is a group where they were, and puts an instance of it in their place, so the artboard looks the same. A
   connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into

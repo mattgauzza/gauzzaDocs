@@ -3,8 +3,8 @@ import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '..
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers, newId, walk } from '../design/model'
-import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
-import { type Downgrade, designToSvg, rasterBox } from '../design/render'
+import { type Matrix, apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
+import { type Downgrade, type RasterPicture, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
 import { closedPath, defaultShape, nativeEllipseSegs, rectSegs, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
@@ -56,7 +56,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 Worked bottom to top: subtract takes every shape above from the bottom
  *                                                 one. Nothing left is refused. Runs paper.js, loaded on first use
  *   toPath { layers }                           -> { ids, note? }: convert shapes to editable paths in place
- *   mask { layers, name? } -> { id }            groups siblings as group does, clipped to the bottom one
+ *   mask { layers, name?, mode?, invert? } -> { id }  groups siblings as group does, masked by the bottom one
  *   unmask { layer } -> { id }                  the group stops clipping
  *   component { action: create, layers, name? } -> { component, id }: sibling layers become a component (their group is
  *                                                 its root) and an instance takes their place, drawn the same.
@@ -512,24 +512,41 @@ async function pdfExport(d: Draft, boards: Artboard[], fonts: FontSource, outlin
   // all text as outlines, asked for: no faces, so every run is drawn as outlines, and the reply says so (R27)
   if (outlines) plan = { ...plan, faces: [], notes: [...plan.notes, SHAPES_NOTE] }
   const notes = [...plan.notes]
-  const images = new Map<string, { href: string; box: Box }>()
+  const images = new Map<string, RasterPicture>()
+  const pixels = (box: Box) => ({
+    width: Math.max(1, Math.round(box.w * PDF_PICTURE_SCALE)),
+    height: Math.max(1, Math.round(box.h * PDF_PICTURE_SCALE))
+  })
+  const fits = (box: Box, width: number, height: number): boolean =>
+    box.w > 0 && box.h > 0 && width <= MAX_PNG_SIDE && height <= MAX_PNG_SIDE && width * height <= MAX_PNG_PIXELS
   const pictures: PdfExport['pictures'] = []
   for (const id of plan.raster) {
     const board = boards.find(b => findLayers(d.design, b.id, id).some(l => l.id === id))
     const layer = board && findLayers(d.design, board.id, id).find(l => l.id === id)
     if (!board || !layer) continue
-    const box = rasterBox(d.design, board, layer, fonts)
-    const width = Math.max(1, Math.round(box.w * PDF_PICTURE_SCALE))
-    const height = Math.max(1, Math.round(box.h * PDF_PICTURE_SCALE))
-    if (!(box.w > 0 && box.h > 0) || width > MAX_PNG_SIDE || height > MAX_PNG_SIDE || width * height > MAX_PNG_PIXELS) {
+    let box = rasterBox(d.design, board, layer, fonts)
+    let size = pixels(box)
+    let at: Matrix | undefined
+    const soft = plan.softRaster.has(id)
+    const svg = soft || fits(box, size.width, size.height)
+      ? designToSvg(d.design, board.id, {
+          fonts, assets: d.assets, mode: 'raster', only: id, viewBox: box, size,
+          fitRaster: soft ? (ink, serialized) => {
+            box = ink
+            size = pixels(box)
+            at = serialized
+            return fits(box, size.width, size.height) ? size : null
+          } : undefined
+        })
+      : ''
+    if (!svg) {
       notes.push(`${shortName(layer.name) || layer.id} is too big for a 300 dpi picture, so it stays vector in the PDF.`)
       continue
     }
-    const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode: 'raster', only: id, viewBox: box, size: { width, height } })
     // a token no drawing can write: only this <image> holds it, and the app swaps it for the picture's PNG
     const token = `gdpdf-picture-${newId()}-${pictures.length + 1}`
-    images.set(id, { href: token, box })
-    pictures.push({ token, layer: id, svg, width, height })
+    images.set(id, { href: token, box, at })
+    pictures.push({ token, layer: id, svg, ...size })
   }
   const leftOut: (Downgrade & { artboard: string })[] = []
   const html = designPdfHtml(d.design, ids, { fonts, assets: d.assets, images, downgrades: leftOut, plan, title: title || 'Design' })
@@ -556,7 +573,10 @@ function layerLine(d: Draft, l: Layer): string {
     } else if (l.missingFont) flags.push('missing font')
   }
   if (l.type === 'instance') line += `  of ${one((d.design.components ?? []).find(c => c.id === l.component)?.name ?? l.component)}`
-  if (l.type === 'group' && l.clip) flags.push('clips to its first layer')
+  if (l.type === 'group' && l.clip) {
+    const mode = l.maskMode === 'luminance' ? 'brightness' : l.maskMode === 'alpha' ? 'transparency' : null
+    flags.push(mode ? `${l.maskInvert ? 'inverted ' : ''}${mode} mask` : 'clips to its first layer')
+  }
   if (fin(l.scaleX, 1) < 0) flags.push('flipped horizontally')
   if (fin(l.scaleY, 1) < 0) flags.push('flipped vertically')
   if (l.timing && (l.timing.start !== undefined || l.timing.end !== undefined)) {
@@ -995,7 +1015,11 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
 function maskOp(d: Draft, op: AgentOp): unknown {
   const { board, layers } = twoOrMore(d, op, 'Pick two or more layers: the bottom one becomes the mask.')
   const group = groupLayers(d, board, layers, op.name, 'Group')
-  group.clip = true
+  writeProps(d, board, group, {
+    clip: true,
+    ...(op.mode === undefined ? {} : { maskMode: op.mode }),
+    ...(op.invert === undefined ? {} : { maskInvert: op.invert })
+  })
   d.changes.push({ verb: 'masked', names: layers.map(l => l.name) })
   return { id: group.id }
 }
@@ -1007,6 +1031,8 @@ function unmaskOp(d: Draft, op: AgentOp): unknown {
   if (g.type !== 'group') throw new OpError(`"${g.name}" isn't a group`)
   if (!g.clip) throw new OpError(`"${g.name}" isn't masked`)
   delete g.clip
+  delete g.maskMode
+  delete g.maskInvert
   d.changes.push({ verb: 'unmasked', names: [g.name] })
   return { id: g.id }
 }

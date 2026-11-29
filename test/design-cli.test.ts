@@ -489,3 +489,13 @@ test('design set --layer-ids changes opacity, blend, visibility and locks on the
     [0.35, 'color-burn', false, true], [0.35, 'color-burn', false, true]
   ])
 })
+
+test('design mask --mode luminance stores brightness mode', async () => {
+  const file = newDesign('Soft mask')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Fade'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Photo'])
+  ok(['design', 'mask', file, '--layers', 'Photo,Fade', '--mode', 'luminance'])
+  const [layer] = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  assert.equal(layer.type, 'group')
+  assert.equal(layer.maskMode, 'luminance')
+})
