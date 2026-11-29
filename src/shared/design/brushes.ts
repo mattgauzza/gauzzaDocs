@@ -1,6 +1,7 @@
 import { validDrawingPath } from './path'
 import type { BrushDef } from './types'
 
+export const NO_BRUSH = 'none'
 export const MAX_BRUSHES = 1000
 export const MAX_PRESSURE = 256
 export const MAX_BRUSH_PATH = 100_000
@@ -22,12 +23,13 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const inRange = (v: unknown, min: number, max: number): v is number => finite(v) && v >= min && v <= max
 
-export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 64 && !/[^A-Za-z0-9_-]/.test(v)
+export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v !== NO_BRUSH && v.length >= 1 && v.length <= 64 && !/[^A-Za-z0-9_-]/.test(v)
 
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
   if (!object(v)) return 'A brush must be an object.'
   const { id, name, kind, taper, nib, art, pressure } = v
+  if (id === NO_BRUSH) return 'The brush id "none" is reserved for clearing a brush.'
   if (!isBrushId(id)) return 'A brush needs an id of up to 64 letters, digits, underscores or hyphens.'
   if (typeof name !== 'string' || !name.trim() || name.length > 1000) return 'A brush needs a name of up to 1,000 characters.'
   if (kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern') return 'A brush kind must be taper, calligraphic, art or pattern.'

@@ -81,8 +81,9 @@ edit, or a whole `apply` batch, is one undo step.
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector). To add a freehand path, give `points` (up to 10,000 `[x, y]` or `[x, y, pressure]` samples) in place
   of `d` and optionally set `smoothing` (default 2.5 px). The samples are fitted to an editable path in its own box.
   A path's `brush` takes a saved id, a built-in id or an inline brush definition. The design saves a definition when
-  first used. Set `brush` to "none" to clear it and its pressure. A path's `pressure` takes up to 256 numbers evenly
-  spaced along the path and clamps them to 0 through 1.
+  first used. The id "none" is reserved. Set `brush` to "none" to clear it and its pressure. A path's `pressure` takes up to 256 numbers evenly
+  spaced along the path and clamps them to 0 through 1. Saving in 0.2.0 keeps the brush fields within that release's
+  cumulative 8 MiB budget for all unknown fields in the design.
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
 - `set { layerIds: string[], props: { opacity?, blend?, visible?, locked? } }` -> `{ ids }`: set those properties on

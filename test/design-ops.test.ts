@@ -2151,6 +2151,9 @@ test('brush and pressure ops reject inputs the reader would drop or trim', async
   await assert.rejects(set({ brush: 'missing' }), {
     message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush'
   })
+  await assert.rejects(set({ brush: { id: 'none', name: 'Hidden', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } } }), {
+    message: 'The brush id "none" is reserved for clearing a brush.'
+  })
   await assert.rejects(set({ pressure: [0, '0.5'] }), { message: 'pressure must be a list of numbers' })
   await assert.rejects(set({ pressure: Array(257).fill(0) }), { message: 'A stroke can have at most 256 pressure samples.' })
 

@@ -1,4 +1,4 @@
-import { BRUSH_PATH_TOO_LONG, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
+import { BRUSH_PATH_TOO_LONG, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
@@ -1221,6 +1221,12 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
 // ---------- the design ----------
 
 function readBrushStroke(out: Obj, r: Reader): void {
+  if (out.brush === NO_BRUSH) {
+    r.note('a stroke with the reserved brush id "none" (brush and pressure cleared)')
+    delete out.brush
+    delete out.pressure
+    return
+  }
   if (out.brush !== undefined && !isBrushId(out.brush)) {
     r.note('a stroke brush id that was not valid (dropped)')
     delete out.brush

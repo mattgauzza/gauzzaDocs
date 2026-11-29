@@ -1,4 +1,4 @@
-import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, checkBrush, clampPressure, isPressure } from '../design/brushes'
+import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure } from '../design/brushes'
 import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { newId, walk } from '../design/model'
@@ -967,7 +967,7 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
       samples.push(clampPressure(sample))
     }
   }
-  if (brush === 'none') {
+  if (brush === NO_BRUSH) {
     delete path.brush
     delete path.pressure
     return

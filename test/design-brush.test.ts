@@ -21,3 +21,10 @@ test('calligraphy rejects roundness below the minimum', () => {
   assert.deepEqual(checkBrush(b), b)
   assert.equal(typeof checkBrush({ ...b, nib: { ...b.nib, roundness: 0 } }), 'string')
 })
+
+
+test('none is reserved for clearing a brush', () => {
+  const taper = { id: 'none', name: 'Custom taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  assert.equal(checkBrush(taper), 'The brush id "none" is reserved for clearing a brush.')
+  assert.deepEqual(checkBrush({ ...taper, id: 'None' }), { ...taper, id: 'None' })
+})

@@ -1231,3 +1231,34 @@ test('an older validator keeps brush definitions, references and pressure throug
   assert.deepEqual(read.artboards[0].layers, [brushPath])
   assert.deepEqual(notes, [])
 })
+
+
+test('reading a reserved brush id clears the stroke and drops its inaccessible definition', () => {
+  const design = newDesign('x')
+  design.brushes = [{ ...brushFixture, id: 'none' }, brushFixture]
+  design.artboards[0].layers = [{ ...brushPath, brush: 'none' }]
+  const notes: string[] = []
+  const read = validateDesign(design, notes)
+  assert.deepEqual(read.brushes, [brushFixture])
+  const [path] = read.artboards[0].layers
+  assert.equal(path.type, 'path')
+  assert.equal(path.brush, undefined)
+  assert.equal(path.pressure, undefined)
+  assert.ok(notes.some(note => note.includes('reserved')))
+})
+
+test('the older validator shares its 8 MiB unknown-field budget with the brush list', () => {
+  const design = newDesign('x')
+  // Both unknown fields are small enough to fit alone. The older reader sees layers before the design's brush list.
+  const nearlyFull = 'x'.repeat(4 * 1024 * 1024)
+  const path = { ...base, id: 'p1', name: 'Stroke', type: 'path' as const, d: 'M0 0L10 10' }
+  const first = { ...path, futureA: nearlyFull }
+  const second = { ...path, id: 'p2', futureB: nearlyFull.slice(0, -40) }
+  design.artboards[0].layers = [first, second]
+  design.brushes = [brushFixture]
+  const legacy = legacyValidator()
+  assert.deepEqual(legacy({ ...design, artboards: newDesign('x').artboards }).brushes, [brushFixture])
+  const read = legacy(design)
+  assert.equal(Object.hasOwn(read.artboards[0].layers[1], 'futureB'), true)
+  assert.equal(read.brushes, undefined)
+})
