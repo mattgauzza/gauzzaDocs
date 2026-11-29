@@ -5,6 +5,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { RENDER_NEEDS_APP, exportDesign, exportTargets, type ExportDeps } from '../src/core/design/export'
 import { canEmbedInPdf, collectionFace, type FontSource, fontsFor } from '../src/shared/design/fonts'
+import { parseTransform } from '../src/shared/design/path'
 import { newDesign } from '../src/shared/design/model'
 import {
   LABELS_NOTE, RASTER_NOTE, SHAPES_NOTE, designPdfHtml, licenseNote, missingNote, pdfPlan, pdfFaceKey, unreadableNote
@@ -14,7 +15,7 @@ import { textPaths } from '../src/shared/design/text'
 import { designZipBytes, readDesignZip } from '../src/core/formats/design'
 import { runOffline } from '../src/core/ops'
 import { describeOp } from '../src/shared/history/describe'
-import type { Artboard, Design, DesignFile, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
+import type { Artboard, Design, DesignFile, FontRef, Layer, Override, TextLayer, TextRun } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { AgentOp } from '../src/shared/types'
 
@@ -531,4 +532,88 @@ test('a soft mask PDF picture includes transformed ink beyond group bounds', asy
   assert.match(out.pictures[0].svg, /<mask /)
   assert.deepEqual([out.pictures[0].width, out.pictures[0].height], [313, 1250])
   assert.match(out.html, /<image [^>]*x="100" y="0" width="100" height="400"/)
+})
+
+test('pdfPlan honors outermost component instance visibility overrides in each occurrence', async () => {
+  const hidden: Layer = {
+    ...base, visible: false, id: 'hidden', name: 'Hidden mask', type: 'group', x: 0, y: 0, width: 300, height: 400,
+    clip: true, maskMode: 'alpha', children: [rect('hidden-fade'), rect('hidden-ink')]
+  }
+  const shown: Layer = {
+    ...hidden, visible: true, id: 'shown', name: 'Shown mask', children: [rect('shown-fade'), rect('shown-ink')]
+  }
+  const instance = (id: string, component: string, overrides: Record<string, Override> = {}): Layer => ({
+    ...base, id, name: id, type: 'instance', component, overrides, x: 0, y: 0, width: 300, height: 400
+  })
+  const revealed = instance('reveal', 'outer', { hidden: { visible: true }, shown: { visible: false } })
+  const concealed = instance('conceal', 'outer', { shown: { visible: false } })
+  const d = designOf([{ width: 600, height: 600, layers: [concealed, revealed] }])
+  d.components = [{ id: 'inner', name: 'Inner', root: {
+    ...hidden, visible: true, id: 'root', clip: undefined, maskMode: undefined, children: [hidden, shown]
+  } }, { id: 'outer', name: 'Outer', root: {
+    ...hidden, visible: true, id: 'outer-root', clip: undefined, maskMode: undefined,
+    children: [instance('nested', 'inner', { hidden: { visible: false }, shown: { visible: true } })]
+  } }]
+  const plan = await planOf(d)
+  assert.deepEqual(plan.raster, ['reveal'])
+  assert.deepEqual([...plan.softRaster], ['reveal'])
+})
+
+test('a fitted PDF picture preserves the inverse of strongly scaled ancestors', async () => {
+  const group = (id: string, scaleX: number, children: Layer[]): Layer => ({
+    ...base, id, name: id, type: 'group', x: 0, y: 0, width: 0, height: 0, scaleX, children
+  })
+  const fitted: Layer = {
+    ...group('scaled-mask', 0.00025, [rect('fade', { x: 0, y: 0, width: 0.2 }), rect('ink', { x: 0, y: 0, width: 0.2 })]),
+    clip: true, maskMode: 'alpha'
+  } as Layer
+  const d = designOf([{ width: 600, height: 600, layers: [group('outer', 2000, [group('inner', 2000, [fitted])])] }])
+  const fonts = await fontsOf(d)
+  const result = (await applyDesignOp({ design: d, assets: {} }, { op: 'export', format: 'pdf' }, { fonts })).result as {
+    html: string; pictures: { width: number }[]
+  }
+  assert.equal(result.pictures[0].width, 625)
+  const transform = result.html.match(/<image [^>]*transform="([^"]+)"/)?.[1]
+  const matrix = parseTransform(transform)
+  assert.ok(matrix)
+  assert.equal(matrix[0] * 2000 * 2000, 1)
+})
+
+test('a small soft mask fits the visible part of oversized content and retains the group blur', async () => {
+  const picture: Layer = {
+    ...base, id: 'soft', name: 'Soft', type: 'group', x: 0, y: 0, width: 6000, height: 100,
+    clip: true, maskMode: 'alpha', blur: 2, children: [
+      rect('fade', { x: 200, y: 200, width: 100, height: 100 }),
+      rect('ink', { x: 0, y: 200, width: 6000, height: 100 })
+    ]
+  }
+  const d = designOf([{ width: 600, height: 600, layers: [picture] }])
+  const fonts = await fontsOf(d)
+  const result = (await applyDesignOp({ design: d, assets: {} }, { op: 'export', format: 'pdf' }, { fonts })).result as {
+    notes: string[]; pictures: { svg: string; width: number; height: number }[]
+  }
+  assert.equal(result.pictures.length, 1)
+  assert.match(result.pictures[0].svg, /viewBox="192 192 116 116"/)
+  assert.deepEqual([result.pictures[0].width, result.pictures[0].height], [363, 363])
+  assert.deepEqual(result.notes, [RASTER_NOTE])
+})
+
+
+test('a fitted PDF picture crops transparent or invisible page margins even when the mask is inverted', async () => {
+  const picture: Layer = {
+    ...base, id: 'soft', name: 'Soft', type: 'group', x: -6000, y: 0, width: 6600, height: 100,
+    clip: true, maskMode: 'alpha', maskInvert: true, children: [
+      rect('fade', { x: 25, y: 25, width: 50, height: 50 }),
+      rect('ink', { x: -6000, y: 0, width: 6600, height: 100 })
+    ]
+  }
+  const d = designOf([{ width: 600, height: 600, layers: [picture] }])
+  const fonts = await fontsOf(d)
+  const result = (await applyDesignOp({ design: d, assets: {} }, { op: 'export', format: 'pdf' }, { fonts })).result as {
+    notes: string[]; pictures: { svg: string; width: number }[]
+  }
+  assert.equal(result.pictures.length, 1)
+  assert.match(result.pictures[0].svg, /viewBox="0 0 600 100"/)
+  assert.equal(result.pictures[0].width, 1875)
+  assert.deepEqual(result.notes, [RASTER_NOTE])
 })

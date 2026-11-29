@@ -1,7 +1,7 @@
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
-import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
-import { artboardOf, walk } from './model'
+import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, intersectBoxes, layerIndex, midpoint, transformedBounds, union } from './geometry'
+import { artboardOf, instanceOverride, walk } from './model'
 import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, parseTransform, pathBounds, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
@@ -175,8 +175,7 @@ const MAX_KEY = 2048
 
 /** The override a scope gives a layer: the outermost instance's first. */
 function overrideIn(scope: Scope, id: string): Override | undefined {
-  for (const map of scope.overrides) if (has(map, id)) return map[id]
-  return undefined
+  return instanceOverride(scope.overrides, id)
 }
 
 const ENTITIES: Record<string, string> = {
@@ -213,7 +212,7 @@ const BLENDS = new Set([
   'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
 ])
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
-const MAX_NESTING = 16
+export const MAX_INSTANCE_DEPTH = 16
 const CONNECTOR_WIDTH = 2
 const EMPTY_BOARD: Artboard = { id: '', name: '', width: 0, height: 0, background: null, layers: [] }
 
@@ -833,7 +832,9 @@ function pictureOf(
   if (BLENDS.has(l.blend)) a += ` style="mix-blend-mode:${l.blend}"`
   const back = invert(pic.at ?? scope.at)
   const m = back ?? IDENTITY
-  const tf = m.every((v, i) => v === IDENTITY[i]) ? '' : ` transform="matrix(${[0, 1, 2, 3].map(i => n(m[i], 6)).join(' ')} ${n(m[4])} ${n(m[5])})"`
+  // The fitted picture cancels the actual SVG transform, which can need very small coefficients.
+  const numbers = pic.at ? m.join(' ') : `${m.slice(0, 4).map(v => n(v, 6)).join(' ')} ${n(m[4])} ${n(m[5])}`
+  const tf = m.every((v, i) => v === IDENTITY[i]) ? '' : ` transform="matrix(${numbers})"`
   const href = typeof pic.href === 'string' ? pic.href : ''
   const el = `<g ${a}><image ${boxAttrs(pic.box)}${tf} preserveAspectRatio="none" xlink:href="${BASE64_URL.test(href) ? href : esc(href)}"/></g>`
   if (!back || !spend(ctx, el.length)) return out(back ? OVER_BUDGET : NOT_DRAWN)
@@ -1074,7 +1075,8 @@ function softMaskSvg(
   if (ctx.full) throw new OverBudget('The soft mask does not fit.')
   const drawn: Extent = {}
   const body = kids.map(l => renderLayer(ctx, l, { ...scope, extent: drawn })).join('')
-  include(scope.extent, drawn.box)
+  const ink = ctx.opts.fitRaster && !g.maskInvert ? intersectBoxes(drawn.box, maskExtent.box) : drawn.box
+  include(scope.extent, ink)
   include(drawn, maskExtent.box)
   const b = drawn.box ?? boxOf(g)
   const region = boxAttrs(rasterFrame(b))
@@ -1129,7 +1131,7 @@ function instanceSvg(ctx: Ctx, l: Layer & { type: 'instance' }, key: string, sco
     for (const c of Array.isArray(ctx.design.components) ? ctx.design.components : []) if (c && !ctx.comps.has(c.id)) ctx.comps.set(c.id, c)
   }
   const comp = ctx.comps.get(l.component)
-  if (!comp?.root || scope.comps.includes(comp.id) || scope.comps.length >= MAX_NESTING) return ''
+  if (!comp?.root || scope.comps.includes(comp.id) || scope.comps.length >= MAX_INSTANCE_DEPTH) return ''
   if (++ctx.instances > MAX_INSTANCES) return leftOut(ctx, l, TOO_MANY_INSTANCES)
   const r = boxOf(comp.root)
   const b = boxOf(l)
@@ -1285,8 +1287,9 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
       body = renderLayer(ctx, layer, { ...scope, top: !groups.length, at, extent })
       if (opts.fitRaster) {
         const serialized = groups.reduce((m, g) => mul(m, parseTransform(transformOf(g)) ?? IDENTITY), IDENTITY)
-        if (extent?.box) vb = rasterFrame(mappedBox(extent.box, serialized))
-        const fitted = opts.fitRaster(vb ?? { x: 0, y: 0, w: 0, h: 0 }, serialized)
+        const ink = extent?.box && intersectBoxes(mappedBox(extent.box, serialized), { x: 0, y: 0, w: board.width, h: board.height })
+        vb = rasterFrame(ink ?? { x: 0, y: 0, w: 0, h: 0 })
+        const fitted = opts.fitRaster(vb, serialized)
         if (!fitted) return ''
         size = fitted
       }

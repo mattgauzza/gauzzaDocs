@@ -1,4 +1,10 @@
-import type { Artboard, Design, Layer } from './types'
+import type { Artboard, Design, Layer, Override } from './types'
+
+/** The outermost instance that supplies a part override wins, including when it omits fields. */
+export function instanceOverride(overrides: readonly Record<string, Override>[], id: string): Override | undefined {
+  for (const map of overrides) if (Object.prototype.hasOwnProperty.call(map, id)) return map[id]
+  return undefined
+}
 
 export const MAX_ARTBOARD_SIDE = 8192
 /** How reading, the ops and saving all refuse an artboard over MAX_ARTBOARD_SIDE. */

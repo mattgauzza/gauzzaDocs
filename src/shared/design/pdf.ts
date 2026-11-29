@@ -1,10 +1,10 @@
 import { hasEffects } from './effects'
 import { type FontSource, canEmbedInPdf, faceKey } from './fonts'
-import { fin, type Box } from './geometry'
-import { artboardOf } from './model'
-import { type Downgrade, type RasterPicture, designToSvg, esc } from './render'
+import { fin } from './geometry'
+import { artboardOf, instanceOverride } from './model'
+import { type Downgrade, type RasterPicture, MAX_INSTANCES, MAX_INSTANCE_DEPTH, designToSvg, esc } from './render'
 import { cleanText, num as n, textRuns } from './text'
-import type { Component, Design, FontRef, Layer, TextLayer } from './types'
+import type { Component, Design, FontRef, Layer, Override, TextLayer } from './types'
 
 // A design as a PDF (Global Constraints: vector, one page per artboard at its own size; blur, shadows and painted
 // layers and soft masks as 300 dpi pictures; fonts embedded when their license allows, outlines otherwise). This module plans it and
@@ -71,19 +71,26 @@ export function pdfPlan(
   const comps = new Map<string, Component>()
   for (const c of Array.isArray(design.components) ? design.components : []) if (c && !comps.has(c.id)) comps.set(c.id, c)
 
-  /** Test visible layers in a picture, expanding each component at most once per search. */
+  type Overrides = readonly Record<string, Override>[]
+  const visible = (layer: Layer, overrides: Overrides): boolean => {
+    const over = instanceOverride(overrides, layer.id)?.visible
+    return typeof over === 'boolean' ? over : layer.visible !== false
+  }
+  const nestedOverrides = (overrides: Overrides, layer: Layer & { type: 'instance' }): Overrides =>
+    layer.overrides && typeof layer.overrides === 'object' ? [...overrides, layer.overrides] : overrides
+
+  /** A component can have different visible parts in sibling instances. Only cycles on the current path stop a walk. */
   const hasLayer = (root: Layer, test: (layer: Layer) => boolean): boolean => {
-    const seen = new Set<string>()
-    const visit = (l: Layer): boolean => {
-      if (!l || l.visible === false) return false
+    let remaining = MAX_INSTANCES
+    const visit = (l: Layer, inside: string[], overrides: Overrides): boolean => {
+      if (!l || !visible(l, overrides)) return false
       if (test(l)) return true
-      if (l.type === 'group') return l.children?.some(visit) ?? false
-      if (l.type !== 'instance' || seen.has(l.component)) return false
-      seen.add(l.component)
+      if (l.type === 'group') return l.children?.some(k => visit(k, inside, overrides)) ?? false
+      if (l.type !== 'instance' || inside.length >= MAX_INSTANCE_DEPTH || inside.includes(l.component)) return false
       const c = comps.get(l.component)
-      return c?.root ? visit(c.root) : false
+      return !!c?.root && remaining-- > 0 && visit(c.root, [...inside, c.id], nestedOverrides(overrides, l))
     }
-    return visit(root)
+    return visit(root, [], [])
   }
 
   const text = (l: TextLayer): void => {
@@ -122,9 +129,10 @@ export function pdfPlan(
     else notes.add(LABELS_NOTE)
   }
 
-  const visit = (ls: Layer[], inside: string[]): void => {
+  let remaining = MAX_INSTANCES
+  const visit = (ls: Layer[], inside: string[], overrides: Overrides): void => {
     for (const l of ls) {
-      if (!l || typeof l !== 'object' || l.visible === false) continue
+      if (!l || typeof l !== 'object' || !visible(l, overrides)) continue
       // a picture is drawn whole: what it holds needs nothing more (nothing in an instance is drawn as a picture)
       if (!inside.length && (picture(l) || (l.type === 'instance' && hasLayer(l, picture)))) {
         raster.push(l.id)
@@ -133,14 +141,19 @@ export function pdfPlan(
       }
       if (l.type === 'text') text(l)
       else if (l.type === 'connector' && cleanText(String(l.label ?? '')).trim()) label()
-      else if (l.type === 'group' && Array.isArray(l.children)) visit(l.children, inside)
+      else if (l.type === 'group' && Array.isArray(l.children)) visit(l.children, inside, overrides)
       else if (l.type === 'instance') {
         const c = comps.get(l.component)
-        if (c?.root && !inside.includes(c.id)) visit([c.root], [...inside, c.id])
+        if (c?.root && inside.length < MAX_INSTANCE_DEPTH && !inside.includes(c.id) && remaining-- > 0) {
+          visit([c.root], [...inside, c.id], nestedOverrides(overrides, l))
+        }
       }
     }
   }
-  for (const id of artboards) visit(artboardOf(design, id).layers, [])
+  for (const id of artboards) {
+    remaining = MAX_INSTANCES
+    visit(artboardOf(design, id).layers, [], [])
+  }
 
   return { faces: [...faces.values()], outlined, raster, softRaster, notes: [...(raster.length ? [RASTER_NOTE] : []), ...notes] }
 }
