@@ -73,6 +73,19 @@ test('apply - with 3 ops reports 3 ids', () => {
   assert.equal(results.flatMap(r => r.ids).length, 3)
 })
 
+test('move --layer-ids reorders selected layers as one stable group', async () => {
+  const file = newDesign('Arrange')
+  ok(['design', 'apply', file, '-'], JSON.stringify(['A', 'B', 'C', 'D'].map(name => ({
+    op: 'add', type: 'rect', props: { name }
+  }))))
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  const [, b, c] = await layersOf()
+  const move = ['design', 'move', file, '--layer-ids', [c.id, b.id].join(','), '--to', 'forward']
+  ok(move)
+  assert.deepEqual((await layersOf()).map(layer => layer.name), ['A', 'D', 'B', 'C'])
+  assert.match(ok(move), /Layer order is unchanged/)
+})
+
 test('boolean --op union combines two shapes offline, and mask then unmask a group', () => {
   const file = newDesign('Shapes')
   ok(['design', 'add', file, '--type', 'ellipse', '--name', 'Dot', '--x', '0', '--y', '0', '--w', '100', '--h', '100'])

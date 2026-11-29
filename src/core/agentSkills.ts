@@ -158,6 +158,7 @@ gdocs design add post.gdesign --type text --name Headline --text "Launch day" --
 gdocs design add post.gdesign --type text --name Subhead --text "Out now" --x 80 --y 260 --size 48 --fill "#ffffff"
 gdocs design set post.gdesign --layer Headline --y 140
 gdocs design set post.gdesign --layer-ids id1,id2 --props '{"opacity":0.5,"blend":"multiply"}'
+gdocs design move post.gdesign --layer-ids id1,id2 --to front
 gdocs design read post.gdesign
 \`\`\`
 

@@ -1,3 +1,4 @@
+import type { ArrangeDirection } from '../../../shared/design/arrange'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type FontSource, fontsFor, newFonts } from '../../../shared/design/fonts'
 import type { BooleanOp } from '../../../shared/design/boolean'
@@ -18,7 +19,7 @@ import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { drawTarget, duplicateOps, groupTargets, moveRowOps, scopeAfterDuplicate } from './layerRows'
+import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -439,11 +440,18 @@ export default function DesignEditor(props: EditorProps) {
       select({ board, ids, scope: scopeAfterDuplicate(selRef.current.scope, originals, ids) })
     }
   }
-  const moveRows = (to: 'forward' | 'backward') => {
+  const arrange = (to: ArrangeDirection) => {
     const { board, ids } = selRef.current
+    if (!ids.length) return
     void userOps(board, file => {
       const artboard = file.design.artboards.find(a => a.id === board)
-      return artboard ? moveRowOps(artboard, ids, to) : []
+      if (!artboard) return []
+      const selected = new Set(ids)
+      const layerIds: string[] = []
+      walk(artboard.layers, layer => {
+        if (selected.has(layer.id)) layerIds.push(layer.id)
+      })
+      return layerIds.length ? [{ op: 'apply', ops: [{ op: 'move', layerIds, to }] }] : []
     })
   }
   const group = async () => {
@@ -888,7 +896,9 @@ export default function DesignEditor(props: EditorProps) {
       const here = !document.activeElement || document.activeElement === document.body || !!root.current?.contains(document.activeElement)
       let run: (() => void) | null = null
       if (mod && !e.altKey) {
-        if (key === 'z' && !e.shiftKey) run = L.undo
+        const arrangement = here && ARRANGE_KEYS.find(binding => binding.code === e.code && binding.shift === e.shiftKey)
+        if (arrangement) run = () => L.arrange(arrangement.to)
+        else if (key === 'z' && !e.shiftKey) run = L.undo
         else if (key === 'y' || (key === 'z' && e.shiftKey)) run = L.redo
         else if (here && key === 'g') run = e.shiftKey ? L.ungroup : L.group
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
@@ -989,6 +999,11 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
       ],
       Object: [
+        { label: 'Bring forward', shortcut: 'Ctrl+]', run: () => live.current.arrange('forward') },
+        { label: 'Send backward', shortcut: 'Ctrl+[', run: () => live.current.arrange('backward') },
+        { label: 'Bring to front', shortcut: 'Ctrl+Shift+]', run: () => live.current.arrange('front') },
+        { label: 'Send to back', shortcut: 'Ctrl+Shift+[', run: () => live.current.arrange('back') },
+        { label: '', sep: true },
         { label: 'Union', run: () => void live.current.combine('union') },
         { label: 'Subtract', run: () => void live.current.combine('subtract') },
         { label: 'Intersect', run: () => void live.current.combine('intersect') },
@@ -1022,11 +1037,11 @@ export default function DesignEditor(props: EditorProps) {
   }
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   })
   live.current = {
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   }
 
@@ -1210,7 +1225,7 @@ export default function DesignEditor(props: EditorProps) {
             onUngroup={ungroup}
             onDuplicate={() => void duplicate(true)}
             onDelete={remove}
-            onMoveRows={moveRows}
+            onMoveRows={arrange}
           />
         )}
         <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>

@@ -1,3 +1,4 @@
+import { arrangeRows, type ArrangeDirection } from '../../../shared/design/arrange'
 import { walk } from '../../../shared/design/model'
 import type { Artboard, Layer } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
@@ -44,23 +45,21 @@ export function groupTargets(board: Artboard, ids: string[]): string[] {
   return targets.size >= 2 && parents.size === 1 ? ids.filter(id => targets.has(id)) : []
 }
 
-/** Move each selected run one row, keeping it in its own sibling list. */
-export function moveRowOps(board: Artboard, ids: string[], to: 'forward' | 'backward'): AgentOp[] {
-  const selected = new Set(ids)
+export const ARRANGE_KEYS: { code: 'BracketRight' | 'BracketLeft'; shift: boolean; to: ArrangeDirection }[] = [
+  { code: 'BracketRight', shift: false, to: 'forward' },
+  { code: 'BracketRight', shift: true, to: 'front' },
+  { code: 'BracketLeft', shift: false, to: 'backward' },
+  { code: 'BracketLeft', shift: true, to: 'back' }
+]
+
+/** Move selected runs one row or pack them at an end of their own sibling list. */
+export function moveRowOps(board: Artboard, ids: string[], to: ArrangeDirection): AgentOp[] {
   const ops: AgentOp[] = []
-  const visit = (siblings: Layer[]) => {
-    const rows = to === 'forward' ? [...siblings].reverse() : siblings
-    let room = false
-    for (const row of rows) {
-      if (selected.has(row.id)) {
-        if (room) ops.push({ op: 'move', layer: row.id, to })
-      } else {
-        room = true
-        if (row.type === 'group') visit(row.children)
-      }
-    }
+  if (ids.length) {
+    arrangeRows(board.layers, new Set(ids), to, (_siblings, _ordered, moved) => {
+      for (const row of moved) ops.push({ op: 'move', layer: row.id, to })
+    })
   }
-  if (selected.size) visit(board.layers)
   return ops
 }
 

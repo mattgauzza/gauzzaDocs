@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { drawTarget, duplicateOps, groupTargets, moveRowOps, opacityEdit, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, moveRowOps, opacityEdit, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
 
 const layer: Layer = {
   id: 'rect', name: 'Rectangle', type: 'rect', visible: true, locked: false, opacity: 0.5,
@@ -67,6 +67,64 @@ test('move up and down keep the order of selected siblings and stop at the ends'
   assert.deepEqual(moveRowOps(atTop, ids, 'forward'), [])
   const down = await applyDesignOp(up.file!, { op: 'apply', ops: moveRowOps(atTop, ids, 'backward') }, {})
   assert.deepEqual(down.file!.design.artboards[0].layers.map(l => l.id), ['a', 'b', 'c', 'd'])
+})
+
+test('arrange uses the physical bracket keys and Shift', () => {
+  assert.deepEqual(ARRANGE_KEYS, [
+    { code: 'BracketRight', shift: false, to: 'forward' },
+    { code: 'BracketRight', shift: true, to: 'front' },
+    { code: 'BracketLeft', shift: false, to: 'backward' },
+    { code: 'BracketLeft', shift: true, to: 'back' }
+  ])
+})
+
+test('moving layers to either end keeps their order within each sibling list', async () => {
+  const design = newDesign('logo')
+  const board = design.artboards[0]
+  const children = ['p', 'q', 'r', 's'].map(id => ({ ...layer, id }))
+  board.layers = [
+    { ...layer, type: 'group', id: 'group', children },
+    ...['a', 'b', 'c', 'd', 'e'].map(id => ({ ...layer, id }))
+  ]
+  const ids = ['r', 'b', 'e', 'q']
+  for (const [to, layers, nested] of [
+    ['front', ['group', 'a', 'c', 'd', 'b', 'e'], ['p', 's', 'q', 'r']],
+    ['back', ['b', 'e', 'group', 'a', 'c', 'd'], ['q', 'r', 'p', 's']]
+  ] as const) {
+    const result = await applyDesignOp({ design, assets: {} }, { op: 'apply', ops: moveRowOps(board, ids, to) }, {})
+    const arranged = result.file!.design.artboards[0]
+    assert.deepEqual(arranged.layers.map(l => l.id), layers)
+    const group = arranged.layers.find(l => l.id === 'group')
+    assert.ok(group?.type === 'group')
+    assert.deepEqual(group.children.map(l => l.id), nested)
+    assert.deepEqual(moveRowOps(arranged, ids, to), [])
+    const bulk = await applyDesignOp({ design, assets: {} }, { op: 'move', layerIds: ids, to }, {})
+    assert.deepEqual(bulk.file!.design.artboards[0].layers, arranged.layers)
+  }
+})
+
+test('one move arranges over a thousand layers and leaves an already arranged selection untouched', async () => {
+  const design = newDesign('logo')
+  const board = design.artboards[0]
+  const ids = Array.from({ length: 1001 }, (_, i) => `rect-${i}`)
+  board.layers = [...ids, 'front'].map(id => ({ ...layer, id }))
+  const op = { op: 'move', layerIds: [...ids].reverse(), to: 'forward' }
+  const applied = await applyDesignOp({ design, assets: {} }, { op: 'apply', ops: [op] }, {})
+  assert.deepEqual(applied.file!.design.artboards[0].layers.map(l => l.id), ['front', ...ids])
+  assert.equal((await applyDesignOp(applied.file!, op, {})).file, undefined)
+})
+
+test('moving by id refuses missing layers and incompatible options before changing stacking', async () => {
+  const design = newDesign('logo')
+  design.artboards[0].layers = [layer, { ...layer, id: 'other' }]
+  const file = { design, assets: {} }
+  const op = { op: 'move', layerIds: [layer.id], to: 'front' }
+  await assert.rejects(applyDesignOp(file, { ...op, layerIds: [layer.id, layer.name] }, {}), /No layer with id "Rectangle"/)
+  for (const option of [{ layer: layer.id }, { part: 'Part' }, { allArtboards: true }]) {
+    await assert.rejects(applyDesignOp(file, { ...op, ...option }, {}), /can't also use/)
+  }
+  await assert.rejects(applyDesignOp(file, { ...op, to: { parent: '' } }, {}), /takes front, back, forward or backward/)
+  assert.deepEqual(design.artboards[0].layers.map(l => l.id), [layer.id, 'other'])
 })
 
 test('a hidden layer always shows its eye', () => {

@@ -1,3 +1,4 @@
+import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
@@ -47,6 +48,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *   set { layerIds, props }                    -> { ids }   (opacity and blend on exact layer ids on one artboard)
  *   delete { layer, allArtboards? }             -> { ids }
  *   move { layer, to: front|back|forward|backward|{ parent, index? }, allArtboards? } -> { ids }
+ *   move { layerIds, to: front|back|forward|backward } -> { ids }: reorder layers within each sibling list
  *   group { layers, name? } -> { id }           ungroup { layer } -> { ids }
  *   boolean { layers, operation: union|subtract|intersect|exclude, name? } -> { id }: two or more rects, ellipses,
  *                                                 paths or text combined into one path where the bottom one was (in its
@@ -653,27 +655,29 @@ function addOp(d: Draft, op: AgentOp): unknown {
   return { ids: [layer!.id] }
 }
 
-function setTargetsById(d: Draft, op: AgentOp): { board: Artboard; layer: Layer }[] {
+function targetsById(d: Draft, op: AgentOp): { board: Artboard; layers: Layer[] } {
   if (op.layer !== undefined || op.part !== undefined || op.allArtboards === true) {
-    throw new OpError("set with layerIds can't also use layer, part or allArtboards")
+    throw new OpError(op.op + " with layerIds can't also use layer, part or allArtboards")
   }
   const ids = op.layerIds
   if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !id)) {
-    throw new OpError('set with layerIds needs a nonempty list of layer ids')
+    throw new OpError(op.op + ' with layerIds needs a nonempty list of layer ids')
   }
-  if (ids.length > MAX_LAYERS) throw new OpError(`set takes at most ${MAX_LAYERS.toLocaleString('en-US')} layer ids`)
+  if (ids.length > MAX_LAYERS) throw new OpError(`${op.op} takes at most ${MAX_LAYERS.toLocaleString('en-US')} layer ids`)
   const board = boardOf(d, op)
   const index = layerIndex(board.layers)
-  return [...new Set(ids)].map(id => {
+  const layers = [...new Set(ids)].map(id => {
     const layer = index.get(id)
     if (!layer) throw new OpError(`No layer with id "${id}" on ${board.name}.`)
-    return { board, layer }
+    return layer
   })
+  return { board, layers }
 }
 
 function setOp(d: Draft, op: AgentOp): unknown {
   const bulk = op.layerIds !== undefined
-  const found = bulk ? setTargetsById(d, op) : targets(d, op)
+  const byId = bulk ? targetsById(d, op) : null
+  const found = byId ? byId.layers.map(layer => ({ board: byId.board, layer })) : targets(d, op)
   let what: string[] = []
   const notes: string[] = []
   for (const { board, layer } of found) {
@@ -761,11 +765,23 @@ function dropDangling(board: Artboard, gone: Set<string>): void {
 }
 
 function moveOp(d: Draft, op: AgentOp): unknown {
-  const found = targets(d, op)
   const to = op.to
+  if (op.layerIds !== undefined) {
+    if (!isArrangeDirection(to)) throw new OpError('move with layerIds takes front, back, forward or backward')
+    const { board, layers } = targetsById(d, op)
+    const moved: Layer[] = []
+    arrangeRows(board.layers, new Set(layers.map(layer => layer.id)), to, (siblings, ordered, rows) => {
+      for (let i = 0; i < ordered.length; i++) siblings[i] = ordered[i]
+      for (const row of rows) moved.push(row)
+    })
+    // Only stacking changed, so diagram nodes, geometry and routes stay as they were.
+    if (moved.length) d.changes.push({ verb: 'moved', names: moved.map(layer => layer.name) })
+    return { ids: moved.map(layer => layer.id) }
+  }
+  const found = targets(d, op)
   for (const { board, layer } of found) {
     const at = locate(board, layer.id)
-    if (to === 'front' || to === 'back' || to === 'forward' || to === 'backward') {
+    if (isArrangeDirection(to)) {
       at.list.splice(at.index, 1)
       const i = to === 'front' ? at.list.length : to === 'back' ? 0 : to === 'forward' ? Math.min(at.index + 1, at.list.length) : Math.max(at.index - 1, 0)
       at.list.splice(i, 0, layer)

@@ -86,6 +86,9 @@ edit, or a whole `apply` batch, is one undo step.
 - `delete { layer, allArtboards? }` -> `{ ids }` (connectors left joining nothing go too)
 - `move { layer, to: "front" | "back" | "forward" | "backward" | { parent, index? }, allArtboards? }` -> `{ ids }`
   (`parent` "" is the top of the artboard; `index` 0 is the back)
+- `move { layerIds: string[], to: "front" | "back" | "forward" | "backward" }` -> `{ ids }`: reorder layers by exact id on
+  one artboard. The selected layers keep their relative stacking order within each sibling list. A selected group moves with its contents. Use
+  `gdocs design move --layer-ids id1,id2 --to front` with the design file.
 - `group { layers, name? }` -> `{ id }`, `ungroup { layer }` -> `{ ids, note? }`
 - `boolean { layers, operation: "union" | "subtract" | "intersect" | "exclude", name? }` -> `{ id }`: two or more
   rects, ellipses, paths or text (rotated, scaled or in groups) become one path where the bottom one was, with its

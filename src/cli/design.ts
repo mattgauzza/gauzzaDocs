@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
+import { isArrangeDirection } from '../shared/design/arrange'
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
 import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
@@ -208,23 +209,26 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   })
 
   liveOptions(
-    layerOption(
-      onArtboard(
-        d
-          .command('move <file>')
-          .description('move a layer in front of or behind others, or into a group')
-          .requiredOption('--to <where>', 'front | back | forward | backward | group')
-          .option('--parent <group>', 'with --to group: the group (leave it out for the top of the artboard)')
-          .option('--index <n>', 'with --to group: its place there, 0 at the back (default: the front)')
-          .option('--all-artboards', 'on every artboard that has it')
-      )
+    onArtboard(
+      d
+        .command('move <file>')
+        .description('move layers in front of or behind others, or one layer into a group')
+        .option('--layer <ref>', layerHelp)
+        .option('--layer-ids <ids>', 'comma separated layer ids to reorder on one artboard')
+        .requiredOption('--to <where>', 'front | back | forward | backward | group')
+        .option('--parent <group>', 'with --to group: the group (leave it out for the top of the artboard)')
+        .option('--index <n>', 'with --to group: its place there, 0 at the back (default: the front)')
+        .option('--all-artboards', 'on every artboard that has it')
     )
-  ).action(async (file: string, o) => {
-    if (!['front', 'back', 'forward', 'backward', 'group'].includes(o.to)) throw new Error('--to must be front, back, forward, backward or group')
+  ).action(async (file: string, o: Opts) => {
+    if (o.layer === undefined && o.layerIds === undefined) throw new Error('Give --layer or --layer-ids.')
+    if (o.to !== 'group' && !isArrangeDirection(o.to)) throw new Error('--to must be front, back, forward, backward or group')
     if (o.to !== 'group' && (o.parent !== undefined || o.index !== undefined)) throw new Error('--parent and --index go with --to group')
+    const layerIds = typeof o.layerIds === 'string' ? o.layerIds.split(',').map(id => id.trim()) : undefined
     const to = o.to === 'group' ? { parent: o.parent ?? '', index: o.index } : o.to
-    const r = (await ctx.run(design(file), { op: 'move', layer: o.layer, to, allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard }, o)) as Ids
-    ctx.out(r, () => `Moved ${idsOf(r)}.`)
+    const op: AgentOp = { op: 'move', layer: o.layer, layerIds, to, allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard }
+    const r = (await ctx.run(design(file), op, o)) as Ids
+    ctx.out(r, () => r.ids?.length ? `Moved ${idsOf(r)}.` : 'Layer order is unchanged.')
   })
 
   const layersOption = (c: Command) => c.requiredOption('--layers <refs>', 'layers separated by commas: ids, names or paths')
