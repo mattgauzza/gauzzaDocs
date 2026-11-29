@@ -28,7 +28,7 @@ import { READY, Tools } from './ToolStrip'
 import { type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
 import { TextSessions, runsIn } from './textSession'
-import { type LastChange, joinsStep, previewSlot, serial, trimUndo } from './undo'
+import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { copyStyle, styleToPaste } from './styleClipboard'
 import { type Placed, crumbs, deltaIn, placeAll, sameStyle, selectableInScope } from './selection'
@@ -115,12 +115,6 @@ function touched(result: unknown): string[] {
   }
   go(result, 0)
   return [...out]
-}
-
-/** Whether a key went to a place the person types in. */
-const typing = (t: EventTarget | null): boolean => {
-  const el = t as HTMLElement | null
-  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''))
 }
 
 export default function DesignEditor(props: EditorProps) {
@@ -1025,7 +1019,9 @@ export default function DesignEditor(props: EditorProps) {
     if (!props.active) return
     const k = (e: KeyboardEvent) => {
       if (context) return
-      if (typing(e.target)) return
+      const history = historyShortcut(e, root.current)
+      const input = typing(e.target)
+      if (input && !history) return
       const L = live.current
       const mod = e.ctrlKey || e.metaKey
       const key = e.key.toLowerCase()
@@ -1033,10 +1029,9 @@ export default function DesignEditor(props: EditorProps) {
       const here = !document.activeElement || document.activeElement === document.body || !!root.current?.contains(document.activeElement)
       let run: (() => void) | null = null
       if (mod && !e.altKey) {
-        const arrangement = here && ARRANGE_KEYS.find(binding => binding.code === e.code && binding.shift === e.shiftKey)
+        const arrangement = !input && here && ARRANGE_KEYS.find(binding => binding.code === e.code && binding.shift === e.shiftKey)
         if (arrangement) run = () => L.arrange(arrangement.to)
-        else if (key === 'z' && !e.shiftKey) run = L.undo
-        else if (key === 'y' || (key === 'z' && e.shiftKey)) run = L.redo
+        else if (history) run = L[history]
         else if (here && key === 'g') run = e.shiftKey ? L.ungroup : L.group
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
         else if (here && key === 'j' && !e.shiftKey) run = () => void L.duplicate(true)

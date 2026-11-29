@@ -12,13 +12,33 @@ after(() => {
   for (const dir of [work, home]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
 
-const { MERGE_MS, designWeight, joinsStep, previewSlot, trimUndo } = await import('../src/renderer/src/design/undo')
+const { MERGE_MS, designWeight, historyShortcut, joinsStep, previewSlot, trimUndo } = await import('../src/renderer/src/design/undo')
 const { designThumbnail, designThumbCache } = await import('../src/core/files')
 const { designZipBytes } = await import('../src/core/formats/design')
 const { newDesign } = await import('../src/shared/design/model')
 type Design = import('../src/shared/design/types').Design
 
 const MB = 1024 * 1024
+
+const closedSelect = { tagName: 'SELECT', matches: () => false } as unknown as HTMLElement
+const openSelect = { tagName: 'SELECT', matches: (selector: string) => selector === ':open' } as unknown as HTMLElement
+const editor = { contains: (target: Node) => target === closedSelect || target === openSelect }
+const undoKey = { key: 'z', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, target: closedSelect }
+
+test('undo and redo reach design history from a closed select inside the editor', () => {
+  assert.equal(historyShortcut(undoKey, editor), 'undo')
+  assert.equal(historyShortcut({ ...undoKey, shiftKey: true }, editor), 'redo')
+  assert.equal(historyShortcut({ ...undoKey, key: 'y' }, editor), 'redo')
+})
+
+test('design history leaves native editing and other select keystrokes alone', () => {
+  for (const target of [openSelect, { tagName: 'INPUT' }, { tagName: 'TEXTAREA' }, { tagName: 'DIV', isContentEditable: true }]) {
+    assert.equal(historyShortcut({ ...undoKey, target: target as EventTarget }, editor), null)
+  }
+  assert.equal(historyShortcut(undoKey, { contains: () => false }), null)
+  assert.equal(historyShortcut({ ...undoKey, key: 'ArrowDown' }, editor), null)
+  assert.equal(historyShortcut({ ...undoKey, altKey: true }, editor), null)
+})
 const withText = (n: number): Design => {
   const d = newDesign('instagram')
   ;(d.artboards[0].layers as unknown[]).push({ type: 'text', id: 't', name: 't', runs: [{ text: 'x'.repeat(n) }] })
