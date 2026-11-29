@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { fitStroke } from '../src/shared/design/fit'
+import { invert, mul, parsePath, parseTransform, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../src/shared/design/path'
 import type { Point } from '../src/shared/design/geometry'
 import { newDesign } from '../src/shared/design/model'
 import type { Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { TOOLS, TOOL_KEYS, TOOL_LABELS, type Tool, boardInView, handlesFor, parentSpace, shapeFromDrag } from '../src/renderer/src/design/tools'
+import { TOOLS, TOOL_KEYS, TOOL_LABELS, type Tool, boardInView, fitPencilPath, handlesFor, parentSpace, shapeFromDrag } from '../src/renderer/src/design/tools'
 import { corners, placeAll } from '../src/renderer/src/design/selection'
 import { ICONS as ICON_MARKUP } from '../src/shared/design/icons'
 import { PEN_ICON } from '../src/renderer/src/design/ToolStrip'
@@ -211,4 +213,23 @@ test('N picks Pencil and Pencil follows Pen in the tool strip', () => {
   assert.equal(TOOL_LABELS.pencil, 'Pencil (N)')
   assert.deepEqual(Object.keys(TOOL_KEYS).filter(key => TOOL_KEYS[key] === 'pencil'), ['n'])
   assert.equal(TOOLS[TOOLS.indexOf('pen') + 1], 'pencil')
+})
+
+test('Pencil retains its artboard fit inside a rotated, heavily scaled group', () => {
+  const points = [{ x: 201.3, y: 300.4 }, { x: 211.7, y: 300.4 }, { x: 221.3, y: 300.4 }]
+  const artboard = fitStroke(points, 2.5)!
+  const matrix = parseTransform('rotate(17 0 0) scale(10000 3700)')!
+  const { d, x, y } = fitPencilPath(points, 2.5, invert(matrix))!
+  assert.equal(Number(x.toFixed(2)), x)
+  assert.equal(Number(y.toFixed(2)), y)
+  const local = parsePath(d)
+  const box = pathBounds(local)!
+  assert.ok(box.x >= -1e-12 && box.y >= -1e-12)
+  const rendered = pathMeasure(pathToString(transformPath(local, mul(matrix, translate(x, y)))))!
+  assert.ok(Math.abs(rendered.length - artboard.length) < 0.01)
+  for (const at of [0, artboard.length / 2, artboard.length]) {
+    const a = pathMeasure(artboard.d)!.at(at)
+    const b = rendered.at(at)
+    assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 0.01)
+  }
 })

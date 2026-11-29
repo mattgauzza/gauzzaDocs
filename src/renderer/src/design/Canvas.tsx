@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, layerIndex } from '../../../shared/design/geometry'
-import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
-import { type RenderOptions, designToSvg } from '../../../shared/design/render'
+import { IDENTITY, parsePath, parseTransform, pathToString, transformPath } from '../../../shared/design/path'
+import { type RenderOptions, designToSvg, transformOf } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
@@ -28,7 +28,7 @@ import { guideMoveAt } from './rulers'
 import { type Gap, type Guide, type Targets, dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
 import { type CaretStop, caretLine, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type SessionHost, TEXT_STYLE_ATTR, type TextSession, type TextSessions, freshOp } from './textSession'
-import { type PencilSettings, type Tool, PENCIL_SMOOTHING, handlesFor, parentSpace, shapeFromDrag } from './tools'
+import { type PencilSettings, type Tool, PENCIL_SMOOTHING, fitPencilPath, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -312,11 +312,12 @@ export function Canvas(p: Props) {
     return new Map(a ? placeAll(a.layers, a).map(x => [x.layer.id, x]) : [])
   }
   const boardOf = (id: string): Artboard | undefined => pr.current.file.design.artboards.find(a => a.id === id)
-  const drawingSpace = (board: Artboard) => {
+  const drawingGroup = (board: Artboard) => {
     const sel = pr.current.sel
     const id = sel.board === board.id ? drawTarget(board, sel) : null
-    return parentSpace(id ? committed(board.id).get(id) : undefined)
+    return id ? committed(board.id).get(id) : undefined
   }
+  const drawingSpace = (board: Artboard) => parentSpace(drawingGroup(board))
   /** What a drag catches on: the artboard and other layers, and the guides and layout grid while they're shown (R25). */
   const targetsOf = (b: Artboard, skip: Set<string>): Targets => snapTargets(b, skip, { guides: pr.current.guides, grid: pr.current.grid })
   const boardAt = (cx: number, cy: number): string | null => {
@@ -1021,7 +1022,12 @@ export function Canvas(p: Props) {
     e.preventDefault()
     const P = pr.current
     const board = b.id
-    const { parent, matrix, toParent } = drawingSpace(b)
+    const group = drawingGroup(b)
+    const rendered = group && [...group.ancestors, group.layer].reduce(
+      (matrix, layer) => multiply(matrix, parseTransform(transformOf(layer)) ?? IDENTITY), IDENTITY
+    )
+    const toParent = rendered ? invert(rendered) : null
+    const parent = toParent ? group!.layer.id : null
     const { size, smoothing } = P.pencil
     const target = e.currentTarget
     const pointer = { id: e.pointerId, target }
@@ -1059,19 +1065,12 @@ export function Canvas(p: Props) {
       off()
       clear()
       if (points.length < 2 || length * P.zoom < 3) return
-      const local = points.map(({ x, y, p }): [number, number, number?] => {
-        const pt = toParent([x, y])
-        return p === undefined ? pt : [pt[0], pt[1], p]
-      })
-      const localLength = local.reduce((sum, point, i) => i === 0 ? sum :
-        sum + Math.hypot(point[0] - local[i - 1][0], point[1] - local[i - 1][1]), 0)
-      // The greatest scale of the group's affine transform bounds the fit error on screen.
-      const [a, b, c, d] = matrix ?? [1, 0, 0, 1]
-      const scale = (Math.hypot(a + d, b - c) + Math.hypot(a - d, b + c)) / 2
-      const tolerance = Math.min(localLength, PENCIL_SMOOTHING[smoothing] / (P.zoom * scale))
+      const tolerance = Math.min(length, PENCIL_SMOOTHING[smoothing] / P.zoom)
+      const fitted = fitPencilPath(points, tolerance, toParent)
+      if (!fitted) return
       const op: AgentOp = {
         op: 'add', type: 'path', ...(parent ? { parent } : {}),
-        props: { ...PEN_PROPS, strokeWidth: size, points: local, smoothing: tolerance }
+        props: { ...PEN_PROPS, strokeWidth: size, ...fitted }
       }
       return apply(board, [op]).then(result => {
         const ids = idsOf(result)

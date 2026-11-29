@@ -1,3 +1,5 @@
+import { fitStroke, type StrokePoint } from '../../../shared/design/fit'
+import { type Matrix as PathMatrix, parsePath, pathBounds, pathToString, transformPath, translate } from '../../../shared/design/path'
 import type { Point } from '../../../shared/design/geometry'
 import { type Matrix, type Placed, apply, invert } from './selection'
 
@@ -35,6 +37,23 @@ export const PENCIL_SMOOTHING = { low: 1, medium: 2.5, high: 5 } as const
 export interface PencilSettings {
   size: number
   smoothing: keyof typeof PENCIL_SMOOTHING
+}
+
+/** Fit at artboard precision before mapping the curves through the group's rendered transform. */
+export function fitPencilPath(points: StrokePoint[], tolerance: number, toParent: PathMatrix | null): { d: string; x: number; y: number } | null {
+  const fit = fitStroke(points, tolerance)
+  if (!fit) return null
+  const artboard = parsePath(fit.d)
+  const local = toParent ? transformPath(artboard, toParent) : artboard
+  const box = pathBounds(local)
+  if (!box) return null
+
+  // The SVG renderer translates paths in hundredths. Use an origin it can represent and keep the remainder
+  // in the curves so even a heavily magnified group renders the same stroke and its box still contains it.
+  const x = Math.floor(box.x * 100) / 100
+  const y = Math.floor(box.y * 100) / 100
+  const inBox = transformPath(local, translate(-x, -y))
+  return { d: pathToString(inBox, toParent ? String : undefined), x, y }
 }
 
 /**

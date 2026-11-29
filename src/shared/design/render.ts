@@ -569,7 +569,7 @@ function borderClip(ctx: Ctx, l: Layer, key: string, align: 'inside' | 'outside'
 }
 
 /** Rotation about the box center, then scale about the box center. */
-function transformOf(l: Layer): string {
+export function transformOf(l: Layer): string {
   const b = boxOf(l)
   const cx = b.x + b.w / 2
   const cy = b.y + b.h / 2

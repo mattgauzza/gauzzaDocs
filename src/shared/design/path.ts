@@ -568,9 +568,9 @@ export function pathMeasure(d: string): PathMeasure | null {
   }
 }
 
-/** Path data with three decimals. */
-export function pathToString(segs: Seg[]): string {
-  return segs.map(s => s.c + s.v.map((v, i) => (s.c === 'A' && (i === 3 || i === 4) ? (v ? '1' : '0') : num(v, 3))).join(' ')).join('')
+/** Path data, rounded to three decimals by default. */
+export function pathToString(segs: Seg[], format = (value: number) => num(value, 3)): string {
+  return segs.map(s => s.c + s.v.map((v, i) => (s.c === 'A' && (i === 3 || i === 4) ? (v ? '1' : '0') : format(v))).join(' ')).join('')
 }
 
 // Even-odd to nonzero. When no two contours cross and none crosses itself, orienting each contour by how deeply it is
