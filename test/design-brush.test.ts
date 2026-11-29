@@ -267,3 +267,19 @@ test('a decimal pattern length does not create a remainder tile from floating-po
   assert.equal(segs.filter(s => s.c === 'M').length, 3 * 3)
   assert.equal(pathBounds(segs)?.w, 2.7)
 })
+
+test('a tiny single-cubic art loop preserves its filled shape when stretched', () => {
+  for (const box of [0.2, 0.0002]) {
+    const half = box / 2
+    const art = { ...rectangleArt, art: { d: `M${half} ${half}C0 0 ${box} 0 ${half} ${half}Z`, width: box, height: box } }
+    const d = strokeOutline('M0 0H100', art, 20)
+    const bounds = pathBounds(parsePath(d))
+    assert.ok(bounds && Math.abs(bounds.w - 28.87) < 0.5)
+    assert.notEqual(winding(d, 50, -5), 0)
+  }
+})
+
+test('art outlines refuse a minimum contour count beyond the stroke output budget', () => {
+  const centerline = 'M0 0H1'.repeat(20001)
+  assert.equal(strokeOutline(centerline, rectangleArt, 4).length, 0)
+})

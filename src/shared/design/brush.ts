@@ -133,6 +133,7 @@ function cap(center: Sample, side: number): Point[] {
 const MAX_ART_POINTS = 100_000
 const MAX_TILES = 2000
 const ART_FLATNESS = 0.25
+const RELATIVE_ART_FLATNESS = 1 / 512
 
 function writeContour(points: Point[]): string {
   return points.map(([x, y], i) => (i ? 'L' : 'M') + num(x) + ' ' + num(y)).join('') + 'Z'
@@ -142,7 +143,7 @@ function between(a: Point, b: Point, t: number): Point {
   return [a[0] * (1 - t) + b[0] * t, a[1] * (1 - t) + b[1] * t]
 }
 
-function artContours(d: string): Point[][] {
+function artContours({ d, width, height }: NonNullable<BrushDef['art']>): Point[][] {
   const segs = withoutArcs(parsePath(d))
   const contours: Point[][] = []
   let current: Point = [0, 0]
@@ -151,7 +152,7 @@ function artContours(d: string): Point[][] {
     if (points.length >= 3) contours.push(points)
   }
   // Leave room for every source edge even when the definition contains many curves.
-  const maxPieces = Math.max(1, Math.min(1000, Math.floor(MAX_ART_POINTS / segs.length)))
+  const maxPieces = Math.max(3, Math.min(1000, Math.floor(MAX_ART_POINTS / segs.length)))
   for (const seg of segs) {
     if (seg.c === 'M') {
       finish()
@@ -167,13 +168,18 @@ function artContours(d: string): Point[][] {
     } else if (seg.c === 'Q' || seg.c === 'C') {
       const controls = [current]
       for (let i = 0; i < seg.v.length; i += 2) controls.push([seg.v[i], seg.v[i + 1]])
-      const difference = (i: number) => Math.hypot(
-        (controls[i][0] - controls[i + 1][0]) - (controls[i + 1][0] - controls[i + 2][0]),
-        (controls[i][1] - controls[i + 1][1]) - (controls[i + 1][1] - controls[i + 2][1])
-      )
-      // Bound the chord error by the curve's largest second difference.
-      const error = seg.c === 'Q' ? difference(0) / 4 : Math.max(difference(0), difference(1)) * 0.75
-      const count = Math.min(maxPieces, Math.max(2, Math.ceil(Math.sqrt(error / ART_FLATNESS))))
+      const difference = (i: number) => {
+        const dx = (controls[i][0] - controls[i + 1][0]) - (controls[i + 1][0] - controls[i + 2][0])
+        const dy = (controls[i][1] - controls[i + 1][1]) - (controls[i + 1][1] - controls[i + 2][1])
+        return Math.max(
+          Math.hypot(dx, dy) / ART_FLATNESS,
+          Math.hypot(dx / width, dy / height) / RELATIVE_ART_FLATNESS
+        )
+      }
+      // Bound chord error in both source and box coordinates so tiny source art can still stretch cleanly.
+      const cubic = seg.c === 'C'
+      const error = cubic ? Math.max(difference(0), difference(1)) * 0.75 : difference(0) / 4
+      const count = Math.min(maxPieces, Math.max(cubic ? 3 : 2, Math.ceil(Math.sqrt(error))))
       for (let i = 1; i < count; i++) {
         const t = i / count
         const first = between(controls[0], controls[1], t)
@@ -193,13 +199,11 @@ interface ArtPoint { s: number; across: number }
 
 function artOutline(
   contours: Point[][], art: NonNullable<BrushDef['art']>, pattern: boolean, size: number, measure: PathMeasure,
-  pressureAt: (s: number) => number | null, pressureStops: number[], pointBudget: number
+  pressureAt: (s: number) => number | null, pressureStops: number[], pointBudget: number, tileCost: number
 ): string[] {
   const { length } = measure
   const { width, height } = art
-  const sourcePoints = contours.reduce((sum, points) => sum + points.length, 0)
-  if (!sourcePoints) return []
-  const tileLimit = Math.max(1, Math.min(MAX_TILES, Math.floor(pointBudget / sourcePoints)))
+  const tileLimit = Math.max(1, Math.min(MAX_TILES, Math.floor(pointBudget / tileCost)))
   let tileWidth = size * (width / height)
   if (!(tileWidth > 0 && Number.isFinite(tileWidth))) {
     tileWidth = Math.exp(Math.log(size) + Math.log(width) - Math.log(height))
@@ -210,7 +214,7 @@ function artOutline(
   const ratio = length / tileWidth
   // A quotient one rounding step above an integer has no drawable remainder tile.
   const tiles = Math.max(1, Math.min(tileLimit, Math.ceil(ratio - ratio * Number.EPSILON)))
-  const extraPerTile = Math.floor((pointBudget - sourcePoints * tiles) / tiles)
+  const extraPerTile = Math.floor((pointBudget - tileCost * tiles) / tiles)
   const turns = measure.turns
   const breaks = [...turns.map(turn => turn.s), ...pressureStops].sort((a, b) => a - b)
   const turnAt = new Map(turns.map(turn => [turn.s, turn]))
@@ -236,9 +240,12 @@ function artOutline(
       const vertices = contour.map(place)
       if (!vertices.every(p => Number.isFinite(p.s) && Number.isFinite(p.across))) continue
       const points: Point[] = []
-      const append = (p: Point) => {
+      const append = (p: Point, optional = false) => {
         const prev = points.at(-1)
-        if (!prev || prev[0] !== p[0] || prev[1] !== p[1]) points.push(p)
+        if (prev && prev[0] === p[0] && prev[1] === p[1]) return
+        if (optional && extra <= 0) return
+        if (optional) extra--
+        points.push(p)
       }
       // Source lines also need subdivision when a straight edge becomes curved after mapping.
       const trace = (a: ArtPoint, b: ArtPoint, from: Point, to: Point, depth: number): void => {
@@ -263,7 +270,7 @@ function artOutline(
         const direction = Math.sign(b.s - a.s)
         let prev = a
         let from = map(a, direction || (a.s === start ? 1 : -1))
-        append(from)
+        append(from, i > 0)
         if (direction && extra >= 2) {
           // Find only the pressure knots and sharp centerline turns that this edge crosses.
           let lo = 0
@@ -302,16 +309,24 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
     if (seg.c === 'M') subpaths.push([])
     subpaths.at(-1)?.push(seg)
   }
-  const measured = subpaths.flatMap(segs => {
+  const art = def.kind === 'art' || def.kind === 'pattern' ? def.art : undefined
+  const contours = art ? artContours(art) : []
+  // Each contour needs a start, a mapped endpoint for every edge and a closing command.
+  const tileCost = contours.reduce((sum, points) => sum + points.length + 2, 0)
+  const maxSubpaths = art ? Math.floor(MAX_ART_POINTS / tileCost) : Infinity
+  if (art && !tileCost) return ''
+  const measured: { measure: PathMeasure; closed: boolean }[] = []
+  for (const segs of subpaths) {
     const measure = pathMeasure(pathToString(segs, String))
-    return measure ? [{ measure, closed: segs.at(-1)?.c === 'Z' }] : []
-  })
+    if (!measure) continue
+    // A full copy could not fit for every drawn subpath. Refuse the outline before generating tiles.
+    if (measured.length >= maxSubpaths) return ''
+    measured.push({ measure, closed: segs.at(-1)?.c === 'Z' })
+  }
   const total = measured.reduce((sum, { measure }) => sum + measure.length, 0)
   let before = 0
   const samples = def.pressure ? pressure ?? [] : []
   const outlines: string[] = []
-  const art = def.kind === 'art' || def.kind === 'pattern' ? def.art : undefined
-  const contours = art ? artContours(art.d) : []
   const pressureStops = samples.slice(1, -1).map((_, i) => total * ((i + 1) / (samples.length - 1)))
   const pointBudget = Math.floor(MAX_ART_POINTS / measured.length)
   for (const { measure, closed } of measured) {
@@ -327,7 +342,7 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
     }
     if (art) {
       const stops = pressureStops.filter(s => s > before && s - before < length).map(s => s - before)
-      for (const outline of artOutline(contours, art, def.kind === 'pattern', size, measure, pressureAt, stops, pointBudget)) outlines.push(outline)
+      for (const outline of artOutline(contours, art, def.kind === 'pattern', size, measure, pressureAt, stops, pointBudget, tileCost)) outlines.push(outline)
       before += length
       continue
     }
