@@ -55,6 +55,8 @@
 /* the rulers, along the top and left of the canvas, which leaves them a strip on each side */
 .de-stage { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
 .de-stage.rulers .de-canvas { margin: 20px 0 0 20px; }
+.de-points-hint { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--line); color: var(--text); text-align: center; font-size: 12px; pointer-events: none; }
+.de-stage.rulers .de-points-hint { top: 20px; left: 20px; }
 .de-rulers { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
 .de-ruler, .de-ruler-corner { position: absolute; left: 0; top: 0; display: block; background: var(--surface); }
 .de-ruler { pointer-events: auto; user-select: none; }

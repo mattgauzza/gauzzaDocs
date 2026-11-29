@@ -392,6 +392,7 @@ interface Props {
   focusPart?: { instance: string; part: string | null; n: number } | null
   /** Flips the selected layers in place (Shift+H and Shift+V do the same). */
   onFlip?(axis: 'x' | 'y'): void
+  onEditPoints?(id: string): void
   /** Lines the selected layers up: to each other (selection) or to the artboard; one layer always goes to the artboard. */
   onAlign?(edge: AlignEdge, to: 'selection' | 'artboard'): void
   /** What several layers line up to, and a change of it (the editor keeps it, so Alt+H and Alt+V agree with the panel). */
@@ -486,6 +487,11 @@ export function Props(p: Props) {
           </section>
         )}
         {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
+        {l?.type === 'path' && !l.shape && p.onEditPoints && (
+          <section>
+            <button type="button" className="btn sm" onClick={() => p.onEditPoints?.(l.id)}>Edit points</button>
+          </section>
+        )}
         {l && <LayerProps key={l.id} design={p.design} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
         {p.layers.length > 0 && p.onAlign && (
           <section>

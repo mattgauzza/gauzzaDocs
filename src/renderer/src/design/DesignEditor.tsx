@@ -15,7 +15,7 @@ import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../sh
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
-import { Canvas, type Drawn, type PanelEdit, type Sel } from './Canvas'
+import { Canvas, type CanvasHandle, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
@@ -153,6 +153,7 @@ export default function DesignEditor(props: EditorProps) {
   /** Ops, undo and redo, one at a time in the order asked for (so an undo comes after a text session's commit). */
   const enqueue = useRef(serial()).current
   const scroller = useRef<HTMLDivElement>(null)
+  const canvas = useRef<CanvasHandle>(null)
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
   const selRef = useRef(sel)
@@ -1162,6 +1163,7 @@ export default function DesignEditor(props: EditorProps) {
               <div className="editor-placeholder">Loading fonts</div>
             ) : (
               <Canvas
+                ref={canvas}
                 file={file}
                 fonts={fonts}
                 draw={draw}
@@ -1210,6 +1212,14 @@ export default function DesignEditor(props: EditorProps) {
           onPreview={(ids, p) => panelSlot.show(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
           onCombine={op => void combine(op)}
           onFlip={flip}
+          onEditPoints={async id => {
+            if (!board) return
+            await flush()
+            if (!propsRef.current.active || !canvas.current) return
+            setTool('select')
+            scroller.current?.focus({ preventScroll: true })
+            canvas.current.editPoints(board.id, id)
+          }}
           onAlign={alignTo}
           alignTo={alignTarget}
           onAlignTo={chooseAlignTarget}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin } from '../../../shared/design/geometry'
@@ -15,7 +15,8 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, mapAnchors, moveAnchor, moveHandle, pathSegs, penPress, toLayerPath
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, mapAnchors,
+  moveAnchor, moveHandle, nearestSegment, pathSegs, penPress, pointPress, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
 import { GRID_COLOR, gridLines } from './grid'
@@ -31,7 +32,10 @@ export interface Sel { board: string; ids: string[]; scope: string | null }
 /** An artboard as the renderer drew it. */
 export interface Drawn { a: Artboard; svg: string; error?: string }
 
+export interface CanvasHandle { editPoints(board: string, id: string): void }
+
 interface Props {
+  ref?: React.Ref<CanvasHandle>
   file: DesignFile
   fonts: FontSource
   /** How this editor draws: its own id prefix and picture URLs (RenderOptions idPrefix and imageUrl). */
@@ -976,11 +980,46 @@ export function Canvas(p: Props) {
     if (P.sel.board !== board || P.sel.ids.length !== 1 || P.sel.ids[0] !== id) P.onSelect({ board, ids: [id], scope: parentOf(placed, id) })
     setNodes({ board, id, sel: null })
   }
+  useImperativeHandle(p.ref, () => ({ editPoints: startNodes }))
+
+  const changeNode = (nd: Nodes, q: Placed, subs: Sub[], s: number, next: Sub, i: number) => {
+    if (next === subs[s]) return
+    const props = nodeProps(q.layer, subs.map((sub, k) => (k === s ? next : sub)))
+    void pr.current.onOps(nd.board, [{ op: 'set', layer: nd.id, props }]).then(result => {
+      if (result) setNodes(current => (current === nd ? { ...nd, sel: { s, i } } : current))
+    })
+  }
+  const toggleNode = (board: string, id: string, s: number, i: number) => {
+    const nd = nodesRef.current
+    if (!nd || nd.board !== board || nd.id !== id) return
+    const q = committed(board).get(id)
+    const subs = q && !q.locked ? subsOf(q.layer) : null
+    if (!q || !subs?.[s]?.anchors[i]) return
+    changeNode(nd, q, subs, s, toggleSmooth(subs[s], i), i)
+  }
+  /** A click commits at release, so a drag or cancelled press doesn't edit the path. */
+  const trackNodeClick = (e: React.PointerEvent, click: () => void) => {
+    const moved = (ev: PointerEvent) => Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 3
+    let dragged = false
+    track(
+      ev => { dragged ||= moved(ev) },
+      ev => {
+        nodeDrag.current = false
+        if (!dragged && !moved(ev)) click()
+      },
+      () => { nodeDrag.current = false }
+    )
+    nodeDrag.current = true
+  }
   /** A press on a point or handle of the path being edited: it's chosen, and a drag moves it. One drag is one set of the path. */
   const startNode = (e: React.PointerEvent, board: string, q: Placed, s: number, i: number, part: 'anchor' | 'in' | 'out') => {
     e.stopPropagation()
     if (e.button !== 0) return
     e.preventDefault()
+    if (pointPress(part === 'anchor', part !== 'anchor', false, e.altKey, false) === 'toggle') {
+      trackNodeClick(e, () => toggleNode(board, q.layer.id, s, i))
+      return
+    }
     const inv = invert(q.matrix)
     const subs = subsOf(q.layer)
     const b = boardOf(board)
@@ -1417,6 +1456,23 @@ export function Canvas(p: Props) {
     // a press on the path being edited leaves its points unchosen (and a drag moves it); anywhere else leaves the points
     const editing = nodesRef.current
     if (editing) {
+      const q = board === editing.board ? placed.get(editing.id) : undefined
+      if (q && !q.locked && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        const inv = invert(q.matrix)
+        const subs = subsOf(q.layer)
+        const segment = inv && subs ? nearestSegment(subs, apply(inv, pt), 6 / P.zoom) : null
+        if (segment && subs && pointPress(false, false, true, e.altKey, false) === 'insert') {
+          const { sub: s, seg, t } = segment
+          if (t > 0 && t < 1) {
+            e.preventDefault()
+            trackNodeClick(e, () => {
+              if (nodesRef.current !== editing || committed(board).get(editing.id)?.layer !== q.layer) return
+              changeNode(editing, q, subs, s, insertAnchor(subs[s], seg, t), seg + 1)
+            })
+            return
+          }
+        }
+      }
       if (hit?.id === editing.id && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         setNodes({ ...editing, sel: null })
         startMove(e, board, [hit.id])
@@ -1458,7 +1514,10 @@ export function Canvas(p: Props) {
     const reach = REACH / P.zoom
     const hit = hitTest(b, pt, { scope, tolerance: reach, fonts: pr.current.fonts })
     if (hit?.type === 'text') return startEdit(over, { id: hit.id }, pt)
-    if (hit?.type === 'path') return startNodes(over, hit.id)
+    if (hit?.type === 'path') {
+      if (nodesRef.current?.board !== over || nodesRef.current.id !== hit.id) startNodes(over, hit.id)
+      return
+    }
     if (hit?.type === 'instance') {
       // no editing inside instances in 1b: the instance is chosen and the panel's field for the part under the pointer opens
       P.onSelect({ board: over, ids: [hit.id], scope })
@@ -1515,7 +1574,7 @@ export function Canvas(p: Props) {
 
   /** The path whose points are being edited, as drawn now (a drag's preview too), and its subpaths. */
   const nodeQ = nodes ? placedBy.get(nodes.board)?.get(nodes.id) : undefined
-  const nodeSubs = nodeQ?.layer.type === 'path' ? subsOf(nodeQ.layer) : null
+  const nodeSubs = nodeQ?.layer.type === 'path' && !nodeQ.locked ? subsOf(nodeQ.layer) : null
   /** An outline through the pen's anchors (artboard pixels), for the overlay. */
   const penPath = (anchors: Anchor[], closed: boolean) => pathToString(transformPath(pathSegs([{ anchors, closed }]), [z, 0, 0, z, 0, 0]))
   const penHover = (e: React.PointerEvent) => {
@@ -1698,7 +1757,7 @@ export function Canvas(p: Props) {
                               return (
                                 <g key={which as string}>
                                   <line className="de-node-arm" x1={x * z} y1={y * z} x2={hx * z} y2={hy * z} />
-                                  <circle className="de-node-handle" cx={hx * z} cy={hy * z} r={4} onPointerDown={e => startNode(e, a.id, nodeQ, si, i, which as 'in' | 'out')} />
+                                  <circle className="de-node-handle" cx={hx * z} cy={hy * z} r={4} onDoubleClick={e => e.stopPropagation()} onPointerDown={e => startNode(e, a.id, nodeQ, si, i, which as 'in' | 'out')} />
                                 </g>
                               )
                             })}
@@ -1708,6 +1767,13 @@ export function Canvas(p: Props) {
                               y={y * z - 4}
                               width={8}
                               height={8}
+                              rx={isSmoothAt(sub, i) ? 4 : 0}
+                              onDoubleClick={e => {
+                                e.stopPropagation()
+                                if (!e.altKey && pointPress(true, false, false, e.altKey, true) === 'toggle') {
+                                  toggleNode(a.id, nodeQ.layer.id, si, i)
+                                }
+                              }}
                               onPointerDown={e => startNode(e, a.id, nodeQ, si, i, 'anchor')}
                             />
                           </g>
@@ -1770,6 +1836,10 @@ export function Canvas(p: Props) {
         )
       })}
       {box && <div className="de-marquee" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
+      {nodeSubs && p.scroller.current?.parentElement && createPortal(
+        <div className="de-points-hint" role="status">{EDIT_POINTS_HINT}</div>,
+        p.scroller.current.parentElement
+      )}
       {p.rulers &&
         createPortal(
           <Rulers

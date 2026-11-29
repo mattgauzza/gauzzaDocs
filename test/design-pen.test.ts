@@ -5,7 +5,7 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, insertAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, toggleSmooth,
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, pointPress, toggleSmooth,
   toLayerPath
 } from '../src/renderer/src/design/pen'
 import { apply, ownMatrix } from '../src/renderer/src/design/selection'
@@ -408,4 +408,28 @@ test('toggleSmooth on the end of an open sub keeps the one handle that draws, an
   assert.equal(isSmooth(w), true)
   samePoint(w.out, [16.67, -16.67])
   samePoint(w.in, [-16.67, 16.67])
+})
+
+test('point presses prefer anchors and handles over nearby segments', () => {
+  assert.equal(pointPress(true, false, false, true, false), 'toggle')
+  assert.equal(pointPress(true, false, false, false, true), 'toggle')
+  assert.equal(pointPress(true, false, false, false, false), 'drag')
+  assert.equal(pointPress(true, false, true, false, false), 'drag')
+  assert.equal(pointPress(false, true, false, false, false), 'drag')
+  assert.equal(pointPress(false, false, true, false, false), 'insert')
+  assert.equal(pointPress(false, false, false, false, false), 'none')
+})
+
+test('the point editing hint uses ASCII punctuation', () => {
+  assert.doesNotMatch(EDIT_POINTS_HINT, /\u2014/)
+})
+
+test('an open endpoint is smooth when it has its drawn handle', () => {
+  const open: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 9, y: 0 }] }
+  const smoothStart = toggleSmooth(open, 0)
+  const smoothBoth = toggleSmooth(smoothStart, 1)
+  assert.equal(isSmoothAt(smoothBoth, 0), true)
+  assert.equal(isSmoothAt(smoothBoth, 1), true)
+  assert.equal(isSmoothAt(toggleSmooth(smoothBoth, 0), 0), false)
+  assert.equal(isSmoothAt({ ...smoothBoth, closed: true }, 0), false)
 })

@@ -169,6 +169,24 @@ export function isSmooth(p: Anchor): boolean {
   return scale > 0 && Math.abs(ax * by - ay * bx) <= 1e-3 * scale && ax * bx + ay * by < 0
 }
 
+/** Open endpoints draw only one handle. */
+export function isSmoothAt(sub: Sub, i: number): boolean {
+  const a = sub.anchors[i]
+  if (!sub.closed) {
+    if (i === 0) return !!a.out
+    if (i === sub.anchors.length - 1) return !!a.in
+  }
+  return isSmooth(a)
+}
+
+export const EDIT_POINTS_HINT = 'Drag points and handles. Click a line to add a point. Double-click a point to make it smooth or a corner. Delete removes a point. Esc when done.'
+
+export function pointPress(hitAnchor: boolean, hitHandle: boolean, onSegment: boolean, alt: boolean, double: boolean): 'drag' | 'toggle' | 'insert' | 'none' {
+  if (hitAnchor && (alt || double)) return 'toggle'
+  if (hitAnchor || hitHandle) return 'drag'
+  return onSegment ? 'insert' : 'none'
+}
+
 /** The cubic of segment `seg` of a sub (from anchor seg to the next, wrapping when closed): its four points. */
 function segPoints(sub: Sub, seg: number): [Point, Point, Point, Point] {
   const [p, q] = [sub.anchors[seg], sub.anchors[(seg + 1) % sub.anchors.length]]
