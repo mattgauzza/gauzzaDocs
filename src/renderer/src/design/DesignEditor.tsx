@@ -25,7 +25,7 @@ import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
-import { type Tool, TOOL_KEYS, boardInView } from './tools'
+import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
@@ -239,6 +239,7 @@ export default function DesignEditor(props: EditorProps) {
   const [rulerHost, setRulerHost] = useState<HTMLDivElement | null>(null)
   const [tool, setToolState] = useState<Tool>('select')
   const toolRef = useRef<Tool>('select')
+  const [pencil] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
   const pictureInput = useRef<HTMLInputElement>(null)
   const svgInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
@@ -807,6 +808,7 @@ export default function DesignEditor(props: EditorProps) {
   // ---------- tools ----------
   /** Picks a tool. The picture tool opens the file picker instead. */
   const setTool = (t: Tool) => {
+    if (t !== 'pencil' && toolRef.current === 'pencil') void texts.end()
     if (t === 'image') return pictureInput.current?.click()
     if (!READY.includes(t)) return
     toolRef.current = t
@@ -1152,6 +1154,7 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Star', shortcut: 'S', run: () => live.current.setTool('star') },
         { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
         { label: 'Pen', shortcut: 'P', run: () => live.current.setTool('pen') },
+        { label: 'Pencil', shortcut: 'N', run: () => live.current.setTool('pencil') },
         { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },
         { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
         { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
@@ -1442,6 +1445,7 @@ export default function DesignEditor(props: EditorProps) {
                   grid={view.grid}
                   onShowGuides={() => toggleView('guides', true)}
                   tool={tool}
+                  pencil={pencil}
                   onTool={setTool}
                   onSay={say}
                   scroller={scroller}

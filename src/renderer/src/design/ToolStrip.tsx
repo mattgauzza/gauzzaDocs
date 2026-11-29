@@ -8,7 +8,7 @@ export const PEN_ICON: string = ICON_MARKUP['pen-tool']
 export const PENCIL = <path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z M14 6.5l3.5 3.5" />
 
 /** Tools that do something now (every one in the strip). */
-export const READY: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'polygon', 'star', 'line', 'pen', 'text', 'image', 'connector', 'eyedropper']
+export const READY: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'polygon', 'star', 'line', 'pen', 'pencil', 'text', 'image', 'connector', 'eyedropper']
 
 const ICONS: Record<Tool, React.ReactNode> = {
   select: <path d="M6 3l12 8-5.2 1.2L16 19l-2.4 1-3-6.6L7 17.5z" fill="currentColor" stroke="none" />,
@@ -19,6 +19,7 @@ const ICONS: Record<Tool, React.ReactNode> = {
   star: <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" />,
   line: <path d="M5 19L19 5" />,
   pen: null, // drawn from PEN_ICON markup below
+  pencil: PENCIL,
   text: <path d="M6 6h12M12 6v13M9 19h6" />,
   image: (
     <>

@@ -2081,3 +2081,22 @@ test('toPath asks to resize zero-sized rects and ellipses before making editable
     })
   }
 })
+
+test('adding a path from stroke samples fits and positions an editable path', async () => {
+  const { file, services } = await fresh()
+  const points = Array.from({ length: 20 }, (_, i) => [i * 100 / 19, 0, i / 19])
+  const added = await run(file, services, { op: 'add', type: 'path', props: { points, stroke: '#000000', fill: 'none' } })
+  const path = layers(added.file)[0]
+  assert.ok(path.type === 'path')
+  assert.deepEqual(parsePath(path.d)[0], { c: 'M', v: [0, 0] })
+  assert.deepEqual(box(path), { x: 0, y: 0, width: 100, height: 0 })
+  assert.equal('pressure' in path, false)
+})
+
+test('adding a sampled path rejects SVG data, oversized strokes and invalid samples', async () => {
+  const { file, services } = await fresh()
+  const add = (props: Record<string, unknown>) => applyDesignOp(file, { op: 'add', type: 'path', props }, services)
+  await assert.rejects(add({ points: [], d: 'M0 0L100 0' }), /Give either d or points\./)
+  await assert.rejects(add({ points: Array.from({ length: 10001 }, (_, i) => [i, 0]) }), /A stroke can have at most 10,000 points\./)
+  await assert.rejects(add({ points: [[0, 0], [NaN, 10]] }), /Stroke points/)
+})

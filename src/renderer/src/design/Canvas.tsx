@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
@@ -9,6 +10,7 @@ import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
 import { applyDesignOp, changeGuides } from '../../../shared/ops/design'
 import { writeProps } from '../../../shared/ops/designLayers'
+import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
@@ -26,7 +28,7 @@ import { guideMoveAt } from './rulers'
 import { type Gap, type Guide, type Targets, dragGuides, gapLabel, movedBounds, snapBox, snapPoint, snapTargets, spacingGaps } from './snap'
 import { type CaretStop, caretLine, caretStops, moveStop, nearestStop, stopFor } from './textEdit'
 import { type Fresh, type SessionHost, TEXT_STYLE_ATTR, type TextSession, type TextSessions, freshOp } from './textSession'
-import { type Tool, handlesFor, parentSpace, shapeFromDrag } from './tools'
+import { type PencilSettings, type Tool, PENCIL_SMOOTHING, handlesFor, parentSpace, shapeFromDrag } from './tools'
 
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
@@ -66,6 +68,7 @@ interface Props {
   onShowGuides?(): void
   /** The tool in hand: select (the default) or one that draws, connects, picks a color or pans. */
   tool: Tool
+  pencil: PencilSettings
   /** Asks for another tool (every shape drawn returns to select). */
   onTool(tool: Tool): void
   /** Shows the person a short message. */
@@ -248,6 +251,9 @@ export function Canvas(p: Props) {
   const [draft, setDraft] = useState<{ board: string; pts: Point[]; closed: boolean } | null>(null)
   /** The connector being dragged out: where it starts, the pointer, and the layer it would join. */
   const [link, setLink] = useState<{ board: string; from: Point; to: Point; target: Placed | null } | null>(null)
+  /** A Pencil stroke under way, with its latest preview drawn once per frame. */
+  const pencilRef = useRef<{ finish(apply?: SessionHost['apply']): Promise<void> | undefined } | null>(null)
+  const [pencilView, setPencilView] = useState<{ board: string; points: StrokePoint[]; size: number } | null>(null)
   /** The pen path under way (kept in a ref for the handlers; the state draws it), and the path being edited by its points. */
   const penRef = useRef<Pen | null>(null)
   const [penView, setPenView] = useState<{ board: string; anchors: Anchor[]; hover: Point | null } | null>(null)
@@ -391,17 +397,20 @@ export function Canvas(p: Props) {
    * pointercancel, Escape, the window losing focus, a release that never arrived (a move with no button down), or the
    * canvas going away. Either way the listeners go. A new drag aborts one still under way.
    */
-  const track = (move: (e: PointerEvent) => void, up: (e: PointerEvent) => void, abort: () => void) => {
+  const track = (move: (e: PointerEvent) => void, up: (e: PointerEvent) => void, abort: () => void, pointer?: { id: number; target: Element }) => {
     stopDrag.current?.()
     const off = () => {
+      if (stopDrag.current !== stop) return
+      stopDrag.current = null
       setDraft(null)
       setLink(null)
       window.removeEventListener('pointermove', mv)
       window.removeEventListener('pointerup', u)
-      window.removeEventListener('pointercancel', stop)
+      window.removeEventListener('pointercancel', cancel)
+      pointer?.target.removeEventListener('lostpointercapture', cancel)
+      if (pointer?.target.hasPointerCapture(pointer.id)) pointer.target.releasePointerCapture(pointer.id)
       window.removeEventListener('keydown', key, true)
       window.removeEventListener('blur', stop)
-      if (stopDrag.current === stop) stopDrag.current = null
     }
     const stop = () => {
       off()
@@ -409,8 +418,18 @@ export function Canvas(p: Props) {
       setGaps(null)
       abort()
     }
-    const mv = (e: PointerEvent) => (e.buttons === 0 ? stop() : move(e))
+    const matches = (e: PointerEvent) => !pointer || e.pointerId === pointer.id
+    const cancel = (e: Event) => {
+      if (matches(e as PointerEvent)) stop()
+    }
+    const mv = (e: PointerEvent) => {
+      if (!matches(e)) return
+      if (pointer ? !(e.buttons & 1) : e.buttons === 0) stop()
+      else move(e)
+    }
     const u = (e: PointerEvent) => {
+      if (!matches(e)) return
+      if (pointer && e.button !== 0) return stop()
       off()
       setGuides(null)
       setGaps(null)
@@ -425,10 +444,12 @@ export function Canvas(p: Props) {
     }
     window.addEventListener('pointermove', mv)
     window.addEventListener('pointerup', u)
-    window.addEventListener('pointercancel', stop)
+    window.addEventListener('pointercancel', cancel)
+    pointer?.target.addEventListener('lostpointercapture', cancel)
     window.addEventListener('keydown', key, true)
     window.addEventListener('blur', stop)
     stopDrag.current = stop
+    return off
   }
   useEffect(
     () => () => {
@@ -993,6 +1014,78 @@ export function Canvas(p: Props) {
     )
   }
 
+  // ---------- the pencil: a freehand stroke becomes one editable path ----------
+  /** Samples in artboard space so the live stroke follows the pointer even inside a transformed group. */
+  const startPencil = (e: React.PointerEvent, b: Artboard) => {
+    if (!e.isPrimary || pencilRef.current) return
+    e.preventDefault()
+    const P = pr.current
+    const board = b.id
+    const { parent, matrix, toParent } = drawingSpace(b)
+    const { size, smoothing } = P.pencil
+    const target = e.currentTarget
+    const pointer = { id: e.pointerId, target }
+    target.setPointerCapture(pointer.id)
+    let points: StrokePoint[] = []
+    let length = 0
+    let gap = 0.5 / P.zoom
+    let previewFrame = 0
+
+    const append = (event: PointerEvent, moving: boolean) => {
+      const coalesced = moving ? event.getCoalescedEvents?.() : undefined
+      for (const sample of coalesced?.length ? coalesced : [event]) {
+        const [x, y] = toBoard(board, sample.clientX, sample.clientY)
+        const last = points.at(-1)
+        const distance = last ? Math.hypot(x - last.x, y - last.y) : 0
+        if (last && distance === 0) continue
+        length += distance
+        points.push({ x, y, p: sample.pointerType === 'pen' && (sample.buttons & 1) ? sample.pressure : undefined })
+        while (points.length > MAX_POINTS) {
+          points = simplifyPoints(points, gap)
+          gap *= 2
+        }
+      }
+      if (!previewFrame) previewFrame = requestAnimationFrame(() => {
+        previewFrame = 0
+        setPencilView({ board, points: points.slice(), size })
+      })
+    }
+    const clear = () => {
+      pencilRef.current = null
+      cancelAnimationFrame(previewFrame)
+      setPencilView(null)
+    }
+    const finish = (apply: SessionHost['apply'] = pr.current.onOps) => {
+      off()
+      clear()
+      if (points.length < 2 || length * P.zoom < 3) return
+      const local = points.map(({ x, y, p }): [number, number, number?] => {
+        const pt = toParent([x, y])
+        return p === undefined ? pt : [pt[0], pt[1], p]
+      })
+      const localLength = local.reduce((sum, point, i) => i === 0 ? sum :
+        sum + Math.hypot(point[0] - local[i - 1][0], point[1] - local[i - 1][1]), 0)
+      // The greatest scale of the group's affine transform bounds the fit error on screen.
+      const [a, b, c, d] = matrix ?? [1, 0, 0, 1]
+      const scale = (Math.hypot(a + d, b - c) + Math.hypot(a - d, b + c)) / 2
+      const tolerance = Math.min(localLength, PENCIL_SMOOTHING[smoothing] / (P.zoom * scale))
+      const op: AgentOp = {
+        op: 'add', type: 'path', ...(parent ? { parent } : {}),
+        props: { ...PEN_PROPS, strokeWidth: size, points: local, smoothing: tolerance }
+      }
+      return apply(board, [op]).then(result => {
+        const ids = idsOf(result)
+        if (ids.length) pr.current.onSelect({ board, ids, scope: parent })
+      })
+    }
+    const off = track(ev => append(ev, true), ev => {
+      append(ev, false)
+      void finish()
+    }, clear, pointer)
+    pencilRef.current = { finish }
+    append(e.nativeEvent, false)
+  }
+
   // ---------- editing a path by its points: anchors and handles drawn through the layer's matrix ----------
   /** A path's own matrix as a turn and scale about its box center: what a node edit keeps still (pen.ts layerPathKeeping). */
   const keeping = (l: Layer): { linear: [number, number, number, number]; from: Point } => {
@@ -1155,14 +1248,18 @@ export function Canvas(p: Props) {
         current?.session === nd.session && nodeSelection.current === selection ? (removedLayer ? null : { ...current, sel: null }) : current)
     })
   }
-  // The editor's sessions ending (a flush, an undo, a menu, another tool) finishes the pen path (open) and cancels a drag
-  // of a point: they hang on the text sessions' end, so every command that flushes them flushes these.
+  // Ending the editor's sessions finishes a pen or pencil stroke and cancels a point or guide drag.
+  // They hang on the text sessions' end, so every command that flushes them flushes these.
   const endOthers = useRef<(apply?: SessionHost['apply']) => void | Promise<void>>(() => {})
   endOthers.current = apply => {
     if (nodeDrag.current || guideDrag.current) stopDrag.current?.()
+    if (pencilRef.current) return pencilRef.current.finish(apply)
     return finishPen(false, false, apply)
   }
   useEffect(() => p.texts.onEnd(apply => endOthers.current(apply)), [p.texts])
+  useEffect(() => {
+    if (!p.active && pencilRef.current) stopDrag.current?.()
+  }, [p.active])
   // Escape leaves the points (the editor doesn't also clear the selection), and Delete removes the chosen one.
   useEffect(() => {
     if (!nodes) return
@@ -1523,6 +1620,7 @@ export function Canvas(p: Props) {
     if (P.tool === 'eyedropper') return eyedrop(e, board)
     if (P.tool === 'text') return startText(e, board)
     if (P.tool === 'pen') return startPen(e, board)
+    if (P.tool === 'pencil' && over) return startPencil(e, b)
     if (P.tool !== 'select') return
     const same = board === P.sel.board
     const scope = same ? P.sel.scope : null
@@ -1592,6 +1690,7 @@ export function Canvas(p: Props) {
 
   const onContextMenu = (e: React.MouseEvent) => {
     if (cur()) return
+    if (pencilRef.current) stopDrag.current?.()
     if (stopDrag.current) {
       e.preventDefault()
       return
@@ -1846,6 +1945,13 @@ export function Canvas(p: Props) {
                   ) : (
                     <polyline className="de-draft" points={pts(draft.pts, z)} />
                   ))}
+                {pencilView?.board === a.id && (
+                  <polyline
+                    className="de-pencil-line"
+                    points={pencilView.points.map(({ x, y }) => `${x * z},${y * z}`).join(' ')}
+                    fill="none" stroke={PEN_PROPS.stroke} strokeWidth={pencilView.size * z} pointerEvents="none"
+                  />
+                )}
                 {penView?.board === a.id && penView.anchors.length > 0 && (
                   <>
                     {penView.hover && <path className="de-pen-rubber" d={penPath([penView.anchors[penView.anchors.length - 1], { x: penView.hover[0], y: penView.hover[1] }], false)} />}

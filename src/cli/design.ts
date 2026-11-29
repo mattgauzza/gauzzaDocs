@@ -168,7 +168,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       onArtboard(
         d
           .command('add <file>')
-          .description('add a layer and print its id')
+          .description('add a layer and print its id. For a freehand path, use --type path and give points and optional smoothing in --props')
           .requiredOption('--type <type>', 'rect | ellipse | line | path | polygon | star | text | image | group | instance | connector')
           .option('--parent <group>', 'a group to put it in (default: the top of the artboard)')
       )

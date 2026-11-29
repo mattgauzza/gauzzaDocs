@@ -162,6 +162,9 @@ gdocs design move post.gdesign --layer-ids id1,id2 --to front
 gdocs design read post.gdesign
 \`\`\`
 
+Draw a hand-made line by giving points, which gauzzaDocs smooths into curves:
+\`gdocs design add post.gdesign --type path --props '{"points":[[10,20],[25,35],[45,30]],"smoothing":2.5,"fill":"none","stroke":"#000000","strokeWidth":2}'\`.
+
 A layer is a group. Make an empty layer with \`gdocs design add post.gdesign --type group --props '{"name":"Layer 1"}'\`.
 Give an add op --parent "Layer 1" to put a new item in that layer.
 

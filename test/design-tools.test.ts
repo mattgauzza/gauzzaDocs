@@ -163,7 +163,7 @@ test('the keys and labels', () => {
   for (const [k, t] of Object.entries(keys)) assert.equal(TOOL_KEYS[k], t)
   assert.equal(TOOL_LABELS.rect, 'Rectangle (R)')
   assert.equal(TOOL_LABELS.image, 'Picture (Ctrl+Shift+K)')
-  assert.equal(Object.keys(TOOL_LABELS).length, 12)
+  assert.equal(Object.keys(TOOL_LABELS).length, 13)
 })
 
 test('only the select tool shows resize and rotate handles and takes a press on an artboard label', () => {
@@ -204,4 +204,11 @@ test('the add op takes a drawn polygon or star', async () => {
   assert.equal(l.type, 'path')
   assert.equal(l.name, 'Star 1')
   assert.deepEqual([l.x, l.y, l.width, l.height], [10, 10, 100, 50])
+})
+
+test('N picks Pencil and Pencil follows Pen in the tool strip', () => {
+  assert.equal(TOOL_KEYS.n, 'pencil')
+  assert.equal(TOOL_LABELS.pencil, 'Pencil (N)')
+  assert.deepEqual(Object.keys(TOOL_KEYS).filter(key => TOOL_KEYS[key] === 'pencil'), ['n'])
+  assert.equal(TOOLS[TOOLS.indexOf('pen') + 1], 'pencil')
 })

@@ -1,3 +1,4 @@
+import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
@@ -557,6 +558,7 @@ export function runsOf(doc: DesignDoc, v: unknown): TextRun[] {
 /** The props an op passes, with w and h read as width and height, and anything the layer type can't take refused. */
 export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
   const allowed = [...COMMON, ...(BY_TYPE[type] ?? [])]
+  if (type === 'path' && op.op === 'add' && op.type === 'path') allowed.push('points', 'smoothing')
   const raw = op.props === undefined ? {} : op.props
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new OpError('props must be an object')
   const out: Record<string, unknown> = {}
@@ -946,6 +948,25 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
+}
+
+/** Fits the transient input for a path add and places the result in its own box. */
+export function pathFromStroke(input: unknown, smoothing: unknown): { d: string; x: number; y: number } {
+  if (!Array.isArray(input)) throw new OpError('Stroke points must be a list of [x, y, pressure?] samples.')
+  if (input.length > MAX_POINTS) throw new OpError('A stroke can have at most 10,000 points.')
+  const points = Array.from(input, (sample): StrokePoint => {
+    if (!Array.isArray(sample) || (sample.length !== 2 && sample.length !== 3) ||
+        !Number.isFinite(sample[0]) || !Number.isFinite(sample[1]) ||
+        (sample.length === 3 && (!Number.isFinite(sample[2]) || sample[2] < 0 || sample[2] > 1))) {
+      throw new OpError('Stroke points must be [x, y] or [x, y, pressure] with pressure from 0 to 1.')
+    }
+    return { x: sample[0], y: sample[1], p: sample[2] }
+  })
+  const fit = fitStroke(points, smoothing == null ? 2.5 : number('smoothing', smoothing, 0))
+  const segments = fit ? parsePath(fit.d) : []
+  const box = pathBounds(segments)
+  if (!box) throw new OpError('The stroke is too short to make a path.')
+  return { d: pathToString(transformPath(segments, [1, 0, 0, 1, -box.x, -box.y])), x: box.x, y: box.y }
 }
 
 const ON_PATH_POINT = "Text along a path is point text, so it can't be box text."

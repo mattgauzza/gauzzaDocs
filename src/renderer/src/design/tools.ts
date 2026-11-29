@@ -3,14 +3,14 @@ import { type Matrix, type Placed, apply, invert } from './selection'
 
 // The design editor's drawing tools: their keys and labels, and the shape a drag draws. Pure.
 
-export type Tool = 'select' | 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'pen' | 'text' | 'image' | 'connector' | 'eyedropper' | 'hand'
+export type Tool = 'select' | 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'pen' | 'pencil' | 'text' | 'image' | 'connector' | 'eyedropper' | 'hand'
 
 /** The tools in the order the strip shows them. */
-export const TOOLS: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'polygon', 'star', 'line', 'pen', 'text', 'image', 'connector', 'eyedropper']
+export const TOOLS: Tool[] = ['select', 'hand', 'rect', 'ellipse', 'polygon', 'star', 'line', 'pen', 'pencil', 'text', 'image', 'connector', 'eyedropper']
 
 /** One key picks a tool, while focus isn't in a field. The picture tool is Ctrl+Shift+K. */
 export const TOOL_KEYS: Record<string, Tool> = {
-  v: 'select', r: 'rect', o: 'ellipse', y: 'polygon', s: 'star', l: 'line', p: 'pen', t: 'text', x: 'connector', i: 'eyedropper', h: 'hand'
+  v: 'select', r: 'rect', o: 'ellipse', y: 'polygon', s: 'star', l: 'line', p: 'pen', n: 'pencil', t: 'text', x: 'connector', i: 'eyedropper', h: 'hand'
 }
 
 export const TOOL_LABELS: Record<Tool, string> = {
@@ -21,11 +21,20 @@ export const TOOL_LABELS: Record<Tool, string> = {
   star: 'Star (S)',
   line: 'Line (L)',
   pen: 'Pen (P)',
+  pencil: 'Pencil (N)',
   text: 'Text (T)',
   image: 'Picture (Ctrl+Shift+K)',
   connector: 'Connector (X)',
   eyedropper: 'Eyedropper (I)',
   hand: 'Hand (H)'
+}
+
+/** Pencil fit tolerance in screen pixels. */
+export const PENCIL_SMOOTHING = { low: 1, medium: 2.5, high: 5 } as const
+
+export interface PencilSettings {
+  size: number
+  smoothing: keyof typeof PENCIL_SMOOTHING
 }
 
 /**

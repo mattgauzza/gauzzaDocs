@@ -24,7 +24,7 @@ import {
 import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  bool, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, propsOf, refit, shift, shortName,
+  bool, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
   STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
@@ -619,6 +619,15 @@ function addOp(d: Draft, op: AgentOp): unknown {
       layer = { ...base, type: 'line', height: 0, fill: null, stroke: black, strokeWidth: 1 }
       break
     case 'path': {
+      if ('points' in props) {
+        if ('d' in props) throw new OpError('Give either d or points.')
+        const { d: stroke, x, y } = pathFromStroke(props.points, props.smoothing)
+        delete props.points
+        props.d = stroke
+        props.x ??= x
+        props.y ??= y
+      } else if ('smoothing' in props) throw new OpError('Smoothing needs stroke points.')
+      delete props.smoothing
       if (typeof props.d !== 'string' || !props.d.trim()) throw new OpError('A path needs d (SVG path data in its box)')
       const pb = pathBox(props.d)
       layer = { ...base, type: 'path', d: props.d.trim(), width: pb.w, height: pb.h, fill: black }
