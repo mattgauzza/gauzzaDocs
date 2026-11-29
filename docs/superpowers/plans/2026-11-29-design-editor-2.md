@@ -35,7 +35,9 @@ except where a ruling below says so.
 - An audio track (spec non-goal). MP4 has no loop flag; social apps loop video themselves.
 - Raster textured brushes and multi-color art brushes: every brush stays one vector outline in one paint.
 - Making a brush from the selection in the app. Brushes come built in, imported from a file, or from an agent.
-- Kit text styles as live links: they apply by copy, as a design's own text styles do (R67).
+- Kit text styles as live links: they apply by copy, as a design's own text styles do (R67; confirmed by Matt).
+- Bundling ffmpeg. An ffmpeg the user installed is an optional MP4 fallback (R68, Task 35a); none ships with the app.
+- Alt-drag duplicate. Alt-drag stays unassigned for it (R45); building it is for a later release.
 - The 1b "Left for later" list stays left, except what Tasks 13 and 14 cover (entering groups gets a breadcrumb).
 
 ## Rulings made while writing this plan
@@ -48,7 +50,8 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
 - R30. Align to: the panel's Align row gets a two-way switch, Selection or Artboard. With one layer it shows Artboard
   and can't change (aligning one layer to itself does nothing). With several it starts at Selection and is kept for the
   session. Artboard with several layers moves them together as one block (their combined bounds are aligned, their
-  arrangement kept), which is how you center several layers on the page; the op gains `together: true` for this and
+  arrangement kept), which is how you center several layers on the page (confirmed by Matt: they move as one block and their combined box
+  is centered); the op gains `together: true` for this and
   agents keep today's per-layer behaviour without it. Alt+H centers horizontally (edge `center`) and Alt+V centers
   vertically (edge `middle`), following the switch. Both checked free: DesignEditor's plain-key branch skips every key
   with Alt, its Ctrl+Alt branch needs Ctrl, App.tsx handles only Ctrl combinations, and the window has a hidden title
@@ -63,7 +66,7 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
   layers in place: same id, name, box, rotation, scale, style and timing; `radius`, `radii` and `shape` removed. Text,
   groups, instances, images, connectors and svg layers are refused. A double-click on a rect still doesn't convert;
   the panel's "Edit points" on a convertible shape converts it (one undo step) and starts editing.
-- R33. Pencil: tool key N (checked free: no plain n in DesignEditor or App; App's Ctrl+N needs Ctrl). The stroke's
+- R33. Pencil: tool key N (confirmed by Matt; checked free: no plain n in DesignEditor or App; App's Ctrl+N needs Ctrl). The stroke's
   points (coalesced pointer events) are fitted with cubic curves (Schneider's method) within a tolerance set by the
   Smoothing choice: Low 1, Medium 2.5 (default), High 5 screen px. A stroke shorter than 3 screen px adds nothing. Pen
   pressure is kept only when `pointerType` is `pen` and the brush uses pressure; a mouse never writes `pressure`.
@@ -77,7 +80,7 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
   stretched once along the path) and `pattern` (a vector tile repeated along it; this is the "textured" brush). The
   plain smooth line is no brush. Built-ins: Taper, Pressure taper, Calligraphy, Marker (calligraphic, round), Ribbon
   (art) and Dry brush (pattern).
-- R36. Brushes from outside: two formats. An SVG file is an art brush (cleaned with `importSvg`'s rules; every filled
+- R36. Brushes from outside: two formats, SVG plus `.gbrush` (confirmed by Matt). An SVG file is an art brush (cleaned with `importSvg`'s rules; every filled
   shape becomes one compound path; drawn in the stroke's one color); `--pattern` makes it a pattern brush. A `.gbrush`
   file is gauzzaDocs' own JSON (`{ "format": 1, "brushes": BrushDef[] }`), for sharing sets. Illustrator brushes aren't
   realistic: they live in `.ai` files as private Illustrator data with no published format. Photoshop `.abr`, Procreate
@@ -90,7 +93,9 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
 - R39. A new layer is an empty group named by `nextName` from "Layer" (Layer 1, Layer 2), added in front, and entered
   (the selection's scope), so what's drawn next goes in it. Drawing with exactly one plain group selected (not an
   instance, not masked) adds the shape into that group, in front. Ctrl+Shift+N makes a new layer and Ctrl+J duplicates
-  (as Ctrl+D does). Checked free: App.tsx takes Ctrl+N only without Shift, nothing takes Ctrl+J or Ctrl+Shift+N, and
+  in place: the copy sits exactly on top of the original (Matt's ruling, as in Photoshop), directly above it in the
+  stack, selected. Ctrl+D keeps its offset (`COPY_OFFSET`). Both run the one `duplicate` op, which already gives no
+  offset when `dx` and `dy` are left out. Checked free: App.tsx takes Ctrl+N only without Shift, nothing takes Ctrl+J or Ctrl+Shift+N, and
   Electron's default menu has neither.
 - R40. Arrange: Ctrl+] bring forward, Ctrl+[ send backward, Ctrl+Shift+] bring to front, Ctrl+Shift+[ send to back,
   matched by `e.code` BracketRight and BracketLeft (Shift makes them braces on most layouts). Checked free in the design
@@ -108,13 +113,23 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
   `mask-type`). Ids come from `nextId` (so `idPrefix` applies). An older build draws a hard clip and keeps both keys.
   Invert applies to soft masks only. A PDF draws a soft-masked group as a 300 dpi picture, like effects. Booleans and
   outlines ignore masks of every kind, as they do today. `unmask` removes both keys.
-- R45. Multiple selection: a drag that starts on a layer with Alt held draws a marquee instead of moving it, and a drag
-  that starts on a locked layer always draws a marquee (locked layers never move). Alt at the press was free: the move
-  drag reads no Alt (1b Ruling 7 gave Ctrl to toggling and snapping). Each selected layer gets a 1 px outline in the
-  selection color through its own matrix, and the combined frame keeps its handles. Entering a group shows a breadcrumb
-  above the canvas ("Artboard > Group > Inner group", each part a button that leaves to there); Escape already leaves
-  one level (`escape` in DesignEditor). A Select menu holds Select all (Ctrl+A), Deselect (Ctrl+Shift+A, checked free),
-  Select same fill and Select same stroke.
+- R45. Multiple selection: a drag that starts on a layer with Ctrl and Shift both held draws a marquee instead of
+  moving it (Matt's ruling; not Alt, so Alt-drag stays free for duplicate, as in Figma and Illustrator), and a drag
+  that starts on a locked layer always draws a marquee (locked layers never move). How Ctrl+Shift at the press is read:
+  the select tool's press handler reads the modifiers once, at the press (Meta counts as Ctrl, as it does there
+  today). Today Ctrl or Shift alone on a layer means toggle it in the selection and never starts a move, so a move
+  drag always starts with neither held; Ctrl's "skip snapping" (read on each pointer move of a move drag) and Shift's
+  "constrain" (resize, rotate and shape drawing) aren't read at a press, and the marquee reads no modifier after it
+  starts. So both held on a layer at the press is a combination nothing else uses. Ctrl+Shift on a layer starts a
+  marquee session that turns into a marquee after the 3 px every drag waits for; released before that it's a click and
+  toggles the layer, as Ctrl-click and Shift-click do now, so nothing is lost. On empty canvas Ctrl, Shift or both
+  start a marquee as today. Keys pressed after the press change nothing. Checked: no binding in Canvas.tsx,
+  DesignEditor.tsx or App.tsx reads Ctrl and Shift together on a pointer press (the Ctrl+Shift shortcuts are keyboard
+  only: N, G, A and the brackets), and Alt is read by no press (the point drag reads it for the handle mirror). Each
+  selected layer gets a 1 px outline in the selection color through its own matrix, and the combined frame keeps its
+  handles. Entering a group shows a breadcrumb above the canvas ("Artboard > Group > Inner group", each part a button
+  that leaves to there); Escape already leaves one level (`escape` in DesignEditor). A Select menu holds Select all
+  (Ctrl+A), Deselect (Ctrl+Shift+A, checked free; confirmed by Matt), Select same fill and Select same stroke.
 
 **Animation**
 - R46. Format (all optional keys on `timing`, a kind 0.2.0 has): `in` and `out` stay effect names as text (0.2.0 checks
@@ -146,7 +161,8 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
 - R53. Video is rendered and encoded in the hidden look window: the design (the open tab's snapshot, unsaved changes
   and all, or the file) goes there once, as for `gdocs look`, and each frame is drawn by `designToSvg` (raster mode, its
   time), put on a canvas and handed to the encoder before the next is drawn. Not main (no WebCodecs, and it must stay
-  responsive), not the worker (it runs file jobs, and has no canvas), not ffmpeg (not bundled: size and licensing).
+  responsive), not the worker (it runs file jobs, and has no canvas), and no ffmpeg bundled (size and licensing; an ffmpeg the user
+  installed is the optional fallback of R68).
   Both libraries load with a dynamic `import()` on first use and don't eval, so the window's CSP is untouched.
 - R54. GIF: one global palette of up to 255 colors (plus one transparent index when the artboard has no background),
   built from up to 8 frames spread over the animation, then every frame dithered to it (Floyd-Steinberg, serpentine).
@@ -155,12 +171,24 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
   with the rounding carried, so 30 fps alternates 3 and 4. Loops forever when the artboard loops, else plays once. At
   most 4096 px a side.
 - R55. MP4: H.264 through WebCodecs, codec strings tried in order `avc1.640033`, `avc1.4d0033`, `avc1.42e033`; none
-  supported fails with "This PC can't make MP4 video. Export a GIF instead." The artboard's fps; size even (rounded
+  supported (and no ffmpeg, R68) fails with `NO_MP4`, exactly "This PC can't make MP4 video. Export a GIF instead, or
+  add ffmpeg to make MP4 here.", followed in the CLI and in the app's error by "How to add ffmpeg:" and
+  `FFMPEG_HELP_URL`. The artboard's fps; size even (rounded
   down) with the long side at most 3840 px (scaled down, with a note); bitrate width x height x fps x 0.1 bps, within
   1 to 50 Mbps; a keyframe every 2 s; flattened onto the background, or white (spec).
 - R56. Timeline drags (a layer's bar, a keyframe) are sessions: they preview through the op's own code (`applyAnimate`)
   and commit one `animate` op on release, cancel on Escape or pointercancel, and end through the editor's flush (1b
   Ruling 8) by hanging on `texts.onEnd` as the guide and point drags do.
+
+- R68. Optional ffmpeg for MP4 (Matt's ruling), kept small. Nothing is bundled. The app looks for an ffmpeg the user
+  installed: the path set in Settings (`ffmpegPath`, empty by default) when it exists, else `ffmpeg` on PATH. It's used
+  only when WebCodecs can't do H.264 (`pickCodec` is null); a PC that can do H.264 never runs it. Running ffmpeg
+  happens in main (`execFile`, no shell, an argument list, a timeout), never in the renderer and never in the look
+  window. The look window still draws each frame, as R53 says, and hands each one to main as PNG bytes, one at a time;
+  main writes them to a temp folder (`frame-000001.png`, ...), runs ffmpeg on the folder, reads the .mp4, and deletes
+  the folder whether it worked or not (memory stays one frame, R53). No ffmpeg found, or it fails: the MP4 export
+  fails with `NO_MP4` (R55), which suggests GIF and links to the short instructions in the README ("Optional ffmpeg
+  for MP4": install it, restart gauzzaDocs, or set its path in Settings). GIF export never looks for it.
 
 **Brand kit**
 - R57. The kit is marked per project: `Project.kit?: { id: string; path: string }` in projects.json (the design id and
@@ -198,7 +226,7 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
   folder (skipping `IGNORED` and dot folders, at most 20,000 folders and 2,000 designs) reading only each design.json's
   id; the first match is used and becomes the stored path.
 - R67. Kit text styles are listed in the panel when the kit is found and apply by copy (font, size, weight), as a
-  design's own text styles do; they're never linked.
+  design's own text styles do; they're never linked (confirmed by Matt).
 
 ## Global Constraints
 
@@ -439,15 +467,23 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
   - `newLayer()` handle: `add { type: 'group', props: { name: nextName('Layer') } }` in front of the artboard (or the
     entered group), then selects it with `scope` set to it.
   - Toolbar at the panel's bottom, icon buttons with tooltips: "New layer (Ctrl+Shift+N)", "Group (Ctrl+G)", "Ungroup
-    (Ctrl+Shift+G)", "Duplicate (Ctrl+J)", "Delete", "Move up", "Move down", and "Add mask" (wired in Task 10). Disabled
+    (Ctrl+Shift+G)", "Duplicate in place (Ctrl+J)", "Delete", "Move up", "Move down", and "Add mask" (wired in Task 10). Disabled
     when they can't apply (Group needs two siblings, Ungroup a group, the rest a selection).
-  - Keys: Ctrl+Shift+N `newLayer`, Ctrl+J `duplicate` (in DesignEditor's `mod && !e.altKey` branch).
+  - Keys: Ctrl+Shift+N `newLayer`, Ctrl+J `duplicate(true)` (in DesignEditor's `mod && !e.altKey` branch, `key ===
+    'j' && !e.shiftKey`, after `here`); Ctrl+D stays `duplicate()` with its offset. The Edit menu gets "Duplicate in
+    place" (Ctrl+J) through `ending`, beside "Duplicate" (Ctrl+D).
+  - `duplicateOps(ids: string[], inPlace: boolean, offset: number): AgentOp[]` in layerRows.ts (R39): one `duplicate`
+    per id, with `dx` and `dy` equal to `offset` (Ctrl+D) or both left out (Ctrl+J). The editor's `duplicate(inPlace?:
+    boolean)` handle sends these as one `userOps` call, so one undo step.
   - Drawing tools (shapes, pen, pencil, text) add into `drawTarget(...)` with index at its front.
 
 - [ ] **Step 1: Write the failing tests:**
   - design-ops: `add { type: 'group', props: { name: 'Layer 1' } }` gives an empty group named "Layer 1" that saves and
     reads back unchanged (`designZipBytes` then `readDesignZip`), draws nothing, and a rect added with that `parent`
-    lands inside it with the group's box refitted to the rect.
+    lands inside it with the group's box refitted to the rect; `duplicate { layer }` with no `dx` or `dy` gives a
+    copy whose box equals the original's exactly (x, y, width, height), directly after it in the same list.
+  - design-layers: `duplicateOps(['a', 'b'], true, 10)` is two ops with no `dx` or `dy`; with `false` both carry 10;
+    the same ids both times.
   - design-layers: `drawTarget` with scope G gives G; with one plain group selected gives it; with a masked group or an
     instance selected gives null; with two layers selected gives null.
 - [ ] **Step 2: Run `node scripts/test.mjs design-layers design-ops`.** Expected: FAIL (if the empty group already
@@ -607,17 +643,22 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
 **Interfaces:**
 - Consumes: `marquee`, `hitTest`, `placeAll`, `corners` (selection.ts).
 - Produces, in selection.ts:
-  - `pressAction(hit: Placed | null, mods: { alt: boolean; ctrl: boolean; shift: boolean }): 'marquee' | 'move' |
-    'toggle'` (R45): no hit, Alt held, or a locked hit is `marquee`; Ctrl or Shift on an unlocked hit is `toggle`; else
-    `move`.
+  - `pressAction(hit: Placed | null, mods: { ctrl: boolean; shift: boolean }): 'marquee' | 'move' | 'toggle'` (R45;
+    the caller passes `ctrl: e.ctrlKey || e.metaKey`; Alt isn't read): no hit, a locked hit, or Ctrl and Shift both
+    held on an unlocked hit is `marquee`; Ctrl or Shift alone on an unlocked hit is `toggle`; else `move`.
+  - `startMarquee` gains an optional `clickHit` (the layer under a Ctrl+Shift press): released before the 3 px
+    threshold, it toggles that layer exactly as the `toggle` branch does, so Ctrl+Shift-click still toggles.
   - Canvas: each selected layer draws a 1 px outline of its four `corners` in the overlay (screen space, the selection
     color); the combined frame and handles as today.
 
-- [ ] **Step 1: Write the failing test:** `pressAction(null, none)` is `marquee`; an unlocked hit with Alt is `marquee`;
-  a locked hit with nothing is `marquee`; an unlocked hit with Shift is `toggle`; with nothing, `move`.
+- [ ] **Step 1: Write the failing test:** `pressAction(null, none)` is `marquee`; an unlocked hit with Ctrl and Shift
+  is `marquee`; a locked hit with nothing is `marquee`; a locked hit with Ctrl is `marquee`; an unlocked hit with Shift
+  alone is `toggle`, and with Ctrl alone is `toggle`; with nothing, `move`. A call that still passes `alt: true` gets
+  the same results, so Alt stays free for duplicate.
 - [ ] **Step 2: Run `node scripts/test.mjs design-selection`.** Expected: FAIL.
-- [ ] **Step 3: Implement.** A marquee that starts on a layer behaves as one started on empty canvas (Shift adds to the
-  selection).
+- [ ] **Step 3: Implement.** Replace the press handler's `if (e.shiftKey || e.ctrlKey || e.metaKey)` branch by a
+  switch on `pressAction`. A marquee that starts on a layer behaves as one started on empty canvas (Shift adds to the
+  selection). Nothing reads `e.altKey` at the press.
 - [ ] **Step 4: Run `node scripts/test.mjs design-selection`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(design): marquee from a layer or a locked background, and an outline on each selected layer`
 
@@ -639,7 +680,7 @@ Spec silent, two readings possible, or Matt's late additions needing a decision.
     Distribute across and down (three or more), Combine (the four booleans, when every layer can be combined) and Use
     as mask (siblings).
   - Breadcrumb above the canvas while a group is entered; each crumb a button leaving to that level.
-  - Select menu: Select all (Ctrl+A), Deselect (Ctrl+Shift+A), separator, Select same fill, Select same stroke (needs
+  - Select menu: Select all (Ctrl+A), Deselect (Ctrl+Shift+A, confirmed by Matt), separator, Select same fill, Select same stroke (needs
     one selected layer with that paint).
 
 - [ ] **Step 1: Write the failing tests:** `sameStyle` with three red rects and a blue one, like the first red, gives
@@ -656,7 +697,8 @@ the artboard as a block and with Alt+H and Alt+V; Edit points on a path and on a
 line, make a point smooth and back, the hint shows; Convert to path from the Object menu; new layer with Ctrl+Shift+N,
 draw into it, the toolbar's buttons, Ctrl+] and Ctrl+Shift+[, the row menu; a hidden row shows its eye without hover;
 opacity and blend at the top on two layers; a mask shown indented with its clip icon, Add mask, a gradient brightness
-mask, invert, Edit mask; Alt-drag a marquee over a locked background; outlines on each selected layer; the breadcrumb
+mask, invert, Edit mask; Ctrl+Shift-drag a marquee starting on a layer (and a Ctrl+Shift-click still toggling it), a plain drag over a locked
+background, Alt-drag doing nothing special; outlines on each selected layer; the breadcrumb
 and Escape; Select same fill. Every change is one Ctrl+Z. Report what failed; fixes go to the owning task's implementer.
 
 ### Task 15: Smoothing a hand-drawn stroke into curves
@@ -699,7 +741,7 @@ and Escape; Select same fill. Every change is one Ctrl+Z. Report what failed; fi
 **Interfaces:**
 - Consumes: `fitStroke`, `simplifyPoints`, `pressureAlong` (Task 15); `drawTarget` (Task 7).
 - Produces:
-  - `Tool` gains `'pencil'` after `'pen'`; `TOOL_KEYS.n = 'pencil'`; `TOOL_LABELS.pencil = 'Pencil (N)'`.
+  - `Tool` gains `'pencil'` after `'pen'`; `TOOL_KEYS.n = 'pencil'` (N confirmed by Matt); `TOOL_LABELS.pencil = 'Pencil (N)'`.
   - `PENCIL_SMOOTHING = { low: 1, medium: 2.5, high: 5 }` (screen px) in tools.ts.
   - `add { type: 'path', props: { points: [x, y, p?][], smoothing?: number, ...style } }`: the op fits the points with
     `fitStroke(points, smoothing ?? 2.5)` and sets the box and `d` as `pathBox` does; `pressure` from `pressureAlong(...,
@@ -865,7 +907,7 @@ and Escape; Select same fill. Every change is one Ctrl+Z. Report what failed; fi
 - Consumes: `importSvg` (svgImport.ts), `booleanPaths` (union of the SVG's shapes), `checkBrush`.
 - Produces:
   - `parseBrushFile(name: string, text: string, opts: { pattern?: boolean }): Promise<{ brushes: BrushDef[]; notes:
-    string[] }>` (R36): `.gbrush` JSON `{ format: 1, brushes: [...] }` (at most 100, the file at most 1 MB, each
+    string[] }>` (R36): `.gbrush` JSON `{ format: 1, brushes: [...] }` (SVG plus `.gbrush`, confirmed by Matt; at most 100, the file at most 1 MB, each
     through `checkBrush`, bad ones skipped with a note); `.svg` imported, every filled shape's outline united into one
     `d` in the SVG's view box, named after the file, kind `art` (or `pattern`). Anything else: "Brushes come as .svg or
     .gbrush files."
@@ -1250,7 +1292,9 @@ Design preview and a PDF viewer; Escape mid-stroke adds nothing; one Ctrl+Z per 
   - `class Mp4Writer { constructor(width: number, height: number, fps: number); chunk(c: { data: Uint8Array; timestamp:
     number; duration: number; key: boolean }, meta?: unknown): void; finish(): Uint8Array }` over `mp4-muxer`'s `Muxer`
     with `ArrayBufferTarget` and `fastStart: 'in-memory'`, video codec `avc`.
-  - `NO_MP4 = "This PC can't make MP4 video. Export a GIF instead."`
+  - `NO_MP4 = "This PC can't make MP4 video. Export a GIF instead, or add ffmpeg to make MP4 here."` and
+    `FFMPEG_HELP_URL = 'https://github.com/mattgauzza/gauzzaDocs#optional-ffmpeg-for-mp4'` (R55, R68; the README section
+    is written in Task 35a)
 
 - [ ] **Step 1: Write the failing tests** (node, mp4-muxer): `videoSize(1081, 1351)` is 1080 x 1350; `videoSize(8000,
   4000)` is 3840 x 1920 scaled; `bitrate(1080, 1080, 30)` is 3,499,200; `pickCodec` with a fake that supports only
@@ -1282,7 +1326,8 @@ Design preview and a PDF viewer; Escape mid-stroke adds nothing; one Ctrl+Z per 
     `new VideoFrame(canvas, { timestamp })`, `encoder.encode`, `close()`, waiting when `encodeQueueSize` passes 4)
     before the next frame is drawn. `gifenc` and `mp4-muxer` load with `import()`. Notes: "The GIF uses one palette of
     256 colors, so gradients are dithered.", "Transparency in a GIF is on or off.", "MP4 is drawn over white where the
-    artboard has no background.", "The video was made smaller to fit 3840 px."
+    artboard has no background.", "The video was made smaller to fit 3840 px." When `pickCodec` gives null the MP4 job
+    rejects with code `NO_H264`; main handles it (Task 35a).
   - `ExportDeps.video?(file: string, o: { artboard: string; format; fps?; matte?; width? }): Promise<{ bytes; notes }>`:
     main gets the design as `look` does (the tab's snapshot or `loadFile`), then asks the look window.
   - `exportDesign` with `format: 'gif' | 'mp4'`: one file per animated artboard, named as PNGs are; an artboard
@@ -1319,6 +1364,69 @@ Design preview and a PDF viewer; Escape mid-stroke adds nothing; one Ctrl+Z per 
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run `node scripts/test.mjs design-export`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
 - [ ] **Step 5: Commit** `feat(design): File > Download as GIF or MP4`
+
+### Task 35a: Optional ffmpeg for MP4 (R68)
+
+**Files:**
+- Create: `src/core/design/ffmpeg.ts`
+- Modify: `src/core/paths.ts` and `src/shared/types.ts` (`Settings.ffmpegPath?: string`), `src/main/index.ts` (`designExport`
+  and `designDownload` mp4 fall back on `NO_H264`), `src/main/look.ts` (`renderFrames`), `src/renderer/src/design/video.ts`
+  (`renderFrames`, PNG frames), `src/renderer/src/look/Look.tsx` (channel `design-frames`), `src/renderer/src/shell/Dialogs.tsx`
+  (Settings field), `src/shared/ops.md`, `src/core/agentSkills.ts`, `README.md` (the instructions section)
+- Test: `test/design-ffmpeg.test.ts` (new), `test/design-export.test.ts`
+
+**Interfaces:**
+- Consumes: `NO_MP4`, `FFMPEG_HELP_URL` and the `NO_H264` code (Tasks 33 and 34); `frameTimes`, `videoSize`.
+- Produces, in ffmpeg.ts (R68), pure over injected dependencies so tests need no ffmpeg:
+  - `type Run = (file: string, args: string[]) => Promise<{ code: number; stderr: string }>`; the real one is
+    `execFile` with `windowsHide`, no shell and a 10 minute timeout.
+  - `findFfmpeg(setting: string | undefined, deps: { exists(path: string): boolean; onPath(name: string): string | null
+    }): string | null`: the setting when it's non-empty and exists, else `onPath('ffmpeg')`, else null. Used only after
+    `pickCodec` gave null.
+  - `encodeWithFfmpeg(ffmpeg: string, size: { width: number; height: number }, fps: number, frames: AsyncIterable<
+    Uint8Array>, deps: { run: Run; tmp(): Promise<string> }): Promise<Uint8Array>`: writes each PNG to the temp folder
+    as `frame-000001.png`, then runs `ffmpeg -y -framerate <fps> -i <dir>/frame-%06d.png -c:v libx264 -pix_fmt yuv420p
+    -movflags +faststart <dir>/out.mp4`, reads `out.mp4`, and removes the folder on success or failure. A nonzero code
+    throws `FFMPEG_FAILED = "ffmpeg couldn't make the video. Export a GIF instead."`.
+  - `renderFrames(job)` in video.ts: the frame loop of `renderVideo`, but each frame goes out as PNG bytes
+    (`canvas.toBlob`) over the `design-frames` channel to main one at a time, not encoded in the window.
+  - Settings dialog: a "Path to ffmpeg (optional)" field with a Browse button and the line "Only used to make MP4 video
+    when this PC can't. Leave it empty if ffmpeg is on your PATH." Saving an empty value removes the key.
+  - Main's mp4 flow: `renderVideo`; on `NO_H264`, `findFfmpeg(getSettings().ffmpegPath, ...)`; found, stream
+    `renderFrames` into `encodeWithFfmpeg` and add the note "The MP4 was made with ffmpeg."; not found, throw an error
+    whose message is `NO_MP4` and whose text in the CLI and app ends with " How to add ffmpeg: " and `FFMPEG_HELP_URL`
+    (the app shows it as a link that opens through `openExternal`). A test hook, `GAUZZADOCS_NO_H264=1`, makes the look
+    window report `NO_H264` so the fallback can be tried on a PC that has an encoder.
+  - README "Optional ffmpeg for MP4" section under Designs (the anchor `FFMPEG_HELP_URL` points to), first person, copy
+    rules: my PC's video encoder makes MP4 when it can; when it can't I export a GIF, or install ffmpeg myself and
+    gauzzaDocs uses it. gauzzaDocs doesn't ship it. Install: `winget install Gyan.FFmpeg` on Windows, `brew install
+    ffmpeg` on a Mac, `sudo apt install ffmpeg` on Debian or Ubuntu; restart gauzzaDocs, or set the path in Settings.
+
+- [ ] **Step 1: Write the failing tests.**
+  - design-ffmpeg (fake paths and a fake `run`, no real ffmpeg): `findFfmpeg('C:\\tools\\ffmpeg.exe', { exists: () =>
+    true, onPath: () => null })` returns that path; with `exists` false and `onPath` giving `ffmpeg` it returns
+    `ffmpeg`; with an empty setting it goes straight to PATH; with neither it's null. `encodeWithFfmpeg('C:\\fake\\
+    ffmpeg.exe', { width: 1080, height: 1080 }, 30, three frames, { run, tmp })` calls the fake `run` once with that
+    exact file and args containing `-framerate`, `30`, the `frame-%06d.png` pattern, `libx264` and `yuv420p`; the temp
+    folder held `frame-000001.png` to `frame-000003.png` when it ran; the bytes returned are what the fake wrote to
+    `out.mp4`; the folder is gone afterwards; a fake `run` returning code 1 throws `FFMPEG_FAILED` and the folder is
+    still gone.
+  - design-ffmpeg copy: `NO_MP4` and `FFMPEG_FAILED` match `/^[\x20-\x7e]+$/` (ASCII), contain no em dash or " - ",
+    no ", and " (no Oxford commas), start with a capital and end with a period, and `NO_MP4` equals exactly "This PC
+    can't make MP4 video. Export a GIF instead, or add ffmpeg to make MP4 here.".
+  - design-export: with a fake `video` dep that rejects `NO_H264` and no ffmpeg found, `exportDesign` mp4 fails with a
+    message that starts with `NO_MP4` and ends with `FFMPEG_HELP_URL`; with a fake ffmpeg path found it writes
+    `Post.mp4` and carries "The MP4 was made with ffmpeg." into `downgrades`; with a `video` dep that succeeds the fake
+    `run` is never called (ffmpeg only when H.264 isn't there); a GIF export never calls `findFfmpeg`.
+- [ ] **Step 2: Run `node scripts/test.mjs design-ffmpeg design-export`.** Expected: FAIL.
+- [ ] **Step 3: Implement.** Skill and ops.md: one line each ("MP4 needs this PC's H.264 encoder or an ffmpeg the user
+  installed; otherwise export a GIF"). Settings: `ffmpegPath` is an optional key an older build keeps.
+- [ ] **Step 4: Run `node scripts/test.mjs design-ffmpeg design-export`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
+- [ ] **Step 5: Manual check** in an isolated instance with a real ffmpeg installed: with `GAUZZADOCS_NO_H264=1`, export
+  the fixture as MP4 from the CLI (it uses ffmpeg, plays in Windows' Media Player, the note shows); then with ffmpeg off
+  the PATH and no setting: the message and its link; then set the path in Settings and try again. List processes
+  afterwards: no ffmpeg left running.
+- [ ] **Step 6: Commit** `feat(design): optional ffmpeg for MP4 when this PC has no H.264 encoder`
 
 ### Task 36: The timeline panel
 
@@ -1638,7 +1746,7 @@ ease, delete one; Escape mid-drag changes nothing; an agent edit while a bar is 
   - File > "Use as this project's brand kit" (checked when it is; again unmarks; disabled with the title "Add this
     folder as a project first" outside a project), through `ending`.
   - Library: a Brand kit section (hidden when the design isn't in a project with a kit): color swatches (click fills
-    the selection with `kit/<name>`), text styles (click applies by copy, R67), components (Place), a linked item's
+    the selection with `kit/<name>`), text styles (click applies by copy, R67; confirmed by Matt), components (Place), a linked item's
     Detach; the note when the kit isn't found. The style picker beside each color lists kit colors under "Brand kit".
   - Projects home view: the kit design's card shows a "Brand kit" badge.
 
@@ -1667,7 +1775,8 @@ Screenshots light and dark.
 - README Designs section, first person, copy rules, facts only: the pencil and brushes (built in, from SVG and .gbrush
   files), point editing and convert to path, the layers toolbar and menu, soft masks, align to the artboard, animation
   (effects, text effects, word swap, keyframes, the timeline), GIF and MP4 export, `look --at` and `--frames`, the
-  brand kit; the new commands in the short block. Nothing from release 3.
+  brand kit; the "Optional ffmpeg for MP4" section from Task 35a (read through); multiple selection (Ctrl+Shift-drag to
+  marquee from a layer); duplicate in place (Ctrl+J); the new commands in the short block. Nothing from release 3.
 
 - [ ] **Step 1: Write the README section and read the skill text through, cutting repeats.**
 - [ ] **Step 2: Run `npm test`, `npx tsc --noEmit`, `npm run build`.** Expected: PASS.
@@ -1690,9 +1799,10 @@ Screenshots light and dark.
 | CSP, lazy encoders, no eval | 32, 33 (libraries checked), 34 (dynamic import in the look window) |
 | Agent surface for every property and op | 2, 5, 7, 12, 16, 21, 30, 34, 44; read-through 47 |
 | A UI for every per-item feature | 4, 5, 12, 23, 37, 38, 39, 46 |
-| Shortcuts checked free, `e.code`, `ending` | 2 (Alt+H, Alt+V), 7 (Ctrl+Shift+N, Ctrl+J), 8 (brackets), 14 (Ctrl+Shift+A), 16 (N), 36 (K) |
-| Rendering needs the app | 31, 34, 35 |
-| One frame at a time | 34 |
+| Shortcuts checked free, `e.code`, `ending` | 2 (Alt+H, Alt+V), 7 (Ctrl+Shift+N, Ctrl+J in place), 8 (brackets), 13 (Ctrl+Shift drag, read at the press), 14 (Ctrl+Shift+A), 16 (N), 36 (K) |
+| Rendering needs the app | 31, 34, 35, 35a |
+| One frame at a time | 34, 35a |
+| ffmpeg optional, never bundled, run in main only, used only without H.264 | 35a |
 | Copy rules | every task with copy; 4 and 39 test labels |
 | Manual passes | A after 14, B after 23, C after 39, D after 46, end to end 47 |
 | Focus: new keys survive 0.3.0 | 11, 17, 24, 41 tests |
@@ -1709,8 +1819,8 @@ op `toPath` (5); `rowFlags`, `sharedValue`, `drawTarget`, `ARRANGE_KEYS`, `layer
 `TrackProp`, `Keyframe`, `Track`, `LayerEffect`, `TextEffect`, `Timing` (24); `ease`, `sample`, `effectState`, `Motion`,
 `layerAt`, `frameTimes`, `unitState`, `swapWord` (25, 28, 29); `textUnits` (27); `AnimatePatch`, `applyAnimate`, ops
 `animate`, `timeline` (30, used by 37 to 39); `lookTimes`, `animationNotes` (31); `frameDelays`, `flatten`,
-`buildPalette`, `dither`, `GifWriter` (32); `videoSize`, `bitrate`, `pickCodec`, `Mp4Writer`, `NO_MP4` (33);
-`renderVideo`, `ExportDeps.video` (34); `timeScale`, `snapTime`, `playheadAt`, `timelineRows`, `barDrag`, `keyMarks`,
+`buildPalette`, `dither`, `GifWriter` (32); `videoSize`, `bitrate`, `pickCodec`, `Mp4Writer`, `NO_MP4` (33, 35a);
+`renderVideo`, `ExportDeps.video` (34); `findFfmpeg`, `encodeWithFfmpeg`, `renderFrames`, `FFMPEG_FAILED`, `FFMPEG_HELP_URL`, `Settings.ffmpegPath` (35a); `duplicateOps` (7); `timeScale`, `snapTime`, `playheadAt`, `timelineRows`, `barDrag`, `keyMarks`,
 `keyHere`, `EFFECT_LABELS` (36 to 39); `Project.kit`, `setProjectKit`, `findKit`, `kitOf`, `designIdOf` (40); `KitItem`
 (41); `KitSource`, `linkColor`, `linkComponent`, `refreshKit`, `detachKitItem`, `KIT_NOT_FOUND`, `kitPanel` (42, 43,
 46); `OpServices.kit`, op `kit` (44).
@@ -1722,14 +1832,16 @@ entrance and exit effects (25, 30, 39); keyframe tracks for position, scale, rot
 (24, 25); text effects by word, letter or line with typewriter, fade, rise, pop and word swap with hold (27 to 29);
 `animation` per artboard with fps at most 60 and loop (24, 30, 36); GIF with one dithered palette, on/off transparency
 over a matte, at most 50 fps and 25 by default (32, 34); MP4 flattened onto the background or white, WebCodecs plus a
-muxer (33, 34); exports name downgrades (34, 35); `gdocs design animate` with `--at`, `--effect` and `--hold` (30);
+muxer, and an optional user-installed ffmpeg when there's no H.264 encoder (33, 34, 35a); exports name downgrades (34, 35); `gdocs design animate` with `--at`, `--effect` and `--hold` (30);
 `export` gif and mp4 (34); `look --at` and `--frames` with times on images and the four notes (31); frames one at a
 time (34); brand kit marked by File menu or `gdocs design kit`, found by id and last path, nothing in the folder (40,
 46); links with copies, live or copy with the exact note, never detaching on their own (42 to 45); kit changes reach
 open designs at once and the rest on open, refresh not an undo step and saved with the next save (45); exports and
 inserts use resolved items (copies are what draws, R58); Detach (43, 44); own wins, `kit/<name>`, `read` shows sources
 (44). Matt's additions: pen icon (1), align to (2), point editing (3 to 5), pencil and brushes (15 to 23), layer
-controls (6 to 9), masking (10 to 12), multiple selection (13, 14).
+controls (6 to 9), masking (10 to 12), multiple selection (13, 14). Matt's answers are folded in: align as one block
+confirmed (R30), Ctrl+Shift-drag marquee (R45, 13), optional ffmpeg (R68, 35a), Ctrl+J in place (R39, 7); defaults
+confirmed: kit text styles by copy (R67), N (R33), Ctrl+Shift+A (R45), SVG plus `.gbrush` (R36).
 
 **Spec conflicts, with rulings:** the reserved `kit.items[].copy` versus copies kept as `kit/` styles and components
 (R58: older builds then draw kit items right, which `copy` alone couldn't give them); "draws from the live kit" done as
