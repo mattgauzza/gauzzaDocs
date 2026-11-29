@@ -1,5 +1,6 @@
 import type { Box, Point } from '../../../shared/design/geometry'
 import { type Seg, parsePath, pathBounds, pathToString, transformPath, withoutArcs } from '../../../shared/design/path'
+import { type Matrix, apply, invert } from './selection'
 
 // The pen's pure part: anchors with handles, the path data they make in a layer's own box, the anchors back from path
 // data, and the edits made to them. No DOM. Points are in whatever space the caller keeps them (the canvas uses the
@@ -204,7 +205,7 @@ const cubicPoint = (c: [Point, Point, Point, Point], t: number): Point => {
  * i to i+1; a closed sub's closing segment is the last), the parameter t on it, and the distance. Each segment is sampled
  * at 64 steps and the best t refined by 8 bisection steps. null when nothing is that near.
  */
-export function nearestSegment(subs: Sub[], pt: Point, tolerance: number): { sub: number; seg: number; t: number; dist: number } | null {
+export function nearestSegment(subs: Sub[], pt: Point, tolerance: number, distance = (dx: number, dy: number) => Math.hypot(dx, dy)): { sub: number; seg: number; t: number; dist: number } | null {
   let best: { sub: number; seg: number; t: number; dist: number } | null = null
   subs.forEach((sub, si) => {
     const n = sub.anchors.length
@@ -213,7 +214,7 @@ export function nearestSegment(subs: Sub[], pt: Point, tolerance: number): { sub
       const c = segPoints(sub, seg)
       const d = (t: number): number => {
         const q = cubicPoint(c, t)
-        return Math.hypot(q[0] - pt[0], q[1] - pt[1])
+        return distance(q[0] - pt[0], q[1] - pt[1])
       }
       let [bt, bd] = [0, d(0)]
       for (let k = 1; k <= 64; k++) {
@@ -232,6 +233,15 @@ export function nearestSegment(subs: Sub[], pt: Point, tolerance: number): { sub
     }
   })
   return best
+}
+
+/** The interior segment hit by a point on the artboard, with six screen pixels of reach. */
+export function segmentAt(subs: Sub[], boardPt: Point, zoom: number, matrix: Matrix): ReturnType<typeof nearestSegment> {
+  const inv = invert(matrix)
+  if (!inv) return null
+  const [a, b, c, d] = matrix
+  const hit = nearestSegment(subs, apply(inv, boardPt), 6 / zoom, (dx, dy) => Math.hypot(a * dx + c * dy, b * dx + d * dy))
+  return hit && hit.t > 0 && hit.t < 1 ? hit : null
 }
 
 /**

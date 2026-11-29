@@ -16,7 +16,7 @@ import {
 } from './selection'
 import {
   type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, mapAnchors,
-  moveAnchor, moveHandle, nearestSegment, pathSegs, penPress, pointPress, toggleSmooth, toLayerPath
+  moveAnchor, moveHandle, pathSegs, penPress, pointPress, segmentAt, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
 import { GRID_COLOR, gridLines } from './grid'
@@ -33,6 +33,8 @@ export interface Sel { board: string; ids: string[]; scope: string | null }
 export interface Drawn { a: Artboard; svg: string; error?: string }
 
 export interface CanvasHandle { editPoints(board: string, id: string): void }
+/** A factory resolves against the file in the op queue, including when the op must be retried. */
+export type CanvasOps = AgentOp[] | ((file: DesignFile) => AgentOp[])
 
 interface Props {
   ref?: React.Ref<CanvasHandle>
@@ -70,7 +72,7 @@ interface Props {
   scroller: React.RefObject<HTMLDivElement | null>
   onSelect(sel: Sel): void
   /** Applies ops the person made on one artboard as one undo step; settles once they're in. */
-  onOps(board: string, ops: AgentOp[]): Promise<unknown>
+  onOps(board: string, ops: CanvasOps): Promise<unknown>
   /** The editor's text sessions: the canvas starts them, shows them and feeds them what's typed. */
   texts: TextSessions
   /** A double-click on an instance: its panel focuses this part's text field (null: the first text part). */
@@ -203,7 +205,7 @@ interface Pen {
   preview: { request(op: AgentOp): void; stop(): void }
 }
 /** The path whose points and handles are being edited, and the point chosen in it (subpath, anchor). */
-interface Nodes { board: string; id: string; sel: { s: number; i: number } | null }
+interface Nodes { board: string; id: string; session: symbol; sel: { s: number; i: number } | null }
 
 /** The pen's stroke: what `add` gets besides the path data (R3). */
 const PEN_PROPS = { stroke: '#000000', strokeWidth: 2, fill: 'none' }
@@ -250,6 +252,7 @@ export function Canvas(p: Props) {
   nodesRef.current = nodes
   /** Whether a drag of a point or handle is under way (it cancels when the editor's sessions end). */
   const nodeDrag = useRef(false)
+  const nodeSelection = useRef(0)
   const [space, setSpace] = useState(false)
   const spaceRef = useRef(false)
   const [panning, setPanning] = useState(false)
@@ -294,8 +297,8 @@ export function Canvas(p: Props) {
   stopsRef.current = stops
 
   /** Placed layers on the design as committed (what a new drag starts from). */
-  const committed = (board: string): Map<string, Placed> => {
-    const a = pr.current.file.design.artboards.find(x => x.id === board)
+  const committed = (board: string, file = pr.current.file): Map<string, Placed> => {
+    const a = file.design.artboards.find(x => x.id === board)
     return new Map(a ? placeAll(a.layers, a).map(x => [x.layer.id, x]) : [])
   }
   const boardOf = (id: string): Artboard | undefined => pr.current.file.design.artboards.find(a => a.id === id)
@@ -503,7 +506,7 @@ export function Canvas(p: Props) {
     )
   }
 
-  const startMove = (e: React.PointerEvent, board: string, ids: string[]): boolean => {
+  const startMove = (e: React.PointerEvent, board: string, ids: string[], segment?: { click(): void; drag(): void }): boolean => {
     const placed = committed(board)
     // a layer inside a group that's moving moves with it; locked layers stay
     const movers = ids.map(id => placed.get(id)).filter((x): x is Placed => !!x && !x.locked && !x.ancestors.some(a => ids.includes(a.id)))
@@ -512,6 +515,7 @@ export function Canvas(p: Props) {
     const n = ++drags.current
     const start = toBoard(board, e.clientX, e.clientY)
     let deltas: Point[] | null = null
+    const travelled = (ev: PointerEvent) => Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 3
     const edits = (ds: Point[]) => new Map(movers.map((m, i) => [m.layer.id, moveProps(m.layer, ds[i])]))
     // what the moving layers catch on, and where they sit as a whole (as drawn) when the drag starts
     const b = boardOf(board)
@@ -520,7 +524,10 @@ export function Canvas(p: Props) {
     const held = boundsOf(heldPts.flat())
     track(
       ev => {
-        if (!deltas && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return
+        if (!deltas) {
+          if (!travelled(ev)) return
+          segment?.drag()
+        }
         let now = toBoard(board, ev.clientX, ev.clientY)
         let fine = false
         if (targets && pr.current.snap && !ev.ctrlKey) {
@@ -539,17 +546,30 @@ export function Canvas(p: Props) {
         setGaps(list.length ? { board, list } : null)
         showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)))
       },
-      () => {
+      ev => {
+        if (segment) {
+          nodeDrag.current = false
+          if (!deltas && !travelled(ev)) segment.click()
+        }
         drawPending()
-        const ops: AgentOp[] = deltas
-          ? [...edits(deltas)].filter(([, props]) => Object.keys(props).length).map(([layer, props]) => ({ op: 'set', layer, props }))
-          : []
-        if (!ops.length) return dropPreview(n)
-        // the preview stays until the op is in, so the layer never jumps back for a frame
-        void pr.current.onOps(board, ops).finally(() => dropPreview(n))
+        const ds = deltas
+        if (!ds) return dropPreview(n)
+        const moveOps = (placed: Map<string, Placed>): AgentOp[] => movers.flatMap((m, i) => {
+          const q = placed.get(m.layer.id)
+          if (!q || q.locked || !m.outer.every((value, k) => value === q.outer[k])) return []
+          const props = moveProps(q.layer, ds[i])
+          return Object.keys(props).length ? [{ op: 'set', layer: q.layer.id, props }] : []
+        })
+        // The preview stays until the op is in. A segment drag may follow a queued point edit that changed the box.
+        const action = segment ? (file: DesignFile) => moveOps(committed(board, file)) : moveOps(placed)
+        void pr.current.onOps(board, action).finally(() => dropPreview(n))
       },
-      () => dropPreview(n)
+      () => {
+        if (segment) nodeDrag.current = false
+        dropPreview(n)
+      }
     )
+    if (segment) nodeDrag.current = true
     return true
   }
 
@@ -978,24 +998,41 @@ export function Canvas(p: Props) {
     if (!subsOf(q.layer)) return pr.current.onSay(NO_NODES)
     const P = pr.current
     if (P.sel.board !== board || P.sel.ids.length !== 1 || P.sel.ids[0] !== id) P.onSelect({ board, ids: [id], scope: parentOf(placed, id) })
-    setNodes({ board, id, sel: null })
+    setNodes({ board, id, session: Symbol(), sel: null })
   }
   useImperativeHandle(p.ref, () => ({ editPoints: startNodes }))
 
-  const changeNode = (nd: Nodes, q: Placed, subs: Sub[], s: number, next: Sub, i: number) => {
-    if (next === subs[s]) return
-    const props = nodeProps(q.layer, subs.map((sub, k) => (k === s ? next : sub)))
-    void pr.current.onOps(nd.board, [{ op: 'set', layer: nd.id, props }]).then(result => {
-      if (result) setNodes(current => (current === nd ? { ...nd, sel: { s, i } } : current))
+  /** Index-based gestures must still refer to the same geometry when their op runs. */
+  const sameNodePath = (seen: Placed, current: Placed): boolean =>
+    seen.layer.type === 'path' && current.layer.type === 'path' &&
+    seen.layer.d === current.layer.d && seen.box.x === current.box.x && seen.box.y === current.box.y &&
+    seen.box.w === current.box.w && seen.box.h === current.box.h &&
+    seen.matrix.every((value, i) => value === current.matrix[i])
+
+  const changeNode = (nd: Nodes, change: (q: Placed, subs: Sub[]) => { s: number; i: number; next: Sub } | null) => {
+    const selection = nodeSelection.current
+    let chosen: Nodes['sel'] = null
+    void pr.current.onOps(nd.board, file => {
+      const q = committed(nd.board, file).get(nd.id)
+      const subs = q && !q.locked ? subsOf(q.layer) : null
+      if (!q || !subs) return []
+      const edit = change(q, subs)
+      if (!edit || edit.next === subs[edit.s]) return []
+      const { s, i, next } = edit
+      chosen = { s, i }
+      const props = nodeProps(q.layer, subs.map((sub, k) => (k === s ? next : sub)))
+      return [{ op: 'set', layer: nd.id, props }]
+    }).then(result => {
+      if (result) setNodes(current =>
+        current?.session === nd.session && nodeSelection.current === selection ? { ...current, sel: chosen } : current)
     })
   }
-  const toggleNode = (board: string, id: string, s: number, i: number) => {
+  const toggleNode = (board: string, seen: Placed, s: number, i: number) => {
     const nd = nodesRef.current
-    if (!nd || nd.board !== board || nd.id !== id) return
-    const q = committed(board).get(id)
-    const subs = q && !q.locked ? subsOf(q.layer) : null
-    if (!q || !subs?.[s]?.anchors[i]) return
-    changeNode(nd, q, subs, s, toggleSmooth(subs[s], i), i)
+    if (!nd || nd.board !== board || nd.id !== seen.layer.id) return
+    changeNode(nd, (q, subs) => sameNodePath(seen, q) && subs[s]?.anchors[i]
+      ? { s, i, next: toggleSmooth(subs[s], i) }
+      : null)
   }
   /** A click commits at release, so a drag or cancelled press doesn't edit the path. */
   const trackNodeClick = (e: React.PointerEvent, click: () => void) => {
@@ -1017,13 +1054,14 @@ export function Canvas(p: Props) {
     if (e.button !== 0) return
     e.preventDefault()
     if (pointPress(part === 'anchor', part !== 'anchor', false, e.altKey, false) === 'toggle') {
-      trackNodeClick(e, () => toggleNode(board, q.layer.id, s, i))
+      trackNodeClick(e, () => toggleNode(board, q, s, i))
       return
     }
     const inv = invert(q.matrix)
     const subs = subsOf(q.layer)
     const b = boardOf(board)
     if (!inv || !subs || !b) return
+    nodeSelection.current++
     setNodes(v => (v ? { ...v, sel: { s, i } } : v))
     const l = q.layer
     const n = ++drags.current
@@ -1056,7 +1094,10 @@ export function Canvas(p: Props) {
         nodeDrag.current = false
         drawPending()
         if (!props) return dropPreview(n)
-        void pr.current.onOps(board, [{ op: 'set', layer: l.id, props }]).finally(() => dropPreview(n))
+        void pr.current.onOps(board, file => {
+          const current = committed(board, file).get(l.id)
+          return current && !current.locked && sameNodePath(q, current) ? [{ op: 'set', layer: l.id, props }] : []
+        }).finally(() => dropPreview(n))
       },
       () => {
         nodeDrag.current = false
@@ -1071,14 +1112,19 @@ export function Canvas(p: Props) {
     const subs = q ? subsOf(q.layer) : null
     if (!nd || !nd.sel || !q || !subs) return
     const { s, i } = nd.sel
-    const left = subs.map((x, k) => (k === s ? { ...x, anchors: deleteAnchor(x.anchors, i) } : x)).filter(x => x.anchors.length >= 2)
-    if (!left.length) {
-      setNodes(null)
-      void pr.current.onOps(nd.board, [{ op: 'delete', layer: q.layer.id }])
-      return
-    }
-    setNodes({ ...nd, sel: null })
-    void pr.current.onOps(nd.board, [{ op: 'set', layer: q.layer.id, props: nodeProps(q.layer, left) }])
+    if (!subs[s]?.anchors[i]) return
+    const selection = ++nodeSelection.current
+    let removedLayer = false
+    void pr.current.onOps(nd.board, file => {
+      const current = committed(nd.board, file).get(nd.id)
+      if (!current || current.locked || !sameNodePath(q, current)) return []
+      const left = subs.map((x, k) => (k === s ? { ...x, anchors: deleteAnchor(x.anchors, i) } : x)).filter(x => x.anchors.length >= 2)
+      removedLayer = !left.length
+      return removedLayer ? [{ op: 'delete', layer: nd.id }] : [{ op: 'set', layer: nd.id, props: nodeProps(current.layer, left) }]
+    }).then(result => {
+      if (result) setNodes(current =>
+        current?.session === nd.session && nodeSelection.current === selection ? (removedLayer ? null : { ...current, sel: null }) : current)
+    })
   }
   // The editor's sessions ending (a flush, an undo, a menu, another tool) finishes the pen path (open) and cancels a drag
   // of a point: they hang on the text sessions' end, so every command that flushes them flushes these.
@@ -1458,22 +1504,29 @@ export function Canvas(p: Props) {
     if (editing) {
       const q = board === editing.board ? placed.get(editing.id) : undefined
       if (q && !q.locked && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        const inv = invert(q.matrix)
         const subs = subsOf(q.layer)
-        const segment = inv && subs ? nearestSegment(subs, apply(inv, pt), 6 / P.zoom) : null
-        if (segment && subs && pointPress(false, false, true, e.altKey, false) === 'insert') {
-          const { sub: s, seg, t } = segment
-          if (t > 0 && t < 1) {
-            e.preventDefault()
-            trackNodeClick(e, () => {
-              if (nodesRef.current !== editing || committed(board).get(editing.id)?.layer !== q.layer) return
-              changeNode(editing, q, subs, s, insertAnchor(subs[s], seg, t), seg + 1)
-            })
-            return
-          }
+        const zoom = P.zoom
+        if (subs && segmentAt(subs, pt, zoom, q.matrix) && pointPress(false, false, true, e.altKey, false) === 'insert') {
+          startMove(e, board, [editing.id], {
+            click: () => {
+              if (nodesRef.current?.session !== editing.session) return
+              changeNode(editing, (current, paths) => {
+                const hit = segmentAt(paths, pt, zoom, current.matrix)
+                if (!hit) return null
+                const { sub: s, seg, t } = hit
+                return { s, i: seg + 1, next: insertAnchor(paths[s], seg, t) }
+              })
+            },
+            drag: () => {
+              nodeSelection.current++
+              setNodes(current => current?.session === editing.session ? { ...current, sel: null } : current)
+            }
+          })
+          return
         }
       }
       if (hit?.id === editing.id && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        nodeSelection.current++
         setNodes({ ...editing, sel: null })
         startMove(e, board, [hit.id])
         return
@@ -1771,7 +1824,7 @@ export function Canvas(p: Props) {
                               onDoubleClick={e => {
                                 e.stopPropagation()
                                 if (!e.altKey && pointPress(true, false, false, e.altKey, true) === 'toggle') {
-                                  toggleNode(a.id, nodeQ.layer.id, si, i)
+                                  toggleNode(a.id, nodeQ, si, i)
                                 }
                               }}
                               onPointerDown={e => startNode(e, a.id, nodeQ, si, i, 'anchor')}

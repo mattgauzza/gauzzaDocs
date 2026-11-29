@@ -5,7 +5,7 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, pointPress, toggleSmooth,
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, pointPress, segmentAt, toggleSmooth,
   toLayerPath
 } from '../src/renderer/src/design/pen'
 import { apply, ownMatrix } from '../src/renderer/src/design/selection'
@@ -432,4 +432,28 @@ test('an open endpoint is smooth when it has its drawn handle', () => {
   assert.equal(isSmoothAt(smoothBoth, 1), true)
   assert.equal(isSmoothAt(toggleSmooth(smoothBoth, 0), 0), false)
   assert.equal(isSmoothAt({ ...smoothBoth, closed: true }, 0), false)
+})
+
+test('segment presses use screen pixels under rotation, nonuniform scale and zoom', () => {
+  const subs: Sub[] = [{ closed: false, anchors: [{ x: 0, y: 0 }, { x: 20, y: 0 }] }]
+  // The layer's line is vertical at x=10 in artboard coordinates. At 2x zoom its reach is 3 board units.
+  const matrix: [number, number, number, number, number, number] = [0, 2, -0.25, 0, 10, 20]
+  const hit = segmentAt(subs, [12.9, 40], 2, matrix)
+  assert.ok(hit)
+  assert.equal(hit.seg, 0)
+  near(hit.t, 0.5)
+  assert.equal(segmentAt(subs, [13.1, 40], 2, matrix), null)
+})
+
+test('a subsequent segment press finds its segment in the latest anchors', () => {
+  let subs: Sub[] = [{ closed: false, anchors: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }]
+  const matrix: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0]
+  for (const x of [25, 75]) {
+    const hit = segmentAt(subs, [x, 0], 1, matrix)
+    assert.ok(hit)
+    subs = [insertAnchor(subs[0], hit.seg, hit.t)]
+  }
+  assert.equal(subs[0].anchors.length, 4)
+  near(subs[0].anchors[1].x, 25, 0.05)
+  near(subs[0].anchors[2].x, 75, 0.05)
 })

@@ -15,7 +15,7 @@ import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../sh
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
-import { Canvas, type CanvasHandle, type Drawn, type PanelEdit, type Sel } from './Canvas'
+import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
@@ -321,13 +321,18 @@ export default function DesignEditor(props: EditorProps) {
    * design changed while an op waited (layout, fonts), it's worked out again on what's there now. An op made while the
    * design's fonts are still loading (the panels show before the canvas) waits for them.
    */
-  const applyOp = async (op: AgentOp, name: (summary: string) => string, merge?: string) => {
+  type AppliedOp = Awaited<ReturnType<typeof applyDesignOp>>
+  function applyOp(op: AgentOp, name: (summary: string) => string, merge?: string): Promise<AppliedOp>
+  function applyOp(op: (file: DesignFile) => AgentOp | null, name: (summary: string) => string, merge?: string): Promise<AppliedOp | null>
+  async function applyOp(action: AgentOp | ((file: DesignFile) => AgentOp | null), name: (summary: string) => string, merge?: string): Promise<AppliedOp | null> {
     if (!fontsRef.current) await firstFonts.current
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
     if (!ready) throw new Error('The fonts for this design are still loading. Try again in a moment.')
     for (let tries = 0; ; tries++) {
       const before = fileRef.current
+      const op = typeof action === 'function' ? action(before) : action
+      if (!op) return null
       // the fonts this op measures with, and the design they were loaded for
       let { source: fonts, built } = fontsRef.current ?? ready
       const load = async (f: DesignFile) => {
@@ -366,11 +371,15 @@ export default function DesignEditor(props: EditorProps) {
    * The person's ops on one artboard, as one undo step named for what they did; several go as one apply. A refusal shows
    * as a message. Resolves with the result, or null when nothing changed.
    */
-  const userOps = (board: string, ops: AgentOp[], merge?: string): Promise<unknown> => {
-    if (!ops.length) return Promise.resolve(null)
-    const op: AgentOp = ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
-    return enqueue(() => applyOp(op, s => s, merge)).then(
-      r => r.result,
+  const userOps = (board: string, action: CanvasOps, merge?: string): Promise<unknown> => {
+    if (typeof action !== 'function' && !action.length) return Promise.resolve(null)
+    const opFor = (file: DesignFile): AgentOp | null => {
+      const ops = typeof action === 'function' ? action(file) : action
+      if (!ops.length) return null
+      return ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
+    }
+    return enqueue(() => applyOp(opFor, s => s, merge)).then(
+      r => r?.result ?? null,
       e => {
         say((e as Error)?.message || String(e))
         return null
