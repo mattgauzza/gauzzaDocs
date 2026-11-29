@@ -449,7 +449,7 @@ export function Canvas(p: Props) {
       setSpace(on)
     }
     const down = (e: KeyboardEvent) => {
-      if (elsewhere(e) || e.target === ta.current) return
+      if (pr.current.contextOpen || elsewhere(e) || e.target === ta.current) return
       if (e.key === 'Enter' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) return enter(e)
       if (e.key !== ' ') return
       e.preventDefault()

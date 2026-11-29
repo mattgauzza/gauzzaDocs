@@ -185,7 +185,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           .command('set <file>')
           .description("change layer properties. To put a layer in a group, use move --to group --parent <group>")
           .option('--layer <ref>', layerHelp)
-          .option('--layer-ids <ids>', 'comma separated layer ids on one artboard for opacity and blend changes')
+          .option('--layer-ids <ids>', 'comma separated layer ids on one artboard for opacity, blend, visible and locked')
           .option('--part <inner>', "a layer inside an instance's component: sets its text, fill, stroke or visible for this instance only")
           .option('--all-artboards', 'the layer of that name on every artboard that has one')
       )

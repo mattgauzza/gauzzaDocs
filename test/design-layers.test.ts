@@ -184,6 +184,24 @@ test('setting by layer ids refuses a missing id even when it matches a layer nam
   assert.equal(board.layers[0].opacity, 0.5)
 })
 
+test('one apply changes visibility and locks on more than a thousand exact layer ids', async () => {
+  const design = newDesign('logo')
+  const board = design.artboards[0]
+  board.layers = Array.from({ length: 1002 }, (_, i) => ({ ...layer, id: `rect-${i}` }))
+  const layerIds = board.layers.slice(0, 1001).map(l => l.id)
+  const changed = await applyDesignOp({ design, assets: {} }, {
+    op: 'apply', artboard: board.id, ops: [{ op: 'set', layerIds, props: { visible: false, locked: true } }]
+  }, {})
+  const result = changed.file!.design.artboards[0].layers
+  assert.ok(result.slice(0, 1001).every(l => !l.visible && l.locked))
+  assert.deepEqual(result[1001], board.layers[1001])
+
+  const restored = await applyDesignOp(changed.file!, {
+    op: 'set', artboard: board.id, layerIds, props: { visible: true, locked: false }
+  }, {})
+  assert.deepEqual(restored.file!.design.artboards[0].layers, board.layers)
+})
+
 test('setting by layer ids rejects malformed targets, incompatible options and unrelated properties', async () => {
   const design = newDesign('logo')
   design.artboards[0].layers = [layer]
@@ -194,7 +212,7 @@ test('setting by layer ids rejects malformed targets, incompatible options and u
   for (const option of [{ layer: layer.id }, { part: 'Part' }, { allArtboards: true }]) {
     await assert.rejects(applyDesignOp(file, { op: 'set', layerIds: [layer.id], props: { opacity: 0.25 }, ...option }, {}), /can't also use/)
   }
-  await assert.rejects(applyDesignOp(file, { op: 'set', layerIds: [layer.id], props: { x: 5 } }, {}), /takes opacity or blend/)
+  await assert.rejects(applyDesignOp(file, { op: 'set', layerIds: [layer.id], props: { x: 5 } }, {}), /takes opacity, blend, visible or locked/)
 })
 
 test('a hidden locked layer offers Show, Unlock and Rename in the layer menu', () => {

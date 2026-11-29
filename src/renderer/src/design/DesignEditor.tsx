@@ -160,7 +160,7 @@ export default function DesignEditor(props: EditorProps) {
   const canvas = useRef<CanvasHandle>(null)
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
-  const [context, setContext] = useState<{ at: { x: number; y: number }; target: Sel } | null>(null)
+  const [context, setContext] = useState<{ at: { x: number; y: number }; target: Sel; file: DesignFile } | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const selRef = useRef(sel)
   const select = (s: Sel) => {
@@ -169,8 +169,9 @@ export default function DesignEditor(props: EditorProps) {
   }
   const openContext = (e: React.MouseEvent, target: Sel) => {
     e.preventDefault()
+    if (fileRef.current !== file) return
     if (target.ids.length && target !== selRef.current) select(target)
-    setContext({ at: { x: e.clientX, y: e.clientY }, target })
+    setContext({ at: { x: e.clientX, y: e.clientY }, target, file })
   }
   useEffect(() => {
     if (!props.active) setContext(null)
@@ -273,6 +274,7 @@ export default function DesignEditor(props: EditorProps) {
   const setFile = (next: DesignFile) => {
     const flipped = (fileRef.current.design.textAsOutlines === true) !== (next.design.textAsOutlines === true)
     fileRef.current = next
+    setContext(null)
     setFileState(next)
     propsRef.current.onChange()
     // File > Download's Text as outlines check follows the design, through an op, an undo or an agent alike
@@ -679,14 +681,18 @@ export default function DesignEditor(props: EditorProps) {
       .map(p => p.layer.id)
     select({ ...s, ids })
   }
-  const contextItems = (target: Sel): MenuItem[] => {
+  const contextItems = ({ target, file: openedOn }: NonNullable<typeof context>): MenuItem[] => {
     const b = boardOf(target.board)
     if (!b) return []
     const command = (run: () => void): (() => void) => () => {
-      void texts.end()
-      if (selRef.current !== target) select(target)
-      run()
-      if (!target.ids.length) scroller.current?.focus({ preventScroll: true })
+      // A live edit already queued may remove a layer or its scope before the command reaches the editor.
+      void enqueue(() => {
+        if (fileRef.current !== openedOn || !propsRef.current.active) return
+        void texts.end()
+        if (selRef.current !== target) select(target)
+        run()
+        if (!target.ids.length) scroller.current?.focus({ preventScroll: true })
+      })
     }
     if (!target.ids.length) return [{ label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
     const selected: Layer[] = []
@@ -695,8 +701,8 @@ export default function DesignEditor(props: EditorProps) {
     if (!selected.length) return []
     const effective = tops(target).layers
     const update = (property: 'visible' | 'locked', value: boolean) => {
-      void userOps(b.id, selected.filter(layer => layer[property] !== value)
-        .map(layer => ({ op: 'set', layer: layer.id, props: { [property]: value } })))
+      const layerIds = selected.filter(layer => layer[property] !== value).map(layer => layer.id)
+      if (layerIds.length) void userOps(b.id, [{ op: 'set', layerIds, props: { [property]: value } }])
     }
     const actions = {
       rename: () => {
@@ -1392,7 +1398,7 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
-      {props.active && context && <ContextMenu at={context.at} items={contextItems(context.target)} onClose={() => setContext(null)} />}
+      {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} onClose={() => setContext(null)} />}
       {msg && (
         <div className="toast" role="status">
           {msg}

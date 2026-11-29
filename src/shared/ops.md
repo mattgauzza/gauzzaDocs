@@ -81,8 +81,8 @@ edit, or a whole `apply` batch, is one undo step.
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
-- `set { layerIds: string[], props: { opacity?, blend? } }` -> `{ ids }`: set opacity or blend on layers by exact id on
-  one artboard. Use `gdocs design set --layer-ids id1,id2 --props '{"opacity":0.5}'` with the design file.
+- `set { layerIds: string[], props: { opacity?, blend?, visible?, locked? } }` -> `{ ids }`: set those properties on
+  layers by exact id on one artboard. Use `gdocs design set --layer-ids id1,id2 --props '{"visible":false}'` with the design file.
 - `delete { layer, allArtboards? }` -> `{ ids }` (connectors left joining nothing go too)
 - `move { layer, to: "front" | "back" | "forward" | "backward" | { parent, index? }, allArtboards? }` -> `{ ids }`
   (`parent` "" is the top of the artboard; `index` 0 is the back)

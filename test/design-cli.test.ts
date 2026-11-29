@@ -478,12 +478,14 @@ test('design to-path changes a named shape in place and records the conversion i
   assert.equal(history.match(/Converted to paths/g)?.length, 1)
 })
 
-test('design set --layer-ids changes opacity and blend on the named ids', async () => {
+test('design set --layer-ids changes opacity, blend, visibility and locks on the named ids', async () => {
   const file = newDesign('Layer appearance')
   const first = ok(['design', 'add', file, '--type', 'rect', '--name', 'First']).match(/Added (\w+)/)?.[1]
   const second = ok(['design', 'add', file, '--type', 'rect', '--name', 'Second']).match(/Added (\w+)/)?.[1]
   assert.ok(first && second)
-  ok(['design', 'set', file, '--layer-ids', `${first},${second}`, '--props', '{"opacity":0.35,"blend":"color-burn"}'])
+  ok(['design', 'set', file, '--layer-ids', `${first},${second}`, '--props', '{"opacity":0.35,"blend":"color-burn","visible":false,"locked":true}'])
   const layers = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
-  assert.deepEqual(layers.map(l => [l.opacity, l.blend]), [[0.35, 'color-burn'], [0.35, 'color-burn']])
+  assert.deepEqual(layers.map(l => [l.opacity, l.blend, l.visible, l.locked]), [
+    [0.35, 'color-burn', false, true], [0.35, 'color-burn', false, true]
+  ])
 })

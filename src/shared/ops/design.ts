@@ -45,7 +45,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 plan: { artboards: [{ id, name, width, height }] }, nothing drawn
  *   add { type, props?, parent?, index? }       -> { ids }   (type polygon or star adds a path with a shape)
  *   set { layer, props, part?, allArtboards? }  -> { ids }   (`part` writes an instance's override for that inner layer)
- *   set { layerIds, props }                    -> { ids }   (opacity and blend on exact layer ids on one artboard)
+ *   set { layerIds, props }                    -> { ids }   (opacity, blend, visible and locked on exact layer ids)
  *   delete { layer, allArtboards? }             -> { ids }
  *   move { layer, to: front|back|forward|backward|{ parent, index? }, allArtboards? } -> { ids }
  *   move { layerIds, to: front|back|forward|backward } -> { ids }: reorder layers within each sibling list
@@ -686,8 +686,8 @@ function setOp(d: Draft, op: AgentOp): unknown {
       const props = propsOf(op, layer.type)
       const keys = Object.keys(props)
       if (!keys.length) throw new OpError('"set" needs props (what to change)')
-      if (bulk && keys.some(key => key !== 'opacity' && key !== 'blend')) {
-        throw new OpError('set with layerIds takes opacity or blend')
+      if (bulk && keys.some(key => key !== 'opacity' && key !== 'blend' && key !== 'visible' && key !== 'locked')) {
+        throw new OpError('set with layerIds takes opacity, blend, visible or locked')
       }
       what = writeProps(d, board, layer, props, notes)
       if (!bulk) refit(board, new Set([layer.id]))
