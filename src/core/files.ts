@@ -34,7 +34,10 @@ export async function loadFile(file: string, opts: { full?: boolean } = {}): Pro
 
 /** A design as the editor gets it: read and validated (readDesignZip), with what reading repaired as `notes`. */
 async function loadDesign(file: string): Promise<FilePayload & { kind: 'design' }> {
-  return designPayload(await readDesignZip(new Uint8Array(await fs.promises.readFile(file))))
+  // stated before reading: a change in between leaves a time older than the bytes, so no thumbnail is kept for them
+  const st = await fs.promises.stat(file)
+  const payload = designPayload(await readDesignZip(new Uint8Array(await fs.promises.readFile(file))))
+  return { ...payload, opened: { size: st.size, mtime: st.mtimeMs } }
 }
 export function designPayload(read: Awaited<ReturnType<typeof readDesignZip>>): FilePayload & { kind: 'design' } {
   const { notes, ...file } = read
@@ -86,17 +89,29 @@ async function cachedThumbnail(p: string, st: { size: number; mtimeMs: number })
 
 /**
  * Keeps a thumbnail the editor drew for a design whose own was stale or missing, in the home folder beside the file's
- * size and modified time, so the Home card shows it until the file changes. Never touches the design file.
+ * size and modified time, so the Home card shows it until the file changes. `opened` is the size and time of the file
+ * it was drawn from: if the file has changed since (an agent saved it meanwhile), nothing is kept. The old json goes
+ * first and the new one lands last, each by rename, so a crash never leaves a json matching a png half written. Never
+ * touches the design file.
  */
-export async function designThumbCache(file: string, png: Uint8Array): Promise<void> {
+export async function designThumbCache(file: string, png: Uint8Array, opened?: { size: number; mtime: number }): Promise<void> {
   const p = path.resolve(file)
-  if (kindOf(p) !== 'design') return
+  if (kindOf(p) !== 'design' || !opened) return
   const st = await fs.promises.stat(p).catch(() => null)
-  if (!st?.isFile()) return
+  if (!st?.isFile() || st.size !== opened.size || st.mtimeMs !== opened.mtime) return
   const c = thumbCacheFiles(p)
   await fs.promises.mkdir(path.dirname(c.png), { recursive: true })
-  await fs.promises.writeFile(c.png, png)
-  await fs.promises.writeFile(c.meta, JSON.stringify({ size: st.size, mtime: st.mtimeMs }))
+  const tmp = `.${crypto.randomBytes(6).toString('hex')}.tmp`
+  try {
+    await fs.promises.rm(c.meta, { force: true })
+    await fs.promises.writeFile(c.png + tmp, png)
+    await fs.promises.rename(c.png + tmp, c.png)
+    await fs.promises.writeFile(c.meta + tmp, JSON.stringify({ size: st.size, mtime: st.mtimeMs }))
+    await fs.promises.rename(c.meta + tmp, c.meta)
+  } finally {
+    await fs.promises.rm(c.png + tmp, { force: true })
+    await fs.promises.rm(c.meta + tmp, { force: true })
+  }
   thumbnails.delete(p)
 }
 

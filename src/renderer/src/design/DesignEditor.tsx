@@ -1024,7 +1024,8 @@ export default function DesignEditor(props: EditorProps) {
         // in the home folder. Opening never writes the design file or adds a version.
         const opened = loaded?.file
         if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
-        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png))
+        // kept only while the file is still the one it was drawn from (loaded.opened)
+        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
       })
       .catch(() => {})
     return () => {

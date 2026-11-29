@@ -57,11 +57,33 @@ test('designThumbnail: a stale design shows its cached thumbnail until the file 
   fs.writeFileSync(file, await designZipBytes({ design, assets: {}, thumbnail: new Uint8Array([1, 2, 3]) }))
   assert.equal(await designThumbnail(file), null)
   const png = new Uint8Array([137, 80, 78, 71, 9])
-  await designThumbCache(file, png)
+  const st = fs.statSync(file)
+  await designThumbCache(file, png, { size: st.size, mtime: st.mtimeMs })
   assert.equal(await designThumbnail(file), `data:image/png;base64,${Buffer.from(png).toString('base64')}`)
   const t = new Date(Date.now() + 5000)
   fs.utimesSync(file, t, t)
   assert.equal(await designThumbnail(file), null)
+})
+
+test('designThumbCache: a thumbnail drawn from what the file was is not kept once the file has changed', async () => {
+  const file = path.join(work, 'changed.gdesign')
+  const design = { ...newDesign('instagram'), thumbnailStale: true }
+  fs.writeFileSync(file, await designZipBytes({ design, assets: {}, thumbnail: new Uint8Array([1, 2, 3]) }))
+  const opened = fs.statSync(file)
+  // an agent saves through the CLI while the editor draws
+  const t = new Date(Date.now() + 5000)
+  fs.utimesSync(file, t, t)
+  await designThumbCache(file, new Uint8Array([137, 80, 78, 71, 1]), { size: opened.size, mtime: opened.mtimeMs })
+  assert.equal(await designThumbnail(file), null)
+  // without the size and time it was drawn from, nothing is kept either
+  await designThumbCache(file, new Uint8Array([137, 80, 78, 71, 2]))
+  assert.equal(await designThumbnail(file), null)
+  // drawn from the file as it is now, it's kept, and only the finished png and json are left in the folder
+  const now = fs.statSync(file)
+  const png = new Uint8Array([137, 80, 78, 71, 3])
+  await designThumbCache(file, png, { size: now.size, mtime: now.mtimeMs })
+  assert.equal(await designThumbnail(file), `data:image/png;base64,${Buffer.from(png).toString('base64')}`)
+  assert.deepEqual(fs.readdirSync(path.join(home, 'thumbs')).filter(f => !/^[0-9a-f]{64}\.(png|json)$/.test(f)), [])
 })
 
 test('joinsStep: a change joins the step before only for the same kind of change a moment later', () => {

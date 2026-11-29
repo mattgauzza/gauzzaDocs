@@ -36,7 +36,7 @@ const fns: Record<string, Fn> = {
   // A design's card on the Home screen: its thumbnail as a data URL, or null for the kind's icon.
   designThumbnail: ([file]) => designThumbnail(file),
   // The thumbnail the editor drew for a design whose own was stale, kept under the home folder (never in the file).
-  designThumbCache: ([file, png]) => designThumbCache(file, png),
+  designThumbCache: ([file, png, opened]) => designThumbCache(file, png, opened),
   // The font picker: every face by family, weight, style and PostScript name (where its file is stays here).
   fontFaces: async () => (await listFontFaces()).map(({ family, weight, style, postscript }) => ({ family, weight, style, postscript })),
   // preset: a new design's size (a PRESETS name or <w>x<h>); other kinds ignore it

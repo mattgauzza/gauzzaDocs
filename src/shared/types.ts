@@ -95,7 +95,8 @@ export type FilePayload =
   // ---- slides (end) ----
   // A layered design (.gdesign). With `partial`, file.assets holds only the assets added since the last save: the rest
   // are copied from the file on disk. `notes` says what opening the file repaired or dropped (validateDesign).
-  | { kind: 'design'; file: DesignFile; partial?: boolean; notes?: string[] }
+  /** `opened`: the file's size and modified time when it was read, so a thumbnail drawn from it is kept only for that file. */
+  | { kind: 'design'; file: DesignFile; partial?: boolean; notes?: string[]; opened?: { size: number; mtime: number } }
 
 // ---------- presentations (.pptx), edited by renderer/src/slides; model helpers in shared/slides ----------
 
