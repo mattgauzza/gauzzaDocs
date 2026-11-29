@@ -1973,3 +1973,47 @@ test('toPath skips plain paths without writing and refuses other types atomicall
   })
   assert.equal(byName(layers, 'Box').type, 'rect')
 })
+
+test('toPath refuses a diagonal line clip mask until the mask is released', async () => {
+  const { file, services } = await fresh()
+  const { file: masked } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box' } },
+    { op: 'add', type: 'line', props: { name: 'Diagonal', width: 100, height: 40 } },
+    { op: 'add', type: 'ellipse', props: { name: 'Dot' } },
+    { op: 'mask', name: 'Clip', layers: ['Diagonal', 'Dot'] })
+  await assert.rejects(applyDesignOp(masked, { op: 'toPath', layers: ['Box', 'Diagonal'] }, services), {
+    message: "Diagonal can't become a path while it masks other layers. Release the mask first."
+  })
+  assert.equal(byName(masked, 'Box').type, 'rect')
+  const released = await run(masked, services, { op: 'unmask', layer: 'Clip' }, { op: 'toPath', layers: ['Diagonal'] })
+  const line = byName(released.file, 'Diagonal')
+  assert.equal(line.type, 'path')
+  assert.equal(line.d, 'M0 0L100 40')
+})
+
+test('toPath keeps the native dashed ellipse start and sweep', async () => {
+  const { file, services } = await fresh()
+  const { file: ellipse } = await run(file, services, { op: 'add', type: 'ellipse', props: {
+    name: 'Dashed', x: 10, y: 20, width: 100, height: 60, fill: null, stroke: '#000000', dash: [13, 8]
+  } })
+  const converted = await run(ellipse, services, { op: 'toPath', layers: ['Dashed'] })
+  const path = byName(converted.file, 'Dashed')
+  assert.equal(path.type, 'path')
+  assert.equal(path.d, 'M100 30A50 30 0 0 1 50 60A50 30 0 0 1 0 30A50 30 0 0 1 50 0A50 30 0 0 1 100 30Z')
+  const svg = designToSvg(converted.file.design, converted.file.design.artboards[0].id, {
+    mode: 'raster', fonts: services.fonts, assets: converted.file.assets
+  })
+  assert.match(svg, /<path[^>]*d="M100 30A50 30 0 0 1 50 60[^"]*"[^>]*stroke-dasharray="13 8"/)
+})
+
+test('toPath asks to resize zero-sized rects and ellipses before making editable paths', async () => {
+  const { file, services } = await fresh()
+  const { file: shapes } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Flat', height: 0, stroke: '#000000', strokeAlign: 'inside' } },
+    { op: 'add', type: 'ellipse', props: { name: 'Narrow', width: 0, stroke: '#000000' } })
+  for (const name of ['Flat', 'Narrow']) {
+    await assert.rejects(applyDesignOp(shapes, { op: 'toPath', layers: [name] }, services), {
+      message: `${name} can't become a path with zero width or height. Resize it first.`
+    })
+  }
+})

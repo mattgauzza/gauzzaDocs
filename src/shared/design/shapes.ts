@@ -54,11 +54,13 @@ export function rectSegs(l: Layer): Seg[] {
   return segs
 }
 
-/** An ellipse's outline in its box's coordinates: two half arcs from its left end, clockwise. */
+/** A native SVG ellipse's outline: four quarter arcs clockwise from the right end, where stroke dashes start. */
 export function ellipseSegs(l: Layer): Seg[] {
   const { x, y, w, h } = boxOf(l)
-  const [rx, ry, cy] = [w / 2, h / 2, y + h / 2]
-  return [{ c: 'M', v: [x, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x + w, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x, cy] }, { c: 'Z', v: [] }]
+  const [rx, ry] = [w / 2, h / 2]
+  const [cx, cy] = [x + rx, y + ry]
+  const arc = (ex: number, ey: number): Seg => ({ c: 'A', v: [rx, ry, 0, 0, 1, ex, ey] })
+  return [{ c: 'M', v: [x + w, cy] }, arc(cx, y + h), arc(x, cy), arc(cx, y), arc(x + w, cy), { c: 'Z', v: [] }]
 }
 
 /**

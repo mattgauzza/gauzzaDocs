@@ -276,6 +276,7 @@ If an SVG is too big to turn into layers, add --as-one to place all of it as one
 
 Convert rectangles, ellipses, lines, polygons and stars to editable paths in place with the \`toPath\` op or
 \`gdocs design to-path mark.gdesign --layers Ring,Star\`. The layers keep their ids and appearance.
+Release a diagonal line's clip mask before converting it. Resize a rectangle or ellipse with zero width or height first.
 
 Make new shapes from simple ones with boolean. It combines rectangles, ellipses, paths and text into one path where
 the bottom one was, keeping its name and colors: union joins them, subtract takes the ones on top away from the bottom

@@ -99,6 +99,7 @@ edit, or a whole `apply` batch, is one undo step.
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
+  Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard", together?: boolean }` -> `{ ids }`
   (with `to: "artboard"` and `together`, the layers move as one block, centered or edged by their combined box;
   otherwise `together` is ignored)

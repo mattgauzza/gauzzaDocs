@@ -838,7 +838,15 @@ function ungroupOp(d: Draft, op: AgentOp): unknown {
 
 /** Bake a shape's outline into editable path data without replacing the layer. */
 function toPathOp(d: Draft, op: AgentOp): { ids: string[]; note?: string } {
-  const { layers } = selection(d, op)
+  const { board, layers } = selection(d, op)
+  // A line clips to its box, while an open two-point path clips to an empty outline.
+  const lineMasks = new Set<Layer>()
+  walk(board.layers, layer => {
+    if (layer.type === 'group' && layer.clip && layer.children.length > 1) {
+      const first = layer.children[0]
+      if (first.type === 'line' && first.width && first.height) lineMasks.add(first)
+    }
+  })
   const ids: string[] = []
   const names: string[] = []
   const notes: string[] = []
@@ -854,12 +862,14 @@ function toPathOp(d: Draft, op: AgentOp): { ids: string[]; note?: string } {
         delete layer.shape
         break
       case 'line':
+        if (lineMasks.has(layer)) throw new OpError(`${layer.name} can't become a path while it masks other layers. Release the mask first.`)
         data = pathToString([{ c: 'M', v: [0, 0] }, { c: 'L', v: [layer.width, layer.height] }])
         // A line with no stroke uses its fill as ink. Give that ink to the path's stroke.
         if (!layer.stroke && layer.fill) layer.stroke = layer.fill
         break
       case 'rect':
       case 'ellipse':
+        if (!layer.width || !layer.height) throw new OpError(`${layer.name} can't become a path with zero width or height. Resize it first.`)
         data = pathToString(shapeSegs({ ...layer, x: 0, y: 0 })!)
         break
       default:
