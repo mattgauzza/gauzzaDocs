@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { fin } from '../../../shared/design/geometry'
+import { walk } from '../../../shared/design/model'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
-import { contains, locate } from '../../../shared/ops/designLayers'
+import { BLENDS, contains, locate } from '../../../shared/ops/designLayers'
 import type { Sel } from './Canvas'
+import { rowFlags, sharedValue } from './layerRows'
 
 /** 24px glyphs: filled ones (eye, lock, caret) and outlined ones for each layer type. */
 const FILLED: Record<string, string> = {
@@ -43,8 +46,43 @@ interface Props {
   onSelect(sel: Sel): void
   onBoard(id: string): void
   onSet(ids: string[], props: Record<string, unknown>): void
+  onSetMany(ids: string[], props: Record<string, unknown>): void
   /** Puts a layer into `parent` (a group's id, or '' for the artboard) at `index` (0 is the back). */
   onMove(id: string, parent: string, index: number): void
+}
+
+function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onCommit(value: number): void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const percent = typeof value === 'number' ? String(Math.round(value * 10000) / 100) : ''
+  return (
+    <label>
+      <span>Opacity</span>
+      <input
+        type="number"
+        min={0}
+        max={100}
+        step="any"
+        disabled={value === null}
+        value={draft ?? percent}
+        placeholder={value === 'mixed' ? 'Mixed' : undefined}
+        onChange={e => setDraft(e.target.value)}
+        onBlur={() => {
+          setDraft(null)
+          if (!draft || draft === percent) return
+          const next = Math.min(100, Math.max(0, Number(draft))) / 100
+          if (Number.isFinite(next) && next !== value) onCommit(next)
+        }}
+        onKeyDown={e => {
+          if (e.key === 'Escape') setDraft(null)
+          else if (e.key === 'Enter') {
+            e.preventDefault()
+            e.currentTarget.blur()
+          }
+        }}
+      />
+      <i>%</i>
+    </label>
+  )
 }
 
 /**
@@ -59,6 +97,14 @@ export function Layers(p: Props) {
   const dragging = useRef<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const ids = p.sel.board === p.board.id ? p.sel.ids : []
+  const selected: Layer[] = []
+  if (ids.length) {
+    const selectedIds = new Set(ids)
+    walk(p.board.layers, l => { if (selectedIds.has(l.id)) selected.push(l) })
+  }
+  const opacity = sharedValue(selected, l => fin(l.opacity, 1))
+  const blend = sharedValue(selected, l => l.blend ?? 'normal')
+  const selectedIds = selected.map(l => l.id)
 
   // What's selected on the canvas shows here: its groups open and its row scrolled into view.
   useEffect(() => {
@@ -138,6 +184,7 @@ export function Layers(p: Props) {
     const group = l.type === 'group'
     const expanded = group && open.has(l.id)
     const hiddenHere = dim || !l.visible
+    const flags = rowFlags(l)
     const mark = drop?.id === l.id ? ` drop-${drop.zone}` : ''
     return (
       <div key={l.id}>
@@ -212,14 +259,14 @@ export function Layers(p: Props) {
             </span>
           )}
           <button
-            className={`de-toggle${l.visible ? '' : ' set'}`}
+            className={`de-toggle ${flags.eye}`}
             title={l.visible ? 'Hide' : 'Show'}
             onClick={e => (e.stopPropagation(), p.onSet([l.id], { visible: !l.visible }))}
           >
             <Glyph name={l.visible ? 'eye' : 'eyeOff'} />
           </button>
           <button
-            className={`de-toggle${l.locked ? ' set' : ''}`}
+            className={`de-toggle ${flags.lock}`}
             title={l.locked ? 'Unlock' : 'Lock'}
             onClick={e => (e.stopPropagation(), p.onSet([l.id], { locked: !l.locked }))}
           >
@@ -246,6 +293,27 @@ export function Layers(p: Props) {
           </select>
         )}
       </header>
+      <div className="de-layer-controls">
+        <OpacityField
+          key={JSON.stringify([p.board.id, ...selectedIds])}
+          value={opacity}
+          onCommit={value => p.onSetMany(selectedIds, { opacity: value })}
+        />
+        <label>
+          <span>Blend</span>
+          <select
+            disabled={blend === null}
+            value={blend ?? ''}
+            onChange={e => p.onSetMany(selectedIds, { blend: e.target.value })}
+          >
+            {blend === null && <option value="" />}
+            {blend === 'mixed' && <option value="mixed" disabled>Mixed</option>}
+            {BLENDS.map(mode => (
+              <option key={mode} value={mode}>{mode[0].toUpperCase() + mode.slice(1).replace(/-/g, ' ')}</option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div
         className={`de-layer-list${drop?.id === '' ? ' drop-end' : ''}`}
         ref={listRef}

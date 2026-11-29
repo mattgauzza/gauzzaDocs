@@ -3,10 +3,10 @@ import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
-import type { BlendMode, Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
+import type { Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
 import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
-import { list } from '../../../shared/ops/designLayers'
+import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
 import { StylePick } from './Library'
@@ -15,10 +15,6 @@ import { normalizeRotation } from './selection'
 import { type Toggle, rangeState } from './textEdit'
 import { TEXT_STYLE_ATTR } from './textSession'
 
-const BLENDS: BlendMode[] = [
-  'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
-  'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
-]
 /** "color-dodge" as "Color dodge". */
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ')
 const SHAPES = new Set(['rect', 'ellipse', 'line', 'path'])

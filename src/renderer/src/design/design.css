@@ -77,6 +77,13 @@
 .de-panel header { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line-soft); flex: none; }
 .de-panel header b { flex: 1; font-weight: 500; }
 .de-boards { max-width: 140px; height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 12px; }
+.de-layer-controls { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line-soft); flex: none; }
+.de-layer-controls label { position: relative; display: grid; gap: 2px; min-width: 0; color: var(--muted); font-size: 12px; }
+.de-layer-controls input, .de-layer-controls select { width: 100%; min-width: 0; height: 26px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 12px; }
+.de-layer-controls input { padding-right: 20px; appearance: textfield; }
+.de-layer-controls input::-webkit-inner-spin-button { appearance: none; }
+.de-layer-controls i { position: absolute; bottom: 5px; right: 6px; font-style: normal; pointer-events: none; }
+.de-layer-controls :disabled { opacity: .5; }
 .de-empty { margin: 0; padding: 12px 14px; color: var(--muted); }
 
 /* the layer tree */
@@ -95,7 +102,7 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-layer-name { flex: 1; min-width: 0; padding-left: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .de-rename { flex: 1; min-width: 0; height: 22px; padding: 0 4px; border: 1px solid var(--accent); border-radius: 3px; background: var(--bg); color: var(--text); font-size: 13px; outline: none; }
 .de-toggle { display: inline-grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 4px; color: var(--muted); visibility: hidden; }
-.de-layer:hover .de-toggle, .de-toggle.set { visibility: visible; }
+.de-layer:hover .de-toggle, .de-layer:focus-within .de-toggle, .de-toggle.shown { visibility: visible; }
 .de-toggle:hover { background: var(--hover); color: var(--text); }
 .de-layer.drop-before::before, .de-layer.drop-after::after { content: ''; position: absolute; left: 8px; right: 4px; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
 .de-layer.drop-before::before { top: -1px; }

@@ -1174,6 +1174,7 @@ export default function DesignEditor(props: EditorProps) {
             onSelect={select}
             onBoard={id => select({ board: id, ids: [], scope: null })}
             onSet={(ids, p) => void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })))}
+            onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: ids.map(id => ({ op: 'set', layer: id, props: p })) }])}
             onMove={(id, parent, index) => void userOps(board.id, [{ op: 'move', layer: id, to: { parent, index } }])}
           />
         )}

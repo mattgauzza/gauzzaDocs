@@ -225,7 +225,7 @@ export function resize(l: Layer, w: number, h: number): void {
 
 // ---------- property values ----------
 
-const BLENDS: BlendMode[] = [
+export const BLENDS: readonly BlendMode[] = [
   'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
   'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
 ]
