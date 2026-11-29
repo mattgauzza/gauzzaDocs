@@ -5,7 +5,7 @@ import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, pointPress, segmentAt, toggleSmooth,
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth,
   toLayerPath
 } from '../src/renderer/src/design/pen'
 import { apply, ownMatrix } from '../src/renderer/src/design/selection'
@@ -456,4 +456,14 @@ test('a subsequent segment press finds its segment in the latest anchors', () =>
   assert.equal(subs[0].anchors.length, 4)
   near(subs[0].anchors[1].x, 25, 0.05)
   near(subs[0].anchors[2].x, 75, 0.05)
+})
+
+test('undoing an insertion clears the selected index before it can target an endpoint', () => {
+  const before = 'M0 0L100 0'
+  const after = 'M0 0L50 0L100 0'
+  const selected = { s: 0, i: 1, d: after }
+  assert.deepEqual(selectedPointOn(selected, after), selected)
+  const undone = selectedPointOn(selected, before)
+  assert.equal(undone, null)
+  assert.equal(selectedPointOn(undone, after), null)
 })

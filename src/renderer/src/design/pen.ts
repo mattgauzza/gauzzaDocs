@@ -10,6 +10,12 @@ import { type Matrix, apply, invert } from './selection'
 export interface Anchor { x: number; y: number; in?: Point; out?: Point }
 /** One subpath: its anchors in order, and whether it closes back to the first. */
 export interface Sub { anchors: Anchor[]; closed: boolean }
+/** The chosen anchor index belongs to the path data that was visible when it was chosen. */
+export interface PointSelection { s: number; i: number; d: string }
+
+export function selectedPointOn(selection: PointSelection | null, d: string | undefined): PointSelection | null {
+  return selection?.d === d ? selection : null
+}
 /** What a `path` layer holds: its box (position, and size from its data's own bounds) and its data in that box. */
 export interface LayerPath { x: number; y: number; width: number; height: number; d: string }
 

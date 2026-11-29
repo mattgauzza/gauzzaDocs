@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { FontSource } from '../../../shared/design/fonts'
-import { type Box, type Point, boundsOf, boxOf, fin } from '../../../shared/design/geometry'
+import { type Box, type Point, boundsOf, boxOf, fin, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
@@ -15,8 +15,8 @@ import {
   placeAll, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
-  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, mapAnchors,
-  moveAnchor, moveHandle, pathSegs, penPress, pointPress, segmentAt, toggleSmooth, toLayerPath
+  type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, mapAnchors,
+  moveAnchor, moveHandle, pathSegs, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
 import { GRID_COLOR, gridLines } from './grid'
@@ -205,7 +205,7 @@ interface Pen {
   preview: { request(op: AgentOp): void; stop(): void }
 }
 /** The path whose points and handles are being edited, and the point chosen in it (subpath, anchor). */
-interface Nodes { board: string; id: string; session: symbol; sel: { s: number; i: number } | null }
+interface Nodes { board: string; id: string; session: symbol; sel: PointSelection | null }
 
 /** The pen's stroke: what `add` gets besides the path data (R3). */
 const PEN_PROPS = { stroke: '#000000', strokeWidth: 2, fill: 'none' }
@@ -985,7 +985,7 @@ export function Canvas(p: Props) {
   /** A path's subpaths in the space its x and y are read in. */
   const subsOf = (l: Layer): Sub[] | null => (l.type === 'path' ? anchorsOf(l.d, { x: fin(l.x, 0), y: fin(l.y, 0) }) : null)
   /** The props one node edit sets: the new data and its box. */
-  const nodeProps = (l: Layer, subs: Sub[]): Record<string, unknown> => {
+  const nodeProps = (l: Layer, subs: Sub[]) => {
     const k = keeping(l)
     const lp = layerPathKeeping(subs, k.linear, k.from)
     return { d: lp.d, x: lp.x, y: lp.y, width: lp.width, height: lp.height }
@@ -1009,6 +1009,11 @@ export function Canvas(p: Props) {
     seen.box.w === current.box.w && seen.box.h === current.box.h &&
     seen.matrix.every((value, i) => value === current.matrix[i])
 
+  const selectNodeAfterEdit = (session: symbol, selection: number, chosen: PointSelection | null) => {
+    setNodes(current =>
+      current?.session === session && nodeSelection.current === selection ? { ...current, sel: chosen } : current)
+  }
+
   const changeNode = (nd: Nodes, change: (q: Placed, subs: Sub[]) => { s: number; i: number; next: Sub } | null) => {
     const selection = nodeSelection.current
     let chosen: Nodes['sel'] = null
@@ -1019,12 +1024,11 @@ export function Canvas(p: Props) {
       const edit = change(q, subs)
       if (!edit || edit.next === subs[edit.s]) return []
       const { s, i, next } = edit
-      chosen = { s, i }
       const props = nodeProps(q.layer, subs.map((sub, k) => (k === s ? next : sub)))
+      chosen = { s, i, d: props.d }
       return [{ op: 'set', layer: nd.id, props }]
     }).then(result => {
-      if (result) setNodes(current =>
-        current?.session === nd.session && nodeSelection.current === selection ? { ...current, sel: chosen } : current)
+      if (result) selectNodeAfterEdit(nd.session, selection, chosen)
     })
   }
   const toggleNode = (board: string, seen: Placed, s: number, i: number) => {
@@ -1057,20 +1061,22 @@ export function Canvas(p: Props) {
       trackNodeClick(e, () => toggleNode(board, q, s, i))
       return
     }
+    const nd = nodesRef.current
+    const l = q.layer
+    if (!nd || l.type !== 'path') return
     const inv = invert(q.matrix)
-    const subs = subsOf(q.layer)
+    const subs = subsOf(l)
     const b = boardOf(board)
     if (!inv || !subs || !b) return
-    nodeSelection.current++
-    setNodes(v => (v ? { ...v, sel: { s, i } } : v))
-    const l = q.layer
+    const selection = ++nodeSelection.current
+    selectNodeAfterEdit(nd.session, selection, { s, i, d: l.d })
     const n = ++drags.current
     const start = toBoard(board, e.clientX, e.clientY)
     const grabbed = part === 'anchor' ? ([subs[s].anchors[i].x, subs[s].anchors[i].y] as Point) : subs[s].anchors[i][part]
     if (!grabbed) return
     const held = apply(q.matrix, grabbed)
     const targets = targetsOf(b, new Set([l.id]))
-    let props: Record<string, unknown> | null = null
+    let props: ReturnType<typeof nodeProps> | null = null
     nodeDrag.current = true
     track(
       ev => {
@@ -1093,10 +1099,13 @@ export function Canvas(p: Props) {
       () => {
         nodeDrag.current = false
         drawPending()
-        if (!props) return dropPreview(n)
+        const next = props
+        if (!next) return dropPreview(n)
         void pr.current.onOps(board, file => {
           const current = committed(board, file).get(l.id)
-          return current && !current.locked && sameNodePath(q, current) ? [{ op: 'set', layer: l.id, props }] : []
+          return current && !current.locked && sameNodePath(q, current) ? [{ op: 'set', layer: l.id, props: next }] : []
+        }).then(result => {
+          if (result) selectNodeAfterEdit(nd.session, selection, { s, i, d: next.d })
         }).finally(() => dropPreview(n))
       },
       () => {
@@ -1110,8 +1119,10 @@ export function Canvas(p: Props) {
     const nd = nodesRef.current
     const q = nd ? committed(nd.board).get(nd.id) : undefined
     const subs = q ? subsOf(q.layer) : null
-    if (!nd || !nd.sel || !q || !subs) return
-    const { s, i } = nd.sel
+    if (!nd || q?.layer.type !== 'path' || !subs) return
+    const selected = selectedPointOn(nd.sel, q.layer.d)
+    if (!selected) return
+    const { s, i } = selected
     if (!subs[s]?.anchors[i]) return
     const selection = ++nodeSelection.current
     let removedLayer = false
@@ -1628,6 +1639,17 @@ export function Canvas(p: Props) {
   /** The path whose points are being edited, as drawn now (a drag's preview too), and its subpaths. */
   const nodeQ = nodes ? placedBy.get(nodes.board)?.get(nodes.id) : undefined
   const nodeSubs = nodeQ?.layer.type === 'path' && !nodeQ.locked ? subsOf(nodeQ.layer) : null
+  const nodeData = useMemo(() => {
+    if (!nodes) return undefined
+    const board = p.file.design.artboards.find(a => a.id === nodes.board)
+    const layer = board && layerIndex(board.layers).get(nodes.id)
+    return layer?.type === 'path' ? layer.d : undefined
+  }, [p.file, nodes?.board, nodes?.id])
+  const nodeSel = selectedPointOn(nodes?.sel ?? null, nodeData)
+  useEffect(() => {
+    const stale = nodes?.sel
+    if (stale && !nodeSel) setNodes(current => current?.sel === stale ? { ...current, sel: null } : current)
+  }, [nodes?.sel, nodeSel])
   /** An outline through the pen's anchors (artboard pixels), for the overlay. */
   const penPath = (anchors: Anchor[], closed: boolean) => pathToString(transformPath(pathSegs([{ anchors, closed }]), [z, 0, 0, z, 0, 0]))
   const penHover = (e: React.PointerEvent) => {
@@ -1800,7 +1822,7 @@ export function Canvas(p: Props) {
                     <g key={si}>
                       <path className="de-pen-line" d={pathToString(transformPath(pathSegs([sub]), [nodeQ.matrix[0] * z, nodeQ.matrix[1] * z, nodeQ.matrix[2] * z, nodeQ.matrix[3] * z, nodeQ.matrix[4] * z, nodeQ.matrix[5] * z]))} />
                       {sub.anchors.map((q, i) => {
-                        const chosen = nodes.sel?.s === si && nodes.sel.i === i
+                        const chosen = nodeSel?.s === si && nodeSel.i === i
                         const [x, y] = apply(nodeQ.matrix, [q.x, q.y])
                         return (
                           <g key={i}>
