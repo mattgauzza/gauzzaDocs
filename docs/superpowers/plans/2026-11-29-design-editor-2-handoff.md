@@ -2,6 +2,35 @@
 
 For the agent picking this up. Read this, then the plan, then go.
 
+## Codex checkpoint after manual pass A
+
+Tasks 1 through 14 are implemented and reviewed on design-editor-2. Manual pass A ran at 8aab2ed in both themes.
+Right-click works on the drawing canvas as well as on layer rows, including while a drawing tool is active.
+The one failure was immediate Undo while the Blend dropdown retained focus. It was fixed and reviewed in cdb3031.
+The independent retest passed for Blend, Mask Mode and native text Undo in both themes. All 1,036 tests passed
+with one worker. TypeScript and the production build passed. The branch is local.
+
+Task 15 is next at this checkpoint. For any later progress, check the per-plan ledger before dispatching.
+The per-task reports, manual-a/report.md and screenshots are in .superpowers/sdd/2026-11-29-design-editor-2/.
+Codex used Sol for implementation and independent review. Matt asked the coordinator to inspect any Luna work.
+The Claude weekly usage limit in the original handoff applied to the earlier Claude run.
+
+| Task | Last reviewed commit |
+| --- | --- |
+| 4, canvas point editing | dea95ae |
+| 5, convert to path | a511e5a |
+| 6, Layers visibility, locking, opacity and blend | 0e2ec7c, cdb3031 |
+| 7, layers toolbar and new layer | ef164b6 |
+| 8, arrange commands | 41463c0 |
+| 9, row and canvas right-click menus | 76cdc77 |
+| 10, mask rows | 4f68aa3 |
+| 11, render soft masks | f6c6410 |
+| 12, soft mask controls, CLI and PDF | 6b9ef62 |
+| 13, canvas multi-selection | 9fe51fa |
+| 14, multi-selection panel and group navigation | 8aab2ed |
+
+## Original Claude handoff after Task 3
+
 ## Where things are
 
 - Repo: M:\Projects\GauzzaLLC\apps\gauzzaDocs. Work happens in the worktree at
