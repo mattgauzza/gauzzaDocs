@@ -11,7 +11,7 @@ import { applyDesignOp, changeGuides } from '../../../shared/ops/design'
 import { writeProps } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
 import {
-  HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTest, inside, invert, marquee, multiply, ownMatrix,
+  HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
   placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
@@ -1565,13 +1565,13 @@ export function Canvas(p: Props) {
       }
       setNodes(null)
     }
-    const picked = over ? hitTest(b, pt, { ...hitOptions, includeLocked: true }) : null
-    const hit = picked ? placed.get(picked.id) ?? null : null
+    const picked = over ? hitTarget(b, pt, { ...hitOptions, includeLocked: true }) : null
+    const hit = picked ? placed.get(picked.layer.id) : undefined
     const mods = { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }
-    switch (pressAction(hit, mods)) {
+    switch (pressAction(picked, mods)) {
       case 'marquee':
         if (mods.ctrl || mods.shift) {
-          const clickHit = hit && !hit.locked ? hit : undefined
+          const clickHit = picked?.locked ? undefined : hit
           return startMarquee(e, board, scope, current, before, clickHit)
         }
         // Nothing drawn here, but inside what's selected (between a group's layers): drag the selection.

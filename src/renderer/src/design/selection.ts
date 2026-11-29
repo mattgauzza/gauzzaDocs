@@ -64,7 +64,7 @@ export interface Placed {
 }
 
 /** The Select tool's action on pointer press. */
-export function pressAction(hit: Placed | null, mods: { ctrl: boolean; shift: boolean }): 'marquee' | 'move' | 'toggle' {
+export function pressAction(hit: Pick<Placed, 'locked'> | null, mods: { ctrl: boolean; shift: boolean }): 'marquee' | 'move' | 'toggle' {
   if (!hit || hit.locked || (mods.ctrl && mods.shift)) return 'marquee'
   return mods.ctrl || mods.shift ? 'toggle' : 'move'
 }
@@ -208,22 +208,26 @@ function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource, in
   return go(board.layers, IDENTITY)
 }
 
+type HitOptions = { scope?: string | null; tolerance?: number; fonts?: FontSource; includeLocked?: boolean; preferred?: string[] }
+
 /**
  * What a click at `pt` selects: the topmost visible, unlocked layer drawn there, as the layer directly inside `scope`
  * (a group entered with a double-click) that holds it, or as its top-level layer when it isn't inside `scope`.
  * `tolerance` (artboard pixels) widens what counts as on a line or connector, so thin ones can be clicked. With
  * `fonts`, text along a path also catches on its glyphs.
  */
-export function hitTest(
-  board: Artboard, pt: Point,
-  opts: { scope?: string | null; tolerance?: number; fonts?: FontSource; includeLocked?: boolean; preferred?: string[] } = {}
-): Layer | null {
+export function hitTest(board: Artboard, pt: Point, opts: HitOptions = {}): Layer | null {
+  return hitTarget(board, pt, opts)?.layer ?? null
+}
+
+/** The layer picked at the selection scope and the lock state of the artwork under the pointer. */
+export function hitTarget(board: Artboard, pt: Point, opts: HitOptions = {}): { layer: Layer; locked: boolean } | null {
   const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts, opts.includeLocked)
   if (!chain) return null
   const preferred = chain.findLast(layer => opts.preferred?.includes(layer.id))
-  if (preferred) return preferred
   const i = opts.scope ? chain.findIndex(l => l.id === opts.scope) : -1
-  return i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0]
+  const layer = preferred ?? (i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0])
+  return { layer, locked: chain.some(l => l.locked) }
 }
 
 /** Whether a convex polygon and an upright box overlap (separating axes; touching counts). */

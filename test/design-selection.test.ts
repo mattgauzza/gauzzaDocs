@@ -5,7 +5,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import type { Artboard, Layer, TextLayer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { type Handle, apply, handlePoints, hitTest, marquee, placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor } from '../src/renderer/src/design/selection'
+import { type Handle, apply, handlePoints, hitTarget, hitTest, marquee, placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor } from '../src/renderer/src/design/selection'
 
 // The design canvas's hit testing and handle math: pure, in artboard coordinates.
 
@@ -145,6 +145,24 @@ test('select presses reserve Ctrl+Shift and locked layers for marquee, single mo
     const withAlt = { ...mods, alt: true }
     assert.equal(pressAction(hit, withAlt), action)
   }
+})
+
+test('select presses use the painted child lock while still picking the group outside its scope', () => {
+  const locked = rect('locked', 0, 0, 20, 20, { locked: true })
+  const unlocked = rect('unlocked', 40, 0, 20, 20)
+  const b = board(group('group', [locked, unlocked]))
+  const opts = { includeLocked: true }
+  const none = { ctrl: false, shift: false }
+  const both = { ctrl: true, shift: true }
+  const lockedHit = hitTarget(b, [10, 10], opts)
+  assert.equal(lockedHit?.layer.id, 'group')
+  assert.equal(pressAction(lockedHit, none), 'marquee')
+  assert.equal(pressAction(lockedHit, both), 'marquee')
+  assert.equal(hitTest(b, [10, 10], opts)?.id, 'group')
+  assert.equal(hitTarget(b, [10, 10], { ...opts, scope: 'group' })?.layer.id, 'locked')
+  const unlockedHit = hitTarget(b, [50, 10], opts)
+  assert.equal(unlockedHit?.layer.id, 'group')
+  assert.equal(pressAction(unlockedHit, none), 'move')
 })
 
 test('the marquee selects layers whose boxes intersect it', () => {
