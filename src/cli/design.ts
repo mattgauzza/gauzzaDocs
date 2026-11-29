@@ -430,7 +430,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   liveOptions(
     d
       .command('settings <file>')
-      .description('change a design setting. Text as outlines makes SVG exports and inserts into documents draw text as shapes (on for logos); a PDF embeds its fonts either way')
+      .description('change a design setting. Text as outlines makes SVG exports draw text as shapes (on for logos). Inserts into documents always do, and a PDF embeds its fonts either way')
       .option('--text-as-outlines <on|off>', 'on or off')
   ).action(async (file: string, o) => {
     const v = o.textAsOutlines === undefined ? undefined : String(o.textAsOutlines).toLowerCase()

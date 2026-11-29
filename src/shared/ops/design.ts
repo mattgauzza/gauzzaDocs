@@ -89,8 +89,8 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 { count 1 to 1,000, gutter?, margin? } or "count,gutter,margin",
  *                                                 color hex (#ff00001a when left out); none: true removes it.
  *                                                 Guides and the grid are editor aids: nothing draws them but the canvas
- *   settings { textAsOutlines: true|false } -> { textAsOutlines }: whether SVG exports and inserts into documents
- *                                                 draw text as outlines (on for designs made from the logo preset)
+ *   settings { textAsOutlines: true|false } -> { textAsOutlines }: whether SVG exports draw text as outlines (on
+ *                                                 for designs made from the logo preset); inserts always do
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
  *   svg { svg, name?, asOne?, parent?, index?, x?, y? } -> { id, removed, kept } svg { get: layer | true } -> { svg }
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
@@ -1296,8 +1296,8 @@ function gridOp(d: Draft, op: AgentOp): unknown {
 }
 
 /**
- * The design's own settings: `textAsOutlines`, whether SVG exports and inserts into documents draw text as outlines
- * (on for designs made from the logo preset). Off is stored by leaving the key out, as a design made before it was.
+ * The design's own settings: `textAsOutlines`, whether SVG exports draw text as outlines (on for designs made from
+ * the logo preset). Inserts into documents always draw text as outlines, whatever it says. Off is stored by leaving the key out, as a design made before it was.
  */
 function settingsOp(d: Draft, op: AgentOp): unknown {
   if (op.textAsOutlines === undefined) throw new OpError('"settings" needs textAsOutlines (true or false)')

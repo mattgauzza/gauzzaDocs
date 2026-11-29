@@ -42,7 +42,7 @@ export interface EditorHandle {
   flush?(): Promise<void>
   /** HTML for Print and export to PDF (doc and sheet). A design's waits for its fonts, and throws when it can't print. */
   getPrintHtml?(): string | Promise<string>
-  /** A design's Text as outlines setting for SVG and inserts (on for logos); command('textAsOutlines') turns it over. */
+  /** A design's Text as outlines setting for SVG exports (on for logos); command('textAsOutlines') turns it over. */
   textAsOutlines?(): boolean
   /** Plain-text access, used by plugin formatters, previews and commands. */
   getText?(): string

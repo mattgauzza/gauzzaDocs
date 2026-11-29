@@ -75,7 +75,8 @@ edit, or a whole `apply` batch, is one undo step.
   and a star's inner radius over its outer, 0.382 to begin with. It's merged over the path's old shape and `d` is made
   again to fill the box, the first point at the top middle; a path with no shape needs a `kind`, and "none" takes the
   shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
-  new width or height scales `d` and keeps the shape; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
+  new width or height scales `d` and keeps the shape. When `d` and a width or height come in one set and the new `d`
+  already reaches that size, it isn't scaled again; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
   align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
   component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
@@ -133,9 +134,9 @@ edit, or a whole `apply` batch, is one undo step.
   `color` is the tint (`#ff00001a` when left out). null takes one part away. `none: true`, given on its own, takes the
   whole grid away and returns `{}`. A grid that comes out as it was, like a guide moved to where it is, records no
   step. The artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
-- `settings { textAsOutlines: true | false }` -> `{ textAsOutlines }`: whether SVG exports and inserts into documents
-  draw text as outlines (designs made from the logo preset start with it on). Saved in the design, one undo step; the
-  same value again records no step. A PDF embeds its fonts either way. `gdocs design settings <file>
+- `settings { textAsOutlines: true | false }` -> `{ textAsOutlines }`: whether SVG exports draw text as outlines
+  (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
+  records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>
   --text-as-outlines on|off`
 - `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
   (a rename moves every layer that uses the style to the new name)

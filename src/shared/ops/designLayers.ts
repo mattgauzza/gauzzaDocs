@@ -648,7 +648,8 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
 
 /**
  * Writes props onto a layer. Text props reach every run; a new size of a path scales its data, and of a group its
- * children; x and y move a group's children with it. Coordinates are clamped to +/- MAX_COORD and sizes to MAX_SIZE.
+ * children; x and y move a group's children with it. A path given new data and a size in one set keeps the data as
+ * given along each side the data already fills (a node edit sends both), and scales it along any other. Coordinates are clamped to +/- MAX_COORD and sizes to MAX_SIZE.
  * Returns the names of what was written, for the summary; `notes` hears of anything else that changed with them.
  */
 export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Record<string, unknown>, notes: string[] = []): string[] {

@@ -977,8 +977,8 @@ export default function App() {
       design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf']]
     }
     const sep: MenuItem = { label: '', sep: true }
-    // a design's Text as outlines setting, for SVG and inserts into documents (a PDF embeds its fonts): saved in the
-    // design and changed by an op, one undo step, after what's under way is finished (cmd)
+    // a design's Text as outlines setting, for SVG exports (inserts always outline, a PDF embeds its fonts): saved
+    // in the design and changed by an op, one undo step, after what's under way is finished (cmd)
     const downloads: MenuItem[] = [
       ...exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })),
       ...(cur.kind === 'design' ? [sep, { label: 'Text as outlines in SVG', checked: !!h?.textAsOutlines?.(), run: cmd('textAsOutlines') }] : [])
