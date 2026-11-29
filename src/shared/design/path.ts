@@ -489,7 +489,9 @@ export function firstSubpath(segs: Seg[]): Seg[] {
 /** A point along a path and the way it heads there, in degrees (0 is +x, 90 is +y, down the page). */
 export interface PathPoint { x: number; y: number; angle: number }
 /** A path measured along its length: how long it is, and the point `s` px along it. */
-export interface PathMeasure { length: number; at(s: number): PathPoint }
+export interface PathMeasure { length: number; at(s: number): PathPoint; readonly turns: PathTurn[] }
+/** Tangents on both sides of a discontinuity at one point along the measured path. */
+export interface PathTurn { s: number; x: number; y: number; incoming: number; outgoing: number }
 
 /** Curves are cut into lines that stray at most this far (px) from them. */
 const FLATNESS = 0.1
@@ -564,6 +566,18 @@ export function pathMeasure(d: string): PathMeasure | null {
   if (!lines.length || !(total > 0) || !Number.isFinite(total)) return null
   return {
     length: total,
+    get turns(): PathTurn[] {
+      const turns: PathTurn[] = []
+      for (let i = 1; i < lines.length; i++) {
+        const prev = lines[i - 1]
+        const next = lines[i]
+        // Successive pieces of one smooth curve already share a tangent.
+        if (Math.abs((next.a0 - prev.a1 + 540) % 360 - 180) > 1e-7) {
+          turns.push({ s: next.s, x: next.x0, y: next.y0, incoming: prev.a1, outgoing: next.a0 })
+        }
+      }
+      return turns
+    },
     at(s: number): PathPoint {
       const at = Math.min(total, Math.max(0, Number.isFinite(s) ? s : 0))
       // the line holding s: the last one starting at or before it

@@ -148,3 +148,42 @@ test('long subpaths use bounded arc-length sampling', () => {
   assert.ok(segs.length >= 4000 && segs.length <= 4020)
   assert.deepEqual(pathBounds(segs), { x: -5, y: -5, w: 10000010, h: 10 })
 })
+
+test('a wide closed stroke covers the center of a small loop', () => {
+  const d = strokeOutline('M0 0H1V1H0Z', marker, 10)
+  assert.equal(parsePath(d).filter(s => s.c === 'M').length, 1)
+  assert.notEqual(winding(d, 0.5, 0.5), 0)
+})
+
+test('closed concave strokes keep narrow bays open when the stroke does not cover them', () => {
+  const d = strokeOutline('M0 0H20V20H14V5H6V20H0Z', marker, 2)
+  assert.notEqual(winding(d, 6.5, 8), 0)
+  assert.equal(winding(d, 10, 8), 0)
+  assert.equal(winding(d, 3, 8), 0)
+})
+
+test('a hairpin entirely between regular samples still rounds its tip', () => {
+  const d = strokeOutline('M0 0H10.1V-0.12V0H20', marker, 0.2)
+  assert.equal(pathBounds(parsePath(d))?.y, -0.22)
+  assert.notEqual(winding(d, 10.1, -0.19), 0)
+})
+
+test('open and closed subpaths keep their overlap filled under nonzero winding', () => {
+  const d = strokeOutline('M0 0H10V10H0ZM2 0.25H8', marker, 2)
+  assert.notEqual(winding(d, 5.13, 0.2), 0)
+})
+
+test('closed outlines do not repeat identical straight sweeps between corner joins', () => {
+  const d = strokeOutline('M0 0H100000V20H0Z', marker, 10)
+  const segs = parsePath(d)
+  assert.ok(segs.length < 100)
+  assert.deepEqual(pathBounds(segs), { x: -5, y: -5, w: 100010, h: 30 })
+  assert.notEqual(winding(d, 50000, 1), 0)
+  assert.equal(winding(d, 50000, 10), 0)
+})
+
+test('a closed round join keeps its visible fan when one side tapers to zero', () => {
+  const oneSided = { ...taper, taper: { start: 0, end: 0.5, min: 0 } }
+  const d = strokeOutline('M0 0H10Z', oneSided, 6)
+  assert.notEqual(winding(d, -0.8, 0), 0)
+})

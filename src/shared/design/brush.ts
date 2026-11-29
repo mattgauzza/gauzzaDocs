@@ -31,14 +31,93 @@ function turnAngle(from: number, to: number): number {
   return turn > 180 ? turn - 360 : turn < -180 ? turn + 360 : turn
 }
 
-function roundJoin(positive: Point[], negative: Point[], from: Sample, to: Sample): void {
-  const turn = turnAngle(from.angle, to.angle)
-  const side = turn > 0 ? -90 : 90
-  const outside = turn > 0 ? negative : positive
-  for (let i = 1; i < 4; i++) {
-    const t = i / 4
-    outside.push(offset(from, from.angle + side + turn * t, mix(from.radius, to.radius, t)))
+function roundJoin(from: Sample, to: Sample, side: number, turn: number): Point[] {
+  const points: Point[] = []
+  if (Math.abs(turn) > 150) {
+    for (let i = 1; i < 4; i++) {
+      const t = i / 4
+      points.push(offset(from, from.angle + side + turn * t, mix(from.radius, to.radius, t)))
+    }
   }
+  return points
+}
+
+const cross = (a: Point, b: Point, c: Point): number => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+function liesBetween(prev: Sample, point: Sample, next: Sample): boolean {
+  if (prev.angle !== point.angle || point.angle !== next.angle || prev.s === next.s) return false
+  const t = (point.s - prev.s) / (next.s - prev.s)
+  const near = (value: number, from: number, to: number) => Math.abs(value - mix(from, to, t)) < 1e-7
+  return near(point.x, prev.x, next.x) && near(point.y, prev.y, next.y) && near(point.radius, prev.radius, next.radius)
+}
+
+function closedOutline(sweep: Sample[], joins: Set<Sample>): Point[] {
+  // One cell can represent a straight run with linearly varying width.
+  const samples = sweep.filter((point, i) => i === 0 || i === sweep.length - 1 || joins.has(point) ||
+    !liesBetween(sweep[i - 1], point, sweep[i + 1]))
+  const start: Point = [samples[0].x, samples[0].y]
+  const points: Point[] = [start]
+  const spine: Point[] = [start]
+  let center = start
+  const addPiece = (piece: Point[], area: number) => {
+    if (!area) return
+    if (area > 0) piece.reverse() // Match the winding of the open outline.
+    points.push(...piece, piece[0], center)
+  }
+  let prev = samples[0]
+  let left = offset(prev, prev.angle + 90, prev.radius)
+  let right = offset(prev, prev.angle - 90, prev.radius)
+  for (let i = 1; i <= samples.length; i++) {
+    const next = samples[i % samples.length]
+    const nextLeft = offset(next, next.angle + 90, next.radius)
+    const nextRight = offset(next, next.angle - 90, next.radius)
+    if (i === samples.length || joins.has(next)) {
+      const turn = turnAngle(prev.angle, next.angle)
+      const side = turn > 0 ? -90 : 90
+      const arc = [turn > 0 ? right : left, ...roundJoin(prev, next, side, turn), turn > 0 ? nextRight : nextLeft]
+      const area = arc.slice(1).reduce((sum, point, i) => sum + cross(center, arc[i], point), 0)
+      addPiece([center, ...arc], area)
+    } else {
+      // Union the swept cells by giving them all the same winding. An inward offset
+      // that folds across itself can no longer cut a hole out of neighboring cells.
+      const first = cross(left, right, nextRight)
+      const second = cross(left, nextRight, nextLeft)
+      if (first * second >= 0) {
+        addPiece([left, right, nextRight, nextLeft], first + second)
+      } else {
+        addPiece([left, right, nextRight], first)
+        addPiece([left, nextRight, nextLeft], second)
+      }
+    }
+    if (next.x !== center[0] || next.y !== center[1]) {
+      center = [next.x, next.y]
+      points.push(center)
+      spine.push(center)
+    }
+    prev = next
+    left = nextLeft
+    right = nextRight
+  }
+  // Retrace the centerline bridges to give the whole sweep one closed subpath.
+  for (let i = spine.length - 2; i > 0; i--) points.push(spine[i])
+  return points
+}
+
+function openOutline(samples: Sample[], joins: Set<Sample>): Point[] {
+  const positive: Point[] = []
+  const negative: Point[] = []
+  let prev = samples[0]
+  for (const point of samples) {
+    if (joins.has(point)) {
+      const turn = turnAngle(prev.angle, point.angle)
+      const outside = turn > 0 ? negative : positive
+      outside.push(...roundJoin(prev, point, turn > 0 ? -90 : 90, turn))
+    }
+    positive.push(offset(point, point.angle + 90, point.radius))
+    negative.push(offset(point, point.angle - 90, point.radius))
+    prev = point
+  }
+  return positive.concat(cap(prev, 90), negative.reverse(), cap(samples[0], -90))
 }
 
 function cap(center: Sample, side: number): Point[] {
@@ -67,8 +146,7 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
   const outlines: string[] = []
   for (const { measure, closed } of measured) {
     const { length } = measure
-    const sample = (s: number): Sample => {
-      const point = measure.at(s)
+    const sample = (s: number, point = measure.at(s)): Sample => {
       let p: number | null = null
       if (samples.length) {
         const at = Math.min(samples.length - 1, (before + s) / total * (samples.length - 1))
@@ -77,21 +155,16 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
       }
       return { ...point, s, radius: brushWidth(def, size, s, length, point.angle, p) / 2 }
     }
-    const positive: Point[] = []
-    const negative: Point[] = []
-    const add = (point: Sample) => {
-      positive.push(offset(point, point.angle + 90, point.radius))
-      negative.push(offset(point, point.angle - 90, point.radius))
-    }
-    const start = sample(0)
-    let prev = start
-    add(start)
+    let prev = sample(0)
+    const sweep = [prev]
+    const joins = new Set<Sample>()
+    const turns = measure.turns
+    let turnIndex = 0
     const step = Math.max(0.5, length / 2000)
     const count = Math.min(2000, Math.ceil(length / step))
-    for (let i = 1; i <= count; i++) {
-      const next = sample(i === count ? length : i * step)
-      if (Math.abs(turnAngle(prev.angle, next.angle)) > 150) {
-        // Locate the turn within the sample interval so a non-grid-aligned hairpin keeps its tip.
+    const add = (next: Sample) => {
+      if (Math.abs(turnAngle(prev.angle, next.angle)) > 150 && next.s > prev.s) {
+        // Refine sharp changes within a curve as well as the explicit joins below.
         let a = prev
         let b = next
         for (let j = 0; j < 52 && b.s - a.s > 0.001; j++) {
@@ -100,21 +173,25 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
           if (Math.abs(turnAngle(prev.angle, mid.angle)) < 90) a = mid
           else b = mid
         }
-        add(a)
-        roundJoin(positive, negative, a, b)
-        add(b)
+        if (a !== prev) sweep.push(a)
+        if (Math.abs(turnAngle(a.angle, b.angle)) > 150) joins.add(b)
+        if (b !== next) sweep.push(b)
       }
-      add(next)
+      sweep.push(next)
       prev = next
     }
-    if (closed) {
-      if (Math.abs(turnAngle(prev.angle, start.angle)) > 150) roundJoin(positive, negative, prev, start)
-      // Close each side, then cross between them and back along the same seam. The reversed side cuts out the center.
-      add(start)
-    } else {
-      positive.push(...cap(prev, 90))
+    for (let i = 1; i <= count; i++) {
+      const s = i === count ? length : i * step
+      while (turnIndex < turns.length && turns[turnIndex].s <= s) {
+        const turn = turns[turnIndex++]
+        add(sample(turn.s, { x: turn.x, y: turn.y, angle: turn.incoming }))
+        const outgoing = sample(turn.s, { x: turn.x, y: turn.y, angle: turn.outgoing })
+        joins.add(outgoing)
+        add(outgoing)
+      }
+      if (s > prev.s) add(sample(s))
     }
-    const points = positive.concat(negative.reverse(), closed ? [] : cap(start, -90))
+    const points = closed ? closedOutline(sweep, joins) : openOutline(sweep, joins)
     outlines.push(points.map(([x, y], i) => (i ? 'L' : 'M') + num(x) + ' ' + num(y)).join('') + 'Z')
     before += length
   }
