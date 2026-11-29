@@ -218,6 +218,8 @@ gdocs design group post.gdesign --layers Headline,Subhead --name Title
 gdocs design align post.gdesign --layers Title --edge center --to-artboard
 \`\`\`
 
+To center several layers on the page as one block, use \`--to artboard --together\`.
+
 Use styles for brand colors. Add each color once and paint with style:<name>, so changing the style recolors every
 layer that uses it:
 

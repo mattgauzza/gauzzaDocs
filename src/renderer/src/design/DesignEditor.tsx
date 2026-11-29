@@ -530,12 +530,23 @@ export default function DesignEditor(props: EditorProps) {
     const ids = movable(layers)
     if (ids.length) void userOps(board, [{ op: 'flip', layers: ids, axis }])
   }
-  /** The selected layers lined up along an edge or their middles: to each other, or to the artboard when there's one. */
-  const alignTo = (edge: AlignEdge) => {
+  /** What several layers line up to; the panel's switch and Alt+H and Alt+V share it (one layer always goes to the artboard). */
+  const [alignTarget, setAlignTarget] = useState<'selection' | 'artboard'>('selection')
+  const alignTargetRef = useRef(alignTarget)
+  const chooseAlignTarget = (to: 'selection' | 'artboard') => {
+    alignTargetRef.current = to
+    setAlignTarget(to)
+  }
+  /**
+   * The selected layers lined up along an edge or their middles: to each other or to the artboard (the switch's value
+   * unless one is given). Several layers to the artboard move as one block, centered by their combined box (R30).
+   */
+  const alignTo = (edge: AlignEdge, target?: 'selection' | 'artboard') => {
     const { board, layers } = tops()
     const ids = movable(layers)
-    // to each other only when two or more of them can move
-    if (ids.length) void userOps(board, [{ op: 'align', layers: ids, edge, to: ids.length > 1 ? 'selection' : 'artboard' }])
+    if (!ids.length) return
+    const to = ids.length > 1 ? target ?? alignTargetRef.current : 'artboard'
+    void userOps(board, [{ op: 'align', layers: ids, edge, to, ...(to === 'artboard' && ids.length > 1 ? { together: true } : {}) }])
   }
   /** Three or more selected layers spaced evenly across (x) or down (y). */
   const distribute = (axis: 'x' | 'y') => {
@@ -848,6 +859,10 @@ export default function DesignEditor(props: EditorProps) {
         run = L.copyStyleNow
       } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyV') {
         run = L.pasteStyleNow
+      } else if (!mod && e.altKey && !e.shiftKey && here && (e.code === 'KeyH' || e.code === 'KeyV') && selRef.current.ids.length) {
+        // center across (H) or down (V), by the key's place; to what the panel's switch says
+        const edge = e.code === 'KeyH' ? 'center' : 'middle'
+        run = () => L.alignTo(edge)
       } else if (here && !mod && !e.altKey) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
@@ -955,11 +970,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
   }
 
   useEffect(() => {
@@ -1196,6 +1211,8 @@ export default function DesignEditor(props: EditorProps) {
           onCombine={op => void combine(op)}
           onFlip={flip}
           onAlign={alignTo}
+          alignTo={alignTarget}
+          onAlignTo={chooseAlignTarget}
           onDistribute={distribute}
           focusPart={focusPart}
           onPart={(instance, part, props, liveChange) =>

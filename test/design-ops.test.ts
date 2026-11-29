@@ -226,6 +226,24 @@ test('align left to artboard puts x at 0, and align and distribute work on the s
   await assert.rejects(applyDesignOp(f, { op: 'align', layers: ['A'], edge: 'diagonal' }, services), /left, center, right, top, middle or bottom/)
 })
 
+test('align to the artboard with together moves the layers as one block (R30)', async () => {
+  const { file, services } = await fresh('logo')
+  const { file: f } = await run(
+    file,
+    services,
+    { op: 'add', type: 'rect', props: { name: 'A', x: 0, y: 0, width: 100, height: 100 } },
+    { op: 'add', type: 'rect', props: { name: 'B', x: 200, y: 0, width: 100, height: 100 } }
+  )
+  assert.deepEqual([f.design.artboards[0].width, f.design.artboards[0].height], [1000, 1000])
+  const block = await applyDesignOp(f, { op: 'align', layers: ['A', 'B'], edge: 'center', to: 'artboard', together: true }, services)
+  assert.deepEqual([byName(block.file!, 'A').x, byName(block.file!, 'B').x], [350, 550])
+  const apart = await applyDesignOp(f, { op: 'align', layers: ['A', 'B'], edge: 'center', to: 'artboard' }, services)
+  assert.deepEqual([byName(apart.file!, 'A').x, byName(apart.file!, 'B').x], [450, 450])
+  // together without the artboard is ignored: to the selection, center keeps the block where it is
+  const sel = await applyDesignOp(f, { op: 'align', layers: ['A', 'B'], edge: 'center', together: true }, services)
+  assert.deepEqual([byName(sel.file!, 'A').x, byName(sel.file!, 'B').x], [100, 100])
+})
+
 test('duplicate gives every copied layer a new id and keeps connectors inside the copy pointing inside it', async () => {
   const { file, services } = await fresh()
   const { file: f } = await run(

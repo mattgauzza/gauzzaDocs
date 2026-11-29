@@ -61,7 +61,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 copies (new ids) with its overrides applied
  *                                               { action: rename, component, name }   { action: delete, component }
  *                                                 (refused while instances use it, listing up to 20 of their ids)
- *   align { layers, edge, to?: selection|artboard } -> { ids }      distribute { layers, axis: x|y } -> { ids }
+ *   align { layers, edge, to?: selection|artboard, together? } -> { ids }      distribute { layers, axis: x|y } -> { ids }
  *   flip { layers, axis: x|y }                  -> { ids, note? }: mirrors the layers in place, in their parent's space,
  *                                                 inside their drawn frame: x across (left to right), y down.
  *                                                 Each one's scaleX (or scaleY) and rotation are negated and its box
@@ -921,8 +921,12 @@ function alignOp(d: Draft, op: AgentOp): unknown {
   const edge = oneOf('edge', op.edge, ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const)
   const to = op.to === undefined ? (layers.length > 1 ? 'selection' : 'artboard') : oneOf('to', op.to, ['selection', 'artboard'] as const)
   const area: Box = to === 'artboard' ? { x: 0, y: 0, w: fin(board.width, 0), h: fin(board.height, 0) } : boundsOfLayers(layers)
+  // together (R30), to the artboard only: the layers keep their arrangement and move by the one shift that lines their
+  // combined box up; anywhere else the flag is ignored
+  const together = to === 'artboard' && op.together === true
+  const whole = together ? boundsOfLayers(layers) : null
   for (const l of layers) {
-    const b = boundsOf(l)
+    const b = whole ?? boundsOf(l)
     const dx = edge === 'left' ? area.x - b.x : edge === 'right' ? area.x + area.w - (b.x + b.w) : edge === 'center' ? area.x + area.w / 2 - (b.x + b.w / 2) : 0
     const dy = edge === 'top' ? area.y - b.y : edge === 'bottom' ? area.y + area.h - (b.y + b.h) : edge === 'middle' ? area.y + area.h / 2 - (b.y + b.h / 2) : 0
     shift(l, dx, dy)

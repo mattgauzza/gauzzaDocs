@@ -440,3 +440,17 @@ test('component makes a component from layers, then detach, rename and delete it
   assert.notEqual(noName.code, 0)
   assert.match(noName.stderr, /needs --name/)
 })
+
+test('align --to artboard --together moves the layers by one shift, and --to-artboard still works', async () => {
+  const file = newDesign('Together')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'A', '--x', '0', '--y', '0', '--w', '100', '--h', '100'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'B', '--x', '0', '--y', '200', '--w', '100', '--h', '100'])
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  ok(['design', 'align', file, '--layers', 'A,B', '--edge', 'middle', '--to', 'artboard', '--together'])
+  const [a, b] = await layersOf()
+  // the block runs 0 to 300 on a 1000 tall artboard: both move down by 350
+  assert.deepEqual([a.y, b.y], [350, 550])
+  ok(['design', 'align', file, '--layers', 'A', '--edge', 'left', '--to-artboard'])
+  const bad = gdocs(['design', 'align', file, '--layers', 'A', '--edge', 'left', '--to', 'moon'])
+  assert.notEqual(bad.code, 0)
+})

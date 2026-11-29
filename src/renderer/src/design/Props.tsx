@@ -392,8 +392,11 @@ interface Props {
   focusPart?: { instance: string; part: string | null; n: number } | null
   /** Flips the selected layers in place (Shift+H and Shift+V do the same). */
   onFlip?(axis: 'x' | 'y'): void
-  /** Lines the selected layers up: to each other, or to the artboard when there's one. */
-  onAlign?(edge: AlignEdge): void
+  /** Lines the selected layers up: to each other (selection) or to the artboard; one layer always goes to the artboard. */
+  onAlign?(edge: AlignEdge, to: 'selection' | 'artboard'): void
+  /** What several layers line up to, and a change of it (the editor keeps it, so Alt+H and Alt+V agree with the panel). */
+  alignTo?: 'selection' | 'artboard'
+  onAlignTo?(to: 'selection' | 'artboard'): void
   /** Spaces three or more selected layers evenly across (x) or down (y). */
   onDistribute?(axis: 'x' | 'y'): void
   /** Shown below the layer's properties (the library of styles and components). */
@@ -487,9 +490,25 @@ export function Props(p: Props) {
         {p.layers.length > 0 && p.onAlign && (
           <section>
             <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
+            {p.layers.length > 1 && p.onAlignTo && (
+              <div className="de-icons" role="group" aria-label="Align to">
+                <span className="de-label">Align to</span>
+                {(['selection', 'artboard'] as const).map(to => (
+                  <button
+                    key={to}
+                    type="button"
+                    className={`btn sm${(p.alignTo ?? 'selection') === to ? ' on' : ''}`}
+                    aria-pressed={(p.alignTo ?? 'selection') === to}
+                    onClick={() => p.onAlignTo?.(to)}
+                  >
+                    {to === 'selection' ? 'Selection' : 'Artboard'}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="de-icons">
               {ALIGN.map(([edge, label]) => (
-                <IconButton key={edge} icon={edge} label={label} onClick={() => p.onAlign?.(edge)} />
+                <IconButton key={edge} icon={edge} label={label} onClick={() => p.onAlign?.(edge, p.layers.length > 1 ? (p.alignTo ?? 'selection') : 'artboard')} />
               ))}
             </div>
             {p.layers.length > 2 && p.onDistribute && (

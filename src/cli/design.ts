@@ -272,11 +272,15 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           .command('align <file>')
           .description('line layers up along one edge or their middles')
           .requiredOption('--edge <edge>', 'left | center | right | top | middle | bottom')
-          .option('--to-artboard', 'align to the artboard (default: to each other, or the artboard for one layer)')
+          .option('--to <target>', 'selection (to each other) or artboard (default: to each other, or the artboard for one layer)')
+          .option('--to-artboard', 'same as --to artboard')
+          .option('--together', 'with --to artboard, move the layers as one block, keeping how they sit to each other')
       )
     )
   ).action(async (file: string, o) => {
-    const r = (await ctx.run(design(file), { op: 'align', layers: o.layers, edge: o.edge, to: o.toArtboard ? 'artboard' : undefined, artboard: o.artboard }, o)) as Ids
+    if (o.to !== undefined && o.to !== 'selection' && o.to !== 'artboard') throw new Error('--to must be selection or artboard')
+    const to = o.toArtboard ? 'artboard' : o.to
+    const r = (await ctx.run(design(file), { op: 'align', layers: o.layers, edge: o.edge, to, together: o.together ? true : undefined, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Aligned ${idsOf(r)}.`)
   })
 

@@ -97,7 +97,9 @@ edit, or a whole `apply` batch, is one undo step.
   connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into
   a group of copies (new ids) with its overrides applied. `{ action: "rename", component, name }` and
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
-- `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
+- `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard", together?: boolean }` -> `{ ids }`
+  (with `to: "artboard"` and `together`, the layers move as one block, centered or edged by their combined box;
+  otherwise `together` is ignored)
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
 - `flip { layers, axis: "x" | "y" }` -> `{ ids, note? }` mirrors layers in place inside their drawn frame: x
   flips them horizontally, y vertically. Each one's scaleX (or scaleY) and rotation are negated and it moves to its
