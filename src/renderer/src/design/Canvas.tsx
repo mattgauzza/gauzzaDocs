@@ -32,7 +32,7 @@ export interface Sel { board: string; ids: string[]; scope: string | null }
 /** An artboard as the renderer drew it. */
 export interface Drawn { a: Artboard; svg: string; error?: string }
 
-export interface CanvasHandle { editPoints(board: string, id: string): void }
+export interface CanvasHandle { editPoints(board: string, id: string, file?: DesignFile): void }
 /** A factory resolves against the file in the op queue, including when the op must be retried. */
 export type CanvasOps = AgentOp[] | ((file: DesignFile) => AgentOp[])
 
@@ -991,8 +991,8 @@ export function Canvas(p: Props) {
     return { d: lp.d, x: lp.x, y: lp.y, width: lp.width, height: lp.height }
   }
   /** Starts editing the points of a path layer (selecting it). */
-  const startNodes = (board: string, id: string) => {
-    const placed = committed(board)
+  const startNodes = (board: string, id: string, file?: DesignFile) => {
+    const placed = committed(board, file)
     const q = placed.get(id)
     if (!q || q.layer.type !== 'path' || q.locked) return
     if (!subsOf(q.layer)) return pr.current.onSay(NO_NODES)

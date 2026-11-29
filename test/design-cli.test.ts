@@ -454,3 +454,13 @@ test('align --to artboard --together moves the layers by one shift, and --to-art
   const bad = gdocs(['design', 'align', file, '--layers', 'A', '--edge', 'left', '--to', 'moon'])
   assert.notEqual(bad.code, 0)
 })
+
+test('design to-path changes a named shape in place and records the conversion in history', () => {
+  const file = newDesign('Convert')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Box'])
+  const id = idOf(layerLines(file)[0])
+  ok(['design', 'to-path', file, '--layers', 'Box'])
+  assert.match(ok(['design', 'read', file]), new RegExp(`${id}  Box  path  `))
+  const history = ok(['history', file])
+  assert.equal(history.match(/Converted to paths/g)?.length, 1)
+})

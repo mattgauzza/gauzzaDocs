@@ -142,7 +142,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
         'artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
@@ -251,6 +251,13 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   ).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'boolean', layers: o.layers, operation: o.op, name: o.name, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Combined them as ${r.id}.`)
+  })
+
+  liveOptions(
+    layersOption(onArtboard(d.command('to-path <file>').description('convert rectangles, ellipses, lines, polygons and stars to editable paths in place')))
+  ).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'toPath', layers: o.layers, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => r.ids?.length ? said(r, `Converted ${idsOf(r)} to paths.`) : r.note ?? '')
   })
 
   liveOptions(

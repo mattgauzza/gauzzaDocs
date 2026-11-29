@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
 import { assetName, designZipBytes, readDesignZip } from '../src/core/formats/design'
+import { outlineOf } from '../src/shared/design/boolean'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
 import { designToSvg } from '../src/shared/design/render'
@@ -1902,4 +1903,73 @@ test('a guide moved to where it is and a grid set to what it is record no step, 
   assert.deepEqual(none.result, {})
   // none again: nothing to take away
   assert.equal((await applyDesignOp(none.file!, { op: 'grid', none: true }, services)).file, undefined)
+})
+
+test('toPath keeps the geometry, identity and style of shapes in place', async () => {
+  const { file, services } = await fresh()
+  const { file: shapes } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box', x: 10, y: 10, width: 100, height: 50, radius: [10, 0, 0, 0],
+      rotation: 30, scaleX: -1, fill: '#147852', shadow: { x: 1, y: 2, blur: 5 }, timing: { start: 2 } } },
+    { op: 'add', type: 'ellipse', props: { name: 'Oval', x: 125, y: 150, width: 61.25, height: 83 } },
+    { op: 'add', type: 'star', props: { name: 'Star', x: 245, y: 180, width: 74, height: 53 } },
+    { op: 'add', type: 'polygon', props: { name: 'Polygon', x: 400, y: 250, width: 80, height: 90 } },
+    { op: 'add', type: 'connector', props: { name: 'Link', from: 'Box', to: 'Star' } })
+  const names = ['Box', 'Oval', 'Star', 'Polygon']
+  const converted = await run(shapes, services, { op: 'toPath', layers: names })
+  assert.deepEqual(converted.result, { ids: names.map(name => byName(shapes, name).id) })
+  assert.equal(converted.summary, 'made Box, Oval, Star and Polygon into paths')
+  assert.equal(describeOps(['toPath'], 'design'), 'Converted to paths')
+  assert.deepEqual(byName(converted.file, 'Link'), byName(shapes, 'Link'))
+
+  for (const name of names) {
+    const before = byName(shapes, name)
+    const after = byName(converted.file, name)
+    assert.equal(after.type, 'path')
+    for (const key of ['id', 'name', 'x', 'y', 'width', 'height', 'rotation', 'scaleX', 'scaleY', 'fill', 'shadow', 'timing'] as const) {
+      assert.deepEqual(after[key], before[key], name + ' ' + key)
+    }
+    for (const key of ['radius', 'radii', 'shape']) assert.ok(!(key in after), name + ' ' + key)
+    const a = shapes.design.artboards[0]
+    const b = converted.file.design.artboards[0]
+    const expected = outlineOf(shapes.design, a, before, services.fonts)
+    const actual = outlineOf(converted.file.design, b, after, services.fonts)
+    assert.equal(actual, expected, name)
+    const svg = designToSvg(converted.file.design, b.id, { mode: 'raster', fonts: services.fonts, assets: converted.file.assets })
+    assert.ok(svg.includes(`d="${after.d}"`), name)
+  }
+})
+
+test('toPath keeps line arrows, including on lines with fill as their stroke', async () => {
+  const { file, services } = await fresh()
+  const { file: lines } = await run(file, services,
+    { op: 'add', type: 'line', props: { name: 'Line', width: 100, height: 40, arrow: 'end' } },
+    { op: 'add', type: 'line', props: { name: 'Filled', y: 80, width: 100, height: 40, arrow: 'end', stroke: null, fill: '#ff0000' } })
+  const converted = await run(lines, services, { op: 'toPath', layers: ['Line', 'Filled'] })
+  const line = byName(converted.file, 'Line')
+  const filled = byName(converted.file, 'Filled')
+  assert.equal(line.type, 'path')
+  assert.equal(line.d, 'M0 0L100 40')
+  assert.equal(line.arrow, 'end')
+  assert.equal(filled.type, 'path')
+  assert.equal(filled.d, 'M0 0L100 40')
+  assert.equal(filled.arrow, 'end')
+  const svg = designToSvg(converted.file.design, converted.file.design.artboards[0].id, {
+    mode: 'raster', fonts: services.fonts, assets: converted.file.assets
+  })
+  assert.match(svg, /<path[^>]*stroke="#ff0000"[^>]*marker-end=/)
+})
+
+test('toPath skips plain paths without writing and refuses other types atomically', async () => {
+  const { file, services } = await fresh()
+  const { file: layers } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box' } },
+    { op: 'add', type: 'path', props: { name: 'Curve', d: 'M0 0L100 50' } },
+    { op: 'add', type: 'text', props: { name: 'Title', text: 'Hello' } })
+  const r = await applyDesignOp(layers, { op: 'toPath', layers: ['Curve'] }, services)
+  assert.deepEqual(r.result, { ids: [], note: 'Curve is already a path.' })
+  assert.equal(r.file, undefined)
+  await assert.rejects(applyDesignOp(layers, { op: 'toPath', layers: ['Box', 'Title'] }, services), {
+    message: "Title can't become a path: only rectangles, ellipses, lines, polygons and stars can."
+  })
+  assert.equal(byName(layers, 'Box').type, 'rect')
 })

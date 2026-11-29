@@ -3,6 +3,7 @@ import { type FontSource, fontsFor, newFonts } from '../../../shared/design/font
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
+import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
 import { type Downgrade, designToSvg } from '../../../shared/design/render'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
@@ -371,14 +372,14 @@ export default function DesignEditor(props: EditorProps) {
    * The person's ops on one artboard, as one undo step named for what they did; several go as one apply. A refusal shows
    * as a message. Resolves with the result, or null when nothing changed.
    */
-  const userOps = (board: string, action: CanvasOps, merge?: string): Promise<unknown> => {
+  const userOps = (board: string, action: CanvasOps, merge?: string, label?: string): Promise<unknown> => {
     if (typeof action !== 'function' && !action.length) return Promise.resolve(null)
     const opFor = (file: DesignFile): AgentOp | null => {
       const ops = typeof action === 'function' ? action(file) : action
       if (!ops.length) return null
       return ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
     }
-    return enqueue(() => applyOp(opFor, s => s, merge)).then(
+    return enqueue(() => applyOp(opFor, s => label ?? s, merge)).then(
       r => r?.result ?? null,
       e => {
         say((e as Error)?.message || String(e))
@@ -439,6 +440,18 @@ export default function DesignEditor(props: EditorProps) {
     if (layers.length < 2) return say('Pick two or more shapes for a boolean.')
     const r = await userOps(board, [{ op: 'boolean', layers: layers.map(p => p.layer.id), operation }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  }
+  const convertToPath = async (board: string, ids: string[]): Promise<boolean> => {
+    if (!ids.length) return false
+    const result = await userOps(board, [{ op: 'toPath', layers: ids }], undefined, describeOps(['toPath'], 'design')) as
+      { ids: string[]; note?: string } | null
+    if (result?.note) say(result.note)
+    return !!result?.ids.length
+  }
+  const convertSelection = async () => {
+    await flush()
+    const { board, layers } = tops()
+    await convertToPath(board, layers.map(p => p.layer.id))
   }
   /** The selected layers grouped with the bottom one as the mask, and the group selected. */
   const mask = async () => {
@@ -958,6 +971,7 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Flip horizontal', shortcut: 'Shift+H', run: () => live.current.flip('x') },
         { label: 'Flip vertical', shortcut: 'Shift+V', run: () => live.current.flip('y') },
         { label: '', sep: true },
+        { label: 'Convert to path', run: () => void live.current.convertSelection() },
         { label: 'Put text on path', run: () => void live.current.textOnPath() },
         { label: '', sep: true },
         { label: 'Create component', shortcut: 'Ctrl+Alt+K', run: () => void live.current.createComponent() },
@@ -980,11 +994,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   }
 
   useEffect(() => {
@@ -1225,9 +1239,15 @@ export default function DesignEditor(props: EditorProps) {
             if (!board) return
             await flush()
             if (!propsRef.current.active || !canvas.current) return
+            const current = boardOf(board.id)
+            const target = current && placeAll(current.layers, current).find(p => p.layer.id === id)
+            if (!target || target.locked) return
+            const layer = target.layer
+            if ((layer.type !== 'path' || layer.shape) && !(await convertToPath(board.id, [id]))) return
+            if (!propsRef.current.active || !canvas.current) return
             setTool('select')
             scroller.current?.focus({ preventScroll: true })
-            canvas.current.editPoints(board.id, id)
+            canvas.current.editPoints(board.id, id, fileRef.current)
           }}
           onAlign={alignTo}
           alignTo={alignTarget}

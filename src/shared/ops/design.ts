@@ -5,7 +5,7 @@ import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers,
 import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
-import { closedPath, defaultShape, shapePath, textOutline } from '../design/shapes'
+import { closedPath, defaultShape, shapePath, shapeSegs, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
@@ -52,6 +52,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 group), with its name, fill, stroke, opacity and blend; the rest go.
  *                                                 Worked bottom to top: subtract takes every shape above from the bottom
  *                                                 one. Nothing left is refused. Runs paper.js, loaded on first use
+ *   toPath { layers }                           -> { ids, note? }: convert shapes to editable paths in place
  *   mask { layers, name? } -> { id }            groups siblings as group does, clipped to the bottom one
  *   unmask { layer } -> { id }                  the group stops clipping
  *   component { action: create, layers, name? } -> { component, id }: sibling layers become a component (their group is
@@ -166,7 +167,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -209,6 +210,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return tidyOp(d, op)
     case 'boolean':
       return booleanOp(d, op)
+    case 'toPath':
+      return toPathOp(d, op)
     case 'mask':
       return maskOp(d, op)
     case 'unmask':
@@ -831,6 +834,45 @@ function ungroupOp(d: Draft, op: AgentOp): unknown {
   d.changes.push({ verb: 'ungrouped', names: [g.name] })
   const ids = kids.map(k => k.id)
   return dropped.length ? { ids, note: `Dropped the group's ${list(dropped)}, which applied to the group as a whole.` } : { ids }
+}
+
+/** Bake a shape's outline into editable path data without replacing the layer. */
+function toPathOp(d: Draft, op: AgentOp): { ids: string[]; note?: string } {
+  const { layers } = selection(d, op)
+  const ids: string[] = []
+  const names: string[] = []
+  const notes: string[] = []
+  for (const layer of layers) {
+    let data: string
+    switch (layer.type) {
+      case 'path':
+        if (!layer.shape) {
+          notes.push(`${layer.name} is already a path.`)
+          continue
+        }
+        data = layer.d
+        delete layer.shape
+        break
+      case 'line':
+        data = pathToString([{ c: 'M', v: [0, 0] }, { c: 'L', v: [layer.width, layer.height] }])
+        // A line with no stroke uses its fill as ink. Give that ink to the path's stroke.
+        if (!layer.stroke && layer.fill) layer.stroke = layer.fill
+        break
+      case 'rect':
+      case 'ellipse':
+        data = pathToString(shapeSegs({ ...layer, x: 0, y: 0 })!)
+        break
+      default:
+        throw new OpError(`${layer.name} can't become a path: only rectangles, ellipses, lines, polygons and stars can.`)
+    }
+    delete layer.radius
+    delete layer.radii
+    Object.assign(layer, { type: 'path', d: data })
+    ids.push(layer.id)
+    names.push(named(layer.name))
+  }
+  if (ids.length) d.changes.push({ verb: `made ${list(names)} into paths`, names: [] })
+  return notes.length ? { ids, note: notes.join(' ') } : { ids }
 }
 
 /** The layers `layers` names, refused with `few` unless there are two or more. */

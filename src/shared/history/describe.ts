@@ -75,6 +75,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     diagram: 'Drew a diagram',
     tidy: 'Tidied a diagram',
     boolean: 'Combined shapes',
+    toPath: 'Converted to paths',
     mask: 'Masked layers',
     unmask: 'Released a mask',
     component: 'Changed components',

@@ -487,7 +487,7 @@ export function Props(p: Props) {
           </section>
         )}
         {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
-        {l?.type === 'path' && !l.shape && p.onEditPoints && (
+        {l && ['rect', 'ellipse', 'line', 'path'].includes(l.type) && p.onEditPoints && (
           <section>
             <button type="button" className="btn sm" onClick={() => p.onEditPoints?.(l.id)}>Edit points</button>
           </section>
