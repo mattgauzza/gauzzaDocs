@@ -10,7 +10,7 @@ import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, ima
 import type { Artboard, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
-import { type DesignDoc, paintOf } from '../../../shared/ops/designLayers'
+import { type DesignDoc, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
@@ -18,6 +18,7 @@ import { api } from '../lib'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
+import { drawTarget, duplicateOps, moveRowOps } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -417,10 +418,29 @@ export default function DesignEditor(props: EditorProps) {
     const { board, layers } = tops()
     void userOps(board, layers.map(p => ({ op: 'delete', layer: p.layer.id })))
   }
-  const duplicate = async () => {
+  const newLayer = async () => {
+    await flush()
+    const { board, scope } = selRef.current
+    const r = await userOps(board, file => {
+      const artboard = file.design.artboards.find(a => a.id === board)
+      if (!artboard) return []
+      const parent = drawTarget(artboard, { ids: [], scope })
+      return [{ op: 'add', type: 'group', props: { name: nextName(artboard, 'Layer') }, ...(parent ? { parent } : {}) }]
+    })
+    const [id] = idsIn(r)
+    if (id) select({ board, ids: [id], scope: id })
+  }
+  const duplicate = async (inPlace = false) => {
     const { board, layers } = tops()
-    const r = await userOps(board, layers.map(p => ({ op: 'duplicate', layer: p.layer.id, dx: COPY_OFFSET, dy: COPY_OFFSET })))
+    const r = await userOps(board, duplicateOps(layers.map(p => p.layer.id), inPlace, COPY_OFFSET))
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  }
+  const moveRows = (to: 'forward' | 'backward') => {
+    const { board, ids } = selRef.current
+    void userOps(board, file => {
+      const artboard = file.design.artboards.find(a => a.id === board)
+      return artboard ? moveRowOps(artboard, ids, to) : []
+    })
   }
   const group = async () => {
     const { board, layers } = tops()
@@ -866,6 +886,8 @@ export default function DesignEditor(props: EditorProps) {
         else if (key === 'y' || (key === 'z' && e.shiftKey)) run = L.redo
         else if (here && key === 'g') run = e.shiftKey ? L.ungroup : L.group
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
+        else if (here && key === 'j' && !e.shiftKey) run = () => void L.duplicate(true)
+        else if (here && e.code === 'KeyN' && e.shiftKey) run = L.newLayer
         else if (here && key === 'a' && !e.shiftKey) run = L.selectAll
         else if (here && key === 'k' && e.shiftKey) run = () => L.setTool('image')
         // the 7 key by its place, as in Illustrator (a layout may type another character there)
@@ -940,6 +962,7 @@ export default function DesignEditor(props: EditorProps) {
       File: [{ label: 'Import SVG...', run: () => live.current.pickSvg() }],
       Edit: [
         { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
+        { label: 'Duplicate in place', shortcut: 'Ctrl+J', run: () => void live.current.duplicate(true) },
         { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
         { label: '', sep: true },
         { label: 'Copy style', shortcut: 'Ctrl+Alt+C', run: () => live.current.copyStyleNow() },
@@ -993,11 +1016,11 @@ export default function DesignEditor(props: EditorProps) {
   }
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   })
   live.current = {
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
     chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
   }
 
@@ -1176,6 +1199,12 @@ export default function DesignEditor(props: EditorProps) {
             onSet={(ids, p) => void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })))}
             onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: [{ op: 'set', layerIds: ids, props: p }] }])}
             onMove={(id, parent, index) => void userOps(board.id, [{ op: 'move', layer: id, to: { parent, index } }])}
+            onNewLayer={newLayer}
+            onGroup={group}
+            onUngroup={ungroup}
+            onDuplicate={() => void duplicate(true)}
+            onDelete={remove}
+            onMoveRows={moveRows}
           />
         )}
         <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>

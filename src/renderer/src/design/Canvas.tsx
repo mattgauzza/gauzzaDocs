@@ -19,6 +19,7 @@ import {
   moveAnchor, moveHandle, pathSegs, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
+import { drawTarget } from './layerRows'
 import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
@@ -302,6 +303,11 @@ export function Canvas(p: Props) {
     return new Map(a ? placeAll(a.layers, a).map(x => [x.layer.id, x]) : [])
   }
   const boardOf = (id: string): Artboard | undefined => pr.current.file.design.artboards.find(a => a.id === id)
+  const drawingSpace = (board: Artboard) => {
+    const sel = pr.current.sel
+    const id = sel.board === board.id ? drawTarget(board, sel) : null
+    return parentSpace(id ? committed(board.id).get(id) : undefined)
+  }
   /** What a drag catches on: the artboard and other layers, and the guides and layout grid while they're shown (R25). */
   const targetsOf = (b: Artboard, skip: Set<string>): Targets => snapTargets(b, skip, { guides: pr.current.guides, grid: pr.current.grid })
   const boardAt = (cx: number, cy: number): string | null => {
@@ -682,9 +688,7 @@ export function Canvas(p: Props) {
     if (!b) return
     e.preventDefault()
     const P = pr.current
-    // it goes into the group that was entered, with its box in that group's space
-    const scope = board === P.sel.board ? P.sel.scope : null
-    const { parent, matrix: m, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
+    const { parent, matrix: m, toParent } = drawingSpace(b)
     const n = ++drags.current
     const addOf = (s: { type: string; props: Record<string, unknown> }): AgentOp => ({ op: 'add', type: s.type, props: s.props, ...(parent ? { parent } : {}) })
     // The preview is the design as the add op itself makes it (applied to a copy).
@@ -942,9 +946,7 @@ export function Canvas(p: Props) {
     if (penPress(penRef.current, board) === 'switch') finishPen(false, true)
     let s = penRef.current
     if (!s) {
-      // it goes into the group that was entered, mapped by that group's inverse
-      const scope = board === P.sel.board ? P.sel.scope : null
-      const { parent, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
+      const { parent, toParent } = drawingSpace(b)
       const n = ++drags.current
       s = { board, n, anchors: [], parent, toParent, hover: null, preview: addPreview(n, board) }
       penRef.current = s
@@ -1443,7 +1445,7 @@ export function Canvas(p: Props) {
       keepFocus.current = true
       return startEdit(board, { id: hit.id }, raw)
     }
-    const { parent, matrix: m, toParent } = parentSpace(scope ? committed(board).get(scope) : undefined)
+    const { parent, matrix: m, toParent } = drawingSpace(b)
     let shape: { type: string; props: Record<string, unknown> } | null = null
     track(
       ev => {

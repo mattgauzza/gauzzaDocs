@@ -4,7 +4,7 @@ import { walk } from '../../../shared/design/model'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
 import { BLENDS, contains, locate } from '../../../shared/ops/designLayers'
 import type { Sel } from './Canvas'
-import { opacityEdit, rowFlags, sharedValue } from './layerRows'
+import { moveRowOps, opacityEdit, rowFlags, sharedValue } from './layerRows'
 
 /** 24px glyphs: filled ones (eye, lock, caret) and outlined ones for each layer type. */
 const FILLED: Record<string, string> = {
@@ -26,7 +26,15 @@ const OUTLINED: Record<string, string> = {
   group: 'M3 6h7l2 2h9v11H3z',
   instance: 'M12 3l8 9-8 9-8-9z',
   connector: 'M4 17h8V7h8M17 4l3 3-3 3',
-  svg: 'M9 7l-5 5 5 5M15 7l5 5-5 5'
+  svg: 'M9 7l-5 5 5 5M15 7l5 5-5 5',
+  newLayer: 'M4 5h8l2 3h6v12H4zM8 14h8m-4-4v8',
+  groupLayers: 'M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M7 7h10v10H7z',
+  ungroup: 'M3 3h8v8H3zM13 13h8v8h-8z',
+  duplicate: 'M8 8h12v12H8zM4 16V4h12',
+  delete: 'M4 6h16m-11 0V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7',
+  up: 'M5 13l7-7 7 7m-7-7v13',
+  down: 'M5 11l7 7 7-7m-7-6v13',
+  mask: 'M3 5h13v13H3zM12 13a5 5 0 1 0 10 0 5 5 0 1 0-10 0'
 }
 export function Glyph({ name, size = 16 }: { name: string; size?: number }) {
   const filled = FILLED[name]
@@ -49,6 +57,12 @@ interface Props {
   onSetMany(ids: string[], props: Record<string, unknown>): void
   /** Puts a layer into `parent` (a group's id, or '' for the artboard) at `index` (0 is the back). */
   onMove(id: string, parent: string, index: number): void
+  onNewLayer(): void
+  onGroup(): void
+  onUngroup(): void
+  onDuplicate(): void
+  onDelete(): void
+  onMoveRows(to: 'forward' | 'backward'): void
 }
 
 function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onCommit(value: number): void }) {
@@ -97,9 +111,14 @@ export function Layers(p: Props) {
   const listRef = useRef<HTMLDivElement>(null)
   const ids = p.sel.board === p.board.id ? p.sel.ids : []
   const selected: Layer[] = []
+  const parents = new Set<Layer | null>()
   if (ids.length) {
     const selectedIds = new Set(ids)
-    walk(p.board.layers, l => { if (selectedIds.has(l.id)) selected.push(l) })
+    walk(p.board.layers, (l, parent) => {
+      if (!selectedIds.has(l.id)) return
+      selected.push(l)
+      parents.add(parent)
+    })
   }
   const opacity = sharedValue(selected, l => fin(l.opacity, 1))
   const blend = sharedValue(selected, l => l.blend ?? 'normal')
@@ -278,6 +297,16 @@ export function Layers(p: Props) {
   }
 
   const boards = p.design.artboards
+  const buttons = [
+    { icon: 'newLayer', title: 'New layer (Ctrl+Shift+N)', run: p.onNewLayer },
+    { icon: 'groupLayers', title: 'Group (Ctrl+G)', run: p.onGroup, disabled: selected.length < 2 || parents.size !== 1 },
+    { icon: 'ungroup', title: 'Ungroup (Ctrl+Shift+G)', run: p.onUngroup, disabled: !selected.some(l => l.type === 'group') },
+    { icon: 'duplicate', title: 'Duplicate in place (Ctrl+J)', run: p.onDuplicate, disabled: !selected.length },
+    { icon: 'delete', title: 'Delete', run: p.onDelete, disabled: !selected.length },
+    { icon: 'up', title: 'Move up', run: () => p.onMoveRows('forward'), disabled: !moveRowOps(p.board, ids, 'forward').length },
+    { icon: 'down', title: 'Move down', run: () => p.onMoveRows('backward'), disabled: !moveRowOps(p.board, ids, 'backward').length },
+    { icon: 'mask', title: 'Add mask', disabled: true }
+  ]
   return (
     <aside className="de-panel de-layers">
       <header>
@@ -332,6 +361,13 @@ export function Layers(p: Props) {
         }}
       >
         {p.board.layers.length ? [...p.board.layers].reverse().map(l => row(l, 0, null, false)) : <p className="de-empty">No layers yet</p>}
+      </div>
+      <div className="de-layer-toolbar" role="group" aria-label="Layer actions">
+        {buttons.map(({ icon, title, run, disabled }) => (
+          <button key={icon} type="button" className="tb" title={title} aria-label={title} disabled={disabled} onClick={run}>
+            <Glyph name={icon} />
+          </button>
+        ))}
       </div>
     </aside>
   )

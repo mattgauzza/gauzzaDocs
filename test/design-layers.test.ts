@@ -3,13 +3,50 @@ import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { opacityEdit, rowFlags, sharedValue } from '../src/renderer/src/design/layerRows'
+import { drawTarget, duplicateOps, moveRowOps, opacityEdit, rowFlags, sharedValue } from '../src/renderer/src/design/layerRows'
 
 const layer: Layer = {
   id: 'rect', name: 'Rectangle', type: 'rect', visible: true, locked: false, opacity: 0.5,
   blend: 'normal', x: 0, y: 0, width: 10, height: 10, rotation: 0, scaleX: 1, scaleY: 1
 }
 const opacityOf = (l: Layer) => l.opacity
+
+test('drawing goes into the scope or the one selected plain group', () => {
+  const board = newDesign('logo').artboards[0]
+  board.layers = [
+    { ...layer, type: 'group', id: 'g', children: [] },
+    { ...layer, type: 'group', id: 'mask', children: [layer], clip: true },
+    { ...layer, type: 'instance', id: 'instance', component: 'component', overrides: {} }
+  ]
+  assert.equal(drawTarget(board, { ids: ['mask'], scope: 'g' }), 'g')
+  assert.equal(drawTarget(board, { ids: ['g'], scope: null }), 'g')
+  assert.equal(drawTarget(board, { ids: ['mask'], scope: null }), null)
+  assert.equal(drawTarget(board, { ids: ['instance'], scope: null }), null)
+  assert.equal(drawTarget(board, { ids: ['g', 'mask'], scope: null }), null)
+  assert.equal(drawTarget(board, { ids: ['g'], scope: 'removed' }), 'g')
+})
+
+test('duplicate ops put copies in place or offset each layer', () => {
+  assert.deepEqual(duplicateOps(['a', 'b'], true, 10), [
+    { op: 'duplicate', layer: 'a' }, { op: 'duplicate', layer: 'b' }
+  ])
+  assert.deepEqual(duplicateOps(['a', 'b'], false, 10), [
+    { op: 'duplicate', layer: 'a', dx: 10, dy: 10 }, { op: 'duplicate', layer: 'b', dx: 10, dy: 10 }
+  ])
+})
+
+test('move up and down keep the order of selected siblings and stop at the ends', async () => {
+  const design = newDesign('logo')
+  const board = design.artboards[0]
+  board.layers = ['a', 'b', 'c', 'd'].map(id => ({ ...layer, id }))
+  const ids = ['b', 'c']
+  const up = await applyDesignOp({ design, assets: {} }, { op: 'apply', ops: moveRowOps(board, ids, 'forward') }, {})
+  const atTop = up.file!.design.artboards[0]
+  assert.deepEqual(atTop.layers.map(l => l.id), ['a', 'd', 'b', 'c'])
+  assert.deepEqual(moveRowOps(atTop, ids, 'forward'), [])
+  const down = await applyDesignOp(up.file!, { op: 'apply', ops: moveRowOps(atTop, ids, 'backward') }, {})
+  assert.deepEqual(down.file!.design.artboards[0].layers.map(l => l.id), ['a', 'b', 'c', 'd'])
+})
 
 test('a hidden layer always shows its eye', () => {
   assert.deepEqual(rowFlags({ ...layer, visible: false }), { eye: 'shown', lock: 'hover' })

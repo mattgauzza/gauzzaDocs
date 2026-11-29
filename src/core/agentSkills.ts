@@ -161,6 +161,9 @@ gdocs design set post.gdesign --layer-ids id1,id2 --props '{"opacity":0.5,"blend
 gdocs design read post.gdesign
 \`\`\`
 
+A layer is a group. Make an empty layer with \`gdocs design add post.gdesign --type group --props '{"name":"Layer 1"}'\`.
+Give an add op --parent "Layer 1" to put a new item in that layer.
+
 Place pictures from files with --image (PNG, JPEG, GIF or WebP; up to 50 megapixels). It comes in at its own size
 unless you give --w or --h: \`gdocs design add post.gdesign --type image --name Photo --image photo.jpg --w 1080\`.
 

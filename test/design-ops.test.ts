@@ -49,6 +49,38 @@ const byName = (f: DesignFile, name: string): Layer => {
 }
 const box = (l: Layer) => ({ x: l.x, y: l.y, width: l.width, height: l.height })
 
+test('an empty named group round trips, draws nothing and refits around its first child', async () => {
+  const { file, services } = await fresh()
+  const grouped = await run(file, services, { op: 'add', type: 'group', props: { name: 'Layer 1' } })
+  const group = byName(grouped.file, 'Layer 1')
+  assert.equal(group.type, 'group')
+  assert.deepEqual(group.children, [])
+  const reopened = await readDesignZip(await designZipBytes(grouped.file))
+  assert.deepEqual(layers(reopened), [group])
+  const draw = (f: DesignFile) => designToSvg(f.design, f.design.artboards[0].id, { assets: f.assets, fonts: services.fonts, mode: 'export' })
+  assert.equal(draw(reopened).replace(/<g\b[^>]*><\/g>/g, ''), draw(file))
+  const props = { name: 'Child', x: 30, y: 40, width: 50, height: 60 }
+  const added = await run(reopened, services, { op: 'add', type: 'rect', parent: group.id, props })
+  const fitted = byName(added.file, 'Layer 1')
+  assert.equal(fitted.type, 'group')
+  assert.deepEqual(fitted.children, [byName(added.file, 'Child')])
+  assert.deepEqual(box(fitted), { x: 30, y: 40, width: 50, height: 60 })
+})
+
+test('duplicate without offsets preserves the box and adds the copy just above its original', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Original', x: 15, y: 25, width: 35, height: 45 } },
+    { op: 'add', type: 'rect', props: { name: 'Above' } },
+    { op: 'group', layers: ['Original', 'Above'], name: 'Layer 1' })
+  const original = byName(added.file, 'Original')
+  const copied = await run(added.file, services, { op: 'duplicate', layer: original.id })
+  const group = byName(copied.file, 'Layer 1')
+  assert.equal(group.type, 'group')
+  assert.deepEqual(group.children.map(l => l.id), [original.id, copied.result.ids[0], byName(added.file, 'Above').id])
+  assert.deepEqual(box(group.children[1]), box(original))
+})
+
 /** The first bytes of a PNG: signature and IHDR, enough for its header to say how big it is. */
 function pngHeader(width: number, height: number): Uint8Array {
   const b = new Uint8Array(33)
