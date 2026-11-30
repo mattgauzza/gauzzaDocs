@@ -350,7 +350,7 @@ function leastSize(ctx: Ctx, l: Layer, overrideText: string | undefined): number
     return ctx.opts.mode === 'raster' ? base64Size(svg.length) : (cachedInline(ctx.svgCache, svg, holderOf(l, 'svg') ?? undefined)?.size ?? 0)
   }
   if (l.type === 'path') return escLen(ctx, l, 'd')
-  if (l.type === 'text') return textLeast(ctx, l, overrideText, drawsOutlines(ctx, l, overrideText), !revealEffect(ctx, l))
+  if (l.type === 'text') return textLeast(ctx, l, overrideText, drawsOutlines(ctx, l, overrideText), true)
   return 0
 }
 
@@ -1014,22 +1014,28 @@ function revealEffect(ctx: Ctx, l: TextLayer): TextEffect | undefined {
 
 function revealTextSvg(
   ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, fx: TextEffect, overrideText: string | undefined,
-  fill: Paint | undefined, runs: TextRun[], extent: Extent | undefined
+  fill: Paint | undefined, runs: TextRun[], glyphs: string | null, extent: Extent | undefined
 ): string {
   const b = boxOf(l)
   const own: Box = { x: 0, y: 0, w: b.w, h: b.h }
   const stroke = strokeAttr(ctx, l, key, own, l.stroke)
-  const budget = { left: ctx.room, costs: ctx.glyphCosts }
-  const units = new Map<number, { box: Box; emSize: number; parts: TextUnit[] }>()
-  for (const part of textUnits(l, fonts, fx.by, overrideText, budget)) {
-    if (!part.d) continue
-    const emSize = runSize(runs[part.run])
-    const unit = units.get(part.index)
-    if (unit) {
-      unit.box = union(unit.box, part.box)
-      unit.emSize = Math.max(unit.emSize, emSize)
-      unit.parts.push(part)
-    } else units.set(part.index, { box: part.box, emSize, parts: [part] })
+  const units = new Map<number, { box: Box; emSize: number; parts: Pick<TextUnit, 'd' | 'run'>[] }>()
+  if (glyphs !== null) {
+    // Saved outlines have no mapping back to the text or runs. Reveal their original geometry as one unit.
+    const box = pathBounds(parsePath(glyphs)) ?? own
+    units.set(0, { box, emSize: runSize(runs[0]), parts: [{ d: esc(glyphs), run: 0 }] })
+  } else {
+    const budget = { left: ctx.room, costs: ctx.glyphCosts }
+    for (const part of textUnits(l, fonts, fx.by, overrideText, budget)) {
+      if (!part.d) continue
+      const emSize = runSize(runs[part.run])
+      const unit = units.get(part.index)
+      if (unit) {
+        unit.box = union(unit.box, part.box)
+        unit.emSize = Math.max(unit.emSize, emSize)
+        unit.parts.push(part)
+      } else units.set(part.index, { box: part.box, emSize, parts: [part] })
+    }
   }
 
   const fills = new Map<number, string>()
@@ -1066,11 +1072,11 @@ function textSvg(
 ): string {
   const b = boxOf(l)
   const runs = textRuns(l, overrideText)
+  const glyphs = storedGlyphs(fonts, l, overrideText, runs)
   const fx = revealEffect(ctx, l)
-  if (fx) return revealTextSvg(ctx, l, key, fonts, fx, overrideText, fill, runs, extent)
+  if (fx) return revealTextSvg(ctx, l, key, fonts, fx, overrideText, fill, runs, glyphs, extent)
   const stroke = strokeAttr(ctx, l, key, b, l.stroke)
   const fillOf = (i: number): string => paintAttr(ctx, fill ?? runs[i]?.color ?? l.fill ?? BLACK, 'fill', key, b)
-  const glyphs = storedGlyphs(fonts, l, overrideText, runs)
   if (glyphs !== null) {
     const move = b.x || b.y ? ` transform="translate(${n(b.x)} ${n(b.y)})"` : ''
     // the glyphs are drawn translated to the box, so their paints live in the box's own space

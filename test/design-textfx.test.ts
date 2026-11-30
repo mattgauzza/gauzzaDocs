@@ -277,3 +277,48 @@ test('a word split between paints pops around one center', async () => {
   assert.equal(units.length, 1)
   assert.deepEqual(Array.from(units[0].getElementsByTagName('path'), path => path.getAttribute('fill')), ['#000000', '#ff0000'])
 })
+
+test('a missing font reveals its saved glyphs as one shape inside the timed group', async () => {
+  const { design, layer, fonts } = await fixture([{ ...run('Hello world'), font: { ...font, weight: 700 } }])
+  const glyphs = textOutlines(layer, fonts)
+  assert.ok(glyphs)
+  layer.glyphs = glyphs
+  const missing = await fontsFor(design, {}, async () => null, sans)
+  const board = design.artboards[0]
+  const group: Extract<Layer, { type: 'group' }> = {
+    type: 'group', id: 'saved-group', name: 'Saved outline group', x: 0, y: 0, width: 400, height: 500,
+    visible: true, locked: false, opacity: 1, blend: 'normal', rotation: 20, scaleX: 1, scaleY: 1,
+    timing: { start: 0.5, tracks: [{ prop: 'rotation', keys: [{ at: 0, value: 0 }, { at: 2, value: 180 }] }] },
+    children: [layer]
+  }
+  board.layers = [group]
+  const at = (seconds?: number) => designToSvg(design, board.id, { fonts: missing, assets: {}, mode: 'raster', seconds })
+  const atRest = at()
+  layer.timing = { start: 1, in: 'fade', text: { by: 'word', effect: 'fade' } }
+
+  assert.equal(at(), atRest)
+  const restLayer = readSvg(atRest).getElementById('l-effect-text')!
+  assert.equal(restLayer.getElementsByTagName('path')[0].getAttribute('d'), glyphs)
+  assert.equal(readSvg(at(0.4)).getElementById('l-saved-group'), null)
+  assert.equal(readSvg(at(0.9)).getElementById('l-effect-text'), null)
+
+  const midpoint = at(1.2)
+  const [early, ...other] = revealed(midpoint)
+  assert.ok(early)
+  assert.equal(other.length, 0)
+  assert.ok(opacity(early) > 0 && opacity(early) < 1)
+  const animated = readSvg(midpoint)
+  const earlyLayer = animated.getElementById('l-effect-text')!
+  const parent = animated.getElementById('l-saved-group')!
+  assert.equal(earlyLayer.parentNode, parent)
+  assert.ok(parent.getAttribute('transform')?.startsWith('matrix('))
+  assert.ok(opacity(earlyLayer) > 0 && opacity(earlyLayer) < 1)
+
+  const [finished] = revealed(at(2))
+  assert.equal(opacity(finished), 1)
+  const paths = finished.getElementsByTagName('path')
+  assert.equal(paths.length, 1)
+  assert.equal(paths[0].getAttribute('d'), glyphs)
+  assert.deepEqual(parseTransform(finished.getAttribute('transform')!),
+    parseTransform(restLayer.getElementsByTagName('path')[0].getAttribute('transform')!))
+})
