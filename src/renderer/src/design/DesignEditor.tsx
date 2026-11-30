@@ -23,7 +23,7 @@ import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { kitRefresh } from './kitRefresh'
+import { kitRefresh, refreshKitWhileEditing } from './kitRefresh'
 import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
@@ -406,22 +406,26 @@ export default function DesignEditor(props: EditorProps) {
     if (dirty) propsRef.current.onChange()
     if (flipped || animationChanged) remenu()
   }
-  const refreshCopies = (snapshot: DesignFile) => {
-    let refreshed: ReturnType<typeof kitRefresh>
-    try {
-      refreshed = kitRefresh(snapshot, kitRef.current?.file ?? null)
-    } catch (error) {
-      refreshed = {
-        file: snapshot, dirty: false, changed: false,
-        notes: [`Could not refresh the brand kit: ${(error as Error)?.message || error}`]
-      }
-    }
+  const failedKitRefresh = (snapshot: DesignFile, error: unknown): ReturnType<typeof kitRefresh> => ({
+    file: snapshot, dirty: false, changed: false,
+    notes: [`Could not refresh the brand kit: ${(error as Error)?.message || error}`]
+  })
+  const showKitNotes = (refreshed: ReturnType<typeof kitRefresh>) => {
     kitNotes.current = refreshed.notes
     const unseen = refreshed.notes.filter(note => !shownKitNotes.current.has(note))
     if (unseen.length) {
       unseen.forEach(note => shownKitNotes.current.add(note))
       say(unseen.join(' '))
     }
+  }
+  const refreshCopies = (snapshot: DesignFile) => {
+    let refreshed: ReturnType<typeof kitRefresh>
+    try {
+      refreshed = kitRefresh(snapshot, kitRef.current?.file ?? null)
+    } catch (error) {
+      refreshed = failedKitRefresh(snapshot, error)
+    }
+    showKitNotes(refreshed)
     return refreshed
   }
   const fetchKit = async (force: boolean, current = () => kitReady.current) => {
@@ -436,9 +440,12 @@ export default function DesignEditor(props: EditorProps) {
     }
     const next = project?.kit ? await api.designKit(path).catch(() => null) : null
     if (!current() || propsRef.current.path !== path) return
+    const refreshed = await refreshKitWhileEditing(() => fileRef.current, previous?.file ?? null, next?.file ?? null, texts, applyUserOps)
+      .catch(error => failedKitRefresh(fileRef.current, error))
+    if (!current() || propsRef.current.path !== path) return
     kitProject.current = project
     kitRef.current = next
-    const refreshed = refreshCopies(fileRef.current)
+    showKitNotes(refreshed)
     if (refreshed.changed) setFile(refreshed.file, refreshed.dirty)
     if (projectChanged || previous !== next) remenu()
   }
@@ -1466,8 +1473,9 @@ export default function DesignEditor(props: EditorProps) {
         failedRef.current = msg
         setFailed(msg)
       })
-      .then(async () => {
-        if (!gone && !failedRef.current) await fetchKit(true, () => !gone)
+    const ready = firstFonts.current
+      .then(() => {
+        if (!gone && !failedRef.current) return enqueue(() => fetchKit(true, () => !gone))
       })
       .finally(() => {
         if (gone) return
@@ -1476,7 +1484,7 @@ export default function DesignEditor(props: EditorProps) {
         handleRef.current = handle
         props.setHandle(handle)
       })
-    void firstFonts.current.then(() => {
+    void ready.then(() => {
       // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
       // in the home folder. Opening never writes the design file or adds a version.
       const opened = loaded?.file
