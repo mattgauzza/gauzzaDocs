@@ -166,36 +166,48 @@ async function renderVideoExport(file: string, options: ExportOptions, snapshot:
   }
 }
 
-async function designDownloadPath(
+async function designDownloadDestination(
   file: string, format: ExportOptions['format'], targets: string[], folderTargets: (out: string) => Promise<string[]>
-): Promise<string | null> {
+): Promise<{ out: string; replacePaths: Set<string> } | null> {
+  let out: string
+  let selected: string[]
   if (targets.length === 1) {
     const r = await dialog.showSaveDialog(win!, {
       defaultPath: targets[0],
       filters: [{ name: format.toUpperCase(), extensions: [format] }]
     })
-    return r.canceled || !r.filePath ? null : r.filePath
+    if (r.canceled || !r.filePath) return null
+    out = path.resolve(r.filePath)
+    selected = [out]
+  } else {
+    const r = await dialog.showOpenDialog(win!, {
+      title: `Choose a folder for the ${targets.length} artboards`,
+      buttonLabel: 'Save here',
+      defaultPath: path.dirname(file),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    out = r.filePaths[0] + path.sep
+    selected = await folderTargets(out)
   }
-  const r = await dialog.showOpenDialog(win!, {
-    title: `Choose a folder for the ${targets.length} artboards`,
-    buttonLabel: 'Save here',
-    defaultPath: path.dirname(file),
-    properties: ['openDirectory', 'createDirectory']
+  // The save picker returns a path alone. Check and confirm the exact paths we can replace.
+  const there = selected.filter(file => {
+    const current = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (current?.isDirectory()) throw new Error(`${path.basename(file)} is a folder.`)
+    return current !== undefined
   })
-  if (r.canceled || !r.filePaths[0]) return null
-  const out = r.filePaths[0] + path.sep
-  const there = (await folderTargets(out)).filter(f => fs.existsSync(f))
   if (there.length) {
+    const folder = path.dirname(there[0])
     const answer = await dialog.showMessageBox(win!, {
       message: 'Replace these files?',
-      detail: replaceDetail(there, path.basename(r.filePaths[0])),
+      detail: replaceDetail(there, path.basename(folder) || folder),
       buttons: ['Replace', 'Cancel'],
       defaultId: 1,
       cancelId: 1
     })
     if (answer.response !== 0) return null
   }
-  return out
+  return { out, replacePaths: new Set(there) }
 }
 
 // ---------- the CLI bridge ----------
@@ -630,17 +642,17 @@ const api: Record<string, (...a: any[]) => unknown> = {
       const snapshot = await videoSnapshot(file)
       const deps = { run: async (op: AgentOp) => (await applyDesignOp(snapshot, op)).result }
       const targets = await exportTargets(file, { format }, deps)
-      const out = await designDownloadPath(file, format, targets, async folder =>
+      const destination = await designDownloadDestination(file, format, targets, async folder =>
         targets.map(target => path.join(folder, path.basename(target))))
-      if (!out) return null
-      const r = await renderVideoExport(file, { format, out }, async () => snapshot)
+      if (!destination) return null
+      const r = await renderVideoExport(file, { format, ...destination }, async () => snapshot)
       return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
     }
     const deps = { run: (op: AgentOp) => readDesign(file, op), rasterize: drawDesign, pdf: designPdf }
     const targets = await exportTargets(file, { format }, deps)
-    const out = await designDownloadPath(file, format, targets, folder => exportTargets(file, { format, out: folder }, deps))
-    if (!out) return null
-    const r = await exportDesign(file, { format, out }, deps)
+    const destination = await designDownloadDestination(file, format, targets, folder => exportTargets(file, { format, out: folder }, deps))
+    if (!destination) return null
+    const r = await exportDesign(file, { format, ...destination }, deps)
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
   },
   /** ctx: who changed it since the last save ({ authors, summary }); the person when the window does not say. */

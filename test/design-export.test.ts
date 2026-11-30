@@ -798,3 +798,102 @@ test('a cancelled video export leaves existing files intact after a delayed rend
   assert.equal(fs.readFileSync(destination, 'utf8'), 'existing')
   assert.deepEqual(fs.readdirSync(out), ['Post.gif'])
 })
+
+test('video download rejects a late file without replacing approved files or publishing any of its batch', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const approved = path.join(out, 'Post 96x64.gif')
+  const late = path.join(out, 'Post Back.gif')
+  fs.writeFileSync(approved, 'approved old bytes')
+  let rendered = 0
+  const deps = await inMemory(file, {
+    video: async () => ({ bytes: Uint8Array.of(++rendered), notes: [] }),
+    finishVideo: async () => fs.writeFileSync(late, 'arrived during export')
+  })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set([approved])
+  }, deps), { message: 'Post Back.gif is already there.' })
+  assert.equal(rendered, 2)
+  assert.equal(fs.readFileSync(approved, 'utf8'), 'approved old bytes')
+  assert.equal(fs.readFileSync(late, 'utf8'), 'arrived during export')
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+})
+
+test('a directory at a later target fails before any approved replacement is published', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const front = path.join(out, 'Post 96x64.gif')
+  const back = path.join(out, 'Post Back.gif')
+  fs.writeFileSync(front, 'old bytes')
+  const deps = await inMemory(file, {
+    video: async () => ({ bytes: Uint8Array.of(1), notes: [] }),
+    finishVideo: async () => fs.mkdirSync(back)
+  })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set([front, back])
+  }, deps), { message: 'Post Back.gif is a folder.' })
+  assert.equal(fs.readFileSync(front, 'utf8'), 'old bytes')
+  assert.equal(fs.statSync(back).isDirectory(), true)
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+})
+
+test('a concurrent file created after batch preflight survives exclusive publication and rolls back earlier outputs', async t => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const first = path.join(out, 'Post 96x64.gif')
+  const late = path.join(out, 'Post Back.gif')
+  const link = fs.linkSync
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === late) {
+      assert.equal(fs.readFileSync(first)[0], 1)
+      fs.writeFileSync(late, 'created just before publication')
+    }
+    link(from, to)
+  })
+  const deps = await inMemory(file, { video: async () => ({ bytes: Uint8Array.of(1), notes: [] }) })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set()
+  }, deps), { message: 'Post Back.gif is already there.' })
+  assert.equal(fs.readFileSync(late, 'utf8'), 'created just before publication')
+  assert.deepEqual(fs.readdirSync(out), ['Post Back.gif'])
+})
+
+test('a failed replacement restores earlier approved originals and removes new outputs', async t => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'New', size: '96x64' },
+    { op: 'timeline', artboard: 'New', duration: 2 })
+  const out = folder()
+  const front = path.join(out, 'Post 96x64.gif')
+  const back = path.join(out, 'Post Back.gif')
+  const newOutput = path.join(out, 'Post New.gif')
+  fs.writeFileSync(front, 'old front')
+  fs.writeFileSync(back, 'old back')
+  const rename = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === back) {
+      assert.equal(fs.readFileSync(front)[0], 1)
+      assert.equal(fs.readFileSync(newOutput)[0], 1)
+      throw new Error('Injected publication failure')
+    }
+    rename(from, to)
+  })
+  const deps = await inMemory(file, { video: async () => ({ bytes: Uint8Array.of(1), notes: [] }) })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set([front, back])
+  }, deps), /Injected publication failure/)
+  assert.equal(fs.readFileSync(front, 'utf8'), 'old front')
+  assert.equal(fs.readFileSync(back, 'utf8'), 'old back')
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+})

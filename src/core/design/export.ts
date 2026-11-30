@@ -51,6 +51,8 @@ export interface ExportOptions {
   out?: string
   /** Replace files that are already there (default true). False refuses, before writing anything, when one is. */
   overwrite?: boolean
+  /** A download may replace only the absolute paths approved by its dialog. */
+  replacePaths?: ReadonlySet<string>
   /** svg and pdf: text as outlines (true) or live (false). Left out, the design's own setting (on for logos). */
   outlines?: boolean
 }
@@ -212,34 +214,106 @@ export async function designImage(o: { format: 'svg' | 'png'; artboard?: string 
   }
 }
 
-/**
- * Writes each file whole or not at all: every one goes to a new name beside its target first, and only once all of
- * them are written are they renamed into place, so a failure leaves no file behind and an export already there as it
- * was. `folder`, when given, is made first.
- */
-async function writeAll(files: { to: string; data: string | Uint8Array }[], folder: string | null, signal?: AbortSignal): Promise<void> {
+type StagedOutput = { to: string; temp: string; backup?: string }
+const alreadyThere = (file: string) => new Error(`${path.basename(file)} is already there.`)
+const folderConflict = (file: string) => new Error(`${path.basename(file)} is a folder.`)
+const entryAt = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false, bigint: true })
+
+/** Publish guarded downloads without granting a late arrival permission to be replaced. */
+function publishGuarded(files: StagedOutput[], replacePaths: ReadonlySet<string>): void {
+  const replacements = new Set<StagedOutput>()
+  const published: { file: StagedOutput; identity: NonNullable<ReturnType<typeof entryAt>> }[] = []
+  try {
+    // Check the whole batch and keep each approved original available for rollback.
+    for (const file of files) {
+      const current = entryAt(file.to)
+      if (!current) continue
+      if (current.isDirectory()) throw folderConflict(file.to)
+      if (!replacePaths.has(file.to)) throw alreadyThere(file.to)
+      replacements.add(file)
+      if (files.length > 1) {
+        const backup = `${file.temp}.bak`
+        fs.linkSync(file.to, backup)
+        file.backup = backup
+      }
+    }
+    for (const file of files) {
+      if (replacements.has(file)) continue
+      const identity = entryAt(file.temp)!
+      try {
+        // Unlike rename, a hard link never replaces a destination that appeared since the check.
+        fs.linkSync(file.temp, file.to)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw alreadyThere(file.to)
+        throw error
+      }
+      published.push({ file, identity })
+    }
+    for (const file of replacements) {
+      const identity = entryAt(file.temp)!
+      fs.renameSync(file.temp, file.to)
+      published.push({ file, identity })
+    }
+  } catch (error) {
+    const recoveryErrors: unknown[] = []
+    for (const { file, identity } of published.reverse()) {
+      try {
+        const current = entryAt(file.to)
+        if (current?.dev === identity.dev && current.ino === identity.ino) {
+          if (file.backup) fs.renameSync(file.backup, file.to)
+          else fs.unlinkSync(file.to)
+        } else if (file.backup) {
+          throw new Error(`${file.to} changed during export.`)
+        }
+      } catch (recoveryError) {
+        // Leave the original available if another process changed the destination or recovery failed.
+        recoveryErrors.push(file.backup
+          ? new Error(`Could not restore ${file.to}. The original is at ${file.backup}.`, { cause: recoveryError })
+          : recoveryError)
+        file.backup = undefined
+      }
+    }
+    if (recoveryErrors.length) throw new AggregateError([error, ...recoveryErrors], recoveryErrors.map(String).join(' '))
+    throw error
+  }
+}
+
+/** Stage every output whole before publishing any of them. `folder`, when given, is made first. */
+async function writeAll(
+  files: { to: string; data: string | Uint8Array }[], folder: string | null,
+  signal?: AbortSignal, replacePaths?: ReadonlySet<string>
+): Promise<void> {
   signal?.throwIfAborted()
   if (folder) await fs.promises.mkdir(folder, { recursive: true })
-  const temps: string[] = []
+  const staged: StagedOutput[] = []
   try {
-    for (const f of files) {
+    for (const { to, data } of files) {
       signal?.throwIfAborted()
-      const temp = path.join(path.dirname(f.to), `.${path.basename(f.to)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`)
-      temps.push(temp)
-      await fs.promises.writeFile(temp, f.data, { flag: 'wx' })
+      const temp = path.join(path.dirname(to), `.${path.basename(to)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`)
+      await fs.promises.writeFile(temp, data, { flag: 'wx' }).catch(async error => {
+        if (error.code !== 'EEXIST') await fs.promises.rm(temp, { force: true })
+        throw error
+      })
+      staged.push({ to, temp })
     }
     signal?.throwIfAborted()
-    // Once publishing begins, finish it without yielding to the cancellation timer.
-    if (signal) {
-      for (const [i, f] of files.entries()) fs.renameSync(temps[i], f.to)
+    if (replacePaths) {
+      publishGuarded(staged, replacePaths)
     } else {
-      for (const [i, f] of files.entries()) await fs.promises.rename(temps[i], f.to)
+      for (const { to } of staged) {
+        if (entryAt(to)?.isDirectory()) throw folderConflict(to)
+      }
+      // Once publishing begins, finish a cancellable export without yielding to its deadline timer.
+      if (signal) {
+        for (const { temp, to } of staged) fs.renameSync(temp, to)
+      } else {
+        for (const { temp, to } of staged) await fs.promises.rename(temp, to)
+      }
     }
   } finally {
-    if (signal) {
-      for (const t of temps) fs.rmSync(t, { force: true })
-    } else {
-      for (const t of temps) await fs.promises.rm(t, { force: true })
+    for (const { temp, backup } of staged) {
+      fs.rmSync(temp, { force: true })
+      if (backup) fs.rmSync(backup, { force: true })
     }
   }
 }
@@ -265,7 +339,7 @@ async function planExport(file: string, o: ExportOptions, deps: ExportDeps, need
   if (matte !== undefined && !/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(matte))
     throw new Error('GIF matte must be a color like #ffffff.')
   if (o.outlines !== undefined && typeof o.outlines !== 'boolean') throw new Error('outlines must be true or false')
-  const toFolder = o.out !== undefined && o.out !== '-' && (/[\\/]$/.test(o.out) || isFolder(o.out))
+  const toFolder = o.out !== undefined && o.out !== '-' && (/[\\/]$/.test(o.out) || (o.replacePaths === undefined && isFolder(o.out)))
   const given = {
     format, width: format === 'pdf' ? undefined : o.width, scale: format === 'png' ? o.scale : undefined,
     outlines: format === 'png' ? undefined : o.outlines
@@ -330,9 +404,13 @@ export async function exportTargets(file: string, o: ExportOptions, deps: Export
 export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
   deps.signal?.throwIfAborted()
   const { format, given, boards, toFolder, files, target, fps, matte } = await planExport(file, o, deps, true)
-  // refuse before anything is drawn or written, naming the first file that's in the way
-  if (o.overwrite === false && o.out !== '-') {
-    for (const to of files) if (fs.existsSync(to)) throw new Error(`${path.basename(to)} is already there.`)
+  const replacePaths = o.overwrite === false ? new Set<string>() : o.replacePaths
+  if (o.out !== '-') {
+    for (const to of files) {
+      const current = entryAt(to)
+      if (current?.isDirectory()) throw folderConflict(to)
+      if (current && replacePaths && !replacePaths.has(to)) throw alreadyThere(to)
+    }
   }
 
   const out: ExportResult = { files: [], downgrades: [], leftOut: [] }
@@ -340,7 +418,7 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
     // titled for the design, else a PDF reader would show the page's URL as its title
     const title = path.basename(file, path.extname(file))
     const data = await pdfBytes(await deps.run({ op: 'export', ...given, artboard: o.artboard, title }), deps, out)
-    await writeAll([{ to: files[0], data }], toFolder ? path.resolve(o.out!) : null)
+    await writeAll([{ to: files[0], data }], toFolder ? path.resolve(o.out!) : null, deps.signal, replacePaths)
     out.files = [files[0]]
     return out
   }
@@ -362,7 +440,7 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
     else made.push({ to: target(r.artboard), data })
   }
   await deps.finishVideo?.()
-  await writeAll(made, toFolder ? path.resolve(o.out!) : null, deps.signal)
+  await writeAll(made, toFolder ? path.resolve(o.out!) : null, deps.signal, replacePaths)
   out.files = made.map(m => m.to)
   out.downgrades = [...notes]
   return out
