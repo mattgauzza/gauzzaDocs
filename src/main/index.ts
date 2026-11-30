@@ -8,7 +8,7 @@ import type { HistoryEventType, WriteContext } from '../core/history'
 import {
   HOME, PLUGINS_DIR, addRecent, freeName, getRecent, getSettings, removeRecent, renameRecent, samePath, setSettings
 } from '../core/paths'
-import type { BrushDef } from '../shared/design/types'
+import type { BrushDef, DesignFile } from '../shared/design/types'
 import { withPrintPolicy, wrapHtml } from '../shared/convert'
 import { describeOps } from '../shared/history/describe'
 import { type Kind, OPEN_FILTERS, extOf, kindOf, stem } from '../shared/kinds'
@@ -27,6 +27,7 @@ import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDet
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
+import { applyDesignOp } from '../shared/ops/design'
 import { VIDEO_EXPORT_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 
 app.setAppUserModelId('app.gauzzadocs.desktop')
@@ -134,6 +135,67 @@ async function readDesign(file: string, op: AgentOp): Promise<unknown> {
   if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
   if (isOpen(p)) return askWindow('agent', { path: p, op, agent: { name: userName() }, own: true })
   return work('runOffline', [p, op])
+}
+
+/** The editor supplies the whole design, including its unsaved assets. */
+async function videoSnapshot(file: string, agent?: AgentInfo, opened = false): Promise<DesignFile> {
+  const snapshot = opened || isOpen(file)
+    ? await askWindow('snapshot', { path: file, agent }, 30_000) as { payload: FilePayload } | null
+    : null
+  const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file])
+  if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
+  return payload.file
+}
+
+async function renderVideoExport(file: string, options: ExportOptions, snapshot: (signal: AbortSignal) => Promise<DesignFile>, request?: AbortSignal) {
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(videoTimeoutError()), VIDEO_EXPORT_TIMEOUT_MS)
+  const signal = request ? AbortSignal.any([deadline.signal, request]) : deadline.signal
+  try {
+    return await withVideo(session => exportVideoDesign(file, options, {
+      signal,
+      snapshot: () => {
+        signal.throwIfAborted()
+        return snapshot(signal)
+      },
+      video: session.render,
+      finishVideo: session.finish
+    }), signal, askWeb, lookPreload, loadLook)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function designDownloadPath(
+  file: string, format: ExportOptions['format'], targets: string[], folderTargets: (out: string) => Promise<string[]>
+): Promise<string | null> {
+  if (targets.length === 1) {
+    const r = await dialog.showSaveDialog(win!, {
+      defaultPath: targets[0],
+      filters: [{ name: format.toUpperCase(), extensions: [format] }]
+    })
+    return r.canceled || !r.filePath ? null : r.filePath
+  }
+  const r = await dialog.showOpenDialog(win!, {
+    title: `Choose a folder for the ${targets.length} artboards`,
+    buttonLabel: 'Save here',
+    defaultPath: path.dirname(file),
+    properties: ['openDirectory', 'createDirectory']
+  })
+  if (r.canceled || !r.filePaths[0]) return null
+  const out = r.filePaths[0] + path.sep
+  const there = (await folderTargets(out)).filter(f => fs.existsSync(f))
+  if (there.length) {
+    const answer = await dialog.showMessageBox(win!, {
+      message: 'Replace these files?',
+      detail: replaceDetail(there, path.basename(r.filePaths[0])),
+      buttons: ['Replace', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1
+    })
+    if (answer.response !== 0) return null
+  }
+  return out
 }
 
 // ---------- the CLI bridge ----------
@@ -252,28 +314,11 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         outlines: typeof params.outlines === 'boolean' ? params.outlines : undefined
       }
       if (opts.format === 'gif' || opts.format === 'mp4') {
-        const deadline = new AbortController()
-        const timer = setTimeout(() => deadline.abort(videoTimeoutError()), VIDEO_EXPORT_TIMEOUT_MS)
-        const signal = request ? AbortSignal.any([deadline.signal, request]) : deadline.signal
-        try {
-          return await withVideo(session => exportVideoDesign(file, opts, {
-            signal,
-            snapshot: async () => {
-              const opened = params.live && await openInWindow(file, { focus: params.focus !== false })
-              signal.throwIfAborted()
-              const snapshot = opened || isOpen(file)
-                ? await askWindow('snapshot', { path: file, agent }, 30_000) as { payload: FilePayload } | null
-                : null
-              const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file])
-              if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
-              return payload.file
-            },
-            video: session.render,
-            finishVideo: session.finish
-          }), signal, askWeb, lookPreload, loadLook)
-        } finally {
-          clearTimeout(timer)
-        }
+        return renderVideoExport(file, opts, async signal => {
+          const opened = !!params.live && await openInWindow(file, { focus: params.focus !== false })
+          signal.throwIfAborted()
+          return videoSnapshot(file, agent, !!opened)
+        }, request)
       }
       return exportDesign(file, opts, {
         run: async op => ((await rpc('op', { ...params, op })) as { result: unknown }).result,
@@ -579,48 +624,22 @@ const api: Record<string, (...a: any[]) => unknown> = {
   /** One artboard drawn for a document, as an export draws it, written nowhere (designImage in core/design/export.ts). */
   designImage: (file: string, artboard: string | undefined, format: 'svg' | 'png') =>
     designImage({ format, artboard }, { run: op => readDesign(file, op), rasterize: drawDesign }),
-  /**
-   * File > Download for a design: every artboard as SVG or PNG, or all of them as one PDF, drawn by the export op (in
-   * the open editor, unsaved changes and all) and written by exportDesign. One artboard, or a PDF, asks where to save
-   * the file; several SVG or PNG files ask for a folder, and each is saved there as `<design> <artboard>.<ext>`.
-   * SVG follows the design's Text as outlines setting; a PDF embeds its fonts when their licenses allow. Null when the
-   * person cancels.
-   */
-  designDownload: async (file: string, format: 'svg' | 'png' | 'pdf') => {
-    if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('The format must be svg, png or pdf.')
-    const run = (op: AgentOp) => readDesign(file, op)
-    const deps = { run, rasterize: drawDesign, pdf: designPdf }
-    const { artboards } = (await run({ op: 'export', format, plan: true })) as { artboards: unknown[] }
-    let out: string
-    if (artboards.length === 1 || format === 'pdf') {
-      const r = await dialog.showSaveDialog(win!, {
-        defaultPath: path.join(path.dirname(file), `${stem(file)}.${format}`),
-        filters: [{ name: format.toUpperCase(), extensions: [format] }]
-      })
-      if (r.canceled || !r.filePath) return null
-      out = r.filePath
-    } else {
-      const r = await dialog.showOpenDialog(win!, {
-        title: `Choose a folder for the ${artboards.length} artboards`,
-        buttonLabel: 'Save here',
-        defaultPath: path.dirname(file),
-        properties: ['openDirectory', 'createDirectory']
-      })
-      if (r.canceled || !r.filePaths[0]) return null
-      out = r.filePaths[0] + path.sep
-      // the folder may already hold files of these names: ask before replacing them
-      const there = (await exportTargets(file, { format, out }, deps)).filter(f => fs.existsSync(f))
-      if (there.length) {
-        const answer = await dialog.showMessageBox(win!, {
-          message: 'Replace these files?',
-          detail: replaceDetail(there, path.basename(r.filePaths[0])),
-          buttons: ['Replace', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1
-        })
-        if (answer.response !== 0) return null
-      }
+  /** File > Download for a design. Null when the person cancels. */
+  designDownload: async (file: string, format: ExportOptions['format']) => {
+    if (format === 'gif' || format === 'mp4') {
+      const snapshot = await videoSnapshot(file)
+      const deps = { run: async (op: AgentOp) => (await applyDesignOp(snapshot, op)).result }
+      const targets = await exportTargets(file, { format }, deps)
+      const out = await designDownloadPath(file, format, targets, async folder =>
+        targets.map(target => path.join(folder, path.basename(target))))
+      if (!out) return null
+      const r = await renderVideoExport(file, { format, out }, async () => snapshot)
+      return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
     }
+    const deps = { run: (op: AgentOp) => readDesign(file, op), rasterize: drawDesign, pdf: designPdf }
+    const targets = await exportTargets(file, { format }, deps)
+    const out = await designDownloadPath(file, format, targets, folder => exportTargets(file, { format, out: folder }, deps))
+    if (!out) return null
     const r = await exportDesign(file, { format, out }, deps)
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
   },

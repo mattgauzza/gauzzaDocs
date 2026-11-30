@@ -103,7 +103,7 @@ interface Drawn {
   leftOut?: Downgrade[]
 }
 /** What the `export` op gives with `plan`: the artboards to export, at their export sizes. */
-interface Plan { artboards: { id: string; name: string; width: number; height: number }[] }
+interface Plan { artboards: { id: string; name: string; width: number; height: number }[]; hasStaticArtboards?: boolean }
 
 /**
  * A name made safe for a file name on any system: no characters Windows refuses (\ / : * ? " < > | and control
@@ -249,12 +249,12 @@ async function writeAll(files: { to: string; data: string | Uint8Array }[], fold
  * with its size, whether `out` is a folder, and the path each artboard is written to. Refuses what exportDesign refuses
  * before it draws.
  */
-async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
+async function planExport(file: string, o: ExportOptions, deps: ExportDeps, needsRenderer: boolean) {
   const p = path.resolve(file)
   const format = o.format
   if (!FORMATS.includes(format)) throw new Error('The format must be svg, png, pdf, gif or mp4.')
   const video = format === 'gif' || format === 'mp4'
-  if ((format === 'png' && !deps.rasterize) || (format === 'pdf' && !deps.pdf) || (video && !deps.video))
+  if (needsRenderer && ((format === 'png' && !deps.rasterize) || (format === 'pdf' && !deps.pdf) || (video && !deps.video)))
     throw new Error(RENDER_NEEDS_APP)
   if (format !== 'svg' && o.out === '-')
     throw new Error(video ? VIDEO_TO_STDOUT[format] : format === 'png' ? PNG_TO_STDOUT : PDF_TO_STDOUT)
@@ -271,14 +271,14 @@ async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
     outlines: format === 'png' ? undefined : o.outlines
   }
   // every artboard and its size, each checked, before anything is drawn
-  const { artboards: boards } = (await deps.run({ op: 'export', ...given, artboard: o.artboard, plan: true })) as Plan
+  const { artboards: boards, hasStaticArtboards } = (await deps.run({ op: 'export', ...given, artboard: o.artboard, plan: true })) as Plan
   // a PDF holds every artboard, a page each
   if (format !== 'pdf' && o.artboard === undefined && o.out !== undefined && !toFolder && boards.length > 1) throw new Error(several(boards.length))
 
   const stem = path.basename(p, path.extname(p))
   const used = new Set<string>()
   const nameOf = (a: { id: string; name: string }): string => {
-    if (o.artboard === undefined && (boards.length === 1 || format === 'pdf')) return stem
+    if (o.artboard === undefined && ((boards.length === 1 && !hasStaticArtboards) || format === 'pdf')) return stem
     const part = fileNamePart(a.name)
     let name = part ? `${stem} ${part}` : `${stem} ${a.id}`
     if (used.has(name.toLowerCase())) name = `${name} ${a.id}`
@@ -308,11 +308,11 @@ export function replaceDetail(files: string[], folder: string): string {
 
 /**
  * The paths exportDesign would write for these options, in artboard order, found from the `plan` op alone: nothing is
- * drawn and nothing is written. Empty for "-", which writes no file. Refuses as exportDesign does before it draws.
+ * drawn or written, and no renderer is needed. Empty for "-", which writes no file.
  */
 export async function exportTargets(file: string, o: ExportOptions, deps: ExportDeps): Promise<string[]> {
   if (o.out === '-') return []
-  return (await planExport(file, o, deps)).files
+  return (await planExport(file, o, deps, false)).files
 }
 
 /**
@@ -329,7 +329,7 @@ export async function exportTargets(file: string, o: ExportOptions, deps: Export
  */
 export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
   deps.signal?.throwIfAborted()
-  const { format, given, boards, toFolder, files, target, fps, matte } = await planExport(file, o, deps)
+  const { format, given, boards, toFolder, files, target, fps, matte } = await planExport(file, o, deps, true)
   // refuse before anything is drawn or written, naming the first file that's in the way
   if (o.overwrite === false && o.out !== '-') {
     for (const to of files) if (fs.existsSync(to)) throw new Error(`${path.basename(to)} is already there.`)

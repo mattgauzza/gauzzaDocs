@@ -11,6 +11,7 @@ export interface MenuItem {
   run?: () => void
   checked?: boolean
   disabled?: boolean
+  title?: string
   submenu?: MenuItem[]
   sep?: boolean // a divider; label ignored
   /** A size grid instead of a list (Insert > Table): hover to pick rows x columns, click to choose. */
@@ -44,6 +45,7 @@ export interface EditorHandle {
   getPrintHtml?(): string | Promise<string>
   /** A design's Text as outlines setting for SVG exports (on for logos); command('textAsOutlines') turns it over. */
   textAsOutlines?(): boolean
+  hasAnimation?(): boolean
   /** Plain-text access, used by plugin formatters, previews and commands. */
   getText?(): string
   setText?(text: string): void // one undoable change

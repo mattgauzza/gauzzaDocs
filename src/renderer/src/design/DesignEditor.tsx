@@ -339,14 +339,15 @@ export default function DesignEditor(props: EditorProps) {
   }
 
   // ---------- changes and history ----------
+  const hasAnimation = (f: DesignFile) => f.design.artboards.some(board => !!board.animation)
   const setFile = (next: DesignFile) => {
     const flipped = (fileRef.current.design.textAsOutlines === true) !== (next.design.textAsOutlines === true)
+    const animationChanged = hasAnimation(fileRef.current) !== hasAnimation(next)
     fileRef.current = next
     setContext(null)
     setFileState(next)
     propsRef.current.onChange()
-    // File > Download's Text as outlines check follows the design, through an op, an undo or an agent alike
-    if (flipped) remenu()
+    if (flipped || animationChanged) remenu()
   }
   /** One undo step; `merge` joins it to the step before when that was the same kind of change a moment ago. */
   const commit = (next: DesignFile, label: string, merge?: string) => {
@@ -1283,6 +1284,7 @@ export default function DesignEditor(props: EditorProps) {
       },
       getPrintHtml: () => L().printHtml(),
       textAsOutlines: () => fileRef.current.design.textAsOutlines === true,
+      hasAnimation: () => hasAnimation(fileRef.current),
       agent: (op, agent) => L().agentOp(op, agent),
       command: id => {
         // the shell's Edit menu keeps focus in a text session: it ends first

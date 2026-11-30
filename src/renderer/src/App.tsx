@@ -900,7 +900,7 @@ export default function App() {
   // what's under way (a design's text session) goes in before either path reads the content
   const exportAs = (t: Tab, format: string) =>
     afterFinish(handles.current.get(t.id), async () => {
-      if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png' | 'pdf')
+      if (t.kind === 'design') return downloadDesign(t, format as Parameters<typeof api.designDownload>[1])
       const hh = handles.current.get(t.id)
       if (!hh) return
       const payload = await (hh.peekPayload ?? hh.getPayload)()
@@ -908,8 +908,8 @@ export default function App() {
       if (out) say(`Saved ${baseName(out)}`)
     })
 
-  /** A design's artboards as SVG or PNG files, or one PDF, with what the format can't hold and any layers left out. */
-  const downloadDesign = async (t: Tab, format: 'svg' | 'png' | 'pdf') => {
+  /** Save a design and report any export notes or layers left out. */
+  const downloadDesign = async (t: Tab, format: Parameters<typeof api.designDownload>[1]) => {
     try {
       const r = await api.designDownload(t.path, format)
       if (!r) return
@@ -977,13 +977,16 @@ export default function App() {
       pdf: [],
       text: [],
       slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md']], // slides
-      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf']]
+      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf'], ['GIF (.gif)', 'gif'], ['MP4 (.mp4)', 'mp4']]
     }
     const sep: MenuItem = { label: '', sep: true }
     // a design's Text as outlines setting, for SVG exports (inserts always outline, a PDF embeds its fonts): saved
     // in the design and changed by an op, one undo step, after what's under way is finished (cmd)
     const downloads: MenuItem[] = [
-      ...exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })),
+      ...exportsFor[cur.kind].map(([label, f]) => {
+        const disabled = (f === 'gif' || f === 'mp4') && !h?.hasAnimation?.()
+        return { label, disabled, title: disabled ? 'Add an animation first' : undefined, run: () => exportAs(cur, f) }
+      }),
       ...(cur.kind === 'design' ? [sep, { label: 'Text as outlines in SVG', checked: !!h?.textAsOutlines?.(), run: cmd('textAsOutlines') }] : [])
     ]
     const file: MenuItem[] = [

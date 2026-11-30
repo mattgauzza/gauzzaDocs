@@ -699,6 +699,21 @@ test('GIF exports the animated artboard atomically at 25 fps by default', async 
   assert.deepEqual(fs.readdirSync(out), ['Post.gif'])
 })
 
+test('video targets retain the artboard name when only one of several artboards is animated', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const source = path.join(out, 'Post.gdesign')
+  for (const format of ['gif', 'mp4'] as const) {
+    const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+    assert.deepEqual(await exportTargets(source, { format }, deps), [path.join(out, `Post Back.${format}`)])
+    assert.ok(deps.ops.every(op => op.op === 'export' && op.plan === true))
+    await assert.rejects(exportTargets(source, { format, artboard: file.design.artboards[0].id }, deps), /has no animation/)
+  }
+  assert.deepEqual(fs.readdirSync(out), [])
+})
+
 test('GIF rejects an invalid fps before drawing', async () => {
   const file = { design: newDesign('96x64'), assets: {} }
   const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })

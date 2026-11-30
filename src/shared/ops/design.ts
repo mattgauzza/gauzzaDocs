@@ -446,9 +446,12 @@ function exportOp(d: Draft, op: AgentOp): unknown {
   const outlines = format === 'pdf' ? asked === true : (asked ?? d.design.textAsOutlines === true)
   const boards = (): Artboard[] => (op.artboard === undefined || op.artboard === '' ? d.design.artboards : [boardOf(d, op)])
   if (op.plan === true) {
+    const selected = boards()
+    const targets = video ? selected.filter(b => b.animation) : selected
+    if (video && targets.length === 0) throw new OpError(noAnimation(selected[0]))
     return {
-      artboards: boards().map(b => {
-        if (video && !b.animation) throw new OpError(noAnimation(b))
+      ...(targets.length < selected.length ? { hasStaticArtboards: true } : {}),
+      artboards: targets.map(b => {
         const { width, height } = format === 'pdf' ? { width: fin(b.width, 0), height: fin(b.height, 0) } : exportSize(b, format, op)
         return { id: b.id, name: b.name, width, height }
       })
