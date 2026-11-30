@@ -1,4 +1,4 @@
-import type { Artboard, Layer, Timing } from '../../../shared/design/types'
+import type { Artboard, Keyframe, Layer, Timing, TrackProp } from '../../../shared/design/types'
 import { layerRows } from './layerRows'
 
 const MAJOR_TICK_PX = 60
@@ -61,3 +61,29 @@ export function barDrag(timing: Timing | undefined, part: BarPart, ds: number, d
   const fixed = Math.min(start, duration - frame)
   return { start: fixed, end: clamp(end + ds, duration, fixed + frame) }
 }
+
+export const KEY_LABELS: Record<TrackProp, string> = {
+  x: 'Move x', y: 'Move y', scale: 'Scale', rotation: 'Turn', opacity: 'Opacity', fill: 'Color'
+}
+
+export interface KeyMark { prop: TrackProp; at: number }
+
+export function keyMarks(layer: Layer): KeyMark[] {
+  return (layer.timing?.tracks ?? []).flatMap(({ prop, keys }) => keys.map(({ at }) => ({ prop, at })))
+    .sort((a, b) => a.at - b.at)
+}
+
+export function keyHere(layer: Layer, prop: TrackProp, s: number, fps = 30): Keyframe | null {
+  let nearest: Keyframe | null = null
+  let closest = Infinity
+  for (const key of layer.timing?.tracks?.find(track => track.prop === prop)?.keys ?? []) {
+    const distance = Math.abs(key.at - s)
+    if (distance <= 0.5 / fps + Number.EPSILON * Math.max(s, key.at) && distance < closest) {
+      nearest = key
+      closest = distance
+    }
+  }
+  return nearest
+}
+
+export const secondsLabel = (seconds: number) => `${Number(seconds.toFixed(2))}s`

@@ -1,17 +1,22 @@
 import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import type { Artboard, Layer } from '../../../shared/design/types'
+import type { Artboard, Keyframe, Layer } from '../../../shared/design/types'
+import { TRACK_PROPS, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import type { TextSessions } from './textSession'
-import { barDrag, barSpan, snapTime, timelineRows, timeScale, type BarPart, type BarSpan } from './timeline'
+import { barDrag, barSpan, keyMarks, KEY_LABELS, secondsLabel, snapTime, timelineRows, timeScale, type BarPart, type KeyMark } from './timeline'
 
-export interface TimingEdit { board: Artboard; id: string; span: BarSpan }
+export interface TimingEdit { board: Artboard; id: string; patch: AnimatePatch }
 
-interface BarSession {
+type DragSubject = { part: BarPart } | { mark: KeyMark; frame: Keyframe }
+type DragSession = DragSubject & {
   layer: Layer
-  part: BarPart
-  target: HTMLDivElement
+  target: HTMLElement
   pointer: number
   x: number
 }
+
+type SelectedKey = KeyMark & { id: string }
+const matches = (key: SelectedKey | null, id: string, mark: KeyMark) =>
+  key?.id === id && key.at === mark.at && key.prop === mark.prop
 
 interface TimelineProps {
   board: Artboard
@@ -28,8 +33,6 @@ interface TimelineProps {
   onTimingPreview: (edit: TimingEdit | null) => void
   onTimingCommit: (edit: TimingEdit) => void
 }
-
-const secondsLabel = (seconds: number) => `${Number(seconds.toFixed(2))}s`
 
 function NumberSetting({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
   return (
@@ -65,7 +68,9 @@ export function Timeline({
   const [width, setWidth] = useState(0)
   const [open, setOpen] = useState<Set<string>>(() => new Set())
   const rows = useMemo(() => timelineRows(board, open), [board, open])
-  const drag = useRef<BarSession | null>(null)
+  const drag = useRef<DragSession | null>(null)
+  const [selectedKey, setSelectedKey] = useState<SelectedKey | null>(null)
+  const focusNextKey = useRef<SelectedKey | null>(null)
   const hasAnimation = !!animation
   useLayoutEffect(() => {
     const el = ruler.current
@@ -119,16 +124,63 @@ export function Timeline({
     const x = e.clientX - rect.left
     if (rect.width) setTime(snapTime(scale.toS(x * width / rect.width), fps))
   }
-  const editAt = (e: PointerEvent<HTMLDivElement>, session: BarSession): TimingEdit | null => {
+  const editAt = (e: PointerEvent<HTMLElement>, session: DragSession): TimingEdit | null => {
     const ds = snapTime(scale.toS(e.clientX - session.x), fps)
     if (!ds) return null
+    const id = session.layer.id
+    if ('mark' in session) {
+      const { mark, frame } = session
+      const at = Math.min(lastFrame, Math.max(0, snapTime(mark.at + ds, fps)))
+      const track = session.layer.timing?.tracks?.find(track => track.prop === mark.prop)
+      if (at === mark.at || track?.keys.some(key => key.at === at)) return null
+      return { board, id, patch: { removeKeys: [mark], keys: [{ ...frame, prop: mark.prop, at }] } }
+    }
     const before = barSpan(session.layer.timing, duration)
-    const span = barDrag(session.layer.timing, session.part, ds, duration, fps)
-    return Math.abs(span.start - before.start) < 1e-9 && Math.abs(span.end - before.end) < 1e-9
-      ? null : { board, id: session.layer.id, span }
+    const patch = barDrag(session.layer.timing, session.part, ds, duration, fps)
+    return Math.abs(patch.start - before.start) < 1e-9 && Math.abs(patch.end - before.end) < 1e-9
+      ? null : { board, id, patch }
+  }
+  const beginDrag = (e: PointerEvent<HTMLElement>, layer: Layer, subject: DragSubject) => {
+    if (e.button !== 0 || !e.isPrimary || drag.current || !width) return
+    void texts.end()
+    const target = e.currentTarget
+    drag.current = { ...subject, layer, target, pointer: e.pointerId, x: e.clientX }
+    target.setPointerCapture(e.pointerId)
+    if ('part' in subject) setSelectedKey(null)
+    if (playing) onTime(time)
+  }
+  const pointerSession = (e: PointerEvent<HTMLElement>) => {
+    const session = drag.current
+    return session?.pointer === e.pointerId && session.target === e.currentTarget ? session : null
+  }
+  const chooseKey = (id: string, mark: KeyMark) => {
+    setSelectedKey({ id, ...mark })
+    onSelect(id)
+    onTime(Math.min(duration, mark.at))
+  }
+  const dragEvents = {
+    onPointerMove: (e: PointerEvent<HTMLElement>) => {
+      const session = pointerSession(e)
+      if (session) onTimingPreview(editAt(e, session))
+    },
+    onPointerUp: (e: PointerEvent<HTMLElement>) => {
+      const session = pointerSession(e)
+      if (!session) return
+      const edit = editAt(e, session)
+      cancelDrag()
+      if ('mark' in session) {
+        const moved = edit?.patch.keys?.[0]
+        if (moved) focusNextKey.current = { id: session.layer.id, prop: moved.prop, at: moved.at }
+        chooseKey(session.layer.id, moved ?? session.mark)
+      }
+      if (edit) onTimingCommit(edit)
+    },
+    onPointerCancel: (e: PointerEvent<HTMLElement>) => { if (pointerSession(e)) cancelDrag() },
+    onLostPointerCapture: (e: PointerEvent<HTMLElement>) => { if (pointerSession(e)) cancelDrag() }
   }
   const pick = (id: string) => {
     void texts.end()
+    setSelectedKey(null)
     onSelect(id)
   }
   const toggle = (id: string) => {
@@ -175,7 +227,7 @@ export function Timeline({
               else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') setTime((Math.floor(frame + 1e-9) + 1) / fps)
               else if (e.key === 'Home') setTime(0)
               else if (e.key === 'End') setTime(lastFrame)
-              else return
+              else if (e.key !== 'Delete') return
               e.preventDefault()
               e.stopPropagation()
             }}
@@ -190,11 +242,17 @@ export function Timeline({
         </div>
         {rows.map(({ layer, depth }) => {
           const expanded = open.has(layer.id)
-          const { start, end } = timingEdit?.id === layer.id ? timingEdit.span : barSpan(layer.timing, duration)
+          const patch = timingEdit?.board === board && timingEdit.id === layer.id ? timingEdit.patch : null
+          const { start, end } = typeof patch?.start === 'number' && typeof patch.end === 'number'
+            ? { start: patch.start, end: patch.end } : barSpan(layer.timing, duration)
           const length = end - start
           const enter = layer.timing?.in ? Math.min(length, layer.timing.inLength ?? 0.5) : 0
           const exit = layer.timing?.out ? Math.min(length, layer.timing.outLength ?? 0.5) : 0
           const isSelected = selected.includes(layer.id)
+          const marks = keyMarks(layer)
+          const lanes = TRACK_PROPS.filter(prop => marks.some(mark => mark.prop === prop))
+          const moving = patch?.removeKeys?.[0]
+          const destination = patch?.keys?.[0]?.at
           return (
             <div key={layer.id} className={`de-timeline-row${isSelected ? ' on' : ''}`} data-layer={layer.id}>
               <div className="de-timeline-label" style={{ paddingLeft: depth * 14 }}>
@@ -208,37 +266,59 @@ export function Timeline({
                   {layer.name}
                 </button>
               </div>
-              <div className="de-timeline-track">
+              <div className="de-timeline-track" style={{ minHeight: 27 + lanes.length * 16 }}>
                 <div className="de-timeline-bar" style={{ left: scale.toX(start), width: scale.toX(length) }}
                   title={`${layer.name}, ${secondsLabel(start)} to ${secondsLabel(end)}`}
                   onPointerDown={e => {
-                    if (e.button !== 0 || !e.isPrimary || drag.current || !width) return
-                    void texts.end()
-                    const target = e.currentTarget
                     const edge = (e.target as HTMLElement).dataset.edge
-                    drag.current = { layer, part: edge === 'start' || edge === 'end' ? edge : 'move', target, pointer: e.pointerId, x: e.clientX }
-                    target.setPointerCapture(e.pointerId)
-                    if (playing) onTime(time)
+                    beginDrag(e, layer, { part: edge === 'start' || edge === 'end' ? edge : 'move' })
                   }}
-                  onPointerMove={e => {
-                    const session = drag.current
-                    if (session?.pointer === e.pointerId && session.target === e.currentTarget) onTimingPreview(editAt(e, session))
-                  }}
-                  onPointerUp={e => {
-                    const session = drag.current
-                    if (session?.pointer !== e.pointerId || session.target !== e.currentTarget) return
-                    const edit = editAt(e, session)
-                    cancelDrag()
-                    if (edit) onTimingCommit(edit)
-                  }}
-                  onPointerCancel={e => { if (drag.current?.pointer === e.pointerId) cancelDrag() }}
-                  onLostPointerCapture={e => { if (drag.current?.pointer === e.pointerId) cancelDrag() }}
+                  {...dragEvents}
                 >
                   {enter > 0 && <span className="de-timeline-entrance" style={{ width: scale.toX(enter) }} />}
                   {exit > 0 && <span className="de-timeline-exit" style={{ width: scale.toX(exit) }} />}
                   <span className="de-timeline-edge" data-edge="start" />
                   <span className="de-timeline-edge" data-edge="end" />
                 </div>
+                {marks.map(mark => {
+                  const at = moving?.prop === mark.prop && moving.at === mark.at ? destination ?? mark.at : mark.at
+                  const title = `${layer.name}, ${KEY_LABELS[mark.prop]} at ${secondsLabel(at)}`
+                  const picked = isSelected && matches(selectedKey, layer.id, mark)
+                  return (
+                    <button key={`${mark.prop}:${mark.at}`} type="button" className="de-timeline-key"
+                      style={{ left: scale.toX(Math.min(duration, at)), top: 25 + lanes.indexOf(mark.prop) * 16 }}
+                      title={title} aria-label={title} aria-pressed={picked}
+                      ref={el => {
+                        if (el && matches(focusNextKey.current, layer.id, mark)) {
+                          focusNextKey.current = null
+                          el.focus({ preventScroll: true })
+                        }
+                      }}
+                      onPointerDown={e => {
+                        const frame = layer.timing?.tracks?.find(track => track.prop === mark.prop)?.keys.find(key => key.at === mark.at)
+                        if (frame) beginDrag(e, layer, { mark, frame })
+                      }}
+                      {...dragEvents}
+                      onClick={e => {
+                        if (e.detail !== 0) return
+                        void texts.end()
+                        chooseKey(layer.id, mark)
+                      }}
+                      onBlur={() => {
+                        if (picked && !focusNextKey.current) setSelectedKey(null)
+                      }}
+                      onKeyDown={e => {
+                        if (e.key !== 'Delete') return
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (!picked || drag.current) return
+                        setSelectedKey(null)
+                        ruler.current?.focus({ preventScroll: true })
+                        onTimingCommit({ board, id: layer.id, patch: { removeKeys: [mark] } })
+                      }}
+                    ><span className="de-keyframe-icon" aria-hidden="true" /></button>
+                  )
+                })}
                 {time !== null && <span aria-hidden="true" className="de-timeline-playhead" style={{ left: scale.toX(time) }} />}
               </div>
             </div>

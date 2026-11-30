@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { sample } from '../../../shared/design/animate'
 import { NO_BRUSH, sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
-import type { BrushDef, Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
+import type { BrushDef, Design, Ease, Keyframe, Layer, Override, Paint, Shadow, TextRun, TrackProp } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
-import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
+import { isColor, MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
+import { TRACK_PROPS, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
@@ -16,6 +18,7 @@ import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
 import { type Toggle, rangeState } from './textEdit'
 import { TEXT_STYLE_ATTR } from './textSession'
+import { keyHere, KEY_LABELS, secondsLabel, snapTime } from './timeline'
 import { PENCIL_SMOOTHING, type PencilSettings } from './tools'
 
 /** "color-dodge" as "Color dodge". */
@@ -406,8 +409,65 @@ interface Props {
   onAlignTo?(to: 'selection' | 'artboard'): void
   /** Spaces three or more selected layers evenly across (x) or down (y). */
   onDistribute?(axis: 'x' | 'y'): void
+  keyframes?: { time: number; fps: number; duration: number; onAnimate(id: string, build: (layer: Layer) => AnimatePatch | null): void }
   /** Shown below the layer's properties (the library of styles and components). */
   children?: React.ReactNode
+}
+
+const EASE_OPTIONS: [Ease, string][] = [
+  ['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['in-out', 'Ease in and out'], ['step', 'Step']
+]
+
+function Keyframes({ design, layer, controls }: { design: Design; layer: Layer; controls: NonNullable<Props['keyframes']> }) {
+  const { time, duration, fps, onAnimate } = controls
+  const at = Math.min(duration, snapTime(time, fps))
+  const edit = (prop: TrackProp, at: number, change: Partial<Pick<Keyframe, 'value' | 'ease'>>) => {
+    onAnimate(layer.id, current => {
+      const key = current.timing?.tracks?.find(track => track.prop === prop)?.keys.find(key => key.at === at)
+      return key ? { keys: [{ ...key, prop, ...change }] } : null
+    })
+  }
+  const props = TRACK_PROPS.filter(prop => layer.type === 'connector' ? prop === 'opacity' : prop !== 'fill' || !!layer.fill)
+  return (
+    <section className="de-keyframes">
+      <h4>Keyframes</h4>
+      {props.map(prop => {
+        const label = KEY_LABELS[prop]
+        const key = keyHere(layer, prop, time, fps)
+        const add = () => onAnimate(layer.id, current => {
+          if (keyHere(current, prop, time, fps)) return null
+          const track = current.timing?.tracks?.find(track => track.prop === prop)
+          const rest = prop === 'fill' ? colorOf(design, current.fill) ?? '#000000' : Number(prop === 'opacity' || prop === 'scale')
+          return { keys: [{ prop, at, value: track?.keys.length ? sample(track, time) : rest }] }
+        })
+        const title = `Add a keyframe at ${secondsLabel(at)}`
+        return key ? (
+          <div className="de-grid" key={`${prop}:${key.at}`} role="group" aria-label={`${label} keyframe`}>
+            {typeof key.value === 'string' ? (
+              <label className="de-num">
+                <span>{label}</span>
+                <Field label={`${label} keyframe value`} value={key.value} onCommit={value => {
+                  const color = value.trim()
+                  if (isColor(color)) edit(prop, key.at, { value: color })
+                }} />
+              </label>
+            ) : (
+              <Num label={label} name={`${label} keyframe value`} value={key.value} onCommit={value => edit(prop, key.at, { value })} />
+            )}
+            <Choice label="Ease" title={`${label} keyframe ease`} options={EASE_OPTIONS} value={key.ease ?? 'in-out'}
+              onPick={ease => edit(prop, key.at, { ease: ease as Ease })} />
+          </div>
+        ) : (
+          <div className="de-keyframe-add" key={prop}>
+            <span>{label}</span>
+            <button type="button" className="tb" title={title} aria-label={`${label}. ${title}`} onClick={add}>
+              <span className="de-keyframe-icon" aria-hidden="true" />
+            </button>
+          </div>
+        )
+      })}
+    </section>
+  )
 }
 
 export type AlignEdge = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
@@ -508,6 +568,7 @@ export function Props(p: Props) {
           </section>
         )}
         {l && <LayerProps key={l.id} design={p.design} brushes={p.brushes} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {l && p.keyframes && <Keyframes key={l.id} design={p.design} layer={l} controls={p.keyframes} />}
         {l?.type === 'group' && l.clip && (
           <section>
             <h4>Mask</h4>

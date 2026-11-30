@@ -165,7 +165,7 @@ export default function DesignEditor(props: EditorProps) {
     if (!timingEdit || board !== timingEdit.board) return null
     const copy = structuredClone(board)
     const { list, index } = locate(copy, timingEdit.id)
-    applyAnimate(list[index], timingEdit.span, copy)
+    applyAnimate(list[index], timingEdit.patch, copy)
     return { ...file.design, artboards: file.design.artboards.map(a => a === board ? copy : a) }
   }, [board, file.design, timingEdit])
   const [time, setTime] = useState<number | null>(null)
@@ -1573,6 +1573,18 @@ export default function DesignEditor(props: EditorProps) {
           </div>
         </div>
         <Props
+          keyframes={board && (animation || view.timeline) ? {
+            time: previewTime ?? 0,
+            duration: animation?.duration ?? 3,
+            fps: animation?.fps ?? 30,
+            onAnimate: (id, build) => void userOps(board.id, current => {
+              const artboard = current.design.artboards.find(a => a.id === board.id)
+              if (!artboard) return []
+              const { list, index } = locate(artboard, id)
+              const patch = build(list[index])
+              return patch ? [{ op: 'animate', layers: [id], ...patch }] : []
+            })
+          } : undefined}
           design={file.design}
           layers={picked}
           brushes={choices}
@@ -1663,7 +1675,7 @@ export default function DesignEditor(props: EditorProps) {
           onSettings={patch => void userOps(board.id, [{ op: 'timeline', ...patch }])}
           onSelect={id => select({ board: board.id, ids: [id], scope: locate(board, id).parent?.id ?? null })}
           onTimingPreview={setTimingEdit}
-          onTimingCommit={({ id, span }) => void userOps(board.id, [{ op: 'animate', layers: [id], ...span }])}
+          onTimingCommit={({ id, patch }) => void userOps(board.id, [{ op: 'animate', layers: [id], ...patch }])}
         />
       )}
       {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} preserveFocus onClose={() => setContext(null)} />}

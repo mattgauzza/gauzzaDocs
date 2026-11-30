@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { barDrag, playheadAt, snapTime, timelineRows, timeScale } from '../src/renderer/src/design/timeline'
+import { barDrag, keyHere, keyMarks, playheadAt, snapTime, timelineRows, timeScale } from '../src/renderer/src/design/timeline'
 import type { Artboard, Layer } from '../src/shared/design/types'
+
+const rect = (id: string): Layer => ({
+  id, name: id, type: 'rect', visible: true, locked: false, opacity: 1, blend: 'normal',
+  x: 0, y: 0, width: 10, height: 10, rotation: 0, scaleX: 1, scaleY: 1
+})
 
 test('a four-second ruler positions seconds and marks each second as major', () => {
   const scale = timeScale(4, 400)
@@ -45,10 +50,6 @@ test('missing timing fills the artboard and saved values may extend beyond a sho
 })
 
 test('timeline rows follow the Layers panel order and descend only into open groups', () => {
-  const rect = (id: string): Layer => ({
-    id, name: id, type: 'rect', visible: true, locked: false, opacity: 1, blend: 'normal',
-    x: 0, y: 0, width: 10, height: 10, rotation: 0, scaleX: 1, scaleY: 1
-  })
   const board: Artboard = {
     id: 'board', name: 'Board', width: 100, height: 100, background: null,
     layers: [rect('behind'), { ...rect('group'), type: 'group', clip: true, children: [rect('mask'), rect('back'), rect('front')] }]
@@ -56,4 +57,28 @@ test('timeline rows follow the Layers panel order and descend only into open gro
   const ids = (open: string[]) => timelineRows(board, new Set(open)).map(({ layer, depth }) => [layer.id, depth])
   assert.deepEqual(ids([]), [['group', 0], ['behind', 0]])
   assert.deepEqual(ids(['group']), [['group', 0], ['mask', 1], ['front', 2], ['back', 2], ['behind', 0]])
+})
+
+test('keyframe marks are chronological across tracks with coincident times retained', () => {
+  const layer: Layer = {
+    ...rect('layer'),
+    timing: { tracks: [
+      { prop: 'x', keys: [{ at: 0, value: 0 }, { at: 2, value: 10 }] },
+      { prop: 'opacity', keys: [{ at: 1, value: 0.5 }, { at: 2, value: 1 }] }
+    ] }
+  }
+  assert.deepEqual(keyMarks(layer), [
+    { prop: 'x', at: 0 }, { prop: 'opacity', at: 1 }, { prop: 'x', at: 2 }, { prop: 'opacity', at: 2 }
+  ])
+  assert.deepEqual(keyMarks(rect('untimed')), [])
+})
+
+test('the nearest keyframe on the requested track is found within half a frame at 30 fps', () => {
+  const first = { at: 1, value: 0.5 }
+  const second = { at: 1.02, value: 0.75 }
+  const layer: Layer = { ...rect('layer'), timing: { tracks: [{ prop: 'opacity', keys: [first, second] }] } }
+  assert.equal(keyHere(layer, 'opacity', 1.009), first)
+  assert.equal(keyHere(layer, 'opacity', 1.012), second)
+  assert.equal(keyHere(layer, 'opacity', 1.05), null)
+  assert.equal(keyHere(layer, 'x', 1), null)
 })
