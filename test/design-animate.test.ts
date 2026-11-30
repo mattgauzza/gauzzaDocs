@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { animationLength, ease, effectState, frameTimes, layerAt, sample } from '../src/shared/design/animate'
+import { apply } from '../src/shared/design/path'
+import type { Artboard, Layer, Timing, Track } from '../src/shared/design/types'
+
 import { validateDesign } from '../src/shared/design/validate'
 import { animatedDesign } from './fixtures/animated'
 
@@ -8,4 +12,124 @@ test('an animated design literal keeps its text effect and keyframe tracks', () 
   const notes: string[] = []
   assert.deepEqual(validateDesign(design, notes), design)
   assert.deepEqual(notes, [])
+})
+
+const board: Artboard = {
+  id: 'board', name: 'Board', width: 1000, height: 500, background: null, layers: [],
+  animation: { duration: 4, fps: 30, loop: true }
+}
+const rect = (timing?: Timing): Layer => ({
+  id: 'rect', name: 'Rect', type: 'rect', visible: true, locked: false, opacity: 0.5, blend: 'normal',
+  x: 0, y: 0, width: 100, height: 100, rotation: 0, scaleX: 1, scaleY: 1, timing
+})
+const fixed = (prop: Track['prop'], value: number | string): Track => ({ prop, keys: [{ at: 0, value }] })
+
+test('eases use cubic curves and step holds until the next key', () => {
+  assert.equal(ease('linear', 0.25), 0.25)
+  assert.equal(ease('in', 0.5), 0.125)
+  assert.equal(ease('out', 0.5), 0.875)
+  assert.equal(ease('in-out', 0.25), 0.0625)
+  assert.equal(ease('in-out', 0.5), 0.5)
+  assert.equal(ease('in-out', 0.75), 0.9375)
+  assert.equal(ease('step', 0.99), 0)
+  assert.equal(ease('step', 1), 1)
+})
+
+test('samples hold outside the key range and use the outgoing key ease', () => {
+  const track: Track = { prop: 'x', keys: [{ at: 0, value: 0, ease: 'linear' }, { at: 2, value: 100, ease: 'step' }, { at: 4, value: 200 }] }
+  assert.equal(sample(track, -1), 0)
+  assert.equal(sample(track, 1), 50)
+  assert.equal(sample(track, 2), 100)
+  assert.equal(sample(track, 3), 100)
+  assert.equal(sample(track, 5), 200)
+  assert.equal(sample({ prop: 'x', keys: [{ at: 0, value: 0 }, { at: 2, value: 64 }] }, 0.5), 4)
+})
+
+test('the last key at a shared time controls that instant and the next interval', () => {
+  const track: Track = { prop: 'x', keys: [{ at: 0, value: 0 }, { at: 1, value: 8 }, { at: 1, value: 12, ease: 'linear' }, { at: 2, value: 20 }] }
+  assert.equal(sample(track, 0.5), 4)
+  assert.equal(sample(track, 1), 12)
+  assert.equal(sample(track, 1.5), 16)
+})
+
+test('fill interpolation rounds each channel and treats missing alpha as opaque', () => {
+  assert.equal(sample({ prop: 'fill', keys: [{ at: 0, value: '#000000' }, { at: 2, value: '#ffffff' }] }, 1), '#808080')
+  const track: Track = { prop: 'fill', keys: [{ at: 0, value: '#123456', ease: 'linear' }, { at: 2, value: '#32547801' }] }
+  assert.equal(sample(track, 0), '#123456')
+  assert.equal(sample(track, 1), '#22446780')
+  assert.equal(sample(track, 2), '#32547801')
+  assert.equal(sample({ prop: 'fill', keys: [{ at: 0, value: '#000' }, { at: 2, value: '#fff' }] }, 1), '#808080')
+})
+
+test('layer timing has an inclusive start and exclusive end', () => {
+  const layer = rect({ start: 1, end: 3 })
+  assert.equal(layerAt(layer, 0.5, board).hidden, true)
+  assert.equal(layerAt(layer, 1, board).hidden, false)
+  assert.equal(layerAt(layer, 3, board).hidden, true)
+  assert.equal(layerAt(rect({}), 4, board).hidden, true)
+  assert.equal(layerAt(rect({}), 100, { ...board, animation: undefined }).hidden, false)
+})
+
+test('track scale and rotation keep the translated box center fixed', () => {
+  const layer = rect({ tracks: [fixed('x', 10), fixed('y', 20), fixed('rotation', 90), fixed('scale', 2)] })
+  const { matrix } = layerAt({ ...layer, x: 100, y: 200 }, 0, board)
+  assert.ok(matrix)
+  assert.deepEqual(apply(matrix, 150, 250).map(Math.round), [160, 270])
+  assert.deepEqual(apply(matrix, 100, 200).map(Math.round), [260, 170])
+  const scaled = layerAt(rect({ tracks: [fixed('scale', 2)] }), 0, board)
+  assert.ok(scaled.matrix)
+  assert.deepEqual(apply(scaled.matrix, 0, 0), [-50, -50])
+})
+
+test('empty tracks and neutral values leave the layer at rest', () => {
+  const layer = rect({ tracks: [{ prop: 'scale', keys: [] }, { prop: 'opacity', keys: [] }, { prop: 'fill', keys: [] }, fixed('rotation', 360)] })
+  assert.deepEqual(layerAt(layer, 0, board), { matrix: null, opacity: 1, hidden: false })
+})
+
+test('fill and opacity tracks produce overrides separate from base styling', () => {
+  assert.deepEqual(layerAt(rect({ tracks: [fixed('fill', '#aabbcc'), fixed('opacity', 0.25)] }), 0, board),
+    { matrix: null, opacity: 0.25, fill: '#aabbcc', hidden: false })
+})
+
+test('directional entrance and exit effects move eight percent of the shorter side', () => {
+  assert.equal(effectState('rise', 0, true, 500).dy, 40)
+  assert.equal(effectState('rise', 1, false, 500).dy, -40)
+  assert.equal(effectState('drop', 0, true, 500).dy, -40)
+  assert.equal(effectState('slide-left', 0, true, 500).dx, 40)
+  assert.equal(effectState('slide-right', 0, true, 500).dx, -40)
+  const moving = layerAt(rect({ in: 'rise' }), 0, board)
+  assert.ok(moving.matrix)
+  assert.deepEqual(apply(moving.matrix, 0, 0), [0, 40])
+  assert.deepEqual(effectState('future-effect', 0, true, 500), { dx: 0, dy: 0, scale: 1, opacity: 1 })
+})
+
+test('pop starts at 60 percent and overshoots before settling', () => {
+  assert.equal(effectState('pop', 0, true, 500).scale, 0.6)
+  assert.ok(effectState('pop', 0.5, true, 500).scale > 1)
+  assert.equal(effectState('pop', 1, true, 500).scale, 1)
+})
+
+test('effect lengths are individually clipped to the active layer span', () => {
+  const layer = rect({ start: 1, end: 2, in: 'fade', inLength: 2, out: 'fade', outLength: 2, tracks: [fixed('opacity', 0.8)] })
+  assert.equal(layerAt(layer, 1.5, board).opacity, 0.2)
+  assert.equal(layerAt(rect({ in: 'fade', inLength: 1 }), 0.5, board).opacity, 0.5)
+  assert.equal(layerAt(rect({ out: 'fade' }), 3.75, board).opacity, 0.5)
+})
+
+test('spatial effects apply over the tracks in entrance and exit order', () => {
+  const layer = rect({ start: 0, end: 1, in: 'rise', inLength: 1, out: 'pop', outLength: 1, tracks: [fixed('x', 10)] })
+  const { matrix } = layerAt(layer, 0, board)
+  assert.ok(matrix)
+  assert.deepEqual(apply(matrix, 50, 50), [60, 90])
+  const middle = layerAt(layer, 0.5, board)
+  assert.ok(middle.matrix)
+  assert.deepEqual(apply(middle.matrix, 50, 50).map(v => Math.round(v * 1000) / 1000), [60.351, 70.702])
+})
+
+test('frame times exclude the duration and always include frame zero', () => {
+  assert.equal(animationLength(board), 4)
+  assert.equal(animationLength({ ...board, animation: undefined }), 0)
+  assert.deepEqual(frameTimes(1, 4), [0, 0.25, 0.5, 0.75])
+  assert.deepEqual(frameTimes(0.6, 4), [0, 0.25, 0.5])
+  assert.deepEqual(frameTimes(0, 4), [0])
 })
