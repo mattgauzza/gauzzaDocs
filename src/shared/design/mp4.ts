@@ -39,7 +39,8 @@ export class Mp4Writer {
   constructor(width: number, height: number, fps: number) {
     this.muxer = new Muxer({
       target: this.target,
-      video: { codec: 'avc', width, height, frameRate: fps },
+      // Fractional rates use the muxer's default timebase and supplied sample timestamps.
+      video: { codec: 'avc', width, height, frameRate: Number.isInteger(fps) ? fps : undefined },
       fastStart: 'in-memory'
     })
   }
@@ -78,7 +79,8 @@ export async function encodeMp4(
 
   const writer = new Mp4Writer(size.width, size.height, fps)
   const timestampAt = (index: number) => Math.round(index * 1_000_000 / fps)
-  const keyframeInterval = 2 * fps
+  let keyframeCount = 0
+  let nextKeyframe = 0
   let written = 0
   let failure: { error: unknown } | undefined
   let ready: (() => void) | undefined
@@ -127,7 +129,9 @@ export async function encodeMp4(
       const timestamp = timestampAt(index)
       const frame = new VideoFrame(source, { timestamp, duration: timestampAt(index + 1) - timestamp })
       try {
-        encoder.encode(frame, { keyFrame: index % keyframeInterval === 0 })
+        const keyFrame = index === nextKeyframe
+        encoder.encode(frame, { keyFrame })
+        if (keyFrame) nextKeyframe = Math.round(++keyframeCount * 2 * fps)
       } finally {
         frame.close()
       }

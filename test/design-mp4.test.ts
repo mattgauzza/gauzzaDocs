@@ -176,3 +176,19 @@ test('MP4 rejects an encoder error while waiting for capacity', { timeout: 2000 
   assert.equal(state.encoderCloses, 0)
   assert.equal(state.flushes, 0)
 })
+
+test('MP4 preserves fractional fps and requests keys at the nearest two-second boundaries', async t => {
+  const state = fakeWebCodecs(t, true)
+  const source = {} as HTMLCanvasElement
+  const fps = 29.97
+  const frameCount = 541
+  const bytes = await encodeMp4(size, fps, frameCount, () => source)
+  assert.ok(bytes)
+  assert.deepEqual(boxes(bytes), ['ftyp', 'moov', 'mdat'])
+  assert.equal(state.configured?.framerate, fps)
+  assert.equal(state.frames.length, frameCount)
+  assert.deepEqual(state.frames.flatMap((frame, i) => frame.keyFrame ? [i] : []),
+    [0, 60, 120, 180, 240, 300, 360, 420, 480, 539])
+  const last = state.frames[frameCount - 1]
+  assert.equal(last.timestamp + last.duration, Math.round(frameCount * 1_000_000 / fps))
+})
