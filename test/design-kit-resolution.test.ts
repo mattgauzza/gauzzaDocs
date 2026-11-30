@@ -138,7 +138,7 @@ test('saved references and explicit source names survive a collision introduced 
     [style(savedColor.ref!), savedColor.ref],
     ['style:' + savedColor.ref, newColor.ref],
     ['style:' + newColor.ref, newColor.ref]
-  ]) {
+  ] as const) {
     const painted = (await applyDesignOp(linked, {
       op: 'add', type: 'rect', props: { fill }
     }, { kit })).file!
