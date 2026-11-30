@@ -1,5 +1,5 @@
 /* gauzzaDocs landing page: pick the right installer, fill in the latest release
-   and keep the outline in step with the page. The only network call is the GitHub releases API. */
+   and keep the outline in step with the page. */
 (function () {
   'use strict';
 
@@ -151,6 +151,24 @@
   loadRelease();
 
   var demo = document.querySelector('#demo video');
+  if (demo) {
+    demo.addEventListener('playing', function () {
+      if (window.gtag) window.gtag('event', 'demo_start');
+    }, { once: true });
+  }
+
+  each('#dl-primary, a[data-asset]', function (link) {
+    link.addEventListener('click', function () {
+      if (!window.gtag || !link.pathname.startsWith('/mattgauzza/gauzzaDocs/releases/download/')) return;
+      var format = link.getAttribute('data-asset') || plat.asset;
+      window.gtag('event', 'installer_click', {
+        installer_format: format,
+        installer_platform: { win: 'windows', mac: 'macos', appimage: 'linux', deb: 'linux' }[format],
+        release_version: version
+      });
+    });
+  });
+
   var playButton = document.querySelector('#demo .play');
   if (demo && playButton) {
     playButton.hidden = !demo.paused;
