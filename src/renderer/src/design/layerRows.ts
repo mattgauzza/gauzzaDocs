@@ -1,5 +1,5 @@
 import { arrangeRows, type ArrangeDirection } from '../../../shared/design/arrange'
-import { BUILTIN_BRUSHES } from '../../../shared/design/brushes'
+import { BUILTIN_BRUSHES, brushWithFreeId, sameBrush } from '../../../shared/design/brushes'
 import { walk } from '../../../shared/design/model'
 import type { Artboard, BrushDef, Design, Layer } from '../../../shared/design/types'
 import { contains, locate } from '../../../shared/ops/designLayers'
@@ -18,6 +18,24 @@ export function brushChoices(design: Design, library: BrushDef[]): BrushChoice[]
     choices.set(def.id, { def, source: 'design' })
   }
   return [...choices.values()]
+}
+
+/** Keep an app brush with a conflicting definition visible so its preview and Delete target agree. */
+export function brushLibraryRows(choices: BrushChoice[], library: BrushDef[]): { def: BrushDef; removable: boolean; shadowed: boolean }[] {
+  const byId = new Map(library.map(def => [def.id, def]))
+  const rows = choices.map(({ def }) => {
+    const stored = byId.get(def.id)
+    const removable = !!stored && (def === stored || sameBrush(def, stored))
+    if (removable) byId.delete(def.id)
+    return { def, removable, shadowed: false }
+  })
+  for (const def of byId.values()) rows.push({ def, removable: true, shadowed: true })
+  return rows
+}
+
+export function brushForDesign(design: Design, def: BrushDef): BrushDef {
+  const saved = new Map([...(design.brushes ?? [])].map(brush => [brush.id, brush]))
+  return brushWithFreeId(def, id => saved.get(id) ?? BUILTIN_BRUSHES.find(brush => brush.id === id))
 }
 
 export type LayerRow = {

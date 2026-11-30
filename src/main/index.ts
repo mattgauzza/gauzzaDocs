@@ -1,3 +1,4 @@
+import type { BrushImportOptions } from '../shared/design/brushes'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -522,7 +523,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   brushes: () => work('brushes'),
   saveBrush: (def: BrushDef) => work('saveBrush', [def]),
   removeBrush: (id: string) => work('removeBrush', [id]),
-  importBrush: (file: string, opts?: { pattern?: boolean }) => work('importBrush', [file, opts]),
+  importBrush: (file: string, opts?: BrushImportOptions) => work('importBrush', [file, opts]),
   /** Every installed font face ({ family, weight, style, postscript }), for a design's font picker. */
   fontFaces: () => work('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) for the kind's icon. */

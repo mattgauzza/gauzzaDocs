@@ -1,6 +1,7 @@
 import type { ArrangeDirection } from '../../../shared/design/arrange'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type FontSource, fontsFor, newFonts } from '../../../shared/design/fonts'
+import { sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
@@ -20,7 +21,7 @@ import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { ARRANGE_KEYS, brushChoices, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
+import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -242,7 +243,12 @@ export default function DesignEditor(props: EditorProps) {
   const [pencilSettings, setPencilSettings] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
   const [libraryBrushes, setLibraryBrushes] = useState<BrushDef[]>([])
   const choices = useMemo(() => brushChoices(file.design, libraryBrushes), [file.design.brushes, libraryBrushes])
-  const pencil = { ...pencilSettings, brush: choices.find(({ def }) => def.id === pencilSettings.brush?.id)?.def }
+  const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes), [choices, libraryBrushes])
+  const chosenBrush = pencilSettings.brush
+  const pencil = {
+    ...pencilSettings,
+    brush: chosenBrush && brushRows.find(({ def }) => def.id === chosenBrush.id && (def === chosenBrush || sameBrush(def, chosenBrush)))?.def
+  }
   const brushRead = useRef(0)
   const pictureInput = useRef<HTMLInputElement>(null)
   const svgInput = useRef<HTMLInputElement>(null)
@@ -506,7 +512,10 @@ export default function DesignEditor(props: EditorProps) {
     const paths = layers.filter(({ layer, locked }) => layer.type === 'path' && !locked)
     if (!paths.length) return
     void texts.end()
-    void userOps(board, paths.map(({ layer }) => ({ op: 'set', layer: layer.id, props: { brush } })))
+    void userOps(board, file => {
+      const usable = brushForDesign(file.design, brush)
+      return paths.map(({ layer }) => ({ op: 'set', layer: layer.id, props: { brush: usable } }))
+    })
   }
   const idsIn = (r: unknown): string[] => touched(r).filter(id => id !== selRef.current.board)
   const nudge = (dx: number, dy: number) => {
@@ -1571,9 +1580,8 @@ export default function DesignEditor(props: EditorProps) {
           <Library
             design={file.design}
             layers={picked}
-            brushes={choices}
-            libraryBrushes={libraryBrushes}
-            pencilBrush={pencil.brush?.id}
+            brushes={brushRows}
+            pencilBrush={pencil.brush}
             onBrush={chooseBrush}
             onImportBrush={(file, pattern) => void importBrush(file, pattern)}
             onDeleteBrush={id => void deleteBrush(id)}

@@ -21,7 +21,7 @@ import {
   moveAnchor, moveHandle, pathSegs, penPress, pointPress, renderedTransform, segmentAt, selectedPointOn, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
-import { drawTarget } from './layerRows'
+import { brushForDesign, drawTarget } from './layerRows'
 import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
 import { guideMoveAt } from './rulers'
@@ -1064,7 +1064,8 @@ export function Canvas(p: Props) {
       clear()
       if (points.length < 2 || length * P.zoom < 3) return
       const tolerance = Math.min(length, PENCIL_SMOOTHING[smoothing] / P.zoom)
-      const fitted = fitPencilPath(points, tolerance, toParent, brush)
+      const usable = brush && brushForDesign(pr.current.file.design, brush)
+      const fitted = fitPencilPath(points, tolerance, toParent, usable)
       if (!fitted) return
       const op: AgentOp = {
         op: 'add', type: 'path', ...(parent ? { parent } : {}),

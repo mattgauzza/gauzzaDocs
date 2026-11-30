@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, checkBrush, isBrushId, parseBrushFile } from '../../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
 import type { BrushDef } from '../../shared/design/types'
 import { HOME } from '../paths'
 
@@ -156,18 +156,27 @@ export async function removeLibraryBrush(id: string): Promise<void> {
   })
 }
 
-export async function importBrushFile(file: string, opts: { pattern?: boolean } = {}): Promise<{ brushes: BrushDef[]; notes: string[] }> {
+export async function importBrushFile(file: string, opts: BrushImportOptions = {}): Promise<{ brushes: BrushDef[]; notes: string[] }> {
   if (typeof file !== 'string' || !file) throw new Error('Choose a brush file.')
   const result = await parseBrushFile(file, await readBrushFile(file), opts)
   const brushes: BrushDef[] = []
-  for (const brush of result.brushes) {
-    try {
-      await saveLibraryBrush(brush)
-      brushes.push(brush)
-    } catch (error) {
-      result.notes.push(`Could not save brush "${brush.id}". ${error instanceof Error ? error.message : String(error)}`)
+  if (!result.brushes.length) return result
+  await mutate(async () => {
+    const stored = opts.replace ? [] : await listLibraryBrushes()
+    // Reserve stock IDs when available, but a legacy app copy owns the file and must be preserved.
+    const occupied = new Map([...BUILTIN_BRUSHES, ...stored].map(brush => [brush.id, brush]))
+    const isSvg = path.extname(file).toLowerCase() === '.svg'
+    for (const brush of result.brushes) {
+      const candidate = opts.replace ? brush : brushWithFreeId(brush, id => occupied.get(id), isSvg)
+      try {
+        await writeLibraryBrush(candidate)
+        occupied.set(candidate.id, candidate)
+        brushes.push(candidate)
+      } catch (error) {
+        result.notes.push(`Could not save brush "${candidate.id}". ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
-  }
+  })
   if (brushes.length !== result.brushes.length) {
     result.notes.push(`Saved ${brushes.length} of ${result.brushes.length} valid brushes.`)
   }

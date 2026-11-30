@@ -4,7 +4,7 @@ import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import type { BrushDef, Design, Layer, Paint } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
-import type { BrushChoice } from './layerRows'
+import type { brushLibraryRows } from './layerRows'
 
 /** A paint's color, with a style paint's own color; null for none or a gradient. */
 export function paintHex(design: Design, paint: Paint | null | undefined): string | null {
@@ -164,9 +164,8 @@ function BrushPreview({ def }: { def: BrushDef }) {
 
 interface LibraryProps {
   design: Design
-  brushes: BrushChoice[]
-  libraryBrushes: BrushDef[]
-  pencilBrush?: string
+  brushes: ReturnType<typeof brushLibraryRows>
+  pencilBrush?: BrushDef
   onBrush(def: BrushDef): void
   onImportBrush(file: File, pattern: boolean): void
   onDeleteBrush(id: string): void
@@ -189,7 +188,6 @@ export function Library(p: LibraryProps) {
   const { design, layers } = p
   const [pattern, setPattern] = useState(false)
   const brushInput = useRef<HTMLInputElement>(null)
-  const libraryIds = new Set(p.libraryBrushes.map(brush => brush.id))
   const colors = design.styles?.colors ?? []
   const texts = design.styles?.text ?? []
   const comps = design.components ?? []
@@ -229,19 +227,19 @@ export function Library(p: LibraryProps) {
     <>
       <section className="de-lib">
         <h4>Brushes</h4>
-        {p.brushes.map(({ def }) => (
-          <div className="de-lib-row" key={def.id}>
+        {p.brushes.map(({ def, removable, shadowed }) => (
+          <div className="de-lib-row" key={`${def.id}:${shadowed}`}>
             <button
               type="button"
               className="de-lib-name de-brush-choice"
-              aria-pressed={def.id === p.pencilBrush}
-              title={def.name}
+              aria-pressed={def === p.pencilBrush}
+              title={shadowed ? `${def.name} (library)` : def.name}
               onClick={() => p.onBrush(def)}
             >
               <BrushPreview def={def} />
-              <span>{def.name}</span>
+              <span>{def.name}{shadowed ? ' (library)' : ''}</span>
             </button>
-            {libraryIds.has(def.id) && (
+            {removable && (
               <button type="button" className="de-x" aria-label={`Delete ${def.name} from the brush library`} title="Delete from the brush library"
                 onClick={() => p.onDeleteBrush(def.id)}>
                 &times;

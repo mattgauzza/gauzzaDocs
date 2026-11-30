@@ -1,3 +1,4 @@
+import type { BrushImportOptions } from '../../shared/design/brushes'
 import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
 import type { Kind } from '../../shared/kinds'
 import type { Hunk } from '../../shared/diff'
@@ -133,7 +134,7 @@ export const api = {
   brushes: () => window.gd.call<BrushDef[]>('brushes'),
   saveBrush: (def: BrushDef) => window.gd.call<void>('saveBrush', def),
   removeBrush: (id: string) => window.gd.call<void>('removeBrush', id),
-  importBrush: (path: string, opts?: { pattern?: boolean }) =>
+  importBrush: (path: string, opts?: BrushImportOptions) =>
     window.gd.call<{ brushes: BrushDef[]; notes: string[] }>('importBrush', path, opts),
   /** Every installed font face by family, weight, style and PostScript name (the font picker). */
   fontFaces: () => window.gd.call<FontRef[]>('fontFaces'),

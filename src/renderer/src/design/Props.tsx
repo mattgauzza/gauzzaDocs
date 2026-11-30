@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { NO_BRUSH } from '../../../shared/design/brushes'
+import { NO_BRUSH, sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
@@ -611,22 +611,25 @@ function Choice(p: { label: string; title: string; value: string; options: [stri
   )
 }
 
-function BrushPick(p: { brushes: BrushChoice[]; value?: string; missing?: boolean; onPick(def?: BrushDef): void }) {
+function BrushPick(p: { brushes: BrushChoice[]; value?: string; alternate?: string; onPick(def?: BrushDef): void }) {
   const options: [string, string][] = [[NO_BRUSH, 'None']]
-  if (p.missing && p.value) options.push(['', `${p.value} (missing)`])
+  if (p.alternate) options.push(['', p.alternate])
   for (const { def } of p.brushes) options.push([def.id, def.name])
-  return <Choice label="Brush" title="Shape of the stroke" value={p.missing ? '' : p.value ?? NO_BRUSH}
+  return <Choice label="Brush" title="Shape of the stroke" value={p.alternate ? '' : p.value ?? NO_BRUSH}
     options={options} onPick={id => {
       if (id) p.onPick(p.brushes.find(({ def }) => def.id === id)?.def)
     }} />
 }
 
 function PencilProps({ settings, brushes, onChange }: { settings: PencilSettings; brushes: BrushChoice[]; onChange(settings: PencilSettings): void }) {
+  const brush = settings.brush
+  const alternate = brush && !brushes.some(({ def }) => def.id === brush.id && (def === brush || sameBrush(def, brush)))
+    ? `${brush.name} (library)` : undefined
   return (
     <section>
       <h4>Pencil</h4>
       <div className="de-grid">
-        <BrushPick brushes={brushes} value={settings.brush?.id} onPick={brush => onChange({ ...settings, brush })} />
+        <BrushPick brushes={brushes} value={brush?.id} alternate={alternate} onPick={brush => onChange({ ...settings, brush })} />
         <Num label="Size" name="Pencil size" title="Pencil size (1 to 200 px)" value={settings.size} suffix="px"
           onCommit={size => onChange({ ...settings, size: Math.max(1, Math.min(200, size)) })} />
         <Choice label="Smoothing" title="How closely the stroke follows what you draw" value={settings.smoothing}
@@ -726,7 +729,7 @@ function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart
           <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
-            {l.type === 'path' && <BrushPick brushes={brushes} value={brush} missing={!!brush && !brushed}
+            {l.type === 'path' && <BrushPick brushes={brushes} value={brush} alternate={brush && !brushed ? `${brush} (missing)` : undefined}
               onPick={def => set({ brush: def ?? NO_BRUSH })} />}
             <label className="de-num" title={brushed ? brushHint : 'Dash: the lengths of each dash and gap, like 4 2'}>
               <span>Dash</span>

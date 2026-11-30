@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, test } from 'node:test'
+import { BUILTIN_BRUSHES } from '../src/shared/design/brushes'
 import type { BrushDef } from '../src/shared/design/types'
 
 const home = process.env.GAUZZADOCS_HOME
@@ -90,6 +91,47 @@ test('SVG import passes through the pattern option', async () => {
   const result = await importBrushFile(input, { pattern: true })
   assert.equal(result.brushes[0]?.kind, 'pattern')
   assert.deepEqual((await listLibraryBrushes()).find(b => b.id === 'stamps'), result.brushes[0])
+})
+
+test('the same SVG can be imported concurrently as art and pattern and reimported without duplicates', async () => {
+  const { importBrushFile, listLibraryBrushes } = await library()
+  const input = path.join(home, 'leaf.svg')
+  await fs.promises.writeFile(input, '<svg viewBox="0 0 10 4"><rect width="10" height="4"/></svg>')
+  const [art, pattern] = await Promise.all([importBrushFile(input), importBrushFile(input, { pattern: true })])
+  assert.equal(art.brushes[0]?.kind, 'art')
+  assert.equal(pattern.brushes[0]?.kind, 'pattern')
+  assert.notEqual(art.brushes[0].id, pattern.brushes[0].id)
+  assert.notEqual(art.brushes[0].name, pattern.brushes[0].name)
+  assert.deepEqual((await importBrushFile(input)).brushes, art.brushes)
+  assert.deepEqual((await importBrushFile(input, { pattern: true })).brushes, pattern.brushes)
+  assert.deepEqual(new Set(await listLibraryBrushes()), new Set([art.brushes[0], pattern.brushes[0]]))
+})
+
+test('a stock filename imports under an available ID and explicit replacement stays available', async () => {
+  const { importBrushFile, listLibraryBrushes } = await library()
+  const input = path.join(home, 'taper.svg')
+  await fs.promises.writeFile(input, '<svg viewBox="0 0 10 4"><rect width="10" height="4"/></svg>')
+  const { brushes: [imported] } = await importBrushFile(input)
+  assert.notEqual(imported.id, 'taper')
+  assert.equal(imported.kind, 'art')
+  const replacement = { ...brush, id: imported.id, name: 'Updated brush' }
+  const gbrush = path.join(home, 'replacement.gbrush')
+  await fs.promises.writeFile(gbrush, JSON.stringify({ format: 1, brushes: [replacement] }))
+  assert.deepEqual((await importBrushFile(gbrush, { replace: true })).brushes, [replacement])
+  assert.deepEqual(await listLibraryBrushes(), [replacement])
+})
+
+test('importing an exact stock definition preserves a different app brush with its ID', async () => {
+  const { importBrushFile, listLibraryBrushes, saveLibraryBrush } = await library()
+  const stock = BUILTIN_BRUSHES[0]
+  const legacy = { ...brush, id: stock.id, name: 'Legacy ink' }
+  await saveLibraryBrush(legacy)
+  const input = path.join(home, 'stock.gbrush')
+  await fs.promises.writeFile(input, JSON.stringify({ format: 1, brushes: [stock] }))
+  const { brushes: [imported] } = await importBrushFile(input)
+  assert.notEqual(imported.id, stock.id)
+  assert.deepEqual({ ...imported, id: stock.id }, stock)
+  assert.deepEqual(new Set(await listLibraryBrushes()), new Set([legacy, imported]))
 })
 
 test('concurrent saves leave a whole replacement and no temporary files', async () => {

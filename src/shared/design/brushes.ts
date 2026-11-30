@@ -7,6 +7,7 @@ export const MAX_BRUSHES = 1000
 export const MAX_BRUSH_FILE = 1024 * 1024
 export const BRUSH_FILE_TOO_LARGE = 'A brush file can be at most 1 MB.'
 const MAX_FILE_BRUSHES = 100
+const MAX_BRUSH_ID = 64
 export const MAX_PRESSURE = 256
 export const MAX_BRUSH_PATH = 100_000
 export const BRUSH_PATH_TOO_LONG = 'Brush art needs valid SVG path data of at most 100,000 characters.'
@@ -27,7 +28,7 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const inRange = (v: unknown, min: number, max: number): v is number => finite(v) && v >= min && v <= max
 
-export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v !== NO_BRUSH && v.length >= 1 && v.length <= 64 && !/[^A-Za-z0-9_-]/.test(v)
+export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v !== NO_BRUSH && v.length >= 1 && v.length <= MAX_BRUSH_ID && !/[^A-Za-z0-9_-]/.test(v)
 
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
@@ -68,6 +69,25 @@ export function checkBrush(v: unknown): BrushDef | string {
 
 export function sameBrush(a: BrushDef, b: BrushDef): boolean {
   return JSON.stringify(checkBrush(a)) === JSON.stringify(checkBrush(b))
+}
+
+export interface BrushImportOptions { pattern?: boolean; replace?: boolean }
+
+/** Keep a conflicting definition under its own ID, reusing an identical copy if already present. */
+export function brushWithFreeId(def: BrushDef, lookup: (id: string) => BrushDef | undefined, nameVariant = false): BrushDef {
+  let candidate = def
+  for (let attempt = 1; ; attempt++) {
+    const other = lookup(candidate.id)
+    if (!other || other === candidate || sameBrush(other, candidate)) return candidate
+    const number = attempt === 1 ? '' : ` ${attempt}`
+    const nameSuffix = ` (${def.kind}${number})`
+    const idSuffix = `-${def.kind}${number.replace(' ', '-')}`
+    candidate = {
+      ...def,
+      id: def.id.slice(0, MAX_BRUSH_ID - idSuffix.length) + idSuffix,
+      name: nameVariant ? def.name.slice(0, 1000 - nameSuffix.length) + nameSuffix : def.name
+    }
+  }
 }
 
 function visibleFill(paint: Paint | null | undefined): boolean {

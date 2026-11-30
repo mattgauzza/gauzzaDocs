@@ -4,7 +4,7 @@ import { BUILTIN_BRUSHES } from '../src/shared/design/brushes'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { ARRANGE_KEYS, brushChoices, canDropBelow, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, canDropBelow, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
 import { hitTest } from '../src/renderer/src/design/selection'
 
 test('brush choices put design definitions last and prefer them over stock and library copies', () => {
@@ -18,6 +18,27 @@ test('brush choices put design definitions last and prefer them over stock and l
     { def: leaf, source: 'library' },
     { def: taper, source: 'design' }
   ])
+})
+
+test('brush library rows give each shadowed app definition its own preview and delete target', () => {
+  const taper = BUILTIN_BRUSHES.find(brush => brush.id === 'taper')!
+  const appTaper = { ...taper, name: 'App taper' }
+  const leaf = { ...taper, id: 'leaf', name: 'Design leaf' }
+  const appLeaf = { ...leaf, name: 'App leaf' }
+  const workshop = { ...taper, id: 'workshop', name: 'Workshop' }
+  const design = { ...newDesign('logo'), brushes: [leaf, workshop] }
+  const rows = brushLibraryRows(brushChoices(design, [appTaper, appLeaf, workshop]), [appTaper, appLeaf, workshop])
+  assert.deepEqual(rows.filter(row => ['taper', 'leaf', 'workshop'].includes(row.def.id)), [
+    { def: taper, removable: false, shadowed: false },
+    { def: leaf, removable: false, shadowed: false },
+    { def: workshop, removable: true, shadowed: false },
+    { def: appTaper, removable: true, shadowed: true },
+    { def: appLeaf, removable: true, shadowed: true }
+  ])
+  const usable = brushForDesign(design, appLeaf)
+  assert.notEqual(usable.id, appLeaf.id)
+  assert.deepEqual({ ...usable, id: appLeaf.id }, appLeaf)
+  assert.deepEqual(brushForDesign({ ...design, brushes: [...design.brushes, usable] }, appLeaf), usable)
 })
 
 const layer: Layer = {
