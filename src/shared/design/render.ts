@@ -1,3 +1,4 @@
+import { layerAt, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
@@ -124,7 +125,7 @@ function mappedBox(b: Box, m: Matrix): Box {
 /** The layers a connector's ends are looked for in (the artboard's, or a component's root), indexed on first use. */
 interface Ends { layers: Layer[]; index?: Map<string, Layer> }
 interface Ctx {
-  design: Design; opts: RenderOptions; defs: string[]; ids: Map<string, number>
+  design: Design; board: Artboard; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
   paints: Map<string, { sig: string; id: string }>
   lastBrush?: { layer: Layer; outline: string | undefined }
@@ -745,9 +746,17 @@ function withOverride(l: Layer, o: Override | undefined): Layer {
   return out
 }
 
-const offstage = (l: Layer, s: number | undefined): boolean =>
-  s !== undefined && !!l.timing &&
-  ((typeof l.timing.start === 'number' && s < l.timing.start) || (typeof l.timing.end === 'number' && s >= l.timing.end))
+function motionOf(ctx: Ctx, l: Layer): Motion | undefined {
+  const { seconds } = ctx.opts
+  if (typeof seconds === 'number' && l.timing) return layerAt(l, seconds, ctx.board)
+}
+
+function drawnTransform(l: Layer, motion?: Motion): string {
+  const own = transformOf(l)
+  if (!motion?.matrix) return own
+  const matrix = `matrix(${motion.matrix.map(v => n(v, 8)).join(' ')})`
+  return own ? `${matrix} ${own}` : matrix
+}
 
 /** The opening attributes every layer group carries: id, name and Inkscape label (the name cut at 1,000 characters). */
 const layerAttrs = (ctx: Ctx, key: string, name: unknown): string => {
@@ -784,9 +793,12 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
   }
   try {
     if (typeof src.id !== 'string') throw new Error('a layer without an id')
-    const o = overrideIn(scope, src.id)
+    const motion = motionOf(ctx, src)
+    const override = overrideIn(scope, src.id)
+    const fill = src.type === 'connector' ? undefined : motion?.fill
+    const o: Override | undefined = fill === undefined ? override : { ...override, fill: { type: 'color', color: fill } }
     const l = withOverride(src, o)
-    const hidden = !l.visible || offstage(l, ctx.opts.seconds)
+    const hidden = !l.visible || motion?.hidden
     if (hidden && ctx.opts.mode === 'raster') return ''
     const key = safeId(scope.prefix + l.id)
     if (key.length > MAX_KEY) throw new Error('an id too long to draw with')
@@ -800,10 +812,10 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
       if (back) include(scope.extent, mappedBox(picture.box, back))
       return svg
     }
-    const opacity = Math.min(1, Math.max(0, fin(l.opacity, 1)))
+    const opacity = Math.min(1, Math.max(0, fin(l.opacity, 1) * (motion?.opacity ?? 1)))
     if (opacity < 1) a += ` opacity="${n(opacity, 3)}"`
     if (BLENDS.has(l.blend)) a += ` style="mix-blend-mode:${l.blend}"`
-    const tf = l.type === 'connector' ? '' : transformOf(l)
+    const tf = l.type === 'connector' ? '' : drawnTransform(l, motion)
     if (tf) a += ` transform="${tf}"`
     const overrideText = typeof o?.text === 'string' ? o.text : undefined
     const least = leastSize(ctx, l, overrideText)
@@ -812,14 +824,19 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     const pts = l.type === 'connector' ? connectorPath(ctx.design, EMPTY_BOARD, l, endsIndex(scope.ends)) : []
     const container = l.type === 'group' || l.type === 'instance'
     const soft = l.type === 'group' && l.clip && (l.maskMode === 'luminance' || l.maskMode === 'alpha')
-    const tracked: Extent | undefined = container && (scope.extent || (soft && hasEffects(l))) ? {} : undefined
+    const timed = typeof ctx.opts.seconds === 'number'
+    const tracked: Extent | undefined = container && (scope.extent || ((soft || timed) && hasEffects(l))) ? {} : undefined
+    const matrix = () => parseTransform(tf) ?? IDENTITY
+    const inside = l.type === 'group'
+      ? { ...scope, at: mul(scope.at, motion?.matrix ? matrix() : ownMatrix(l)) }
+      : scope
     let leafExtent: Box | undefined
     const drawnExtent = () => container ? tracked?.box : (leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts))
     // A tracked container's filter needs the ink its children actually drew, in this container's space.
-    const trackedBody = tracked ? content(ctx, l, key, { ...scope, extent: tracked }, o, pts) : undefined
+    const trackedBody = tracked ? content(ctx, l, key, { ...inside, extent: tracked }, o, pts) : undefined
     const fid = filterFor(ctx, l, key, () => (tracked || scope.extent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts))
     if (fid) a += ` filter="url(#${fid})"`
-    const inner = trackedBody ?? content(ctx, l, key, scope, o, pts)
+    const inner = trackedBody ?? content(ctx, l, key, inside, o, pts)
     // a group's or instance's layers paid for themselves; anything else pays for what it drew beyond its least, or
     // gets back what it was charged and didn't write
     if (l.type !== 'group' && l.type !== 'instance') {
@@ -829,7 +846,7 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     if (scope.extent && !hidden && inner) {
       const b = drawnExtent()
       // The rendered transform rounds its pivot, rotation and scale separately.
-      if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, parseTransform(tf) ?? IDENTITY))
+      if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, matrix()))
     }
     return `<g ${a}>${inner}</g>`
   } catch (e) {
@@ -1055,12 +1072,13 @@ function imageEl(ctx: Ctx, asset: unknown, fit: string | undefined, b: Box): str
  * Children in order. With `clip`, the first visible mask slot supplies the hard clip geometry or the soft mask paint.
  */
 function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Scope): string {
-  const inner: Scope = { ...scope, top: false, at: mul(scope.at, ownMatrix(g)) }
+  const inner: Scope = { ...scope, top: false }
   const kids = Array.isArray(g.children) ? g.children : []
   const first = kids[0]
   const maskOverride = g.clip && kids.length > 1 ? overrideIn(scope, first.id) : undefined
   const mask = g.clip && kids.length > 1 ? withOverride(first, maskOverride) : null
-  if (mask?.visible) {
+  const motion = mask?.visible ? motionOf(ctx, mask) : undefined
+  if (mask?.visible && !motion?.hidden) {
     if (g.maskMode === 'luminance' || g.maskMode === 'alpha') {
       return softMaskSvg(ctx, g, key, inner, first, kids.slice(1))
     }
@@ -1069,7 +1087,7 @@ function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Sc
     const least = clipLeast(ctx, mask, typeof maskOverride?.text === 'string' ? maskOverride.text : undefined)
     if (!spend(ctx, least)) throw new OverBudget('The clip mask does not fit.')
     ctx.room = MAX_RENDER_OUTPUT - ctx.used + least
-    const holder = `<g ${layerAttrs(ctx, maskKey, mask.name)}><clipPath id="${id}">${clipShape(ctx, mask, maskKey, scope)}</clipPath></g>`
+    const holder = `<g ${layerAttrs(ctx, maskKey, mask.name)}><clipPath id="${id}">${clipShape(ctx, mask, maskKey, scope, motion)}</clipPath></g>`
     if (holder.length < least) ctx.used -= least - holder.length
     else if (!spend(ctx, holder.length - least)) throw new OverBudget('The clip mask does not fit.')
     ctx.paintings++ // the clip path is painted once, for the group that uses it
@@ -1093,7 +1111,6 @@ const INVERT_MATRIX = '-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0'
 function softMaskSvg(
   ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Scope, mask: Layer, kids: Layer[]
 ): string {
-  if (offstage(mask, ctx.opts.seconds)) return kids.map(l => renderLayer(ctx, l, scope)).join('')
   const id = nextId(ctx, 'm', key)
   const maskExtent: Extent = {}
   const maskPaint = renderLayer(ctx, mask, { ...scope, extent: maskExtent })
@@ -1134,8 +1151,8 @@ function softMaskSvg(
 }
 
 /** A layer as clip geometry: shapes and text outlines as they are, anything else as its box. */
-function clipShape(ctx: Ctx, l: Layer, key: string, scope: Scope): string {
-  const tf = transformOf(l)
+function clipShape(ctx: Ctx, l: Layer, key: string, scope: Scope, motion?: Motion): string {
+  const tf = drawnTransform(l, l.type === 'connector' ? undefined : motion)
   if (l.type === 'rect' || l.type === 'ellipse' || l.type === 'path') return shapeEl(ctx, l, key, false, tf)
   const t = tf ? ` transform="${tf}"` : ''
   if (l.type === 'text') {
@@ -1262,9 +1279,9 @@ function labelParts(ctx: Ctx, key: string, label: string, [mx, my]: Point, hex: 
   return { layer, fonts, rect: { x: mx - w / 2, y: my - h / 2, w, h } }
 }
 
-function newCtx(design: Design, opts: RenderOptions): Ctx {
+function newCtx(design: Design, board: Artboard, opts: RenderOptions): Ctx {
   return {
-    design, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
+    design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
     svgCache: inlineCaches(), listed: new Set(), compEnds: new Map(), room: MAX_RENDER_OUTPUT, failed: new Map(),
     escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts)
   }
@@ -1292,7 +1309,7 @@ function background(ctx: Ctx, board: Artboard, W: string, H: string): string {
  */
 export function designToSvg(design: Design, artboardId: string, opts: RenderOptions): string {
   const board = artboardOf(design, artboardId)
-  const ctx = newCtx(design, opts)
+  const ctx = newCtx(design, board, opts)
   const W = n(fin(board.width, 0))
   const H = n(fin(board.height, 0))
   let vb = opts.viewBox
@@ -1307,19 +1324,22 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
     if (chain) {
       const layer = chain[chain.length - 1]
       const groups = chain.slice(0, -1)
-      const at = groups.reduce((m, g) => mul(m, ownMatrix(g)), IDENTITY)
+      const transforms = groups.map(g => {
+        const motion = motionOf(ctx, g)
+        return { g, tf: drawnTransform(g, motion), moving: !!motion?.matrix }
+      })
+      const at = transforms.reduce((m, { g, tf, moving }) => mul(m, moving ? parseTransform(tf) ?? IDENTITY : ownMatrix(g)), IDENTITY)
       const extent: Extent | undefined = opts.fitRaster ? {} : undefined
       body = renderLayer(ctx, layer, { ...scope, top: !groups.length, at, extent })
       if (opts.fitRaster) {
-        const serialized = groups.reduce((m, g) => mul(m, parseTransform(transformOf(g)) ?? IDENTITY), IDENTITY)
+        const serialized = transforms.reduce((m, { tf }) => mul(m, parseTransform(tf) ?? IDENTITY), IDENTITY)
         const ink = extent?.box && intersectBoxes(mappedBox(extent.box, serialized), { x: 0, y: 0, w: board.width, h: board.height })
         vb = rasterFrame(ink ?? { x: 0, y: 0, w: 0, h: 0 })
         const fitted = opts.fitRaster(vb, serialized)
         if (!fitted) return ''
         size = fitted
       }
-      for (const g of [...groups].reverse()) {
-        const tf = transformOf(g)
+      for (const { tf } of transforms.reverse()) {
         if (tf) body = `<g transform="${tf}">${body}</g>`
       }
     } else body = ''
@@ -1372,7 +1392,7 @@ export function ownMatrix(l: Layer): Matrix {
  * only and viewBox) cuts nothing off. Its id is looked for on the artboard; one that isn't there counts as at the top.
  */
 export function rasterBox(design: Design, board: Artboard, layer: Layer, fonts: FontSource): Box {
-  const ctx = newCtx(design, { fonts, assets: {}, mode: 'raster' })
+  const ctx = newCtx(design, board, { fonts, assets: {}, mode: 'raster' })
   const pts = layer.type === 'connector' ? connectorPath(design, EMPTY_BOARD, layer, layerIndex(board.layers)) : []
   const area = grow(extentOf(ctx, layer, undefined, pts), effectReach(layer))
   const groups = (chainTo(board.layers, layer.id) ?? [layer]).slice(0, -1)
@@ -1396,7 +1416,7 @@ export function layerToSvg(design: Design, layer: Layer, opts: RenderOptions): s
       break
     }
   }
-  const ctx = newCtx(design, opts)
+  const ctx = newCtx(design, board, opts)
   const out = renderLayer(ctx, layer, { prefix: '', overrides: [], top, ends: { layers: board.layers }, comps: [], at: IDENTITY })
   if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
   if (!out || !ctx.defs.length) return out

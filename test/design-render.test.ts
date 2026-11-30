@@ -6,11 +6,13 @@ import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
 import { connectorPath, designToSvg, layerToSvg } from '../src/shared/design/render'
 import { cornerRadii, shapePath } from '../src/shared/design/shapes'
-import { parsePath, pathBounds } from '../src/shared/design/path'
+import { IDENTITY, apply, mul, parsePath, parseTransform, pathBounds } from '../src/shared/design/path'
 import { trimPath, trimPoints } from '../src/shared/design/arrows'
 import { cleanSvg } from '../src/shared/design/svgClean'
 import { cleanText, decorations, layoutText, num, shownText, textOutlines, textPaths, textReport } from '../src/shared/design/text'
 import type { Component, Design, FontRef, Layer, TextLayer, TextRun } from '../src/shared/design/types'
+
+import { animatedDesign } from './fixtures/animated'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const LIB: FontRef = { family: 'Liberation Sans', weight: 400, style: 'normal' }
@@ -193,6 +195,7 @@ test('a layer outside its timing window is hidden at that time', async () => {
   assert.ok(!at(1).includes('l-r1'))
   assert.ok(at(3).includes('l-r1'))
   assert.ok(!at(4).includes('l-r1'))
+  assert.ok(!at(5).includes('l-r1'))
 })
 
 test('a clipping group clips the rest to its first child, which keeps its group but is not drawn', async () => {
@@ -1124,4 +1127,140 @@ test('guides and a layout grid never draw: an artboard exports byte for byte wha
     const b = designToSvg(aided, aided.artboards[0].id, { fonts, assets: {}, mode })
     assert.equal(b, a, `${mode} draws the same`)
   }
+})
+
+test('animated designs at rest preserve the previous SVG bytes', async () => {
+  const d = animatedDesign()
+  const svg = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'export' })
+  assert.equal(svg,
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ' +
+    'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1080" height="1080" viewBox="0 0 1080 1080">' +
+    '<rect width="1080" height="1080" fill="#ffffff"/>' +
+    '<g id="l-title" data-name="Title" inkscape:label="Title" inkscape:groupmode="layer"><text xml:space="preserve">' +
+    '<tspan x="0" y="10.86" font-family="Liberation Sans" font-size="12" fill="#000000">Hello big world</tspan></text></g>' +
+    '<g id="l-box" data-name="Box" inkscape:label="Box" inkscape:groupmode="layer">' +
+    '<rect x="0" y="0" width="100" height="30" fill="#ff0000"/></g></svg>')
+})
+
+test('timed drawing prepends motion to the base transform and multiplies base opacity', async () => {
+  const d = animatedDesign()
+  const layer = d.artboards[0].layers[1]
+  layer.rotation = 90
+  layer.opacity = 0.8
+  const opts = { fonts: await fontsOf(d), assets: {}, mode: 'raster' as const }
+  const atRest = byId(parse(designToSvg(d, d.artboards[0].id, opts)), 'l-box')!
+  const atOne = byId(parse(designToSvg(d, d.artboards[0].id, { ...opts, seconds: 1 })), 'l-box')!
+  assert.equal(atOne.getAttribute('transform'), 'matrix(1 0 0 1 10 0) ' + atRest.getAttribute('transform'))
+  assert.equal(atOne.getAttribute('opacity'), '0.775')
+})
+
+test('a group x track shifts the drawn bounds of its child', async () => {
+  const d = designOf({
+    ...base, ...box(0, 0, 150, 80), id: 'moving', name: 'Moving', type: 'group', children: [rect('child', 'Child')],
+    timing: { tracks: [{ prop: 'x', keys: [{ at: 0, value: 0, ease: 'linear' }, { at: 2, value: 60 }] }] }
+  })
+  const opts = { fonts: await fontsOf(d), assets: {}, mode: 'raster' as const }
+  const drawn = (seconds?: number) => {
+    const doc = parse(designToSvg(d, d.artboards[0].id, { ...opts, seconds }))
+    const child = byId(doc, 'l-child')!.getElementsByTagName('rect')[0]
+    let at = IDENTITY
+    for (let el: Element | null = child; el && el.tagName !== 'svg'; el = el.parentNode as Element | null) {
+      at = mul(parseTransform(el.getAttribute('transform') ?? '') ?? IDENTITY, at)
+    }
+    const x = Number(child.getAttribute('x'))
+    const y = Number(child.getAttribute('y'))
+    return [apply(at, x, y), apply(at, x + Number(child.getAttribute('width')), y + Number(child.getAttribute('height')))]
+  }
+  assert.deepEqual(drawn(), [[10, 10], [110, 60]])
+  assert.deepEqual(drawn(1), [[40, 10], [140, 60]])
+})
+
+test('an animated instance and its component compose motion with instance placement', async () => {
+  const d = designOf({
+    ...base, ...box(100, 200, 200, 100), id: 'instance', name: 'Instance', type: 'instance', component: 'component', overrides: {},
+    timing: { tracks: [{ prop: 'x', keys: [{ at: 0, value: 30 }] }] }
+  })
+  d.components = [{ id: 'component', name: 'Component', root: {
+    ...base, ...box(0, 0, 100, 50), id: 'root', name: 'Root', type: 'group', children: [rect('child', 'Child')],
+    timing: { tracks: [{ prop: 'y', keys: [{ at: 0, value: 10 }] }] }
+  } }]
+  const doc = parse(designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'raster', seconds: 0 }))
+  const el = byId(doc, 'l-instance-root')!
+  const componentMotion = parseTransform(el.getAttribute('transform') ?? '') ?? IDENTITY
+  const placement = parseTransform((el.parentNode as Element).getAttribute('transform') ?? '') ?? IDENTITY
+  const instanceMotion = parseTransform(byId(doc, 'l-instance')!.getAttribute('transform') ?? '') ?? IDENTITY
+  assert.deepEqual(apply(mul(instanceMotion, mul(placement, componentMotion)), 0, 0), [130, 220])
+})
+
+test('timed text fill replaces run colors and the instance paint override', async () => {
+  const title = text('title', [
+    { text: 'Color ', font: LIB, size: 24, color: { type: 'color', color: '#aa0000' } },
+    { text: 'track', font: LIB, size: 32, color: { type: 'color', color: '#0000aa' } }
+  ], { timing: { tracks: [{ prop: 'fill', keys: [{ at: 0, value: '#00aaaa' }] }] } })
+  const d = designOf({
+    ...base, ...box(0, 0, 300, 400), id: 'instance', name: 'Instance', type: 'instance', component: 'component',
+    overrides: { title: { fill: { type: 'color', color: '#aaaa00' } } }
+  })
+  d.components = [{ id: 'component', name: 'Component', root: {
+    ...base, ...box(0, 0, 300, 400), id: 'root', name: 'Root', type: 'group', children: [title]
+  } }]
+  const fonts = await fontsOf(d)
+  for (const mode of ['raster', 'export'] as const) {
+    const doc = parse(designToSvg(d, d.artboards[0].id, { fonts, assets: {}, mode, seconds: 0 }))
+    const paints = byId(doc, 'l-instance-title')!.getElementsByTagName(mode === 'raster' ? 'path' : 'tspan')
+    const filled = Array.from(paints).filter(el => mode === 'raster' || el.hasAttribute('font-family'))
+    assert.ok(filled.length >= 2)
+    for (const item of filled) assert.equal(item.getAttribute('fill'), '#00aaaa')
+  }
+})
+
+test('connector tracks fade the static route even when its endpoint moves', async () => {
+  const a = rect('a', 'A', { timing: { tracks: [{ prop: 'x', keys: [{ at: 0, value: 100 }] }] } })
+  const b = rect('b', 'B', box(250, 50, 50, 50))
+  const connector: Layer = {
+    ...base, ...box(0, 0, 0, 0), id: 'link', name: 'Link', type: 'connector',
+    from: { layer: 'a' }, to: { layer: 'b' }, route: 'straight', arrow: 'none', opacity: 0.8,
+    timing: { tracks: [
+      { prop: 'x', keys: [{ at: 0, value: 50 }] }, { prop: 'opacity', keys: [{ at: 0, value: 0.5 }] }
+    ] }
+  }
+  const d = designOf(a, b, connector)
+  const opts = { fonts: await fontsOf(d), assets: {}, mode: 'raster' as const }
+  const link = (seconds?: number) => byId(parse(designToSvg(d, d.artboards[0].id, { ...opts, seconds })), 'l-link')!
+  const atTime = link(0)
+  assert.ok(!atTime.hasAttribute('transform'))
+  const points = atTime.getElementsByTagName('polyline')[0].getAttribute('points')
+  assert.equal(points, link().getElementsByTagName('polyline')[0].getAttribute('points'))
+  assert.equal(atTime.getAttribute('opacity'), '0.4')
+})
+
+test('animated child ink stays within its group filter region', async () => {
+  const child = rect('child', 'Child', { timing: { tracks: [{ prop: 'x', keys: [{ at: 0, value: 200 }] }] } })
+  const d = designOf({ ...base, ...box(0, 0, 150, 80), id: 'group', name: 'Group', type: 'group', blur: 2, children: [child] })
+  const svg = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'raster', seconds: 0 })
+  const filter = parse(svg).getElementsByTagName('filter')[0]
+  assert.ok(Number(filter.getAttribute('x')) + Number(filter.getAttribute('width')) >= 316)
+})
+
+test('animated hard clip geometry moves and stops clipping when its mask leaves', async () => {
+  const mask = rect('mask', 'Mask', { timing: { end: 2, tracks: [{ prop: 'x', keys: [{ at: 0, value: 20 }] }] } })
+  const d = designOf({ ...base, ...box(0, 0, 150, 80), id: 'group', name: 'Group', type: 'group', clip: true,
+    children: [mask, rect('child', 'Child')] })
+  const opts = { fonts: await fontsOf(d), assets: {}, mode: 'raster' as const }
+  const at = (seconds: number) => parse(designToSvg(d, d.artboards[0].id, { ...opts, seconds }))
+  assert.equal(at(0).getElementsByTagName('clipPath')[0].getElementsByTagName('rect')[0].getAttribute('transform'),
+    'matrix(1 0 0 1 20 0)')
+  assert.equal(at(2).getElementsByTagName('clipPath').length, 0)
+  assert.ok(byId(at(2), 'l-child'))
+})
+
+test('fitting an isolated child includes its ancestor motion', async () => {
+  const d = designOf({
+    ...base, ...box(0, 0, 150, 80), id: 'group', name: 'Group', type: 'group', children: [rect('child', 'Child')],
+    timing: { tracks: [{ prop: 'x', keys: [{ at: 0, value: 30 }] }] }
+  })
+  const svg = designToSvg(d, d.artboards[0].id, { fonts: await fontsOf(d), assets: {}, mode: 'raster', seconds: 0,
+    only: 'child', fitRaster: (b) => ({ width: b.w, height: b.h }) })
+  assert.equal(parse(svg).documentElement!.getAttribute('viewBox'), '40 10 100 50')
+  assert.match(svg, /<g transform="matrix\(1 0 0 1 30 0\)">/)
 })

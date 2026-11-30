@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { animationLength, ease, effectState, frameTimes, layerAt, sample } from '../src/shared/design/animate'
 import { apply } from '../src/shared/design/path'
+import { designToSvg, layerToSvg } from '../src/shared/design/render'
 import type { Artboard, Layer, Timing, Track } from '../src/shared/design/types'
 
 import { validateDesign } from '../src/shared/design/validate'
@@ -134,4 +135,16 @@ test('frame times exclude the duration and always include frame zero', () => {
   assert.deepEqual(frameTimes(1, 4), [0, 0.25, 0.5, 0.75])
   assert.deepEqual(frameTimes(0.6, 4), [0, 0.25, 0.5])
   assert.deepEqual(frameTimes(0, 4), [0])
+})
+
+test('a timed entrance measures travel on the artboard being drawn', () => {
+  const d = animatedDesign()
+  const layer = rect({ in: 'rise' })
+  const other = { ...board, id: 'other', width: 600, height: 200, layers: [layer] }
+  d.artboards.push(other)
+  const fallback = { family: 'sans-serif', font: null }
+  const opts = { fonts: { fallback, get: () => fallback }, assets: {}, mode: 'raster' as const, seconds: 0 }
+  const motion = /transform="matrix\(1 0 0 1 0 16\)"/
+  assert.match(designToSvg(d, other.id, opts), motion)
+  assert.match(layerToSvg(d, layer, opts), motion)
 })
