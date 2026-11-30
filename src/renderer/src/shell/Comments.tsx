@@ -4,6 +4,7 @@ import { type Listener, type Thread, api, when } from '../lib'
 import { Icon } from './icons'
 import { usePanelSize } from './resize'
 import { JoinChip } from './JoinChip'
+import { CommentDraftImages, CommentImages, useCommentImages } from './CommentImages'
 import { agentColor } from '../../../shared/agentColors'
 import { markSeen, useNeedsYou } from './needsYou'
 
@@ -53,6 +54,7 @@ export function CommentsPanel(props: {
   const [threads, setThreads] = useState<Thread[]>([])
   const [showResolved, setShowResolved] = useState(false)
   const [draft, setDraft] = useState('')
+  const images = useCommentImages()
   const [quote, setQuote] = useState(props.draftQuote)
   // goes with the quote: dropping the quote comments on the whole file
   const [anchor, setAnchor] = useState(props.draftAnchor)
@@ -105,8 +107,8 @@ export function CommentsPanel(props: {
 
   const listening = props.listeners.filter(l => !l.path || l.path.toLowerCase() === props.path.toLowerCase())
   const add = async () => {
-    if (!draft.trim()) return
-    await api.commentAdd(props.path, { text: draft, quote: quote || undefined, anchor: quote ? anchor : undefined })
+    if (!draft.trim() && !images.files.length) return
+    if (!await images.submit(screenshots => api.commentAdd(props.path, { text: draft, quote: quote || undefined, anchor: quote ? anchor : undefined, images: screenshots }))) return
     setDraft('')
     setQuote('')
     setAnchor(undefined)
@@ -154,14 +156,21 @@ export function CommentsPanel(props: {
           ref={box}
           rows={2}
           value={draft}
+          disabled={images.sending}
           placeholder={quote ? 'Comment on the selection… (Ctrl+Enter)' : 'Comment, or ask the agent for a change… (Ctrl+Enter)'}
           onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && add()}
+          onPaste={images.paste}
+          onKeyDown={e => {
+            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+            e.preventDefault()
+            void add()
+          }}
         />
-        {draft.trim() && (
+        <CommentDraftImages draft={images} />
+        {(draft.trim() || images.files.length > 0) && (
           <div className="cm-actions">
-            <button className="btn sm" onClick={() => (setDraft(''), setQuote(''))}>Cancel</button>
-            <button className="btn sm primary" onClick={add}>Comment</button>
+            <button className="btn sm" disabled={images.sending} onClick={() => (setDraft(''), setQuote(''), setAnchor(undefined), images.clear())}>Cancel</button>
+            <button className="btn sm primary" disabled={images.sending} onClick={add}>Comment</button>
           </div>
         )}
       </div>
@@ -186,10 +195,11 @@ function Avatar({ name, by }: { name: string; by: 'user' | 'agent' }) {
 
 function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread; path: string; fresh: Set<string>; needsYou: boolean; onChange(): void; onPick?(t: Thread): void }) {
   const [reply, setReply] = useState('')
+  const images = useCommentImages()
   const [open, setOpen] = useState(false)
   const send = async () => {
-    if (!reply.trim()) return
-    await api.commentReply(path, t.id, reply)
+    if (!reply.trim() && !images.files.length) return
+    if (!await images.submit(screenshots => api.commentReply(path, t.id, reply, screenshots))) return
     setReply('')
     onChange()
   }
@@ -217,21 +227,29 @@ function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread;
         )}
       </div>
       {t.quote && <blockquote className="cm-quote">{t.quote.length > 240 ? t.quote.slice(0, 240) + '…' : t.quote}</blockquote>}
-      <p className="cm-text">{t.text}</p>
+      {t.text && <p className="cm-text">{t.text}</p>}
+      <CommentImages path={path} images={t.images} />
       {t.replies.map(r => (
         <div key={r.id} style={r.by === 'agent' ? { ['--agent' as string]: agentColor(r.author) } : undefined} className={`cm-reply${isFresh(r.id) ? ' fresh' : ''}`}>
           <div className="cm-head">
             <Avatar name={r.author} by={r.by} />
             <div className="grow"><b>{r.author}</b>{r.by === 'agent' && <span className="cm-badge">agent</span>} <span className="muted small">{when(r.created)}</span></div>
           </div>
-          <p className="cm-text">{r.text}</p>
+          {r.text && <p className="cm-text">{r.text}</p>}
+          <CommentImages path={path} images={r.images} />
         </div>
       ))}
       {(open || t.replies.length > 0) && !t.resolved && (
         <div className="cm-reply-box" onClick={e => e.stopPropagation()}>
-          <textarea rows={1} placeholder="Reply… (Ctrl+Enter)" value={reply} onChange={e => setReply(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && send()} />
-          {reply.trim() && <button className="btn sm primary" onClick={send}>Reply</button>}
+          <textarea rows={1} placeholder="Reply… (Ctrl+Enter)" value={reply} disabled={images.sending}
+            onChange={e => setReply(e.target.value)} onPaste={images.paste}
+            onKeyDown={e => {
+              if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+              e.preventDefault()
+              void send()
+            }} />
+          <CommentDraftImages draft={images} />
+          {(reply.trim() || images.files.length > 0) && <button className="btn sm primary" disabled={images.sending} onClick={send}>Reply</button>}
         </div>
       )}
     </div>

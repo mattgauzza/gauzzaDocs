@@ -1,11 +1,12 @@
 import type { BrushImportOptions } from '../../shared/design/brushes'
 import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
 import type { Kind } from '../../shared/kinds'
+import type { CommentImage, CommentImageInput } from '../../shared/commentImages'
 import type { Hunk } from '../../shared/diff'
 import type { BrushDef, DesignFile, ElkGraph, FontRef } from '../../shared/design/types'
 
 /** Mirrors src/core/comments.ts (kept here so the window does not import Node code). */
-export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number }
+export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number; images?: CommentImage[] }
 export interface Thread extends Reply {
   quote?: string
   anchor?: CommentAnchor
@@ -90,8 +91,9 @@ export const api = {
   setInstructions: (path: string | null, text: string) => window.gd.call<number>('setInstructions', path, text),
   userName: () => window.gd.call<string>('userName'),
   commentsList: (path: string, all = false) => window.gd.call<Thread[]>('commentsList', path, all),
-  commentAdd: (path: string, c: { text: string; quote?: string; anchor?: Thread['anchor'] }) => window.gd.call<Thread>('commentAdd', path, c),
-  commentReply: (path: string, id: string, text: string) => window.gd.call('commentReply', path, id, text),
+  commentAdd: (path: string, c: { text: string; quote?: string; anchor?: Thread['anchor']; images?: CommentImageInput[] }) => window.gd.call<Thread>('commentAdd', path, c),
+  commentReply: (path: string, id: string, text: string, images?: CommentImageInput[]) => window.gd.call('commentReply', path, id, text, images),
+  commentImage: (path: string, id: string) => window.gd.call<CommentImageInput>('commentImage', path, id),
   commentResolve: (path: string, id: string, resolved: boolean) => window.gd.call('commentResolve', path, id, resolved),
   commentDelete: (path: string, id: string) => window.gd.call('commentDelete', path, id),
   listeners: () => window.gd.call<Listener[]>('listeners'),

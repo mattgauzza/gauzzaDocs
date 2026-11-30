@@ -878,16 +878,17 @@ const api: Record<string, (...a: any[]) => unknown> = {
   pluginsSetEnabled: (id: string, on: boolean) => work('pluginsSetEnabled', [id, on]),
   // Comments made in the window are the person's.
   commentsList: (file: string, all?: boolean) => comments.list(file, { all }),
-  commentAdd: (file: string, c: { text: string; quote?: string; anchor?: comments.Thread['anchor'] }) => {
+  commentAdd: (file: string, c: Omit<Parameters<typeof comments.add>[1], 'author' | 'by'>) => {
     const t = comments.add(file, { ...c, author: userName(), by: 'user' })
     commentsChanged(file, { type: 'comment', by: 'user', author: t.author, thread: t })
     return t
   },
-  commentReply: (file: string, id: string, text: string) => {
-    const r = comments.reply(file, id, { text, author: userName(), by: 'user' })
+  commentReply: (file: string, id: string, text: string, images?: Parameters<typeof comments.reply>[2]['images']) => {
+    const r = comments.reply(file, id, { text, images, author: userName(), by: 'user' })
     commentsChanged(file, { type: 'reply', by: 'user', author: r.reply.author, thread: r.thread, reply: r.reply })
     return r
   },
+  commentImage: (file: string, id: string) => comments.readImage(file, id),
   commentResolve: (file: string, id: string, resolved: boolean) => {
     const t = comments.resolve(file, id, resolved)
     commentsChanged(file, { type: 'resolved', by: 'user', author: userName(), thread: t, resolved })

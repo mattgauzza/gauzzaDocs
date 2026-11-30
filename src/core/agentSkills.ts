@@ -391,6 +391,10 @@ gdocs reply <file> <id> "Done: moved it under Risks." --resolve
 gdocs comment <file> "Should this be a table?" --quote "Q4 numbers"
 \`\`\`
 
+Comments and replies can include pasted screenshots. Get the screenshot ID from \`gdocs comments <file>\` or
+\`gdocs listen <file>\` and save it with \`gdocs comment-image <file> <screenshot-id> --out screenshot.png\`.
+Use the extension for its listed image type.
+
 When they ask you to work on a doc with them, loop: \`listen --once\`, do what the comment asks with small edits,
 reply in the thread (resolve it when it is done), then listen again until they tell you to stop. Comments that start
 with "@agent:" (Rewrite, Make shorter, Fix grammar, Explain) are requests about the quoted text. Your own edits and

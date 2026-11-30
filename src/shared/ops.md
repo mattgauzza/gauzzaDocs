@@ -210,9 +210,11 @@ edit, or a whole `apply` batch, is one undo step.
 - `apply { ops }` -> `{ results }`: up to 1,000 ops in order as one step; the first failure stops it with
   "op <n>: <message>" and changes nothing
 
-## comments (any kind; through `gdocs comments | comment | reply | resolve | listen`, not `gdocs op`)
+## comments (any kind; through `gdocs comments | comment | reply | resolve | listen | comment-image`)
 Threads are `{ id, author, by: "user" | "agent", text, quote?, resolved?, replies: [...] }`. `gdocs listen <file>` streams
 the person's events as JSON lines with `--json`: `comment`, `reply`, `resolved`, `deleted`, and `edit` (`{ line, removed[], added[] }`).
+Comments and replies with screenshots include `images: [{ id, type, size }]`. Save a screenshot separately with
+`gdocs comment-image <file> <screenshot-id> --out <path>`.
 
 ## pdf
 Pages are 1-based. Coordinates in points from the top-left of the page.
