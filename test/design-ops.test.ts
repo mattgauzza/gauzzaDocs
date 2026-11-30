@@ -618,10 +618,12 @@ test('a group never moves inside itself', async () => {
   await assert.rejects(applyDesignOp(f, { op: 'move', layer: 'Inner', to: { parent: 'Inner' } }, services), { message: "A group can't go inside itself" })
 })
 
-test('timing keeps only start and end, coordinates and sizes are clamped, and summaries cut long names', async () => {
+test('add keeps valid animation timing, clamps coordinates and sizes, and cuts long names in summaries', async () => {
   const { file, services } = await fresh()
-  const t = await applyDesignOp(file, { op: 'add', type: 'rect', props: { name: 'T', timing: { start: 1, end: 3, tracks: [1], in: 'x' } } }, services)
-  assert.deepEqual(byName(t.file!, 'T').timing, { start: 1, end: 3 })
+  const timing = { start: 1, end: 3, tracks: [{ prop: 'x', keys: [{ at: 1, value: 2 }] }], in: 'sparkle' }
+  const t = await applyDesignOp(file, { op: 'add', type: 'rect', props: { name: 'T', timing } }, services)
+  assert.deepEqual(byName(t.file!, 'T').timing, timing)
+  await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { timing: { tracks: [1] } } }, services), /track with an unknown property/)
   await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { timing: { start: 4, end: 2 } } }, services), { message: 'timing start must be at or before its end' })
   const far = await run(
     file,

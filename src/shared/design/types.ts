@@ -12,7 +12,19 @@ export interface FontRef { family: string; weight: number; style: 'normal' | 'it
 export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number; underline?: boolean; strike?: boolean; caps?: boolean }
 /** A shadow: `inner` draws it inside the layer, over it; `spread` (px) grows it, or shrinks it when negative (R17). */
 export interface Shadow { x: number; y: number; blur: number; color: string; inner?: boolean; spread?: number }
-export interface Timing { start?: number; end?: number; in?: string; out?: string; tracks?: unknown[]; text?: unknown }
+export type Ease = 'linear' | 'in' | 'out' | 'in-out' | 'step'
+export type TrackProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'fill'
+export interface Keyframe { at: number; value: number | string; ease?: Ease }
+export interface Track { prop: TrackProp; keys: Keyframe[] }
+export type LayerEffect = 'fade' | 'rise' | 'drop' | 'slide-left' | 'slide-right' | 'pop'
+export interface TextEffect {
+  by: 'word' | 'letter' | 'line'; effect: 'typewriter' | 'fade' | 'rise' | 'pop' | 'word-swap'
+  stagger?: number; length?: number; hold?: number
+}
+export interface Timing {
+  start?: number; end?: number; in?: string; out?: string; inLength?: number; outLength?: number
+  tracks?: Track[]; text?: TextEffect
+}
 interface Base {
   id: string; name: string; visible: boolean; locked: boolean; opacity: number; blend: BlendMode
   x: number; y: number; width: number; height: number; rotation: number; scaleX: number; scaleY: number

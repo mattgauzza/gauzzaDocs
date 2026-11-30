@@ -285,7 +285,7 @@ test('validateDesign keeps what a later release wrote: it round-trips through re
     rrect('r1', 'Box', {
       future: { x: 1 },
       fill: { type: 'linear', angle: 30, stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff', midpoint: 0.4 }], interpolation: 'oklab' },
-      timing: { start: 0.5, end: 3, in: 'rise', out: 'fade', tracks: [{ prop: 'opacity', keys: [[0, 0], [0.5, 1]], ease: 'out' }], text: { effect: 'word-swap', hold: 1.2 } }
+      timing: { start: 0.5, end: 3, in: 'rise', out: 'fade', tracks: [{ prop: 'opacity', keys: [{ at: 0, value: 0, ease: 'out' }, { at: 0.5, value: 1 }], future: true }], text: { by: 'word', effect: 'word-swap', hold: 1.2, future: true } }
     }),
     { ...base, id: 'i1', name: 'Card 1', type: 'instance', component: 'comp', overrides: { ct: { text: 'Hi', future: 'o' } } },
     { ...base, id: 't1', name: 'T', type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: 'a', font: { ...font, axes: { wdth: 90 } }, size: 12, effect: 'glow' }] }
@@ -857,7 +857,8 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // the component a diagram's nodes with an icon draw (Ruling 29)
   ['diagram', 'iconComponent'],
   ['group', 'maskMode'],
-  ['group', 'maskInvert']
+  ['group', 'maskInvert'],
+  ['timing', 'inLength'], ['timing', 'outLength'], ['timing', 'tracks'], ['timing', 'text']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -1150,6 +1151,7 @@ function legacyValidator(): typeof validateDesign {
   const source = fs.readFileSync(file, 'utf8')
     .replace(/const KNOWN: [\s\S]*?\r?\nconst NONE/, `const KNOWN = Object.fromEntries(Object.entries(${JSON.stringify(KNOWN_020)}).map(([k, v]) => [k, new Set(v)]))\nconst NONE`)
     .replace(/(r\.optBool\(out, 'clip'\))[\s\S]*?(\r?\n +break)/, '$1$2')
+    .replace(/^ +readAnimationTiming\(out, r\)\r?\n/gm, '')
     .replace(/^ +readBrush(?:es|Stroke)\(.*\)\r?\n/gm, '')
   const { outputFiles: [bundle] } = buildSync({
     stdin: { contents: source, loader: 'ts', resolveDir: 'src/shared/design', sourcefile: file },
@@ -1261,4 +1263,96 @@ test('the older validator shares its 8 MiB unknown-field budget with the brush l
   const read = legacy(design)
   assert.equal(Object.hasOwn(read.artboards[0].layers[1], 'futureB'), true)
   assert.equal(read.brushes, undefined)
+})
+
+const allTiming = {
+  start: 1, end: 3, in: 'sparkle', out: 'fade', inLength: 0.5, outLength: 0.25,
+  tracks: [
+    { prop: 'x', keys: [{ at: 1, value: -5, ease: 'linear' }, { at: 2, value: 10 }] },
+    { prop: 'fill', keys: [{ at: 1, value: '#abc', ease: 'step' }] }
+  ],
+  text: { by: 'word', effect: 'rise', stagger: 0.1, length: 0.4, hold: 0.8 }
+}
+
+test('animation timing round-trips through the current and 0.2.0 key lists', async () => {
+  const initial = validateDesign(rawDesign([rrect('r')]))
+  const result = await applyDesignOp({ design: initial, assets: {} }, { op: 'set', layer: 'r', props: { timing: allTiming } })
+  assert.ok(result.file)
+  const { design } = result.file
+  assert.deepEqual(design.artboards[0].layers[0].timing, allTiming)
+
+  const file = await readDesignZip(await designZipBytes({ design, assets: {} }))
+  assert.equal(file.notes, undefined)
+  assert.deepEqual(file.design, design)
+  const legacy = JSON.parse(JSON.stringify(legacyValidator()(file.design)))
+  assert.deepEqual(legacy.artboards[0].layers[0].timing, allTiming)
+  const notes: string[] = []
+  assert.deepEqual(validateDesign(legacy, notes), design)
+  assert.deepEqual(notes, [])
+})
+
+test('reading repairs invalid animation timing and the set op refuses those values', async () => {
+  const notes: string[] = []
+  const input = {
+    inLength: 0, outLength: 75,
+    tracks: [
+      { prop: 'skew', keys: [] },
+      { prop: 'x', keys: [{ at: 900, value: 2e7, ease: 'bounce' }, { at: -1, value: -2e7 }, { at: 2 }] },
+      { prop: 'x', keys: [] },
+      { prop: 'y', keys: 'bad' },
+      { prop: 'scale', keys: [{ at: 0, value: 110 }] },
+      { prop: 'rotation', keys: [{ at: 0, value: -1e6 }] },
+      { prop: 'opacity', keys: [{ at: 0, value: -1 }] },
+      { prop: 'fill', keys: [{ at: 0, value: 'red' }, { at: 1, value: '#12345678' }] }
+    ],
+    text: { by: 'sentence', effect: 'fade' }
+  }
+  const raw = rawDesign([rrect('r', 'R', { timing: input })])
+  raw.artboards[0].animation = { duration: 900, fps: 30, loop: false }
+  const design = validateDesign(raw, notes)
+  assert.equal(design.artboards[0].animation?.duration, 600)
+  assert.deepEqual(design.artboards[0].layers[0].timing, {
+    inLength: 0.01, outLength: 60,
+    tracks: [
+      { prop: 'x', keys: [{ at: 0, value: -1e7 }, { at: 600, value: 1e7 }] },
+      { prop: 'scale', keys: [{ at: 0, value: 100 }] },
+      { prop: 'rotation', keys: [{ at: 0, value: -1e5 }] },
+      { prop: 'opacity', keys: [{ at: 0, value: 0 }] },
+      { prop: 'fill', keys: [{ at: 1, value: '#12345678' }] }
+    ]
+  })
+  for (const problem of [/duration/, /track.*property/, /duplicate.*track/, /sorted/, /ease/, /text effect/]) {
+    assert.ok(notes.some(note => problem.test(note)), String(problem))
+  }
+  const original = design.artboards[0].layers[0].timing
+  for (const timing of [
+    { tracks: [input.tracks[0]] }, { tracks: [input.tracks[1]] }, { tracks: [input.tracks[2], input.tracks[2]] },
+    { tracks: [{ prop: 'x', keys: [{ at: 2, value: 1 }, { at: 1, value: 0 }] }] },
+    { inLength: 0 }, { out: 5 }, { text: input.text },
+    { text: { by: 'line', effect: 'typewriter', stagger: 11 } }
+  ]) {
+    await assert.rejects(applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'r', props: { timing } }))
+    assert.deepEqual(design.artboards[0].layers[0].timing, original)
+  }
+  assert.deepEqual(validateDesign(rawDesign([rrect('r', 'R', { timing: {
+    text: { by: 'letter', effect: 'pop', stagger: 15, length: -1, hold: 0 }
+  } })])).artboards[0].layers[0].timing?.text, { by: 'letter', effect: 'pop', stagger: 10, length: 0, hold: 0.05 })
+})
+
+test('animation keyframe limits apply per track in the reader, saver and ops', async () => {
+  const keys = Array.from({ length: 1200 }, (_, i) => ({ at: i / 2, value: i }))
+  const raw = rawDesign([rrect('r', 'R', { timing: { tracks: [{ prop: 'x', keys }] } })])
+  const notes: string[] = []
+  const design = validateDesign(raw, notes)
+  assert.deepEqual(design.artboards[0].layers[0].timing?.tracks?.[0].keys, keys.slice(0, 1000))
+  const message = 'A track can have at most 1,000 keyframes.'
+  assert.ok(notes.includes(message))
+  raw.artboards[0].layers[0].timing.tracks[0].keys = keys.slice(0, 1001)
+  assert.equal(pastLimit(raw)?.message, message)
+  await assert.rejects(() => designZipBytes({ design: raw, assets: {} }), /A track can have at most 1,000 keyframes/)
+  const timing = raw.artboards[0].layers[0].timing
+  await assert.rejects(applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'r', props: { timing } }), { message })
+  timing.tracks[0].keys.pop()
+  timing.tracks.push({ prop: 'y', keys: timing.tracks[0].keys })
+  assert.equal(pastLimit(raw), null)
 })

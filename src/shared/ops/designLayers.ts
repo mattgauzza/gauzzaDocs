@@ -11,7 +11,7 @@ import type {
   Artboard, BlendMode, BrushDef, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
 } from '../design/types'
 import { shadowsOf, storeShadows } from '../design/effects'
-import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
+import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG, checkedAnimationTiming } from '../design/validate'
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
@@ -480,7 +480,7 @@ export function mirrored(l: Layer, axis: 'x' | 'y', about: number): void {
   l.rotation = 0 - fin(l.rotation, 0)
 }
 
-/** A layer's start and end in seconds (nothing else is kept), the start at or before the end. */
+/** A layer's timing in seconds, with its start at or before its end. */
 function timingOf(v: unknown): Timing | undefined {
   if (v === null || v === 'none') return undefined
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('timing must be { start?, end? } in seconds, or none')
@@ -489,7 +489,7 @@ function timingOf(v: unknown): Timing | undefined {
   if (given.start !== undefined) t.start = Math.min(MAX_COORD, number('timing start', given.start, 0))
   if (given.end !== undefined) t.end = Math.min(MAX_COORD, number('timing end', given.end, 0))
   if (t.start !== undefined && t.end !== undefined && t.start > t.end) throw new OpError('timing start must be at or before its end')
-  return t
+  return Object.assign(t, checkedAnimationTiming(given, message => { throw new OpError(message) }))
 }
 
 /** What an instance can override on one of its parts, read from an op's props. */
