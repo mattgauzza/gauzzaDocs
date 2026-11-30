@@ -120,3 +120,63 @@ test('a transient Windows sharing violation does not prevent removal', async t =
   await removeLibraryBrush(brush.id)
   assert.deepEqual(await listLibraryBrushes(), [])
 })
+
+test('case variants have distinct portable files and can be removed independently', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  const lower = { ...brush, id: 'ink' }
+  const upper = { ...brush, id: 'Ink', name: 'Uppercase ink' }
+  await Promise.all([saveLibraryBrush(lower), saveLibraryBrush(upper)])
+  const names = await fs.promises.readdir(dir)
+  assert.ok(names.includes('ink.gbrush'))
+  assert.equal(new Set(names.map(name => name.toLowerCase())).size, 2)
+  assert.deepEqual(new Set(await listLibraryBrushes()), new Set([lower, upper]))
+  await removeLibraryBrush(upper.id)
+  assert.deepEqual(await listLibraryBrushes(), [lower])
+})
+
+test('Windows device basenames remain valid portable brush IDs', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  const devices = ['CON', 'nul', 'com1', 'LPT9'].map(id => ({ ...brush, id }))
+  await Promise.all(devices.map(saveLibraryBrush))
+  assert.deepEqual(new Set(await listLibraryBrushes()), new Set(devices))
+  assert.ok((await fs.promises.readdir(dir)).every(name => !/^(con|nul|com1|lpt9)\./i.test(name)))
+  await removeLibraryBrush('CON')
+  assert.deepEqual(new Set(await listLibraryBrushes()), new Set(devices.slice(1)))
+})
+
+test('saving a lowercase ID preserves a differently cased legacy brush', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  await fs.promises.mkdir(dir, { recursive: true })
+  const legacy = { ...brush, id: 'Legacy-Ink' }
+  // Some Windows file operations preserve a destination's previous casing.
+  const raw = path.join(dir, 'legacy-ink.gbrush')
+  await fs.promises.writeFile(raw, JSON.stringify({ format: 1, brushes: [legacy] }))
+  const lower = { ...legacy, id: 'legacy-ink', name: 'Lowercase ink' }
+  await saveLibraryBrush(lower)
+  assert.deepEqual(new Set(await listLibraryBrushes()), new Set([legacy, lower]))
+  await removeLibraryBrush(lower.id)
+  assert.deepEqual(await listLibraryBrushes(), [legacy])
+  const updated = { ...legacy, name: 'Updated legacy brush' }
+  await saveLibraryBrush(updated)
+  assert.deepEqual(await listLibraryBrushes(), [updated])
+  await removeLibraryBrush(legacy.id)
+  assert.deepEqual(await listLibraryBrushes(), [])
+})
+
+test('import reports what saved when an individual brush cannot be written', async t => {
+  const { importBrushFile, listLibraryBrushes } = await library()
+  const first = { ...brush, id: 'first' }
+  const missed = { ...brush, id: 'missed' }
+  const last = { ...brush, id: 'last' }
+  const input = path.join(home, 'partially-saveable.gbrush')
+  await fs.promises.writeFile(input, JSON.stringify({ format: 1, brushes: [first, missed, last] }))
+  const rename = fs.promises.rename
+  t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === path.join(dir, 'missed.gbrush')) throw new Error('No space left on device')
+    await rename(from, to)
+  })
+  const result = await importBrushFile(input)
+  assert.deepEqual(result.brushes, [first, last])
+  assert.ok(result.notes.some(note => note.includes('"missed"') && note.includes('No space left on device')))
+  assert.deepEqual(await listLibraryBrushes(), [first, last])
+})
