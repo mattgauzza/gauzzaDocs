@@ -3,10 +3,10 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { encodeWithFfmpeg, findFfmpeg, FFMPEG_FAILED } from '../src/core/design/ffmpeg'
+import { encodeWithFfmpeg, findFfmpeg, installedFfmpeg, FFMPEG_FAILED } from '../src/core/design/ffmpeg'
 import { NO_MP4 } from '../src/shared/design/mp4'
 
-const setting = 'C:\tools\ffmpeg.exe'
+const setting = String.raw`C:\tools\ffmpeg.exe`
 
 test('an existing Settings path takes precedence over PATH', () => {
   assert.equal(findFfmpeg(setting, {
@@ -25,6 +25,14 @@ test('an empty Settings path goes straight to PATH', () => {
 
 test('the fallback is unavailable when neither location has ffmpeg', () => {
   assert.equal(findFfmpeg(setting, { exists: () => false, onPath: () => null }), null)
+})
+
+test('an existing relative Settings path resolves to an absolute executable before checking PATH', async t => {
+  const directory = await fs.mkdtemp(path.join(process.cwd(), 'test', '.ffmpeg-relative-'))
+  t.after(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const executable = path.join(directory, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg')
+  await fs.writeFile(executable, '', { mode: 0o755 })
+  assert.equal(installedFfmpeg(path.relative(process.cwd(), executable)), executable)
 })
 
 async function* pngs() {

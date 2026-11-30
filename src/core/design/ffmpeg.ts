@@ -28,7 +28,8 @@ export function installedFfmpeg(setting: string | undefined): string | null {
       return false
     }
   }
-  const found = findFfmpeg(typeof setting === 'string' && path.isAbsolute(setting.trim()) ? setting : undefined, {
+  const configured = typeof setting === 'string' ? setting.trim() : ''
+  return findFfmpeg(configured ? path.resolve(configured) : undefined, {
     exists: executable,
     onPath: name => {
       const exe = process.platform === 'win32' ? name + '.exe' : name
@@ -41,7 +42,6 @@ export function installedFfmpeg(setting: string | undefined): string | null {
       return null
     }
   })
-  return found
 }
 
 export function runFfmpeg(signal: AbortSignal): Run {
