@@ -230,7 +230,7 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-node-handle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; cursor: crosshair; }
 .de-node-arm { stroke: #1a73e8; stroke-width: 1; }
 
-.de-timeline { flex: none; padding: 6px 12px 8px; background: var(--surface); border-top: 1px solid var(--line-soft); font-size: 13px; }
+.de-timeline { --timeline-label: clamp(90px, 18vw, 170px); flex: none; padding: 6px 12px 8px; background: var(--surface); border-top: 1px solid var(--line-soft); font-size: 13px; }
 .de-timeline-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .de-timeline-controls label { display: inline-flex; align-items: center; gap: 5px; }
 .de-timeline-controls input[type="number"] { width: 62px; color: var(--text); background: var(--surface); border: 1px solid var(--line-soft); border-radius: 4px; padding: 3px 4px; }
@@ -242,3 +242,25 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-timeline-tick > span { position: absolute; bottom: 12px; margin-left: 3px; color: var(--muted); font-size: 11px; }
 .de-timeline-tick .at-end { right: 3px; }
 .de-timeline-playhead { top: 0; border-left: 2px solid var(--accent); }
+.de-timeline-tracks { max-height: min(32vh, 240px); overflow-y: auto; overflow-x: hidden; }
+.de-timeline-ruler-row { position: sticky; top: 0; z-index: 1; display: flow-root; background: var(--surface); }
+.de-timeline-ruler.with-rows { margin-left: var(--timeline-label); margin-right: 8px; }
+.de-timeline-row { display: grid; grid-template-columns: var(--timeline-label) minmax(0, 1fr); align-items: stretch; min-height: 27px; }
+.de-timeline-row.on { background: var(--accent-soft); }
+.de-timeline-label { display: flex; align-items: center; min-width: 0; }
+.de-timeline-name, .de-timeline-toggle { border: 0; background: none; color: inherit; cursor: pointer; }
+.de-timeline-name { overflow: hidden; padding: 3px 6px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.de-timeline-toggle { flex: none; width: 20px; padding: 0; }
+.de-timeline-name:hover, .de-timeline-toggle:hover { background: var(--hover); }
+.de-timeline-track { position: relative; margin-right: 8px; border-bottom: 1px solid var(--line-soft); }
+.de-timeline-bar { position: absolute; top: 5px; height: 16px; min-width: 1px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 50%, var(--surface)); cursor: grab; user-select: none; touch-action: none; }
+.de-timeline-bar:active { cursor: grabbing; }
+.de-timeline-entrance, .de-timeline-exit { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: .65; pointer-events: none; }
+.de-timeline-entrance { left: 0; border-radius: 3px 0 0 3px; }
+.de-timeline-exit { right: 0; border-radius: 0 3px 3px 0; }
+.de-timeline-edge { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; }
+.de-timeline-edge[data-edge="start"] { right: 100%; }
+.de-timeline-edge[data-edge="end"] { left: 100%; }
+.de-timeline-edge::after { content: ''; position: absolute; top: 2px; bottom: 2px; border-left: 1px solid var(--accent); }
+.de-timeline-edge[data-edge="start"]::after { right: 0; }
+.de-timeline-edge[data-edge="end"]::after { left: 0; }

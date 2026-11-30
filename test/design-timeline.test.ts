@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { playheadAt, snapTime, timeScale } from '../src/renderer/src/design/timeline'
+import { barDrag, playheadAt, snapTime, timelineRows, timeScale } from '../src/renderer/src/design/timeline'
+import type { Artboard, Layer } from '../src/shared/design/types'
 
 test('a four-second ruler positions seconds and marks each second as major', () => {
   const scale = timeScale(4, 400)
@@ -26,4 +27,33 @@ test('the playback clock wraps at the end while looping', () => {
 
 test('the playback clock stops on the last pose when loop is off', () => {
   assert.deepEqual(playheadAt(0, 1000, 5500, 4, false), { s: 4, done: true })
+})
+
+test('moving a bar clamps at either edge without changing its length', () => {
+  assert.deepEqual(barDrag({ start: 1, end: 3 }, 'move', 2.5, 4), { start: 2, end: 4 })
+  assert.deepEqual(barDrag({ start: 1, end: 3 }, 'move', -2.5, 4), { start: 0, end: 2 })
+})
+
+test('the starting and ending edges maintain one frame of separation', () => {
+  assert.deepEqual(barDrag({ start: 1, end: 3 }, 'start', 5, 4), { start: 3 - 1 / 30, end: 3 })
+  assert.deepEqual(barDrag({ start: 1, end: 3 }, 'end', -5, 4, 24), { start: 1, end: 1 + 1 / 24 })
+})
+
+test('missing timing fills the artboard and saved values may extend beyond a shortened duration', () => {
+  assert.deepEqual(barDrag(undefined, 'end', -1, 4), { start: 0, end: 3 })
+  assert.deepEqual(barDrag({ start: 3, end: 5 }, 'move', -1, 4), { start: 2, end: 4 })
+})
+
+test('timeline rows follow the Layers panel order and descend only into open groups', () => {
+  const rect = (id: string): Layer => ({
+    id, name: id, type: 'rect', visible: true, locked: false, opacity: 1, blend: 'normal',
+    x: 0, y: 0, width: 10, height: 10, rotation: 0, scaleX: 1, scaleY: 1
+  })
+  const board: Artboard = {
+    id: 'board', name: 'Board', width: 100, height: 100, background: null,
+    layers: [rect('behind'), { ...rect('group'), type: 'group', clip: true, children: [rect('mask'), rect('back'), rect('front')] }]
+  }
+  const ids = (open: string[]) => timelineRows(board, new Set(open)).map(({ layer, depth }) => [layer.id, depth])
+  assert.deepEqual(ids([]), [['group', 0], ['behind', 0]])
+  assert.deepEqual(ids(['group']), [['group', 0], ['mask', 1], ['front', 2], ['back', 2], ['behind', 0]])
 })

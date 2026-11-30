@@ -87,6 +87,8 @@ interface Props {
   onPart?(instance: string, part: string | null): void
   /** A gesture in the properties panel under way: drawn as a preview, as a drag here is. */
   panelEdit?: PanelEdit | null
+  /** Timing being dragged in the timeline, for the animated pose only. */
+  timingPreview?: Design | null
   /** A text layer to edit, all of its text selected, once it's in the design (each new `n` starts one session). */
   editRequest?: { board: string; id: string; n: number } | null
   /**
@@ -306,9 +308,11 @@ export function Canvas(p: Props) {
     }
     const boards = new Map<string, { svg: string; error?: string }>()
     if (previewBoard && shown) boards.set(previewBoard, render(previewBoard, shown.design, timeBoard === previewBoard ? p.time : null))
-    if (timeBoard && timeBoard !== previewBoard) boards.set(timeBoard, render(timeBoard, p.file.design, p.time))
+    if (timeBoard && (timeBoard !== previewBoard || p.timingPreview)) {
+      boards.set(timeBoard, render(timeBoard, p.timingPreview ?? p.file.design, p.time))
+    }
     return boards
-  }, [previewBoard, shown, timeBoard, p.time, p.draw, p.fonts, p.file])
+  }, [previewBoard, shown, timeBoard, p.time, p.timingPreview, p.draw, p.fonts, p.file])
   const placedRef = useRef(placedBy)
   placedRef.current = placedBy
   /** The layer a text session edits, as drawn now (its preview's), and where the caret can stand in it. */

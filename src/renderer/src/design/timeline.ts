@@ -1,3 +1,6 @@
+import type { Artboard, Layer, Timing } from '../../../shared/design/types'
+import { layerRows } from './layerRows'
+
 const MAJOR_TICK_PX = 60
 
 export function timeScale(duration: number, width: number) {
@@ -26,4 +29,35 @@ export function playheadAt(start: number, startClock: number, now: number, durat
   if (duration <= 0) return { s: 0, done: true }
   if (loop) return { s: elapsed % duration, done: false }
   return { s: Math.min(elapsed, duration), done: elapsed >= duration }
+}
+
+export function timelineRows(board: Artboard, open: Set<string>): { layer: Layer; depth: number }[] {
+  return layerRows(board, open).map(({ layer, depth }) => ({ layer, depth }))
+}
+
+export type BarPart = 'start' | 'end' | 'move'
+export interface BarSpan { start: number; end: number }
+
+const clamp = (value: number, max: number, min = 0) => Math.min(max, Math.max(min, value))
+
+export function barSpan(timing: Timing | undefined, duration: number): BarSpan {
+  const start = clamp(timing?.start ?? 0, duration)
+  return { start, end: clamp(timing?.end ?? duration, duration, start) }
+}
+
+export function barDrag(timing: Timing | undefined, part: BarPart, ds: number, duration: number, fps = 30): BarSpan {
+  const { start, end } = barSpan(timing, duration)
+  const frame = Math.min(duration, 1 / fps)
+  if (part === 'move') {
+    const originalStart = timing?.start ?? 0
+    const length = clamp((timing?.end ?? duration) - originalStart, duration)
+    const at = clamp(originalStart + ds, duration - length)
+    return { start: at, end: at + length }
+  }
+  if (part === 'start') {
+    const fixed = Math.max(end, frame)
+    return { start: clamp(start + ds, fixed - frame), end: fixed }
+  }
+  const fixed = Math.min(start, duration - frame)
+  return { start: fixed, end: clamp(end + ds, duration, fixed + frame) }
 }

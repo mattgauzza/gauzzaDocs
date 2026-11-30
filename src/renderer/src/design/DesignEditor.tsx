@@ -12,7 +12,8 @@ import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, ima
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
-import { type DesignDoc, nextName, paintOf } from '../../../shared/ops/designLayers'
+import { applyAnimate } from '../../../shared/ops/designAnimate'
+import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName, StatusItem } from '../editor'
@@ -28,7 +29,7 @@ import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
-import { Timeline } from './TimelinePanel'
+import { Timeline, type TimingEdit } from './TimelinePanel'
 import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
@@ -159,6 +160,14 @@ export default function DesignEditor(props: EditorProps) {
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
   const board = file.design.artboards.find(a => a.id === sel.board) ?? file.design.artboards[0]
   const animation = board?.animation
+  const [timingEdit, setTimingEdit] = useState<TimingEdit | null>(null)
+  const timingPreview = useMemo(() => {
+    if (!timingEdit || board !== timingEdit.board) return null
+    const copy = structuredClone(board)
+    const { list, index } = locate(copy, timingEdit.id)
+    applyAnimate(list[index], timingEdit.span, copy)
+    return { ...file.design, artboards: file.design.artboards.map(a => a === board ? copy : a) }
+  }, [board, file.design, timingEdit])
   const [time, setTime] = useState<number | null>(null)
   const [playback, setPlayback] = useState<{ start: number; clock: number } | null>(null)
   const previewTime = time !== null && animation ? Math.min(time, animation.duration) : null
@@ -1528,7 +1537,8 @@ export default function DesignEditor(props: EditorProps) {
                   fonts={fonts}
                   draw={draw}
                   boards={drawn.boards}
-                  time={previewTime}
+                  time={timingPreview ? previewTime ?? 0 : previewTime}
+                  timingPreview={timingPreview}
                   zoom={z}
                   ready={zoom !== null}
                   pad={PAD}
@@ -1641,12 +1651,19 @@ export default function DesignEditor(props: EditorProps) {
       {board && (animation || view.timeline) && (
         <Timeline
           key={board.id}
-          animation={animation}
+          board={board}
+          active={props.active}
+          texts={texts}
+          selected={sel.ids}
+          timingEdit={timingEdit}
           time={previewTime}
           playing={!!playback}
           onPlay={togglePlayback}
           onTime={scrubTime}
           onSettings={patch => void userOps(board.id, [{ op: 'timeline', ...patch }])}
+          onSelect={id => select({ board: board.id, ids: [id], scope: locate(board, id).parent?.id ?? null })}
+          onTimingPreview={setTimingEdit}
+          onTimingCommit={({ id, span }) => void userOps(board.id, [{ op: 'animate', layers: [id], ...span }])}
         />
       )}
       {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} preserveFocus onClose={() => setContext(null)} />}
