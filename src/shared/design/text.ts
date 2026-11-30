@@ -868,7 +868,9 @@ function glyphCharacters(shaped: Shaped, shown: string): number[][] {
 }
 
 /** Glyph outlines and decoration shares for timed text effects, in the layer box's coordinates. */
-export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, overrideText?: string): TextUnit[] {
+export function textUnits(
+  layer: TextLayer, fonts: FontSource, by: UnitMode, overrideText?: string, budget?: OutlineBudget
+): TextUnit[] {
   const runs = textRuns(layer, overrideText)
   const onPath = !!onPathOf(layer)
   const typed = runs.map(r => onPath ? r.text.replace(/\n/g, ' ') : r.text)
@@ -901,10 +903,11 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
     const paths = runs.map(() => new Map<number, string[]>())
     placePathText(layer, fonts, overrideText, (run, shaped, display) => {
       const characters = glyphCharacters(shaped, display)
+      const seen = budget ? costsFor(budget.costs, fonts.get(runs[run].font).font, true) : undefined
       return (g, i) => {
         const [from, ...others] = characters[i]
         const d = paths[run].get(from) ?? []
-        writePathGlyph(d, g, g.x, g.y)
+        writePathGlyph(d, g, g.x, g.y, budget, seen)
         paths[run].set(from, d)
         // The remaining characters of a drawn ligature belong to the revealed text too.
         for (const at of others) if (!paths[run].has(at)) paths[run].set(at, [])
@@ -962,11 +965,12 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
         }
         const shaped = shape(fonts, run, span.text)
         const characters = glyphCharacters(shaped, display)
+        const seen = budget ? costsFor(budget.costs, fonts.get(run.font).font, true) : undefined
         const intervals = new Map<UnitPart, { left: number; right: number }>()
         forEachGlyph(shaped, span.x - b.x, line.y - b.y, (glyph, place, i, x0, x1) => {
           const chars = characters[i]
           const out: string[] = []
-          writeGlyph(out, glyph, shaped.k, place)
+          writeGlyph(out, glyph, shaped.k, place, budget, seen)
           const d = out.join('')
           if (d) {
             slots[chars[0]]?.paths.push(d)
@@ -1001,7 +1005,11 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
         }
       }
     })
-    for (const { part, box } of rules) part.paths.push(rectPath(box, -b.x, -b.y, winding.get(part.run) ?? 1))
+    for (const { part, box } of rules) {
+      const d = rectPath(box, -b.x, -b.y, winding.get(part.run) ?? 1)
+      if (budget && (budget.left -= d.length + 1) < 0) throw new OutlinesTooLong('These outlines are too long to draw.')
+      part.paths.push(d)
+    }
   }
 
   return parts.map(({ paths, ...part }) => {

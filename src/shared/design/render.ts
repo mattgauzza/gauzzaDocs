@@ -1,4 +1,4 @@
-import { layerAt, type Motion } from './animate'
+import { layerAt, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
@@ -11,9 +11,9 @@ import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
   type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathInk, runSize, shownText,
-  textPaths, textRuns
+  textPaths, textRuns, textUnits, type TextUnit
 } from './text'
-import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextLayer, TextRun } from './types'
+import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
 
 export { connectorPath } from './geometry'
 
@@ -350,7 +350,7 @@ function leastSize(ctx: Ctx, l: Layer, overrideText: string | undefined): number
     return ctx.opts.mode === 'raster' ? base64Size(svg.length) : (cachedInline(ctx.svgCache, svg, holderOf(l, 'svg') ?? undefined)?.size ?? 0)
   }
   if (l.type === 'path') return escLen(ctx, l, 'd')
-  if (l.type === 'text') return textLeast(ctx, l, overrideText, drawsOutlines(ctx, l, overrideText), true)
+  if (l.type === 'text') return textLeast(ctx, l, overrideText, drawsOutlines(ctx, l, overrideText), !revealEffect(ctx, l))
   return 0
 }
 
@@ -830,13 +830,21 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     const inside = l.type === 'group'
       ? { ...scope, at: mul(scope.at, motion?.matrix ? matrix() : ownMatrix(l)) }
       : scope
+    const revealExtent: Extent | undefined = l.type === 'text' && revealEffect(ctx, l) ? {} : undefined
+    const revealBody = l.type === 'text' && revealExtent
+      ? textSvg(ctx, l, key, ctx.opts.fonts, overrideText, o?.fill ?? undefined, revealExtent)
+      : undefined
     let leafExtent: Box | undefined
-    const drawnExtent = () => container ? tracked?.box : (leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts))
+    const drawnExtent = () => {
+      if (container) return tracked?.box
+      if (revealExtent) return revealExtent.box
+      return leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts)
+    }
     // A tracked container's filter needs the ink its children actually drew, in this container's space.
     const trackedBody = tracked ? content(ctx, l, key, { ...inside, extent: tracked }, o, pts) : undefined
-    const fid = filterFor(ctx, l, key, () => (tracked || scope.extent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts))
+    const fid = filterFor(ctx, l, key, () => (tracked || scope.extent || revealExtent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts))
     if (fid) a += ` filter="url(#${fid})"`
-    const inner = trackedBody ?? content(ctx, l, key, inside, o, pts)
+    const inner = trackedBody ?? revealBody ?? content(ctx, l, key, inside, o, pts)
     // a group's or instance's layers paid for themselves; anything else pays for what it drew beyond its least, or
     // gets back what it was charged and didn't write
     if (l.type !== 'group' && l.type !== 'instance') {
@@ -999,10 +1007,67 @@ function cssFamily(f: string): string {
   return bare ? f : `'${f.replace(/['\\]/g, '\\$&')}'`
 }
 
+function revealEffect(ctx: Ctx, l: TextLayer): TextEffect | undefined {
+  const fx = l.timing?.text
+  if (ctx.opts.mode === 'raster' && typeof ctx.opts.seconds === 'number' && fx?.effect !== 'word-swap') return fx
+}
+
+function revealTextSvg(
+  ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, fx: TextEffect, overrideText: string | undefined,
+  fill: Paint | undefined, runs: TextRun[], extent: Extent | undefined
+): string {
+  const b = boxOf(l)
+  const own: Box = { x: 0, y: 0, w: b.w, h: b.h }
+  const stroke = strokeAttr(ctx, l, key, own, l.stroke)
+  const budget = { left: ctx.room, costs: ctx.glyphCosts }
+  const units = new Map<number, { box: Box; emSize: number; parts: TextUnit[] }>()
+  for (const part of textUnits(l, fonts, fx.by, overrideText, budget)) {
+    if (!part.d) continue
+    const emSize = runSize(runs[part.run])
+    const unit = units.get(part.index)
+    if (unit) {
+      unit.box = union(unit.box, part.box)
+      unit.emSize = Math.max(unit.emSize, emSize)
+      unit.parts.push(part)
+    } else units.set(part.index, { box: part.box, emSize, parts: [part] })
+  }
+
+  const fills = new Map<number, string>()
+  const strokeWidth = stroke ? Number(n(fin(l.strokeWidth, 1))) : 0
+  const strokePad = strokeWidth * (!l.join || l.join === 'miter' ? 2 : 1)
+  const start = l.timing?.start ?? 0
+  const svg: string[] = []
+  for (const [index, { box, emSize, parts }] of units) {
+    const state = unitState(fx, index, ctx.opts.seconds!, start, emSize)
+    const x = n(b.x + (box.x + box.w / 2) * (1 - state.scale))
+    const y = n(b.y + (box.y + box.h / 2) * (1 - state.scale) + state.dy)
+    const scale = n(state.scale, 8)
+    const alpha = n(state.opacity, 3)
+    svg.push(`<g transform="translate(${x} ${y}) scale(${scale})" opacity="${alpha}">`)
+    for (const part of parts) {
+      let paint = fills.get(part.run)
+      if (paint === undefined) {
+        paint = paintAttr(ctx, fill ?? runs[part.run]?.color ?? l.fill ?? BLACK, 'fill', key, own)
+        fills.set(part.run, paint)
+      }
+      svg.push(`<path d="${part.d}"${paint}${stroke}/>`)
+    }
+    svg.push('</g>')
+    if (extent && Number(alpha) > 0) {
+      include(extent, mappedBox(grow(box, strokePad), [Number(scale), 0, 0, Number(scale), Number(x), Number(y)]))
+    }
+  }
+  return svg.join('')
+}
+
 /** Text as outlines or live `<text>`. A fill override (from an instance) replaces every run's color. */
-function textSvg(ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrideText?: string, fill?: Paint): string {
+function textSvg(
+  ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrideText?: string, fill?: Paint, extent?: Extent
+): string {
   const b = boxOf(l)
   const runs = textRuns(l, overrideText)
+  const fx = revealEffect(ctx, l)
+  if (fx) return revealTextSvg(ctx, l, key, fonts, fx, overrideText, fill, runs, extent)
   const stroke = strokeAttr(ctx, l, key, b, l.stroke)
   const fillOf = (i: number): string => paintAttr(ctx, fill ?? runs[i]?.color ?? l.fill ?? BLACK, 'fill', key, b)
   const glyphs = storedGlyphs(fonts, l, overrideText, runs)

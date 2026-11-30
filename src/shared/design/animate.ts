@@ -1,6 +1,6 @@
 import { boxOf, centerOf } from './geometry'
 import { IDENTITY, mul, scale, translate, type Matrix } from './path'
-import type { Artboard, Ease, Layer, Track } from './types'
+import type { Artboard, Ease, Layer, TextEffect, Track } from './types'
 
 export function ease(kind: Ease, t: number): number {
   switch (kind) {
@@ -51,6 +51,31 @@ export function sample(track: Track, s: number): number | string {
 function backOut(t: number): number {
   const overshoot = 1.70158
   return 1 + (t - 1) ** 2 * ((overshoot + 1) * (t - 1) + overshoot)
+}
+
+const TEXT_STAGGER = { letter: 0.05, word: 0.12, line: 0.25 }
+
+export function unitState(fx: TextEffect, i: number, s: number, start: number, emSize: number): {
+  dy: number; scale: number; opacity: number
+} {
+  const begins = start + i * (fx.stagger ?? TEXT_STAGGER[fx.by])
+  const elapsed = s - begins
+  const state = { dy: 0, scale: 1, opacity: 1 }
+  // Decimal times may reach the same frame through slightly different floating-point sums.
+  if (elapsed < -Number.EPSILON * Math.max(1, Math.abs(begins))) return { ...state, opacity: 0 }
+  const length = fx.length ?? 0.4
+  if (fx.effect === 'typewriter' || elapsed >= length || length === 0) return state
+  const t = Math.max(0, elapsed) / length
+  const progress = ease('in-out', t)
+  switch (fx.effect) {
+    case 'fade': state.opacity = progress; break
+    case 'rise':
+      state.opacity = progress
+      state.dy = 0.5 * emSize * (1 - progress)
+      break
+    case 'pop': state.scale = t === 0 ? 0.6 : lerp(0.6, 1, backOut(t)); break
+  }
+  return state
 }
 
 interface EffectState { dx: number; dy: number; scale: number; opacity: number }
