@@ -2,9 +2,9 @@ import { BUILTIN_BRUSHES, checkBrush, sameBrush } from '../design/brushes'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
-import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
+import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex, union } from '../design/geometry'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, eachPaint, findLayers, newId, walk } from '../design/model'
-import { type Matrix, apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
+import { IDENTITY, type Matrix, apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, type RasterPicture, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
 import { closedPath, defaultShape, nativeEllipseSegs, rectSegs, shapePath, textOutline } from '../design/shapes'
@@ -14,7 +14,7 @@ import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import { type FontSource, embeddableFace } from '../design/fonts'
 import { ICONS } from '../design/icons'
-import { KIT_NOT_FOUND, KIT_PREFIX } from '../design/kit'
+import { KIT_NOT_FOUND, linkedKitItem } from '../design/kit'
 import { noAnimation } from '../design/animate'
 import type {
   Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
@@ -366,7 +366,7 @@ function readOp(d: Draft, op: AgentOp): unknown {
   }
   const styles = { colors: d.design.styles?.colors ?? [], text: d.design.styles?.text ?? [] }
   const components = (d.design.components ?? []).map(c => ({ id: c.id, name: c.name }))
-  const source = (name: string) => name.startsWith(KIT_PREFIX) ? '(brand kit)' : '(this design)'
+  const source = (kind: 'color' | 'component', ref: string) => linkedKitItem(d.design, kind, ref) ? '(brand kit)' : '(this design)'
   const notes = d.services.kitNotes ?? (d.design.kit && d.services.kit !== undefined &&
     d.services.kit?.design.id !== d.design.kit.kitId ? [KIT_NOT_FOUND] : [])
   const artboards = d.design.artboards.map(a => ({
@@ -381,11 +381,11 @@ function readOp(d: Draft, op: AgentOp): unknown {
     const lines = linesOf(b)
     out.push(`Layers on ${b.name}:`, ...(lines.length ? lines.map(x => '  ' + x) : ['  (none)']))
   }
-  if (styles.colors.length) out.push('Color styles:', ...styles.colors.map(c => `  ${c.name}  ${c.color}  ${source(c.name)}`))
+  if (styles.colors.length) out.push('Color styles:', ...styles.colors.map(c => `  ${c.name}  ${c.color}  ${source('color', c.name)}`))
   if (styles.text.length) {
-    out.push('Text styles:', ...styles.text.map(s => `  ${s.name}  ${s.run.font.family} ${s.run.font.weight}${s.run.font.style === 'italic' ? ' italic' : ''} ${fmt(s.run.size)}  ${source(s.name)}`))
+    out.push('Text styles:', ...styles.text.map(s => `  ${s.name}  ${s.run.font.family} ${s.run.font.weight}${s.run.font.style === 'italic' ? ' italic' : ''} ${fmt(s.run.size)}  (this design)`))
   }
-  if (components.length) out.push('Components:', ...components.map(c => `  ${c.id}  ${c.name}  ${source(c.name)}`))
+  if (components.length) out.push('Components:', ...components.map(c => `  ${c.id}  ${c.name}  ${source('component', c.id)}`))
   return { content: out.join('\n'), ...(notes.length ? { notes } : {}) }
 }
 
@@ -1087,20 +1087,43 @@ function unmaskOp(d: Draft, op: AgentOp): unknown {
   return { id: g.id }
 }
 
+function layerCorners(layer: Layer, parent: Matrix): Point[] {
+  const b = boxOf(layer)
+  const matrix = mul(parent, ownMatrix(layer))
+  return ([[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]] as Point[])
+    .map(([x, y]) => apply(matrix, x, y))
+}
+
 function alignOp(d: Draft, op: AgentOp): unknown {
-  const { board, layers } = selection(d, op)
+  const { board, layers: selected } = selection(d, op)
   const edge = oneOf('edge', op.edge, ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const)
-  const to = op.to === undefined ? (layers.length > 1 ? 'selection' : 'artboard') : oneOf('to', op.to, ['selection', 'artboard'] as const)
+  const to = op.to === undefined ? (selected.length > 1 ? 'selection' : 'artboard') : oneOf('to', op.to, ['selection', 'artboard'] as const)
+  const placements: { layer: Layer; bounds: Box; back: Matrix | null }[] = []
+  if (to === 'artboard') {
+    const chosen = new Set(selected)
+    const visit = (layers: Layer[], parent: Matrix): void => {
+      for (const layer of layers) {
+        if (chosen.has(layer)) {
+          const back = invert(parent)
+          if (!back) throw new OpError('Cannot align a layer inside a group with zero scale.')
+          placements.push({ layer, bounds: pointsBounds(layerCorners(layer, parent)), back })
+        } else if (layer.type === 'group') visit(layer.children, mul(parent, ownMatrix(layer)))
+      }
+    }
+    visit(board.layers, IDENTITY)
+  } else for (const layer of selected) placements.push({ layer, bounds: boundsOf(layer), back: null })
+  const layers = placements.map(p => p.layer)
   const area: Box = to === 'artboard' ? { x: 0, y: 0, w: fin(board.width, 0), h: fin(board.height, 0) } : boundsOfLayers(layers)
   // together (R30), to the artboard only: the layers keep their arrangement and move by the one shift that lines their
   // combined box up; anywhere else the flag is ignored
   const together = to === 'artboard' && op.together === true
-  const whole = together ? boundsOfLayers(layers) : null
-  for (const l of layers) {
-    const b = whole ?? boundsOf(l)
+  const whole = together ? placements.map(p => p.bounds).reduce(union) : null
+  for (const { layer, bounds, back } of placements) {
+    const b = whole ?? bounds
     const dx = edge === 'left' ? area.x - b.x : edge === 'right' ? area.x + area.w - (b.x + b.w) : edge === 'center' ? area.x + area.w / 2 - (b.x + b.w / 2) : 0
     const dy = edge === 'top' ? area.y - b.y : edge === 'bottom' ? area.y + area.h - (b.y + b.h) : edge === 'middle' ? area.y + area.h / 2 - (b.y + b.h / 2) : 0
-    shift(l, dx, dy)
+    if (back) shift(layer, back[0] * dx + back[2] * dy, back[1] * dx + back[3] * dy)
+    else shift(layer, dx, dy)
   }
   refit(board, new Set(layers.map(l => l.id)))
   for (const l of layers) pinMoved(board, l)
@@ -1153,11 +1176,7 @@ function flipOp(d: Draft, op: AgentOp): unknown {
     about = () => (axis === 'x' ? cx : cy)
   } else {
     // the boxes' corners as drawn on the artboard, and the middle of their bounds carried back into each parent's space
-    const corners = flips.flatMap(l => {
-      const b = boxOf(l)
-      const m = mul(outerMatrix(board, l), ownMatrix(l))
-      return ([[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]] as Point[]).map(([x, y]) => apply(m, x, y))
-    })
+    const corners = flips.flatMap(l => layerCorners(l, outerMatrix(board, l)))
     const [cx, cy] = mid(pointsBounds(corners))
     about = l => {
       const back = invert(outerMatrix(board, l))
@@ -1507,8 +1526,8 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (typeof op.rename !== 'object' || Array.isArray(op.rename)) throw new OpError('rename must be { from, to }')
     const from = nameOf('style name', r.from)
     const to = nameOf('new style name', r.to)
-    assertOwnKitName(from)
-    assertOwnKitName(to)
+    assertOwnKitName(d.design, 'color', from)
+    assertOwnKitName(d.design, 'color', to)
     const hit = [...styles.colors, ...styles.text].filter(s => s.name === from)
     if (!hit.length) throw new OpError(`No style "${from}"`)
     if (from !== to) {
@@ -1528,7 +1547,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
       const c = op.color as Record<string, unknown>
       ;[name, value] = [nameOf('style name', c.name), c.color]
     } else throw new OpError('color must be { name, color } or Name=#rrggbb')
-    assertOwnKitName(name)
+    assertOwnKitName(d.design, 'color', name)
     const color = hexColor(value)
     if (!color) throw new OpError('A color style needs a color like #rrggbb')
     const had = styles.colors.find(c => c.name === name)
@@ -1540,7 +1559,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (!op.text || typeof op.text !== 'object') throw new OpError('text must be { name, run: { font, size } }')
     const t = op.text as Record<string, unknown>
     const name = nameOf('style name', t.name)
-    assertOwnKitName(name)
+    assertOwnKitName(d.design, 'color', name)
     const r = (t.run ?? {}) as Record<string, unknown>
     const run: Omit<TextRun, 'text'> = { font: fontOf(r.font ?? DEFAULT_FONT.family), size: Math.min(MAX_SIZE, number('size', r.size ?? 24, 0.1)) }
     if (r.color !== undefined) {
@@ -1556,7 +1575,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
   }
   if (op.remove !== undefined) {
     const name = nameOf('style name', op.remove)
-    assertOwnKitName(name)
+    assertOwnKitName(d.design, 'color', name)
     if (!styles.colors.some(c => c.name === name) && !styles.text.some(s => s.name === name)) throw new OpError(`No style "${name}"`)
     const users = styleUsers(d.design, name)
     if (users.length) {
@@ -1685,8 +1704,8 @@ function componentOp(d: Draft, op: AgentOp): unknown {
     case 'rename': {
       const c = componentOf(d, op.component)
       const name = nameOf('name', op.name)
-      assertOwnKitName(c.name)
-      assertOwnKitName(name)
+      assertOwnKitName(d.design, 'component', c.name)
+      assertOwnKitName(d.design, 'component', name)
       if ((d.design.components ?? []).some(x => x !== c && x.name === name)) throw new OpError(`There's already a component named "${name}"`)
       c.name = name
       d.changes.push({ verb: `renamed component ${named(name)}`, names: [] })
@@ -1694,7 +1713,7 @@ function componentOp(d: Draft, op: AgentOp): unknown {
     }
     case 'delete': {
       const c = componentOf(d, op.component)
-      assertOwnKitName(c.name)
+      assertOwnKitName(d.design, 'component', c.name)
       const users: string[] = []
       const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(x => (x.root ? [x.root] : []))]
       walk(roots, l => {
@@ -1734,7 +1753,7 @@ function createComponent(d: Draft, op: AgentOp): unknown {
     name = `Component ${n}`
   } else {
     name = nameOf('name', op.name)
-    assertOwnKitName(name)
+    assertOwnKitName(d.design, 'component', name)
     if (comps.some(c => c.name === name)) throw new OpError(`There's already a component named "${name}"`)
   }
   // a diagram's layers stay where its group keeps them

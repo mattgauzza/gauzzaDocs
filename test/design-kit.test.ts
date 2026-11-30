@@ -11,7 +11,9 @@ import { listVersions } from '../src/core/history'
 import { runOffline } from '../src/core/ops'
 import { addProject, findProject, removeProject, renameProject, touchProject } from '../src/core/projects'
 import { fontsFor } from '../src/shared/design/fonts'
-import { detachKitItem, KIT_NOT_FOUND, linkColor, linkComponent, refreshKit, type KitSource } from '../src/shared/design/kit'
+import { detachKitItem, KIT_NOT_FOUND, linkColor, linkComponent, kitPanel, refreshKit, type KitSource } from '../src/shared/design/kit'
+import { copyStyle, styleToPaste } from '../src/renderer/src/design/styleClipboard'
+import { BUILTIN_BRUSHES } from '../src/shared/design/brushes'
 import { newDesign } from '../src/shared/design/model'
 import { designToSvg } from '../src/shared/design/render'
 import type { Component, DesignFile, Layer, Paint } from '../src/shared/design/types'
@@ -534,4 +536,116 @@ test('offline reads refresh kit copies in memory and the next editing op saves t
   const saved = (await readDesignZip(await fs.readFile(from))).design
   assert.equal(saved.styles.colors[0].color, '#ff0000')
   assert.deepEqual(saved.artboards[0].layers[0].fill, style('kit/Brand'))
+})
+
+test('component placement copies brush definitions in nested dependencies and refresh reuses them', async () => {
+  const kit = brandKit()
+  const marker = BUILTIN_BRUSHES.find(b => b.id === 'marker')!
+  kit.design.brushes = [{ ...marker, name: 'Brand pen', id: 'pen' }]
+  kit.design.components.push(component('lines', 'Lines', ['pen', 'marker'].map(id => ({
+    ...layer, id, name: id, type: 'path', d: 'M0 0L10 10', brush: id
+  }))))
+  kit.design.components[0].root.children = [{ ...layer, type: 'instance', id: 'inner', name: 'Inner', component: 'lines', overrides: {} }]
+  const target = blank()
+  target.design.brushes = [{ ...marker, id: 'pen', name: 'My pen' }]
+  const { file } = await applyDesignOp(target, { op: 'kit', action: 'place', component: 'Card' }, { kit })
+  assert.ok(file)
+  const paths = file.design.components.find(c => c.name === 'kit/Lines')!.root.children
+  assert.deepEqual(paths.map(p => p.type === 'path' && file.design.brushes?.find(b => b.id === p.brush)?.name), ['Brand pen', 'Marker'])
+  assert.equal(file.design.brushes?.[0].name, 'My pen')
+  const refreshed = refreshKit(file, kit)
+  assert.deepEqual(refreshed.file, file)
+  assert.equal(refreshed.changed, false)
+  kit.design.brushes[0].name = 'New brand pen'
+  const next = refreshKit(file, kit).file.design
+  const path = next.components.find(c => c.name === 'kit/Lines')!.root.children[0]
+  assert.equal(path.type === 'path' && next.brushes?.find(b => b.id === path.brush)?.name, 'New brand pen')
+})
+
+test('reused kit color names preserve distinct uses and can be detached individually', async () => {
+  const kit = brandKit()
+  kit.design.styles.colors = [{ id: 'Old', name: 'Old', color: '#ff0000' }, { id: 'blue', name: 'Blue', color: '#0000ff' }]
+  let file = linkColor(blank(), kit, 'Old').file
+  file = linkColor(file, kit, 'Blue').file
+  file.design.artboards[0].layers.push({ ...layer, type: 'rect', id: 'box', name: 'Box', fill: style('kit/Old'), stroke: style('kit/Blue') })
+  kit.design.styles.colors = [{ id: 'blue', name: 'Old', color: '#0000ff' }]
+  file = refreshKit(file, kit).file
+  const box = file.design.artboards[0].layers[0]
+  assert.ok(box.fill?.type === 'style' && box.stroke?.type === 'style')
+  assert.notEqual(box.fill.ref, box.stroke.ref)
+  const redRef = box.fill.ref
+  assert.equal(file.design.styles.colors.find(c => c.name === redRef)?.color, '#ff0000')
+  assert.equal(linkColor(file, kit, 'Old').ref, box.stroke.ref)
+  assert.equal(refreshKit(file, kit).changed, false)
+  const roundTrip = await readDesignZip(await designZipBytes(file))
+  assert.deepEqual(roundTrip.design.kit, file.design.kit)
+  const implicit = await applyDesignOp(file, { op: 'set', layer: 'box', props: { fill: 'style:Old' } }, { kit })
+  assert.deepEqual(implicit.file?.design.artboards[0].layers[0].fill, box.stroke)
+  const detached = detachKitItem(file, box.fill.ref)
+  assert.equal(detached.design.kit?.items[0].itemId, 'blue')
+})
+
+test('legacy kit-prefixed names remain editable and explicit kit links preserve local copies', async () => {
+  const kit = brandKit()
+  const target = blank()
+  target.design.styles.colors = [{ name: 'kit/Brand', color: '#eeeeee' }]
+  target.design.components = [component('local', 'kit/Card', [])]
+  assert.ok((await applyDesignOp(target, { op: 'style', color: 'kit/Brand=#ffffff' })).file)
+  assert.ok((await applyDesignOp(target, { op: 'component', action: 'rename', component: 'local', name: 'Other' })).file)
+  const panel = kitPanel(target.design, kit)
+  const paint = await applyDesignOp(target, { op: 'add', type: 'rect', props: { fill: 'style:' + panel.colors[0].ref } }, { kit })
+  assert.deepEqual(paint.file?.design.artboards[0].layers[0].fill, style(panel.colors[0].ref!))
+  const inserted = await applyDesignOp(target, { op: 'add', type: 'instance', props: { component: panel.components[0].ref } }, { kit })
+  assert.equal(inserted.file?.design.components[1].name, panel.components[0].ref)
+  const { file, ref } = linkColor(target, kit, 'Brand')
+  assert.notEqual(ref, 'kit/Brand')
+  assert.equal(file.design.styles.colors[0].color, '#eeeeee')
+  const placed = await applyDesignOp(file, { op: 'kit', action: 'place', component: 'Card' }, { kit })
+  assert.ok(placed.file)
+  assert.equal(new Set(placed.file.design.components.map(c => c.name)).size, 2)
+  const instance = placed.file.design.artboards[0].layers[0]
+  assert.ok(instance.type === 'instance' && instance.component !== 'local')
+})
+
+test('style clipboard resolves kit paint unless the target has the same linked identity', () => {
+  const kit = brandKit()
+  const { file, ref } = linkColor(blank(), kit, 'Brand')
+  copyStyle(file.design, { ...layer, type: 'rect', id: 'box', name: 'Box', fill: style(ref) })
+  assert.equal(styleToPaste(blank().design)?.fill, '#1a73e8')
+  const other = brandKit()
+  other.design.styles.colors[0].color = '#123456'
+  assert.equal(styleToPaste(linkColor(blank(), other, 'Brand').file.design)?.fill, '#1a73e8')
+  assert.equal(styleToPaste(file.design)?.fill, 'style:kit/Brand')
+})
+
+test('kit limit applies atomically to direct links, dependencies, refresh and save', async () => {
+  const kit = brandKit()
+  const file = blank()
+  file.design.kit = { kitId: kit.design.id, items: Array.from({ length: 10000 }, (_, i) => ({ kind: 'color', name: 'Missing ' + i, itemId: String(i) })) }
+  assert.throws(() => linkColor(file, kit, 'Brand'), /10,000/)
+  file.design.kit.items.pop()
+  assert.throws(() => linkComponent(file, kit, 'Card'), /10,000/)
+  kit.design.components[0].root.children = []
+  const linked = linkComponent(file, kit, 'Card').file
+  kit.design.components[0].root.children = brandKit().design.components[0].root.children
+  assert.throws(() => refreshKit(linked, kit), /10,000/)
+  assert.equal(linked.design.components[0].root.children.length, 0)
+  linked.design.kit!.items.push({ kind: 'color', name: 'Extra', itemId: 'extra' })
+  await assert.rejects(designZipBytes(linked), /10,000/)
+})
+
+test('artboard alignment translates a nested selection in board coordinates', async () => {
+  const file = blank()
+  const group = component('g', 'Group', [10, 40].map((x, i) => ({
+    ...layer, type: 'rect', id: 'r' + i, name: 'R' + i, x, y: 20, width: 10, height: 10
+  }))).root
+  Object.assign(group, { rotation: 90, width: 100, height: 100 })
+  file.design.artboards[0].layers = [group]
+  const result = await applyDesignOp(file, { op: 'align', to: 'artboard', edge: 'left', together: true, layers: ['r0', 'r1'] })
+  const moved = result.file?.design.artboards[0].layers[0]
+  assert.ok(moved?.type === 'group')
+  for (const [i, rect] of moved.children.entries()) {
+    assert.ok(Math.abs(rect.x - group.children[i].x) < 1e-8)
+    assert.ok(Math.abs(rect.y - 90) < 1e-8)
+  }
 })

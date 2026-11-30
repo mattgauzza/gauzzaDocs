@@ -18,6 +18,7 @@ export const MAX_COMPONENTS = 10_000
 export const MAX_RUNS = 1000
 export const MAX_LAYER_TEXT = 100_000
 export const MAX_DESIGN_TEXT = 1_000_000
+export const MAX_KIT_ITEMS = 10_000
 /** Longest a name (or a connector label) may be; longer ones are cut. */
 export const MAX_NAME = 1000
 /** Coordinates are clamped to +/- this, sizes (width, height, font size, stroke width) to +/- MAX_SIZE, as the ops do. */
@@ -111,6 +112,7 @@ export const TOO_LONG = {
   tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`,
   keyframes: `A track can have at most ${count(MAX_KEYS)} keyframes.`,
   duration: `An animation duration can be at most ${MAX_DURATION} seconds.`,
+  kitItems: `A design can have at most ${count(MAX_KIT_ITEMS)} brand kit links.`,
   brushes: `A design can have at most ${count(MAX_BRUSHES)} brushes.`,
   pressure: `A stroke can have at most ${MAX_PRESSURE} pressure samples.`,
   brushPath: BRUSH_PATH_TOO_LONG
@@ -152,11 +154,11 @@ interface Usage {
    * artboards with more than 1,000 guides and layout grids with more than 1,000 columns or rows
    */
   bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
-  guides: number; tracks: number; keyframes: number; durations: number; brushes: number; pressure: number; brushPaths: number
+  guides: number; tracks: number; keyframes: number; durations: number; kitItems: number; brushes: number; pressure: number; brushPaths: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, brushes: 0, pressure: 0, brushPaths: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, kitItems: 0, brushes: 0, pressure: 0, brushPaths: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -265,6 +267,7 @@ function measure(u: Usage, roots: readonly unknown[]): void {
 function usageOf(design: Design): Usage {
   const u = noUsage()
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  u.kitItems = list(design.kit?.items).length
   const brushList = list(design.brushes)
   u.brushes = brushList.length
   for (const brush of brushList.slice(0, MAX_BRUSHES)) {
@@ -337,6 +340,7 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'tracks', most: 0, message: TOO_LONG.tracks },
   { key: 'keyframes', most: 0, message: TOO_LONG.keyframes },
   { key: 'durations', most: 0, message: TOO_LONG.duration },
+  { key: 'kitItems', most: MAX_KIT_ITEMS, message: TOO_LONG.kitItems },
   { key: 'brushes', most: MAX_BRUSHES, message: TOO_LONG.brushes },
   { key: 'pressure', most: 0, message: TOO_LONG.pressure },
   { key: 'brushPaths', most: 0, message: TOO_LONG.brushPath }
@@ -544,7 +548,7 @@ const KNOWN: Record<string, Set<string>> = {
   colorStyle: keys('name color id'),
   textStyle: keys('name run id'),
   kit: keys('kitId items'),
-  kitItem: keys('itemId name kind local ids')
+  kitItem: keys('itemId name kind local ids byName')
 }
 const NONE = new Set<string>()
 
@@ -1440,11 +1444,10 @@ function readKit(v: unknown, r: Reader): Obj | undefined {
     r.note('a brand kit link that was not well formed (dropped)')
     return undefined
   }
-  const maxItems = 10_000
-  if (v.items.length > maxItems) r.note('brand kit items beyond 10,000 (dropped)')
+  if (v.items.length > MAX_KIT_ITEMS) r.note('brand kit items beyond 10,000 (dropped)')
   const out = kept(v, 'kit', r)
   const items: Obj[] = []
-  for (const item of v.items.slice(0, maxItems)) {
+  for (const item of v.items.slice(0, MAX_KIT_ITEMS)) {
     if (!isObj(item) || typeof item.itemId !== 'string' || typeof item.name !== 'string' ||
         (item.kind !== 'color' && item.kind !== 'component')) {
       r.note('a brand kit item that was not well formed (dropped)')
@@ -1456,8 +1459,9 @@ function readKit(v: unknown, r: Reader): Obj | undefined {
       continue
     }
     const link = kept(item, 'kitItem', r)
+    if (link.byName !== undefined && typeof link.byName !== 'boolean') delete link.byName
     if (item.kind === 'component') link.local = local
-    else r.optText(link, 'local', MAX_ID)
+    else r.optText(link, 'local', MAX_NAME)
     if (isObj(item.ids)) {
       const ids: [string, string][] = []
       for (const [from, to] of Object.entries(item.ids)) {

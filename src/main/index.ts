@@ -144,7 +144,7 @@ async function videoSnapshot(file: string, agent?: AgentInfo, opened = false): P
   const snapshot = opened || isOpen(file)
     ? await askWindow('snapshot', { path: file, agent }, 30_000) as { payload: FilePayload } | null
     : null
-  const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file])
+  const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file, true])
   if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
   return payload.file
 }
@@ -294,7 +294,7 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         if (kindOf(file) === 'pdf') content = { kind: 'pdf', payload: { kind: 'pdf', bytes: new Uint8Array(0), url: fileUrl(file, st.mtimeMs) } as FilePayload }
         else {
           if (st.size > 32 * 1024 * 1024) throw new Error('That file is too big to picture. Use gdocs read or gdocs find to check it instead.')
-          const f = await work<OpenFile>('loadFile', [file])
+          const f = await work<OpenFile>('loadFile', [file, true])
           content = { kind: f.kind, payload: f.payload }
         }
       }

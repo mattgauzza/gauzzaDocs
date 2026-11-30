@@ -1,4 +1,4 @@
-import { detachKitItem, kitName } from '../design/kit'
+import { detachKitItem, findKitItem, kitColorRef } from '../design/kit'
 import type { AgentOp } from '../types'
 import type { Draft } from './design'
 import { kitSourceName, linkKitItem, nameOf } from './designLayers'
@@ -23,17 +23,20 @@ export function kitOp(draft: Draft, op: AgentOp, add: (d: Draft, op: AgentOp) =>
       return { ref }
     }
     case 'place': {
-      const component = kitName(kitSourceName(nameOf('component', op.component)))
-      const { ids } = add(draft, { op: 'add', type: 'instance', artboard: op.artboard, props: { component, x: op.x, y: op.y } }) as { ids: string[] }
+      const source = kitSourceName(nameOf('component', op.component))
+      const component = draft.services.kit?.design.components.some(c => c.name === source)
+        ? linkKitItem(draft, 'component', source).ref : findKitItem(draft.design, source, 'component')?.local
+      if (!component) throw new OpError(`No brand kit component "${source}".`)
+      const { ids } = add(draft, { op: 'add', type: 'instance', artboard: op.artboard, props: { component, x: op.x ?? 0, y: op.y ?? 0 } }) as { ids: string[] }
       return { id: ids[0] }
     }
     case 'detach': {
       const name = nameOf('name', op.name)
       const kind = op.kind
       if (kind !== undefined && kind !== 'color' && kind !== 'component') throw new OpError('kit detach kind must be color or component')
-      const item = draft.design.kit?.items.find(i => (!kind || i.kind === kind) && (i.name === name || kitName(i.name) === name))
+      const item = findKitItem(draft.design, name, kind)
       if (!item) throw new OpError(`This design has no brand kit link named ${name}.`)
-      const color = draft.design.styles.colors.findIndex(c => c.name === kitName(item.name))
+      const color = draft.design.styles.colors.findIndex(c => c.name === kitColorRef(item))
       try {
         draft.design = detachKitItem({ design: draft.design, assets: draft.assets }, name, kind).design
       } catch (error) {

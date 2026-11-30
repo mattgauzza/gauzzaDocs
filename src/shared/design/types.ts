@@ -89,8 +89,11 @@ export interface Styles {
 }
 export interface KitItem {
   itemId: string
+  /** True if linked before the source color had an ID. False distinguishes a stable ID equal to its name. */
+  byName?: boolean
   name: string
   kind: 'color' | 'component'
+  /** Local component id, or the saved color style name when its usual kit/<name> is occupied. */
   local?: string
   ids?: Record<string, string>
 }

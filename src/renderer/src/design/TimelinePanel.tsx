@@ -28,7 +28,7 @@ interface TimelineProps {
   playing: boolean
   onPlay: () => void
   onTime: (time: number | null) => void
-  onSettings: (patch: Partial<NonNullable<Artboard['animation']>>) => void
+  onSettings: (patch: Partial<NonNullable<Artboard['animation']>> | { none: true }) => void
   onSelect: (id: string) => void
   onTimingPreview: (edit: TimingEdit | null) => void
   onTimingCommit: (edit: TimingEdit) => void
@@ -197,6 +197,7 @@ export function Timeline({
         <NumberSetting label="Duration" value={duration} onChange={value => onSettings({ duration: value })} />
         <NumberSetting label="Frame rate" value={fps} onChange={value => onSettings({ fps: value })} />
         <label>Loop <input type="checkbox" checked={loop} onChange={e => onSettings({ loop: e.currentTarget.checked })} /></label>
+        <button className="tb" onClick={() => onSettings({ none: true })}>Remove animation</button>
       </div>
       <div className="de-timeline-tracks">
         <div className="de-timeline-ruler-row">

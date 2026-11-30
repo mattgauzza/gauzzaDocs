@@ -1,7 +1,7 @@
 import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
-import { KIT_NOT_FOUND, KIT_PREFIX, kitName, linkColor, linkComponent } from '../design/kit'
+import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
 import { newId, walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
@@ -121,21 +121,37 @@ export function componentOf(doc: DesignDoc, ref: unknown): Component {
   const c = comps.find(x => x.id === ref) ?? comps.find(x => x.name === ref)
   if (c) return c
   if (typeof ref === 'string') {
-    const source = kitSourceName(ref)
-    const saved = comps.find(x => x.name === kitName(source))
-    if (saved) return saved
-    if (ref.startsWith(KIT_PREFIX) || doc.services.kit?.design.components.some(x => x.name === source)) {
-      const { ref: id } = linkKitItem(doc, 'component', source)
-      return doc.design.components.find(x => x.id === id)!
-    }
+    const local = kitReference(doc, 'component', ref)
+    const component = local && doc.design.components.find(c => c.id === local)
+    if (component) return component
   }
   throw new OpError(comps.length ? `No component "${String(ref)}". Components: ${comps.map(x => x.name).join(', ')}` : `No component "${String(ref)}"`)
 }
 
 export const kitSourceName = (name: string): string => name.startsWith(KIT_PREFIX) ? name.slice(KIT_PREFIX.length) : name
 
-export function assertOwnKitName(name: string): void {
-  if (name.startsWith(KIT_PREFIX)) throw new OpError(`${name} comes from the brand kit. Detach it to change it here.`)
+export function assertOwnKitName(design: Design, kind: 'component' | 'color', name: string): void {
+  const ref = kind === 'component' ? design.components.find(c => c.name === name)?.id : name
+  if (ref && linkedKitItem(design, kind, ref)) throw new OpError(`${name} comes from the brand kit. Detach it to change it here.`)
+}
+
+/** Resolve a kit request only after the caller has checked the exact local style name or component ID. */
+function kitReference(doc: DesignDoc, kind: 'color' | 'component', ref: string): string | undefined {
+  const source = kitSourceName(ref)
+  const kit = doc.services.kit
+  if (kit && (!doc.design.kit || doc.design.kit.kitId === kit.design.id)) {
+    const sources = kind === 'color' ? kit.design.styles.colors : kit.design.components
+    if (sources.some(c => c.name === source)) return linkKitItem(doc, kind, source).ref
+    if (ref.startsWith(KIT_PREFIX)) {
+      const panel = kitPanel(doc.design, kit)
+      const alias = (kind === 'color' ? panel.colors : panel.components).find(c => c.ref === ref)
+      if (alias) return linkKitItem(doc, kind, alias.name).ref
+    }
+  }
+  const saved = findKitItem(doc.design, ref, kind)
+  if (saved) return kind === 'color' ? kitColorRef(saved) : saved.local
+  if (ref.startsWith(KIT_PREFIX)) return linkKitItem(doc, kind, source).ref
+  return undefined
 }
 
 /** Adopt the copy without replacing the artboard or layer objects the current op is still editing. */
@@ -167,6 +183,7 @@ export function linkKitItem(doc: DesignDoc, kind: 'color' | 'component', name: s
   doc.design.kit = design.kit
   doc.design.styles.colors = design.styles.colors
   doc.design.components = design.components
+  if (design.brushes) doc.design.brushes = design.brushes
   Object.assign(doc.assets, linked.file.assets)
   return { ref: linked.ref, changed: true }
 }
@@ -353,12 +370,8 @@ function styleRef(doc: DesignDoc, name: string, key: string): Paint {
   if (name.length > MAX_NAME) throw new OpError(TOO_LONG.name)
   const colors = doc.design.styles?.colors ?? []
   if (colors.some(c => c.name === name)) return { type: 'style', ref: name }
-  const source = kitSourceName(name)
-  const saved = kitName(source)
-  if (colors.some(c => c.name === saved)) return { type: 'style', ref: saved }
-  if (name.startsWith(KIT_PREFIX) || doc.services.kit?.design.styles.colors.some(c => c.name === source)) {
-    return { type: 'style', ref: linkKitItem(doc, 'color', source).ref }
-  }
+  const ref = kitReference(doc, 'color', name)
+  if (ref) return { type: 'style', ref }
   throw new OpError(
     colors.length ? `No color style "${name}". Color styles: ${colors.map(c => c.name).join(', ')}` : `No color style "${name}". Add one with the style op first.`
   )
@@ -677,7 +690,7 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
     if (!p) return 'none'
     if (p.type === 'color') return p.color
     if (p.type === 'style') {
-      const named = opts.resolve && !p.ref.startsWith('kit/') ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
+      const named = opts.resolve ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
       return named ?? `style:${p.ref}`
     }
     return structuredClone(p)

@@ -1,4 +1,4 @@
-import { KIT_PREFIX, kitName, refreshKit, type KitSource } from '../../../shared/design/kit'
+import { KIT_PREFIX, kitColorRef, kitName, kitPanel, refreshKit, type KitSource } from '../../../shared/design/kit'
 import type { DesignFile } from '../../../shared/design/types'
 import type { SessionHost, TextSessions } from './textSession'
 
@@ -29,12 +29,15 @@ function kitPaintBindings(file: DesignFile, kit: KitSource | null): Map<string, 
   const bindings = new Map<string, string>()
   const linked = file.design.kit
   if (kit && (!linked || linked.kitId === kit.design.id)) {
-    for (const style of kit.design.styles.colors) bindings.set(kitName(style.name), `${kit.design.id}\0${style.id ?? style.name}`)
+    const rows = kitPanel(file.design, kit).colors
+    for (const [index, style] of kit.design.styles.colors.entries()) {
+      bindings.set(rows[index].ref ?? kitName(style.name), `${kit.design.id}\0${style.id ?? style.name}`)
+    }
   }
   if (linked) {
     const saved = new Set(file.design.styles.colors.map(style => style.name))
     for (const item of linked.items) {
-      const ref = kitName(item.name)
+      const ref = kitColorRef(item)
       if (item.kind === 'color' && saved.has(ref)) bindings.set(ref, `${linked.kitId}\0${item.itemId}`)
     }
   }

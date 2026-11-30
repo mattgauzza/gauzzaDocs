@@ -270,7 +270,7 @@ I draw freehand with the Pencil (N), then pick a built-in brush or import one fr
 
 The Layers toolbar lets me group and arrange the selection. I can right-click a layer on the canvas or in the Layers panel for its actions. Ctrl+Shift-drag starts a selection rectangle even when I start on a layer. Ctrl+J duplicates the selection in place. With Align to set to Artboard, Alt+H or Alt+V centers the selected layers together. To fade a photo, I use a gradient shape as a brightness mask. An alpha mask uses the shape's transparency.
 
-I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, give a title a word-by-word entrance, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Download saves an animated artboard as GIF or MP4.
+I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, choose Text effect > Rise and By > Word for a title, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Download saves an animated artboard as GIF or MP4.
 
 I can mark a design as the project's brand kit from its File menu. Other designs in the project can use its colors and place its components from the Library. Linked items follow the kit when I change it. Text styles apply as copies, and I can detach a linked item to edit it locally.
 

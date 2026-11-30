@@ -998,8 +998,11 @@ export default function DesignEditor(props: EditorProps) {
   /** An instance of a component at the middle of the artboard in view, selected. */
   const placeInstance = async (component: string) => {
     const b = boardInSight()
+    const kit = kitRef.current?.file
+    const source = kit && component.startsWith(KIT_PREFIX)
+      ? kitPanel(fileRef.current.design, kit).components.find(c => (c.ref ?? KIT_PREFIX + c.name) === component) : undefined
     const c = fileRef.current.design.components.find(x => x.id === component || x.name === component) ??
-      (component.startsWith(KIT_PREFIX) ? kitRef.current?.file.design.components.find(x => x.name === component.slice(KIT_PREFIX.length)) : undefined)
+      (source && kit?.design.components.find(c => c.name === source.name))
     if (!b || !c) return
     const w = c.root ? fin(c.root.width, 100) : 100
     const h = c.root ? fin(c.root.height, 100) : 100

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { strokeOutline } from '../../../shared/design/brush'
 import { fin } from '../../../shared/design/geometry'
-import { KIT_PREFIX, kitName, kitPanel, type KitPanel } from '../../../shared/design/kit'
+import { KIT_PREFIX, linkedKitItem, kitName, kitPanel, type KitPanel } from '../../../shared/design/kit'
 import { walk } from '../../../shared/design/model'
 import type { BrushDef, Design, Layer, Paint, Styles } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
@@ -43,7 +43,7 @@ function freeName(design: Design, base: string): string {
  * Shows only when the design has color styles (or the paint already uses one).
  */
 export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; paint: Paint | null | undefined; label: string; onPick(paint: string): void }) {
-  const names = p.design.styles?.colors?.filter(c => !c.name.startsWith(KIT_PREFIX)).map(c => c.name) ?? []
+  const names = p.design.styles?.colors?.filter(c => !linkedKitItem(p.design, 'color', c.name)).map(c => c.name) ?? []
   const brand = p.kitColors ?? []
   const current = p.paint?.type === 'style' ? p.paint.ref : ''
   if (!p.paint || (!names.length && !brand.length && !current)) return null
@@ -61,7 +61,7 @@ export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; p
       }}
     >
       <option value="">{current ? 'No style' : 'Style'}</option>
-      {current && !names.includes(current) && !brand.some(c => kitName(c.name) === current) &&
+      {current && !names.includes(current) && !brand.some(c => (c.ref ?? kitName(c.name)) === current) &&
         <option value={current}>{current}{paintHex(p.design, p.paint) ? '' : ' (missing)'}</option>}
       {names.map(n => (
         <option key={n} value={n}>
@@ -69,7 +69,7 @@ export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; p
         </option>
       ))}
       {brand.length > 0 && <optgroup label="Brand kit">
-        {brand.map(c => <option key={c.name} value={kitName(c.name)}>{c.name}</option>)}
+        {brand.map(c => <option key={c.ref ?? c.name} value={c.ref ?? kitName(c.name)}>{c.name}</option>)}
       </optgroup>}
     </select>
   )
@@ -196,16 +196,16 @@ export function Library(p: LibraryProps) {
   const { design, layers } = p
   const [pattern, setPattern] = useState(false)
   const brushInput = useRef<HTMLInputElement>(null)
-  const colors = design.styles?.colors?.filter(c => !c.name.startsWith(KIT_PREFIX)) ?? []
+  const colors = design.styles?.colors?.filter(c => !linkedKitItem(design, 'color', c.name)) ?? []
   const texts = design.styles?.text ?? []
   const comps = design.components ?? []
-  const ownComponents = comps.filter(c => !c.name.startsWith(KIT_PREFIX))
+  const ownComponents = comps.filter(c => !linkedKitItem(design, 'component', c.id))
   // A source item that disappeared still has a saved copy the user can detach.
   const saved = p.brand?.note === null && design.kit ? kitPanel(design, null) : undefined
-  const liveColorNames = new Set(p.brand?.colors.map(c => c.name))
-  const liveComponentNames = new Set(p.brand?.components.map(c => c.name))
-  const kitColors = [...(p.brand?.colors ?? []), ...(saved?.colors.filter(c => !liveColorNames.has(c.name)) ?? [])]
-  const kitComponents = [...(p.brand?.components ?? []), ...(saved?.components.filter(c => !liveComponentNames.has(c.name)) ?? [])]
+  const liveColorRefs = new Set(p.brand?.colors.map(c => c.ref ?? kitName(c.name)))
+  const liveComponentRefs = new Set(p.brand?.components.map(c => c.ref ?? kitName(c.name)))
+  const kitColors = [...(p.brand?.colors ?? []), ...(saved?.colors.filter(c => !liveColorRefs.has(c.ref ?? kitName(c.name))) ?? [])]
+  const kitComponents = [...(p.brand?.components ?? []), ...(saved?.components.filter(c => !liveComponentRefs.has(c.ref ?? kitName(c.name))) ?? [])]
   const counts = useMemo(() => {
     const n = new Map<string, number>()
     const roots = [...design.artboards.flatMap(a => a.layers), ...comps.flatMap(c => (c.root ? [c.root] : []))]
@@ -248,13 +248,13 @@ export function Library(p: LibraryProps) {
         <h4>Brand kit</h4>
         {p.brand.note && <p className="de-line muted">{p.brand.note}</p>}
         {kitColors.map(c => (
-          <div className="de-lib-row" key={c.name}>
+          <div className="de-lib-row" key={c.ref ?? c.name}>
             <button type="button" className="de-lib-name" disabled={!paintable.length}
-              title={`Paint the selection with ${c.name}`} onClick={() => apply(kitName(c.name))}>
+              title={`Paint the selection with ${c.name}`} onClick={() => apply(c.ref ?? kitName(c.name))}>
               <span className="de-swatch" style={{ backgroundColor: c.color }} />
-              <span>{c.name}</span>
+              <span>{c.ref?.slice(KIT_PREFIX.length) ?? c.name}</span>
             </button>
-            {c.linked && <button type="button" className="btn sm" aria-label={`Detach color ${c.name}`} onClick={() => detach('color', c.name)}>Detach</button>}
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach color ${c.name}`} onClick={() => detach('color', c.ref ?? kitName(c.name))}>Detach</button>}
           </div>
         ))}
         {p.brand.text.map(s => {
@@ -268,10 +268,10 @@ export function Library(p: LibraryProps) {
           </div>
         })}
         {kitComponents.map(c => (
-          <div className="de-lib-row wrap" key={c.name}>
-            <span className="de-kit-component">{c.name}</span>
-            <button type="button" className="btn sm" aria-label={`Place ${c.name}`} onClick={() => p.onPlace(kitName(c.name))}>Place</button>
-            {c.linked && <button type="button" className="btn sm" aria-label={`Detach component ${c.name}`} onClick={() => detach('component', c.name)}>Detach</button>}
+          <div className="de-lib-row wrap" key={c.ref ?? c.name}>
+            <span className="de-kit-component">{c.ref?.slice(KIT_PREFIX.length) ?? c.name}</span>
+            <button type="button" className="btn sm" aria-label={`Place ${c.name}`} onClick={() => p.onPlace(c.ref ?? kitName(c.name))}>Place</button>
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach component ${c.name}`} onClick={() => detach('component', c.ref ?? kitName(c.name))}>Detach</button>}
           </div>
         ))}
       </section>}

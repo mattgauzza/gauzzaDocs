@@ -1,6 +1,7 @@
+import { BUILTIN_BRUSHES, MAX_BRUSHES, brushWithFreeId } from './brushes'
 import { eachPaint, newId, renameStyleRefs, walk } from './model'
 import type { Component, Design, DesignFile, KitItem, Paint, Styles } from './types'
-import { assetRefs } from './validate'
+import { MAX_KIT_ITEMS, MAX_NAME, TOO_LONG, assetRefs } from './validate'
 
 export interface KitSource { design: Design; assets: Record<string, Uint8Array> }
 
@@ -8,34 +9,84 @@ export const KIT_PREFIX = 'kit/'
 export const kitName = (name: string): string => KIT_PREFIX + name
 export const KIT_NOT_FOUND = 'Brand kit not found: using saved copies'
 
+export const kitColorRef = (item: KitItem): string => item.local ?? kitName(item.name)
+
+export function linkedKitItem(design: Design, kind: KitItem['kind'], ref: string): KitItem | undefined {
+  return design.kit?.items.find(i => i.kind === kind && (kind === 'color' ? kitColorRef(i) === ref : i.local === ref))
+}
+
+function freeRef(base: string, occupied: ReadonlySet<string>, reserved?: ReadonlySet<string>): string {
+  let ref = base.slice(0, MAX_NAME)
+  if (!occupied.has(ref)) return ref
+  for (let n = 2; ; n++) {
+    const suffix = ' ' + n
+    ref = base.slice(0, MAX_NAME - suffix.length) + suffix
+    if (!occupied.has(ref) && !reserved?.has(ref)) return ref
+  }
+}
+
+function addKitItem(items: KitItem[], item: KitItem): void {
+  if (items.length >= MAX_KIT_ITEMS) throw new Error(TOO_LONG.kitItems)
+  items.push(item)
+}
+
+function setColorIdentity(item: KitItem, source: ColorStyle): void {
+  item.name = source.name
+  item.itemId = source.id ?? source.name
+  if (item.name === item.itemId) item.byName = source.id === undefined
+  else delete item.byName
+}
+
+function setColorRef(item: KitItem, ref: string): void {
+  if (ref === kitName(item.name)) delete item.local
+  else item.local = ref
+}
+
+function styleNames(design: Design): Set<string> {
+  return new Set([...design.styles.colors, ...design.styles.text].map(s => s.name))
+}
+
 export interface KitPanel {
-  colors: { name: string; color: string; linked: boolean }[]
+  colors: { name: string; color: string; linked: boolean; ref?: string }[]
   text: { name: string }[]
-  components: { name: string; linked: boolean }[]
+  components: { name: string; linked: boolean; ref?: string }[]
   note: string | null
 }
 
 export function kitPanel(design: Design, kit: KitSource | null): KitPanel {
   const items = design.kit?.items ?? []
-  const linkedColors = new Set(items.filter(i => i.kind === 'color').map(i => i.itemId))
-  const linkedComponents = new Set(items.filter(i => i.kind === 'component').map(i => i.itemId))
+  const linkedColors = new Map(items.filter(i => i.kind === 'color').map(i => [i.itemId, i]))
+  const linkedComponents = new Map(items.filter(i => i.kind === 'component').map(i => [i.itemId, i]))
+  const colorNames = styleNames(design)
+  const componentNames = new Map(design.components.map(c => [c.id, c.name]))
+  const occupied = new Set(componentNames.values())
+  const alias = (name: string, ref: string) => ref === kitName(name) ? {} : { ref }
   if (kit && (!design.kit || design.kit.kitId === kit.design.id)) {
+    const reserved = new Set(kit.design.styles.colors.map(c => kitName(c.name)))
+    const reservedComponents = new Set(kit.design.components.map(c => kitName(c.name)))
     return {
-      colors: kit.design.styles.colors.map(c => ({ name: c.name, color: c.color, linked: linkedColors.has(c.id ?? c.name) })),
+      colors: kit.design.styles.colors.map(c => {
+        const item = linkedColors.get(c.id ?? c.name)
+        const ref = item ? kitColorRef(item) : freeRef(kitName(c.name), colorNames, reserved)
+        return { name: c.name, color: c.color, linked: !!item, ...alias(c.name, ref) }
+      }),
       text: kit.design.styles.text.map(s => ({ name: s.name })),
-      components: kit.design.components.map(c => ({ name: c.name, linked: linkedComponents.has(c.id) })),
+      components: kit.design.components.map(c => {
+        const item = linkedComponents.get(c.id)
+        const ref = (item?.local && componentNames.get(item.local)) || freeRef(kitName(c.name), occupied, reservedComponents)
+        return { name: c.name, linked: !!item, ...alias(c.name, ref) }
+      }),
       note: null
     }
   }
   const colors = new Map(design.styles.colors.map(c => [c.name, c.color]))
-  const components = new Set(design.components.map(c => c.id))
   return {
     colors: items.flatMap(i => {
-      const color = i.kind === 'color' ? colors.get(kitName(i.name)) : undefined
-      return color === undefined ? [] : [{ name: i.name, color, linked: true }]
+      const color = i.kind === 'color' ? colors.get(kitColorRef(i)) : undefined
+      return color === undefined ? [] : [{ name: i.name, color, linked: true, ...alias(i.name, kitColorRef(i)) }]
     }),
     text: [],
-    components: items.flatMap(i => i.kind === 'component' && i.local && components.has(i.local) ? [{ name: i.name, linked: true }] : []),
+    components: items.flatMap(i => i.kind === 'component' && i.local && componentNames.has(i.local) ? [{ name: i.name, linked: true, ...alias(i.name, componentNames.get(i.local)!) }] : []),
     note: KIT_NOT_FOUND
   }
 }
@@ -53,6 +104,25 @@ export function refreshKit(target: DesignFile, kit: KitSource | null): { file: D
   const components = new Map(kit.design.components.map(c => [c.id, c]))
   const refreshComponents: Component[] = []
   const renames = new Map<string, string>()
+  // Allocate all live names before saved-only copies. This also handles swaps without claiming a
+  // neighbor's old style object, and reserves names in the source that have not been linked yet.
+  const savedRefs = new Set(items.filter(i => i.kind === 'color').map(kitColorRef))
+  const occupied = new Set([...copiesByName.keys()].filter(ref => !savedRefs.has(ref)))
+  for (const text of file.design.styles.text) occupied.add(text.name)
+  const reserved = new Set(kit.design.styles.colors.map(c => kitName(c.name)))
+  const removed: KitItem[] = []
+  const assign = (item: KitItem, ref: string, source?: ColorStyle) => {
+    const from = kitColorRef(item)
+    const copy = copiesByName.get(from)
+    if (copy) {
+      copy.name = ref
+      if (source) copy.color = source.color
+    } else if (source) file.design.styles.colors.push({ name: ref, color: source.color })
+    if (from !== ref) renames.set(from, ref)
+    if (source) setColorIdentity(item, source)
+    setColorRef(item, ref)
+    occupied.add(ref)
+  }
   for (const item of items) {
     if (item.kind === 'component') {
       const component = components.get(item.itemId)
@@ -61,25 +131,18 @@ export function refreshKit(target: DesignFile, kit: KitSource | null): { file: D
         continue
       }
     } else {
-      // Links from before styles had IDs used the source name as their identity.
-      const color = colorsById.get(item.itemId) ??
-        (item.itemId === item.name ? colorsByName.get(item.name) : undefined)
+      const color = (item.byName ? undefined : colorsById.get(item.itemId)) ??
+        (item.byName !== false && item.itemId === item.name ? colorsByName.get(item.name) : undefined)
       if (color) {
-        const from = kitName(item.name)
-        const to = kitName(color.name)
-        const copy = copiesByName.get(from)
-        if (copy) {
-          copy.name = to
-          copy.color = color.color
-        } else file.design.styles.colors.push({ name: to, color: color.color })
-        if (from !== to) renames.set(from, to)
-        item.name = color.name
-        item.itemId = color.id ?? item.itemId
+        assign(item, freeRef(kitName(color.name), occupied, reserved), color)
         continue
       }
+      removed.push(item)
     }
     notes.push(`${item.name} isn't in the brand kit any more: using its saved copy.`)
   }
+  for (const ref of reserved) occupied.add(ref)
+  for (const item of removed) assign(item, freeRef(kitColorRef(item), occupied))
   // Renames are simultaneous so even two colors exchanging names keep their own uses.
   if (renames.size) {
     const visited = new Set<Paint>()
@@ -97,13 +160,21 @@ export function refreshKit(target: DesignFile, kit: KitSource | null): { file: D
   return { file: changed ? file : target, changed, notes }
 }
 
+export function findKitItem(design: Design, name: string, kind?: KitItem['kind']): KitItem | undefined {
+  const items = design.kit?.items.filter(i => !kind || i.kind === kind) ?? []
+  const ref = name.startsWith(KIT_PREFIX) ? name : kitName(name)
+  const component = kind !== 'color' && design.components.find(c => c.name === ref)
+  return items.find(i => i.kind === 'color' ? kitColorRef(i) === ref : component && component.id === i.local) ??
+    items.find(i => i.itemId === name || i.name === name)
+}
+
 export function detachKitItem(target: DesignFile, name: string, kind?: KitItem['kind']): DesignFile {
   const design = structuredClone(target.design)
   const items = design.kit?.items
-  const index = items?.findIndex(item => (!kind || item.kind === kind) && (item.name === name || kitName(item.name) === name)) ?? -1
-  if (!items || index < 0) throw new Error(`This design has no brand kit link named ${name}.`)
-  const item = items[index]
-  const ref = kitName(item.name)
+  const item = findKitItem(design, name, kind)
+  if (!items || !item) throw new Error(`This design has no brand kit link named ${name}.`)
+  const index = items.indexOf(item)
+  const ref = kitColorRef(item)
   const styles = [...design.styles.colors, ...design.styles.text]
   const copy = item.kind === 'color' ? design.styles.colors.find(c => c.name === ref)
     : design.components.find(c => c.id === item.local)
@@ -119,6 +190,7 @@ export function detachKitItem(target: DesignFile, name: string, kind?: KitItem['
 }
 
 function startLink(target: DesignFile, kit: KitSource): { file: DesignFile; items: KitItem[] } {
+  if ((target.design.kit?.items.length ?? 0) > MAX_KIT_ITEMS) throw new Error(TOO_LONG.kitItems)
   if (target.design.kit && target.design.kit.kitId !== kit.design.id) {
     throw new Error('This design already links to another brand kit.')
   }
@@ -129,15 +201,20 @@ function startLink(target: DesignFile, kit: KitSource): { file: DesignFile; item
 
 type ColorStyle = Styles['colors'][number]
 
-function copyColor(design: Design, items: KitItem[], source: ColorStyle): string {
+function copyColor(design: Design, items: KitItem[], source: ColorStyle, reserved: ReadonlySet<string>): string {
   const itemId = source.id ?? source.name
   const item = items.find(i => i.kind === 'color' && i.itemId === itemId)
   // Keep an existing link's saved name until refresh renames its copy and references together.
-  const ref = kitName(item?.name ?? source.name)
+  const ref = item ? kitColorRef(item) : freeRef(kitName(source.name), styleNames(design), reserved)
   const color = design.styles.colors.find(c => c.name === ref)
   if (color) color.color = source.color
   else design.styles.colors.push({ name: ref, color: source.color })
-  if (!item) items.push({ kind: 'color', itemId, name: source.name })
+  if (!item) {
+    const link: KitItem = { kind: 'color', itemId, name: source.name }
+    setColorIdentity(link, source)
+    setColorRef(link, ref)
+    addKitItem(items, link)
+  }
   return ref
 }
 
@@ -147,12 +224,12 @@ export function linkColor(target: DesignFile, kit: KitSource, name: string): { f
   if (target.design.kit?.kitId === kit.design.id) {
     const item = target.design.kit.items.find(i => i.kind === 'color' && i.itemId === (source.id ?? source.name))
     if (item) {
-      const ref = kitName(item.name)
+      const ref = kitColorRef(item)
       if (target.design.styles.colors.find(c => c.name === ref)?.color === source.color) return { file: target, ref }
     }
   }
   const { file, items } = startLink(target, kit)
-  const ref = copyColor(file.design, items, source)
+  const ref = copyColor(file.design, items, source, new Set(kit.design.styles.colors.map(c => kitName(c.name))))
   return { file, ref }
 }
 
@@ -189,6 +266,7 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
   // Newly allocated IDs must avoid both the target's IDs and any source parts we can keep as-is.
   const reserved = new Set([...taken, ...idsOf(kit.design)])
   const sources = new Map(kit.design.components.map(c => [c.id, c]))
+  const reservedNames = new Set(kit.design.components.map(c => kitName(c.name)))
   const locals = new Map(file.design.components.map(c => [c.id, c]))
   const links = new Map(items.flatMap(item => item.kind === 'component' ? [[item.itemId, item] as const] : []))
   const pending: { copy: Component; ids: ReadonlyMap<string, string> }[] = []
@@ -224,14 +302,14 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
       assigned.add(layer.id)
     })
     copy.id = local
-    copy.name = kitName(original.name)
+    copy.name = freeRef(kitName(original.name), new Set([...locals.values()].filter(c => c !== previous).map(c => c.name)), reservedNames)
     copy.root = root
     const item: KitItem = existing ?? { kind: 'component', itemId: id, name: original.name }
     item.name = original.name
     item.local = local
     if (mapped.size) item.ids = Object.fromEntries(mapped)
     else delete item.ids
-    if (!existing) items.push(item)
+    if (!existing) addKitItem(items, item)
     links.set(id, item)
     locals.set(local, copy)
     if (!previous) file.design.components.push(copy)
@@ -249,22 +327,43 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
 
   const colors = new Map<string, ColorStyle>()
   for (const color of kit.design.styles.colors) if (!colors.has(color.name)) colors.set(color.name, color)
-  const savedColors = new Set(items.filter(i => i.kind === 'color').map(i => i.name))
+  const reservedColors = new Set([...colors.keys()].map(kitName))
+  const savedColors = new Map(items.filter(i => i.kind === 'color').map(i => [i.name, kitColorRef(i)]))
+  const sourceBrushes = new Map([...BUILTIN_BRUSHES, ...(kit.design.brushes ?? [])].map(b => [b.id, b]))
+  const builtin = new Map(BUILTIN_BRUSHES.map(b => [b.id, b]))
+  const savedBrushes = new Map(file.design.brushes?.map(b => [b.id, b]))
+  const brushRefs = new Map<string, string>()
+  const copyBrush = (id: string): string => {
+    const previous = brushRefs.get(id)
+    if (previous) return previous
+    const source = sourceBrushes.get(id)
+    if (!source) return id
+    const brush = brushWithFreeId(source, key => savedBrushes.get(key) ?? builtin.get(key))
+    if (!savedBrushes.has(brush.id)) {
+      if (savedBrushes.size >= MAX_BRUSHES) throw new Error(TOO_LONG.brushes)
+      const brushes = file.design.brushes ??= []
+      brushes.push(structuredClone(brush))
+      savedBrushes.set(brush.id, brush)
+    }
+    brushRefs.set(id, brush.id)
+    return brush.id
+  }
   const refs = new Map<string, string>()
   const paint = (value: Paint | null | undefined): void => {
     if (value?.type !== 'style') return
     const color = colors.get(value.ref)
     if (!color) {
-      if (savedColors.has(value.ref)) value.ref = kitName(value.ref)
+      value.ref = savedColors.get(value.ref) ?? value.ref
       return
     }
-    const ref = refs.get(value.ref) ?? copyColor(file.design, items, color)
+    const ref = refs.get(value.ref) ?? copyColor(file.design, items, color, reservedColors)
     refs.set(value.ref, ref)
     value.ref = ref
   }
   for (const original of originals) if (!refreshed.has(original.id)) prepare(original)
   for (const { copy, ids } of pending) {
     walk([copy.root], layer => {
+      if (layer.type === 'path' && layer.brush) layer.brush = copyBrush(layer.brush)
       paint(layer.fill)
       paint(layer.stroke)
       if (layer.type === 'text') {

@@ -434,7 +434,8 @@ function Keyframes({ design, layer, controls, onAnimate }: {
       return key ? { keys: [{ ...key, prop, ...change }] } : null
     })
   }
-  const props = TRACK_PROPS.filter(prop => layer.type === 'connector' ? prop === 'opacity' : prop !== 'fill' || !!layer.fill)
+  const hasColor = layer.type === 'text' || !!layer.fill || layer.timing?.tracks?.some(t => t.prop === 'fill')
+  const props = TRACK_PROPS.filter(prop => layer.type === 'connector' ? prop === 'opacity' : prop !== 'fill' || hasColor)
   return (
     <section className="de-keyframes">
       <h4>Keyframes</h4>
@@ -444,7 +445,8 @@ function Keyframes({ design, layer, controls, onAnimate }: {
         const add = () => onAnimate([layer.id], current => {
           if (keyHere(current, prop, time, fps)) return null
           const track = current.timing?.tracks?.find(track => track.prop === prop)
-          const rest = prop === 'fill' ? colorOf(design, current.fill) ?? '#000000' : Number(prop === 'opacity' || prop === 'scale')
+          const paint = current.type === 'text' ? current.runs[0]?.color ?? current.fill : current.fill
+          const rest = prop === 'fill' ? colorOf(design, paint) ?? '#000000' : Number(prop === 'opacity' || prop === 'scale')
           return { keys: [{ prop, at, value: track?.keys.length ? sample(track, time) : rest }] }
         })
         const title = `Add a keyframe at ${secondsLabel(at)}`
