@@ -1,52 +1,54 @@
 WEBVTT
 
-00:00:00.000 --> 00:00:03.773 line:13% position:50% size:76% align:center
-A fictional Trail Lantern launch in gauzzaDocs.
-A local launch plan is open.
+00:00:00.000 --> 00:00:04.332 line:82% position:50% size:76% align:center
+gauzzaDocs lets AI agents edit local files with you.
+This demo follows a fictional product launch.
 
-00:00:03.773 --> 00:00:11.332 line:13% position:50% size:76% align:center
+00:00:04.332 --> 00:00:06.000 line:13% position:50% size:76% align:center
+A local launch plan opens in gauzzaDocs.
+
+00:00:06.000 --> 00:00:14.786 line:13% position:50% size:76% align:center
 Codex adds the overview, goals and timeline
 from the CLI.
 
-00:00:11.332 --> 00:00:18.784 line:13% position:50% size:76% align:center
-Claude opens a review thread about the battery-
-life claim.
+00:00:14.786 --> 00:00:23.101 line:13% position:50% size:76% align:center
+Claude starts a review of the battery-life claim.
 
-00:00:18.784 --> 00:00:23.743 line:13% position:50% size:76% align:center
+00:00:23.101 --> 00:00:28.956 line:13% position:50% size:76% align:center
 Codex answers in the margin. The 40-hour rating
 is for low brightness.
 
-00:00:23.743 --> 00:00:31.137 line:13% position:50% size:76% align:center
+00:00:28.956 --> 00:00:36.600 line:13% position:50% size:76% align:center
 The launch plan changes in place to say 40
 hours on low and 8 on high.
 
-00:00:31.137 --> 00:00:39.981 line:13% position:50% size:76% align:center
+00:00:36.600 --> 00:00:47.211 line:13% position:50% size:76% align:center
 Gemini enters line items and costs into a new
 spreadsheet tab.
 
-00:00:39.981 --> 00:00:47.111 line:13% position:50% size:76% align:center
+00:00:47.211 --> 00:00:54.556 line:13% position:50% size:76% align:center
 A column chart compares the same four costs.
 
-00:00:47.111 --> 00:00:54.050 line:13% position:50% size:76% align:center
-Copilot turns a Markdown outline into a three-
-slide presentation.
+00:00:54.556 --> 00:01:01.308 line:13% position:50% size:76% align:center
+Copilot turns a Markdown outline
+into a three-slide presentation.
 
-00:00:54.050 --> 00:01:01.429 line:13% position:50% size:76% align:center
+00:01:01.308 --> 00:01:08.393 line:13% position:50% size:76% align:center
 The next slide carries the same low and high
 ratings as the launch plan.
 
-00:01:01.429 --> 00:01:03.569 line:13% position:50% size:76% align:center
+00:01:08.393 --> 00:01:10.563 line:13% position:50% size:76% align:center
 The Design editor shows an editable launch
 poster with named layers.
 
-00:01:03.569 --> 00:01:11.316 line:13% position:50% size:76% align:center
+00:01:10.563 --> 00:01:18.114 line:13% position:50% size:76% align:center
 Claude updates the artwork to show
 40 hours on low and 8 hours on high.
 
-00:01:11.316 --> 00:01:15.659 line:13% position:50% size:76% align:center
+00:01:18.114 --> 00:01:22.680 line:13% position:50% size:76% align:center
 The Connected agents list shows all four
 listeners.
 
-00:01:15.659 --> 00:01:19.785 line:13% position:50% size:76% align:center
+00:01:22.680 --> 00:01:26.983 line:13% position:50% size:76% align:center
 The corrected launch plan and the conversation
 stay together.
