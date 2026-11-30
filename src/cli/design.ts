@@ -7,7 +7,8 @@ import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
 import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
-import { DEFAULT_FONT, list, upTo } from '../shared/ops/designLayers'
+import { TRACK_PROPS } from '../shared/ops/designAnimate'
+import { DEFAULT_FONT, list, number, oneOf, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
 import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, refuseOpenDesign } from './common'
 
@@ -167,7 +168,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     .command('design')
     .description(
       'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
-        'artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
+        'animate, timeline, artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -469,6 +470,77 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     }
     const r = await ctx.run(design(file), op, o)
     ctx.out(r, () => (o.none ? 'Removed the layout grid.' : 'Set the layout grid.'))
+  })
+
+  liveOptions(
+    layerOption(onArtboard(
+      d.command('animate <file>')
+        .description('edit timing, keyframes and effects on a layer')
+        .option('--start <s>', 'start time in seconds, or none')
+        .option('--end <s>', 'end time in seconds, or none')
+        .option('--in <effect>', 'entrance: fade, rise, drop, slide-left, slide-right, pop or none')
+        .option('--out <effect>', 'exit: fade, rise, drop, slide-left, slide-right, pop or none')
+        .option('--in-length <s>', 'entrance length in seconds')
+        .option('--out-length <s>', 'exit length in seconds')
+        .option('--at <s>', 'time of a keyframe to add or replace')
+        .option('--prop <property>', 'x, y, scale, rotation, opacity or fill')
+        .option('--value <value>', 'the keyframe value, a number or a hex color for fill')
+        .option('--ease <ease>', 'linear, in, out, in-out or step')
+        .option('--remove-key <s>', 'time of a keyframe to remove')
+        .option('--effect <effect>', 'text effect: typewriter, fade, rise, pop, word-swap or none')
+        .option('--by <unit>', 'reveal by word, letter or line (default: word)')
+        .option('--stagger <s>', 'seconds between text units')
+        .option('--length <s>', 'length of the effect on each text unit')
+        .option('--hold <s>', 'seconds to show each word in word swap')
+        .option('--clear', 'clear the existing animation on the layer first')
+    ))
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'animate', layers: [o.layer], artboard: o.artboard, in: o.in, out: o.out, clear: o.clear }
+    for (const side of ['start', 'end'] as const) {
+      if (o[side] !== undefined) op[side] = o[side] === 'none' ? null : number(`--${side}`, o[side])
+    }
+    if (o.inLength !== undefined) op.inLength = number('--in-length', o.inLength)
+    if (o.outLength !== undefined) op.outLength = number('--out-length', o.outLength)
+    const prop = o.prop === undefined ? undefined : oneOf('--prop', o.prop, TRACK_PROPS)
+    if (o.at !== undefined) {
+      if (!prop || o.value === undefined) throw new Error('--at needs --prop and --value')
+      op.keys = [{
+        prop, at: number('--at', o.at), value: prop === 'fill' ? o.value : number('--value', o.value), ease: o.ease
+      }]
+    } else if (o.value !== undefined || o.ease !== undefined) throw new Error('--value and --ease need --at')
+    if (o.removeKey !== undefined) {
+      if (!prop) throw new Error('--remove-key needs --prop')
+      op.removeKeys = [{ prop, at: number('--remove-key', o.removeKey) }]
+    } else if (prop && o.at === undefined) throw new Error('--prop needs --at or --remove-key')
+    const textOptions = ['by', 'stagger', 'length', 'hold'] as const
+    if (o.effect === undefined || o.effect === 'none') {
+      if (textOptions.some(key => o[key] !== undefined)) throw new Error('Give a text effect to set --by, --stagger, --length or --hold')
+      op.text = o.effect
+    } else {
+      const effect: Record<string, unknown> = { effect: o.effect, by: o.by ?? 'word' }
+      for (const key of ['stagger', 'length', 'hold'] as const) {
+        if (o[key] !== undefined) effect[key] = number(`--${key}`, o[key])
+      }
+      op.text = effect
+    }
+    const r = (await ctx.run(design(file), op, o)) as Ids
+    ctx.out(r, () => `Animated ${idsOf(r)}.`)
+  })
+
+  liveOptions(
+    onArtboard(
+      d.command('timeline <file>')
+        .description("set the artboard's animation duration, frame rate and looping")
+        .option('--duration <s>', 'duration in seconds, 0.1 to 600')
+        .option('--fps <n>', 'frames per second, a whole number from 1 to 60')
+        .option('--loop <on|off>', 'whether playback loops')
+        .option('--none', 'turn off animation and keep the layers\' timing')
+    )
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'timeline', artboard: o.artboard, none: o.none, duration: o.duration, fps: o.fps }
+    if (o.loop !== undefined) op.loop = oneOf('--loop', o.loop, ['on', 'off']) === 'on'
+    const r = await ctx.run(design(file), op, o)
+    ctx.out(r, () => o.none ? 'Turned off animation.' : 'Set the timeline.')
   })
 
   // ---------- the design's settings ----------

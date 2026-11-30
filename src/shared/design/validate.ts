@@ -63,7 +63,7 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.i
 /** A value for a message, never converted with String() (an object's toString could be anything). */
 const shown = (v: unknown): string => (typeof v === 'string' ? (v.length > 40 ? v.slice(0, 37) + '...' : v) : typeof v)
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
-const isColor = (v: unknown): v is string => typeof v === 'string' && COLOR.test(v)
+export const isColor = (v: unknown): v is string => typeof v === 'string' && COLOR.test(v)
 
 /** The largest design.json a design may come to once its repairs are written back (what reading accepts). */
 export const MAX_REPAIRED = 64 * 1024 * 1024

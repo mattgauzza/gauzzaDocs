@@ -159,6 +159,19 @@ edit, or a whole `apply` batch, is one undo step.
   `color` is the tint (`#ff00001a` when left out). null takes one part away. `none: true`, given on its own, takes the
   whole grid away and returns `{}`. A grid that comes out as it was, like a guide moved to where it is, records no
   step. The artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
+- `animate { layers, start?, end?, in?, out?, inLength?, outLength?, keys?, removeKeys?, text?, clear? }` -> `{ ids }`.
+  `clear: true` clears each layer's timing before the rest of the patch. Times and lengths are in seconds. Use null to
+  remove a start or end. Start must be at or before end. Entrance and exit effects are fade, rise, drop, slide-left,
+  slide-right or pop. Use "none" to remove one. Lengths default to 0.5 seconds. `keys` contains `{ prop, at, value, ease? }`
+  entries for x, y, scale, rotation, opacity or fill. Fill values are hex colors. A key at the same time replaces the
+  existing one. Apply `removeKeys: [{ prop, at }]` first, matching a key within 0.001 seconds. Connectors take fade and
+  opacity keys. Text layers take `text: { effect, by, stagger?, length?, hold? }`, or `text: "none"`. The effect is
+  typewriter, fade, rise, pop or word-swap. Units are word, letter or line. `hold` sets the time per word for word swap.
+  The first animate op enables the artboard's timeline.
+- `timeline { duration?, fps?, loop?, none? }` -> `{ animation }`. A new timeline starts at 3 seconds or the latest
+  layer end or keyframe if later, up to 600 seconds, at 30 fps with looping on. Duration accepts 0.1 to 600 seconds
+  and fps accepts whole numbers from 1 to 60. Omitted fields keep their current values. `none: true`, given on its
+  own, turns off the timeline, preserves layer timing and returns `{}`. `read` shows timeline settings and layer timing.
 - `settings { textAsOutlines: true | false }` -> `{ textAsOutlines }`: whether SVG exports draw text as outlines
   (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
   records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>

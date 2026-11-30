@@ -234,6 +234,20 @@ gdocs design align post.gdesign --layers Title --edge center --to-artboard
 
 To center several layers on the page as one block, use \`--to artboard --together\`.
 
+For a kinetic post with a Title and Logo, reveal the title one word at a time and pop the logo in half a second later:
+
+\`\`\`
+gdocs design animate post.gdesign --layer Title --effect rise --by word
+gdocs design animate post.gdesign --layer Logo --start 0.5 --in pop
+gdocs design timeline post.gdesign --duration 6
+gdocs look post.gdesign --frames 6
+gdocs design export post.gdesign --format gif
+\`\`\`
+
+Use \`--at 2 --prop opacity --value 0 --ease linear\` to set a keyframe, or \`--remove-key 2 --prop opacity\` to remove it.
+Connectors can fade. Use \`animate --clear\` to clear a layer's timing or \`timeline --none\` to turn off animation on the
+artboard and keep its layer timing. Start gauzzaDocs to preview frames or export a GIF.
+
 Use styles for brand colors. Add each color once and paint with style:<name>, so changing the style recolors every
 layer that uses it:
 

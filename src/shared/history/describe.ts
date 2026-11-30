@@ -85,6 +85,8 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     guide: 'Changed guides',
     brush: 'Changed brushes',
     grid: 'Changed the layout grid',
+    animate: 'Animated layers',
+    timeline: 'Changed the timeline',
     settings: 'Changed text as outlines',
     apply: 'Changed the design',
   },

@@ -44,6 +44,29 @@ const newDesign = (name: string, size = 'logo'): string => ok(['new', 'design', 
 const layerLines = (file: string): string[] => (JSON.parse(ok(['design', 'read', file, '--json'])) as { layers: string[] }).layers
 const idOf = (line: string): string => line.trim().split('  ')[0]
 
+test('design animate records a text effect and a zero opacity key', async () => {
+  const file = newDesign('Animated')
+  ok(['design', 'add', file, '--type', 'text', '--name', 'Title', '--text', 'Hello world'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Box'])
+  // Distinct authors keep the offline versions from folding together.
+  ok(['design', 'animate', file, '--layer', 'Title', '--effect', 'rise', '--by', 'word', '--agent', 'Title demo'])
+  ok(['design', 'animate', file, '--layer', 'Box', '--at', '1', '--prop', 'opacity', '--value', '0', '--agent', 'Box demo'])
+  ok(['design', 'timeline', file, '--duration', '4', '--fps', '24', '--loop', 'off'])
+  const [board] = (await readDesignZip(fs.readFileSync(file))).design.artboards
+  assert.deepEqual(board.layers[0].timing?.text, { effect: 'rise', by: 'word' })
+  assert.deepEqual(board.layers[1].timing?.tracks, [{ prop: 'opacity', keys: [{ at: 1, value: 0 }] }])
+  assert.deepEqual(board.animation, { duration: 4, fps: 24, loop: false })
+  const read = ok(['design', 'read', file])
+  assert.match(read, /Title.*text rise by word/)
+  assert.match(read, /Box.*1 keyframe/)
+  const history = ok(['history', file])
+  assert.equal(history.match(/Animated layers/g)?.length, 2)
+  assert.equal(history.match(/Changed the timeline/g)?.length, 1)
+  const bad = gdocs(['design', 'animate', file, '--layer', 'Box', '--at', '1', '--prop', 'skew', '--value', '0'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--prop must be x, y, scale, rotation, opacity or fill/)
+})
+
 test('new design --size logo, add a text layer, then read shows it', () => {
   const file = newDesign('Logo')
   assert.ok(file.endsWith('.gdesign') && fs.existsSync(file), file)

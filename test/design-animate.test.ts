@@ -6,6 +6,8 @@ import { designToSvg, layerToSvg } from '../src/shared/design/render'
 import type { Artboard, Layer, Timing, Track } from '../src/shared/design/types'
 
 import { validateDesign } from '../src/shared/design/validate'
+import { describeOps } from '../src/shared/history/describe'
+import { applyDesignOp } from '../src/shared/ops/design'
 import { animatedDesign } from './fixtures/animated'
 
 test('an animated design literal keeps its text effect and keyframe tracks', () => {
@@ -24,6 +26,92 @@ const rect = (timing?: Timing): Layer => ({
   x: 0, y: 0, width: 100, height: 100, rotation: 0, scaleX: 1, scaleY: 1, timing
 })
 const fixed = (prop: Track['prop'], value: number | string): Track => ({ prop, keys: [{ at: 0, value }] })
+
+function editable(...layers: Layer[]) {
+  return { design: { ...animatedDesign(), artboards: [{ ...board, animation: undefined, layers }] }, assets: {} }
+}
+
+test('animate enables the timeline and reports the timing in one edit', async () => {
+  const before = editable(rect())
+  const edited = await applyDesignOp(before, { op: 'animate', layers: ['Rect'], in: 'fade', start: 0.5 })
+  assert.ok(edited.file)
+  const [after] = edited.file.design.artboards
+  assert.deepEqual(edited.result, { ids: ['rect'] })
+  assert.equal(edited.summary, 'animated Rect')
+  assert.deepEqual(after.layers[0].timing, { in: 'fade', start: 0.5 })
+  assert.deepEqual(after.animation, { duration: 3, fps: 30, loop: true })
+  assert.equal(before.design.artboards[0].layers[0].timing, undefined)
+  const read = await applyDesignOp(edited.file, { op: 'read', format: 'text' })
+  assert.match((read.result as { content: string }).content, /1000x500, 3s at 30 fps, loops/)
+  assert.match((read.result as { content: string }).content, /0.5s to end.*in fade 0.5s/)
+  assert.equal(describeOps(['animate'], 'design'), 'Animated layers')
+})
+
+test('animate sorts, replaces and removes keys without changing the other timing', async () => {
+  const before = editable(rect({ in: 'future-effect' }))
+  const first = await applyDesignOp(before, { op: 'animate', layers: 'rect', keys: [
+    { prop: 'x', at: 2, value: 100 }, { prop: 'x', at: 0, value: 0 }, { prop: 'x', at: 2, value: 80 }
+  ] })
+  assert.ok(first.file)
+  assert.deepEqual(first.file.design.artboards[0].layers[0].timing, {
+    in: 'future-effect', tracks: [{ prop: 'x', keys: [{ at: 0, value: 0 }, { at: 2, value: 80 }] }]
+  })
+  const second = await applyDesignOp(first.file, { op: 'animate', layers: 'rect', removeKeys: [{ prop: 'x', at: 2.0005 }] })
+  assert.ok(second.file)
+  assert.deepEqual(second.file.design.artboards[0].layers[0].timing?.tracks, [fixed('x', 0)])
+  const again = await applyDesignOp(second.file, { op: 'animate', layers: 'rect', keys: [{ prop: 'x', at: 0, value: 0 }] })
+  assert.equal(again.file, undefined)
+  const cleared = await applyDesignOp(second.file, { op: 'animate', layers: 'rect', clear: true })
+  assert.ok(cleared.file)
+  assert.equal(Object.hasOwn(cleared.file.design.artboards[0].layers[0], 'timing'), false)
+})
+
+test('animate validates layer types and leaves earlier layers untouched on failure', async () => {
+  const title = animatedDesign().artboards[0].layers.find(l => l.type === 'text')!
+  const connector: Layer = {
+    ...rect(), id: 'link', name: 'Link', type: 'connector',
+    from: { layer: title.id }, to: { layer: 'rect' }, route: 'straight', arrow: 'end'
+  }
+  const file = editable(title, rect(), connector)
+  const before = structuredClone(file)
+  await assert.rejects(applyDesignOp(file, { op: 'animate', layers: [title.id, 'rect'], text: { effect: 'rise', by: 'word' } }), /text effects go on text layers/)
+  await assert.rejects(applyDesignOp(file, { op: 'animate', layers: 'link', keys: [{ prop: 'x', at: 0, value: 1 }] }), /x can't move a connector: connectors fade only/)
+  await assert.rejects(applyDesignOp(file, { op: 'animate', layers: 'link', out: 'rise' }), /connectors fade only/)
+  await assert.rejects(applyDesignOp(file, { op: 'animate', layers: 'rect', in: 'sparkle' }), /sparkle isn't an effect: fade, rise, drop, slide-left, slide-right, pop/)
+  await assert.rejects(applyDesignOp(file, { op: 'animate', layers: 'rect', start: 2, end: 1 }), /start must be at or before end/)
+  await assert.rejects(applyDesignOp(file, { op: 'animate', layers: 'rect', keys: [{ prop: 'fill', at: 0, value: 'red' }] }), /fill keys need a color like #rrggbb/)
+  assert.deepEqual(file, before)
+})
+
+test('animate removes the nearest key at the decimal tolerance boundary', async () => {
+  const before = editable(rect({ tracks: [{ prop: 'x', keys: [
+    { at: 0.099, value: 4 }, { at: 0.1, value: 6 }, { at: 0.103, value: 8 }
+  ] }] }))
+  const edited = await applyDesignOp(before, { op: 'animate', layers: 'rect', removeKeys: [{ prop: 'x', at: 0.101 }] })
+  assert.ok(edited.file)
+  assert.deepEqual(edited.file.design.artboards[0].layers[0].timing?.tracks?.[0].keys, [
+    { at: 0.099, value: 4 }, { at: 0.103, value: 8 }
+  ])
+})
+
+test('timeline uses the latest end or key for initial duration, then supports edits and removal', async () => {
+  const file = editable(rect({ end: 4 }), { ...rect({ tracks: [{ prop: 'x', keys: [{ at: 5, value: 12 }] }] }), id: 'upper' })
+  const first = await applyDesignOp(file, { op: 'animate', layers: 'rect', in: 'pop' })
+  assert.ok(first.file)
+  assert.equal(first.file.design.artboards[0].animation?.duration, 5)
+  await assert.rejects(applyDesignOp(first.file, { op: 'timeline', duration: 700 }), /duration must be from 0.1 to 600 seconds/)
+  await assert.rejects(applyDesignOp(first.file, { op: 'timeline', fps: 24.5 }), /fps must be a whole number from 1 to 60/)
+  const changed = await applyDesignOp(first.file, { op: 'timeline', fps: 24, loop: false })
+  assert.ok(changed.file)
+  assert.deepEqual(changed.result, { animation: { duration: 5, fps: 24, loop: false } })
+  assert.equal(changed.summary, 'changed the timeline')
+  assert.equal(describeOps(['timeline'], 'design'), 'Changed the timeline')
+  const removed = await applyDesignOp(changed.file, { op: 'timeline', none: true })
+  assert.ok(removed.file)
+  assert.equal(Object.hasOwn(removed.file.design.artboards[0], 'animation'), false)
+  assert.deepEqual(removed.file.design.artboards[0].layers[0].timing, { end: 4, in: 'pop' })
+  assert.equal((await applyDesignOp(removed.file, { op: 'timeline', none: true })).file, undefined)
+})
 
 test('eases use cubic curves and step holds until the next key', () => {
   assert.equal(ease('linear', 0.25), 0.25)

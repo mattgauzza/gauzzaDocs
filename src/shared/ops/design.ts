@@ -23,6 +23,7 @@ import {
   svgMarkupIn, svgMarkupOf
 } from '../design/validate'
 import type { AgentOp } from '../types'
+import { animateOp, timelineOp } from './designAnimate'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
@@ -94,6 +95,8 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 { count 1 to 1,000, gutter?, margin? } or "count,gutter,margin",
  *                                                 color hex (#ff00001a when left out); none: true removes it.
  *                                                 Guides and the grid are editor aids: nothing draws them but the canvas
+ *   animate { layers, ...patch }                -> { ids }: edit layer timing, effects and keyframes
+ *   timeline { duration?, fps?, loop?, none? } -> { animation }: edit the artboard's timeline
  *   settings { textAsOutlines: true|false } -> { textAsOutlines }: whether SVG exports draw text as outlines (on
  *                                                 for designs made from the logo preset); inserts always do
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
@@ -159,19 +162,19 @@ export const designOps: OpHandler = async (payload, op, ctx) => {
 
 // ---------- the working copy and what changed ----------
 
-interface Draft extends DesignDoc {
+export interface Draft extends DesignDoc {
   /** every id in the design, so new ones never repeat one (ids deleted in the same batch stay taken) */
   taken: Set<string>
   changes: Change[]
 }
 /** One thing an op did: a verb and the layers it did it to ("set" with what: "fill"), or a whole phrase. */
-interface Change { verb: string; names: string[]; what?: string }
+export interface Change { verb: string; names: string[]; what?: string }
 
 type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'brush', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'brush', 'animate', 'timeline', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -236,6 +239,12 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return settingsOp(d, op)
     case 'brush':
       return brushOp(d, op)
+    case 'animate': {
+      const { board, layers } = selection(d, op)
+      return animateOp(board, layers, op, d.changes)
+    }
+    case 'timeline':
+      return timelineOp(boardOf(d, op), op, d.changes)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -350,7 +359,8 @@ function readOp(d: Draft, op: AgentOp): unknown {
   const styles = { colors: d.design.styles?.colors ?? [], text: d.design.styles?.text ?? [] }
   const components = (d.design.components ?? []).map(c => ({ id: c.id, name: c.name }))
   const artboards = d.design.artboards.map(a => ({
-    id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {})
+    id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {}),
+    ...(a.animation ? { animation: a.animation } : {})
   }))
   if (str(op, 'format') !== 'text') {
     return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components }
@@ -584,6 +594,14 @@ function layerLine(d: Draft, l: Layer): string {
   if (fin(l.scaleY, 1) < 0) flags.push('flipped vertically')
   if (l.timing && (l.timing.start !== undefined || l.timing.end !== undefined)) {
     line += `  ${fmt(fin(l.timing.start, 0))}s to ${l.timing.end === undefined ? 'end' : `${fmt(fin(l.timing.end, 0))}s`}`
+  }
+  if (l.timing) {
+    const { in: entrance, out, inLength, outLength, tracks, text } = l.timing
+    if (entrance) flags.push(`in ${one(entrance)} ${inLength ?? 0.5}s`)
+    if (out) flags.push(`out ${one(out)}${outLength === undefined ? '' : ` ${outLength}s`}`)
+    const keys = tracks?.reduce((count, track) => count + track.keys.length, 0) ?? 0
+    if (keys) flags.push(counted(keys, 'keyframe'))
+    if (text) flags.push(`text ${text.effect}${text.effect === 'word-swap' ? '' : ` by ${text.by}`}`)
   }
   if (!l.visible) flags.push('hidden')
   if (l.locked) flags.push('locked')
@@ -1323,7 +1341,7 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
 /** How many of something: "1 guide", "3 guides". */
 const counted = (n: number, one: string): string => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`
 
-/** What an artboard line says of its guides and layout grid: ", 3 guides, 8 px grid, grid 12 columns" (R25). */
+/** What an artboard line says of its guides, layout grid and animation. */
 function aidsOf(a: Artboard): string {
   const parts: string[] = []
   if (a.guides?.length) parts.push(counted(a.guides.length, 'guide'))
@@ -1331,6 +1349,11 @@ function aidsOf(a: Artboard): string {
   if (g?.size !== undefined) parts.push(`${fmt(g.size)} px grid`)
   const tracks = [g?.columns && counted(g.columns.count, 'column'), g?.rows && counted(g.rows.count, 'row')].filter(Boolean)
   if (tracks.length) parts.push(`grid ${tracks.join(' and ')}`)
+  if (a.animation) {
+    const { duration, fps, loop } = a.animation
+    parts.push(`${duration}s at ${fps} fps`)
+    if (loop) parts.push('loops')
+  }
   return parts.map(p => `, ${p}`).join('')
 }
 
