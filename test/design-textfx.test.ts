@@ -96,3 +96,64 @@ test('path units use the rotated, clipped glyphs drawn for override text', async
   const override = { ...layer, runs: [run('ABCD never visible')] }
   assert.equal(units.map(unit => unit.d).join(''), textOutlines(override, fonts))
 })
+
+test('reordered marks stay with their graphemes around a noncontiguous ligature', async () => {
+  const source = '\u0633\u064e\u0644\u064e\u0627\u0645'
+  const { layer, fonts } = await fixture([run(source)])
+  const glyph = (codePoints: number[], height: number) => ({
+    codePoints,
+    path: { commands: [
+      { command: 'moveTo', args: [0, height] },
+      { command: 'lineTo', args: [200, height] },
+      { command: 'lineTo', args: [200, height - 100] },
+      { command: 'lineTo', args: [0, height - 100] },
+      { command: 'closePath', args: [] }
+    ] }
+  })
+  const fallback = fonts.get(font)
+  // Visual glyph order from Arabic shaping, with the lam's mark at the left of the lam-alef ligature.
+  const glyphs = [
+    glyph([0x645], 300), glyph([0x64e], 700), glyph([0x644, 0x627], 300),
+    glyph([0x64e], 600), glyph([0x633], 300)
+  ]
+  const shaped = {
+    glyphs, direction: 'rtl',
+    positions: [500, 0, 500, 0, 500].map(xAdvance => ({ xAdvance }))
+  }
+  const withSpace = {
+    ...shaped,
+    glyphs: [...glyphs, { codePoints: [32] }],
+    positions: [...shaped.positions, { xAdvance: 500 }]
+  }
+  const face = {
+    ...fallback,
+    font: {
+      unitsPerEm: 1000, ascent: 800,
+      layout: (text: string) => {
+        if (text === source) return shaped
+        if (text === '\u00a0' + source) return withSpace
+        return fallback.font.layout(text)
+      }
+    }
+  }
+  const sourceFonts = { get: () => face, fallback: face }
+  for (const onPath of [undefined, { d: 'M15 0L500 90' }]) {
+    layer.onPath = onPath
+    for (const text of [source, '\u00a0' + source]) {
+      layer.runs[0].text = text
+      const units = textUnits(layer, sourceFonts, 'letter')
+      assert.deepEqual(units.map(unit => unit.text), ['\u0633\u064e', '\u0644\u064e', '\u0627', '\u0645'])
+      assert.deepEqual(units.map(unit => parsePath(unit.d).filter(seg => seg.c === 'M').length), [2, 2, 0, 1])
+      assertBounds(bounds(units.map(unit => unit.d).join('')), bounds(textOutlines(layer, sourceFonts)))
+    }
+  }
+})
+
+test('curved text splits a global grapheme at paint boundaries only', async () => {
+  const a = '\u{1f1e6}'
+  const b = '\u{1f1e7}'
+  const c = '\u{1f1e8}'
+  const { layer, fonts } = await fixture([run(a), run(b + c)], { onPath: { d: 'M15 0L500 90' } })
+  const units = textUnits(layer, fonts, 'letter')
+  assert.deepEqual(units.map(unit => [unit.index, unit.run, unit.text]), [[0, 0, a], [0, 1, b], [1, 1, c]])
+})

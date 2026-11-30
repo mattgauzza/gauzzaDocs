@@ -813,23 +813,58 @@ function textUnitIndexes(shown: string, by: UnitMode): number[] {
   return indexes
 }
 
-/** Connects shaped glyphs to displayed text without shaping each unit in isolation. A ligature's outline belongs
- * to its first character, and decorating intervals can use all of the characters that share its advance. */
-function glyphRanges(shaped: Shaped, shown: string): { from: number; to: number }[] {
+/** The displayed characters associated with each glyph, in UTF-16 offsets. Shaping can reorder marks and combine
+ * nonadjacent characters in one glyph, as in Arabic lam-alef with an intervening mark. */
+function glyphCharacters(shaped: Shaped, shown: string): number[][] {
   const offsets = [0]
-  for (const c of shown) offsets.push(offsets[offsets.length - 1] + c.length)
+  const remaining = new Map<number, number[]>()
+  const sourceCodes: number[] = []
+  for (const c of shown) {
+    const at = offsets[offsets.length - 1]
+    const code = c.codePointAt(0)!
+    sourceCodes.push(code)
+    const uses = remaining.get(code)
+    if (uses) uses.push(at)
+    else remaining.set(code, [at])
+    offsets.push(at + c.length)
+  }
   const count = offsets.length - 1
-  const sizes = shaped.glyphs.map(g => g.codePoints?.length ?? 0)
+  const rtl = shaped.direction === 'rtl'
+  const logicalGlyphs = rtl ? shaped.glyphs.slice().reverse() : shaped.glyphs
+  const codes: number[][] = logicalGlyphs.map(g => g.codePoints ?? [])
+  const sizes = codes.map(c => c.length)
   const exact = sizes.every(size => size > 0) && sizes.reduce((a, b) => a + b, 0) === count
-  const ranges: { from: number; to: number }[] = []
+  if (exact) {
+    // A font can reuse glyph metadata across characters, such as NBSP and space. Keep matches for codes
+    // that agree in both counts, then assign unmatched positions in logical order.
+    const outputCounts = new Map<number, number>()
+    for (const points of codes) {
+      for (const code of points) outputCounts.set(code, (outputCounts.get(code) ?? 0) + 1)
+    }
+    const unmatched = sourceCodes.flatMap((code, i) => outputCounts.get(code) === remaining.get(code)!.length ? [] : [offsets[i]])
+    for (const [code, uses] of remaining) {
+      if (outputCounts.get(code) === uses.length) uses.reverse()
+      else remaining.delete(code)
+    }
+    const characters = codes.map(points => points.map(code => remaining.get(code)?.pop() ?? -1))
+    let next = 0
+    for (const chars of characters) {
+      for (let i = 0; i < chars.length; i++) if (chars[i] < 0) chars[i] = unmatched[next++]
+      chars.sort((a, b) => a - b)
+    }
+    return rtl ? characters.reverse() : characters
+  }
+
+  // Some fonts cannot account for every character. Give all shaped glyphs a position in that case.
+  const characters: number[][] = []
   let from = 0
   for (let i = 0; i < sizes.length; i++) {
-    const to = exact ? from + sizes[shaped.direction === 'rtl' ? sizes.length - i - 1 : i]
-      : Math.max(from, Math.floor((i + 1) * count / sizes.length))
-    ranges.push({ from: offsets[Math.min(from, Math.max(0, count - 1))], to: offsets[to] })
+    const to = Math.floor((i + 1) * count / sizes.length)
+    const first = Math.min(from, Math.max(0, count - 1))
+    characters.push(offsets.slice(first, Math.max(first + 1, to)))
     from = to
   }
-  return shaped.direction === 'rtl' ? ranges.reverse() : ranges
+  return rtl ? characters.reverse() : characters
 }
 
 /** Glyph outlines and decoration shares for timed text effects, in the layer box's coordinates. */
@@ -838,7 +873,8 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
   const onPath = !!onPathOf(layer)
   const typed = runs.map(r => onPath ? r.text.replace(/\n/g, ' ') : r.text)
   const shown = runs.map((r, i) => shownText(r, typed[i]))
-  const indexes = textUnitIndexes(shown.join(''), by)
+  const allShown = shown.join('')
+  const indexes = textUnitIndexes(allShown, by)
   const starts: number[] = []
   let start = 0
   for (const s of shown) {
@@ -856,22 +892,28 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
   }
 
   if (onPath) {
+    const ends: number[] = []
+    let from = 0
+    for (const g of graphemes(allShown)) {
+      const to = from + g.length
+      while (from < to) ends[from++] = to
+    }
     const paths = runs.map(() => new Map<number, string[]>())
     placePathText(layer, fonts, overrideText, (run, shaped, display) => {
-      const ranges = glyphRanges(shaped, display)
+      const characters = glyphCharacters(shaped, display)
       return (g, i) => {
-        const { from, to } = ranges[i]
+        const [from, ...others] = characters[i]
         const d = paths[run].get(from) ?? []
         writePathGlyph(d, g, g.x, g.y)
         paths[run].set(from, d)
         // The remaining characters of a drawn ligature belong to the revealed text too.
-        for (let j = from + 1; j < to; j++) if (!paths[run].has(j)) paths[run].set(j, [])
+        for (const at of others) if (!paths[run].has(at)) paths[run].set(at, [])
       }
     })
     shown.forEach((display, run) => {
       let from = 0
-      for (const g of graphemes(display)) {
-        const to = from + g.length
+      while (from < display.length) {
+        const to = Math.min(display.length, ends[starts[run] + from] - starts[run])
         const index = indexOf(run, from, 0)
         const ink: string[] = []
         for (let i = from; i < to; i++) {
@@ -880,7 +922,7 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
         }
         if (index >= 0 && ink.length) {
           const part = add(index, 0, run)
-          part.text += g
+          part.text += display.slice(from, to)
           part.paths.push(ink.join(''))
         }
         from = to
@@ -919,24 +961,24 @@ export function textUnits(layer: TextLayer, fonts: FontSource, by: UnitMode, ove
           if (by === 'line') lineParts.set(ri, part)
         }
         const shaped = shape(fonts, run, span.text)
-        const ranges = glyphRanges(shaped, display)
+        const characters = glyphCharacters(shaped, display)
         const intervals = new Map<UnitPart, { left: number; right: number }>()
         forEachGlyph(shaped, span.x - b.x, line.y - b.y, (glyph, place, i, x0, x1) => {
-          const { from, to } = ranges[i]
+          const chars = characters[i]
           const out: string[] = []
           writeGlyph(out, glyph, shaped.k, place)
           const d = out.join('')
           if (d) {
-            slots[from]?.paths.push(d)
+            slots[chars[0]]?.paths.push(d)
             if (!winding.has(ri)) winding.set(ri, windingOf(d))
           }
           if (by === 'line' || !decorated.length) return
           // Share a ligature's advance evenly between its participating characters.
-          const width = (x1 - x0) / Math.max(1, to - from)
-          for (let j = from; j < to; j++) {
-            const part = slots[j]
+          const width = (x1 - x0) / chars.length
+          for (let j = 0; j < chars.length; j++) {
+            const part = slots[chars[j]]
             if (!part) continue
-            const cell = shaped.direction === 'rtl' ? to - j - 1 : j - from
+            const cell = shaped.direction === 'rtl' ? chars.length - j - 1 : j
             const a = x0 + width * cell
             const z = a + width
             const was = intervals.get(part)
