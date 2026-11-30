@@ -1,7 +1,7 @@
 import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
 import type { Kind } from '../../shared/kinds'
 import type { Hunk } from '../../shared/diff'
-import type { ElkGraph, FontRef } from '../../shared/design/types'
+import type { BrushDef, ElkGraph, FontRef } from '../../shared/design/types'
 
 /** Mirrors src/core/comments.ts (kept here so the window does not import Node code). */
 export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number }
@@ -130,6 +130,11 @@ export const api = {
   designFallbackFont: () => window.gd.call<Uint8Array>('designFallbackFont'),
   /** A diagram's graph laid out by ELK, for the design ops' `services.layout`. */
   designLayout: (graph: ElkGraph) => window.gd.call<ElkGraph>('designLayout', graph),
+  brushes: () => window.gd.call<BrushDef[]>('brushes'),
+  saveBrush: (def: BrushDef) => window.gd.call<void>('saveBrush', def),
+  removeBrush: (id: string) => window.gd.call<void>('removeBrush', id),
+  importBrush: (path: string, opts?: { pattern?: boolean }) =>
+    window.gd.call<{ brushes: BrushDef[]; notes: string[] }>('importBrush', path, opts),
   /** Every installed font face by family, weight, style and PostScript name (the font picker). */
   fontFaces: () => window.gd.call<FontRef[]>('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) to show the kind's icon. */

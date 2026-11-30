@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { afterEach, test } from 'node:test'
+import type { BrushDef } from '../src/shared/design/types'
+
+const home = process.env.GAUZZADOCS_HOME
+assert.ok(home, 'Run this test with the isolated test runner.')
+const dir = path.join(home, 'brushes')
+const library = () => import('../src/core/design/brushLibrary')
+afterEach(async () => {
+  const entries = await fs.promises.readdir(dir).catch(error => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+  for (const name of entries) await fs.promises.unlink(path.join(dir, name))
+  if (entries.length) await fs.promises.rmdir(dir)
+})
+
+const brush: BrushDef = {
+  id: 'workshop_ink-1', name: 'Workshop ink', kind: 'calligraphic', nib: { angle: 30, roundness: 0.2 }
+}
+
+test('the library starts empty and saves one format 1 file per brush', async () => {
+  const { listLibraryBrushes, saveLibraryBrush } = await library()
+  assert.deepEqual(await listLibraryBrushes(), [])
+  await saveLibraryBrush(brush)
+  assert.deepEqual(await listLibraryBrushes(), [brush])
+  const file = await fs.promises.readFile(path.join(dir, brush.id + '.gbrush'), 'utf8')
+  assert.deepEqual(JSON.parse(file), { format: 1, brushes: [brush] })
+})
+
+test('listing skips corrupt files and ignores other extensions', async () => {
+  const { listLibraryBrushes, saveLibraryBrush } = await library()
+  await saveLibraryBrush(brush)
+  await fs.promises.writeFile(path.join(dir, 'corrupt.gbrush'), '{')
+  await fs.promises.writeFile(path.join(dir, 'readme.txt'), JSON.stringify({ format: 1, brushes: [{ ...brush, id: 'ignored' }] }))
+  assert.deepEqual(await listLibraryBrushes(), [brush])
+})
+
+test('removing a brush deletes its file and is safe to repeat', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  await saveLibraryBrush(brush)
+  await removeLibraryBrush(brush.id)
+  await assert.rejects(fs.promises.stat(path.join(dir, brush.id + '.gbrush')), { code: 'ENOENT' })
+  assert.deepEqual(await listLibraryBrushes(), [])
+  await removeLibraryBrush(brush.id)
+})
+
+test('save and remove validate brush ids', async () => {
+  const { saveLibraryBrush, removeLibraryBrush } = await library()
+  for (const id of ['two words', 'ends-with-newline\n', '', 'a'.repeat(65)]) {
+    await assert.rejects(saveLibraryBrush({ ...brush, id }), /id/)
+    await assert.rejects(removeLibraryBrush(id), /id/)
+  }
+  await assert.rejects(saveLibraryBrush({ ...brush, nib: { angle: 30, roundness: 2 } }), /roundness/)
+})
+
+test('a 2 MB file is refused before reading', async t => {
+  const { importBrushFile } = await library()
+  const input = path.join(home, 'too-large.gbrush')
+  await fs.promises.writeFile(input, Buffer.alloc(2 * 1024 * 1024))
+  const probe = await fs.promises.open(input, 'r')
+  const fileHandle = Object.getPrototypeOf(probe)
+  await probe.close()
+  const unexpectedRead = () => { throw new Error('Oversized brush contents were read') }
+  t.mock.method(fileHandle, 'read', unexpectedRead)
+  t.mock.method(fileHandle, 'readFile', unexpectedRead)
+  t.mock.method(fs, 'readFileSync', unexpectedRead)
+  t.mock.method(fs.promises, 'readFile', unexpectedRead)
+  await assert.rejects(importBrushFile(input, {}), /at most 1 MB/)
+})
+
+test('import saves every valid brush and returns parser notes', async () => {
+  const { importBrushFile, listLibraryBrushes } = await library()
+  const other = { ...brush, id: 'other', name: 'Another brush' }
+  const input = path.join(home, 'brushes.gbrush')
+  const contents = JSON.stringify({ format: 1, brushes: [other, null, brush] })
+  await fs.promises.writeFile(input, contents.padEnd(1024 * 1024))
+  const result = await importBrushFile(input, {})
+  assert.deepEqual(result.brushes, [other, brush])
+  assert.match(result.notes[0], /Brush 2 was skipped/)
+  assert.deepEqual(await listLibraryBrushes(), [other, brush])
+})
+
+test('SVG import passes through the pattern option', async () => {
+  const { importBrushFile, listLibraryBrushes } = await library()
+  const input = path.join(home, 'stamps.svg')
+  await fs.promises.writeFile(input, '<svg viewBox="0 0 10 4"><rect width="10" height="4"/></svg>')
+  const result = await importBrushFile(input, { pattern: true })
+  assert.equal(result.brushes[0]?.kind, 'pattern')
+  assert.deepEqual((await listLibraryBrushes()).find(b => b.id === 'stamps'), result.brushes[0])
+})
+
+test('concurrent saves leave a whole replacement and no temporary files', async () => {
+  const { saveLibraryBrush, listLibraryBrushes } = await library()
+  const draft: BrushDef = { ...brush, id: 'concurrent' }
+  const replacement = { ...draft, name: 'New name' }
+  const saves = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => saveLibraryBrush(i % 2 ? draft : replacement)))
+  for (const save of saves) if (save.status === 'rejected') throw save.reason
+  const files = await fs.promises.readdir(dir)
+  assert.deepEqual(files, [draft.id + '.gbrush'])
+  const stored = (await listLibraryBrushes()).find(b => b.id === draft.id)
+  assert.ok(stored?.name === draft.name || stored?.name === replacement.name)
+})
+
+test('a transient Windows sharing violation does not prevent removal', async t => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  await saveLibraryBrush(brush)
+  const file = path.join(dir, brush.id + '.gbrush')
+  const unlink = fs.promises.unlink
+  let busy = true
+  t.mock.method(fs.promises, 'unlink', async (target: fs.PathLike) => {
+    if (target === file && busy) {
+      busy = false
+      throw Object.assign(new Error('Sharing violation'), { code: 'EPERM' })
+    }
+    await unlink(target)
+  })
+  await removeLibraryBrush(brush.id)
+  assert.deepEqual(await listLibraryBrushes(), [])
+})

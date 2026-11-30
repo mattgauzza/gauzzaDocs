@@ -7,6 +7,7 @@ import type { HistoryEventType, WriteContext } from '../core/history'
 import {
   HOME, PLUGINS_DIR, addRecent, freeName, getRecent, getSettings, removeRecent, renameRecent, samePath, setSettings
 } from '../core/paths'
+import type { BrushDef } from '../shared/design/types'
 import { withPrintPolicy, wrapHtml } from '../shared/convert'
 import { describeOps } from '../shared/history/describe'
 import { type Kind, OPEN_FILTERS, extOf, kindOf, stem } from '../shared/kinds'
@@ -518,6 +519,10 @@ const api: Record<string, (...a: any[]) => unknown> = {
   designFallbackFont: () => work('designFallbackFont'),
   /** A diagram's graph laid out by ELK. */
   designLayout: (graph: unknown) => work('designLayout', [graph]),
+  brushes: () => work('brushes'),
+  saveBrush: (def: BrushDef) => work('saveBrush', [def]),
+  removeBrush: (id: string) => work('removeBrush', [id]),
+  importBrush: (file: string, opts?: { pattern?: boolean }) => work('importBrush', [file, opts]),
   /** Every installed font face ({ family, weight, style, postscript }), for a design's font picker. */
   fontFaces: () => work('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) for the kind's icon. */

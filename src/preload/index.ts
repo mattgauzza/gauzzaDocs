@@ -25,5 +25,6 @@ contextBridge.exposeInMainWorld('gd', {
   changed: (file: string, info: Record<string, unknown> = {}) => ipcRenderer.send('changed', file, info),
   /** Tells main what kind of editor a right-click landed in, just before the native menu is built. */
   contextTarget: (kind: 'doc' | 'text' | 'other') => ipcRenderer.send('context-target', { kind }),
+  /** The native path of a file selected in the window, for jobs such as brush import. */
   pathFor: (file: File) => webUtils.getPathForFile(file)
 })
