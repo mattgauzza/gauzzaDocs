@@ -2,6 +2,18 @@
 
 For the agent picking this up. Read this, then the plan, then go.
 
+## Codex checkpoint after manual pass B
+
+Tasks 1 through 23 passed independent review through 8fb70e9. The Pencil tool, brush library, shape outlines,
+CLI import and style paste are implemented. The serial suite passed 1,142 of 1,142, TypeScript and the production
+build passed, and manual pass B passed all eight scenarios in each theme. Canvas right-click worked with Pencil
+on an object, a selected member and empty canvas. All eight brush outlines appeared in Insert > Design and the
+exported PDF. No physical pen tablet was detected. Variable simulated pressure passed. See manual-b/report.md
+in the ignored plan workspace for screenshots and the temporary preview-frame timing issue in the driver.
+
+Tasks 15 through 23 ended at c7ad1d3, 7d90ca5, 540c0c8, 3c9dc2e, 1f6fd87, 6c423e1, f59f58b, 58f5ebb
+and 8fb70e9 respectively. Task 24 starts the animation work. The branch is local. See the ledger for later progress.
+
 ## Codex checkpoint after manual pass A
 
 Tasks 1 through 14 are implemented and reviewed on design-editor-2. Manual pass A ran at 8aab2ed in both themes.
