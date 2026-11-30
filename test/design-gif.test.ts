@@ -26,7 +26,7 @@ test('flatten uses a binary alpha threshold and composites visible pixels agains
   assert.deepEqual([...dither(empty, 1, 1, buildPalette([empty], true), 255)], [255])
 })
 
-test('palette sampling uses every fourth source pixel across sample boundaries beyond four million pixels', () => {
+test('palette sampling uses every fourth opaque pixel across sample boundaries beyond four million pixels', () => {
   const first = new Uint8ClampedArray([255, 0, 0, 255])
   const rest = new Uint8ClampedArray(4_000_000 * 4)
   for (let pixel = 0; pixel < 4_000_000; pixel++) {
@@ -104,4 +104,17 @@ test('serpentine dithering improves the 8 by 8 block averages of a grayscale gra
     return error / 64
   }
   assert.ok(meanBlockError(dithered) < meanBlockError(nearest))
+})
+
+test('a sparse opaque line outside the source stride still supplies its color to the palette', () => {
+  const width = 2004
+  const height = 2000
+  const pixels = new Uint8ClampedArray(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    pixels.set([255, 0, 0, 255], (y * width + 1) * 4)
+  }
+  const palette = buildPalette([pixels], true)
+  assert.deepEqual([...palette.subarray(0, 3)], [255, 0, 0])
+  const row = dither(pixels.subarray(0, width * 4), width, 1, palette, 255)
+  assert.deepEqual([...row.subarray(0, 3)], [255, 0, 255])
 })

@@ -27,19 +27,21 @@ export function flatten(
 
 export function buildPalette(samples: Uint8ClampedArray[], transparent: boolean): Uint8Array {
   const pixelCount = samples.reduce((total, sample) => total + sample.length / 4, 0)
-  const stride = pixelCount > 4_000_000 ? 16 : 4
-  const pixels = new Uint8Array(Math.ceil(pixelCount * 4 / stride) * 4)
-  let offset = 0
+  const stride = pixelCount > 4_000_000 ? 4 : 1
+  const pixels = new Uint8Array(Math.ceil(pixelCount / stride) * 4)
+  let opaqueCount = 0
   let written = 0
   for (const sample of samples) {
-    for (let i = offset; i < sample.length; i += stride) {
+    for (let i = 0; i < sample.length; i += 4) {
       if (sample[i + 3] !== 255) continue
+      // Count only opaque pixels to avoid skipping thin artwork between source columns.
+      const position = opaqueCount++
+      if (position % stride !== 0) continue
       pixels[written++] = sample[i]
       pixels[written++] = sample[i + 1]
       pixels[written++] = sample[i + 2]
       pixels[written++] = 255
     }
-    offset = (offset - sample.length % stride + stride) % stride
   }
 
   // gifenc reads the whole backing buffer, so a subarray would include unused pixels.
