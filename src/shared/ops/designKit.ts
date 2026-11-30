@@ -29,11 +29,13 @@ export function kitOp(draft: Draft, op: AgentOp, add: (d: Draft, op: AgentOp) =>
     }
     case 'detach': {
       const name = nameOf('name', op.name)
-      const item = draft.design.kit?.items.find(i => i.name === name || kitName(i.name) === name)
+      const kind = op.kind
+      if (kind !== undefined && kind !== 'color' && kind !== 'component') throw new OpError('kit detach kind must be color or component')
+      const item = draft.design.kit?.items.find(i => (!kind || i.kind === kind) && (i.name === name || kitName(i.name) === name))
       if (!item) throw new OpError(`This design has no brand kit link named ${name}.`)
       const color = draft.design.styles.colors.findIndex(c => c.name === kitName(item.name))
       try {
-        draft.design = detachKitItem({ design: draft.design, assets: draft.assets }, name).design
+        draft.design = detachKitItem({ design: draft.design, assets: draft.assets }, name, kind).design
       } catch (error) {
         throw new OpError((error as Error).message)
       }

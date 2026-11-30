@@ -9,6 +9,7 @@ import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
 import { applyDesignOp, changeGuides } from '../../../shared/ops/design'
+import type { KitSource } from '../../../shared/design/kit'
 import { writeProps } from '../../../shared/ops/designLayers'
 import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
@@ -42,6 +43,7 @@ export type CanvasOps = AgentOp[] | ((file: DesignFile) => AgentOp[])
 interface Props {
   ref?: React.Ref<CanvasHandle>
   file: DesignFile
+  kit?: KitSource | null
   fonts: FontSource
   /** How this editor draws: its own id prefix and picture URLs (RenderOptions idPrefix and imageUrl). */
   draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl'>
@@ -121,11 +123,12 @@ const squareLines = (size: number, w: number, h: number, z: number): string => {
  * rewrapped, say. Only those layers (copied) and the groups holding them are new objects, so it's cheap enough for every
  * frame. null when the op would refuse.
  */
-function edited(file: DesignFile, fonts: FontSource, board: string, edits: Map<string, Record<string, unknown>>): Design | null {
-  const design = file.design
+function edited(file: DesignFile, fonts: FontSource, board: string, edits: Map<string, Record<string, unknown>>, kit?: KitSource | null): Design | null {
+  // A preview can resolve a kit paint before it has been linked. Keep the copied style on this preview only.
+  const design = kit ? { ...file.design, styles: { ...file.design.styles } } : file.design
   const at = design.artboards.find(a => a.id === board)
   if (!at) return null
-  const doc = { design, assets: file.assets, services: { fonts } }
+  const doc = { design, assets: kit ? { ...file.assets } : file.assets, services: { fonts, kit } }
   const go = (list: Layer[]): Layer[] => {
     let changed = false
     const out = list.map(l => {
@@ -1322,7 +1325,7 @@ export function Canvas(p: Props) {
       const id = s.id!
       const runs = s.runs
       return showPreview(v.n, s.board, () => {
-        const d = edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]]))
+        const d = edited(pr.current.file, pr.current.fonts, s.board, new Map([[id, { runs }]]), pr.current.kit)
         if (d) pr.current.onPreviewFonts?.(d)
         return d
       })

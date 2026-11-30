@@ -162,6 +162,12 @@ export function FolderBrowser(props: {
   say(msg: string): void
 }) {
   const root = props.project.path
+  const kitPath = props.project.kit?.path
+  const isKit = (p: string): boolean => {
+    if (!kitPath) return false
+    const key = (file: string) => window.gd.platform === 'win32' ? file.replace(/\\/g, '/').toLowerCase() : file
+    return key(kitPath) === key(p)
+  }
   const [dir, setDir] = useState(root)
   const [entries, setEntries] = useState<Entry[] | null>(null)
   const [err, setErr] = useState('')
@@ -290,7 +296,9 @@ export function FolderBrowser(props: {
               <div className={`file-card-art ${e.dir ? 'folder' : kindOf(e.path)}`}>
                 {e.dir ? <Icon name="folder" size={48} /> : <KindIcon kind={kindOf(e.path)} size={48} />}
               </div>
-              <div className="file-card-meta"><span className="grow ellipsis">{e.name}</span></div>
+              <div className="file-card-meta"><span className="grow ellipsis">{e.name}</span>
+                {!e.dir && isKit(e.path) && <span className="project-kit-badge">Brand kit</span>}
+              </div>
               <small className="muted">{e.dir ? 'Folder' : `${when(e.mtime)} · ${fileSize(e.size)}`}</small>
             </button>
           ))}
@@ -302,7 +310,9 @@ export function FolderBrowser(props: {
               onDoubleClick={() => activate(e)} onClick={() => e.dir && activate(e)} onKeyDown={ev => ev.key === 'Enter' && activate(e)}
               onContextMenu={ev => (ev.preventDefault(), setMenu({ at: { x: ev.clientX, y: ev.clientY }, items: entryMenu(e) }))}>
               {e.dir ? <span className="folder-ic"><Icon name="folder" size={22} /></span> : <KindIcon kind={kindOf(e.path)} size={22} />}
-              <span className="file-name ellipsis">{e.name}</span>
+              <span className="file-name project-file-name"><span className="ellipsis">{e.name}</span>
+                {!e.dir && isKit(e.path) && <span className="project-kit-badge">Brand kit</span>}
+              </span>
               <span className="file-dir ellipsis muted">{found ? e.path.slice(root.length + 1, e.path.length - e.name.length - 1) : ''}</span>
               <span className="file-time muted">{when(e.mtime)}</span>
               <span className="file-size muted">{e.dir ? '' : fileSize(e.size)}</span>

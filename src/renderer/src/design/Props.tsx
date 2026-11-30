@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { sample } from '../../../shared/design/animate'
 import { NO_BRUSH, sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
+import type { KitPanel } from '../../../shared/design/kit'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
 import type { BrushDef, Design, Ease, Keyframe, Layer, LayerEffect, Override, Paint, Shadow, TextEffect, TextRun, TrackProp } from '../../../shared/design/types'
@@ -129,6 +130,7 @@ type OnPaint = (v: Paint | string | null, live?: boolean) => void
 /** Shows a paint on the canvas without applying it (a stop being dragged), or stops showing it (null). */
 type OnPreview = (v: Paint | null) => void
 type Gradient = Extract<Paint, { stops: unknown }>
+const KitColors = createContext<KitPanel['colors'] | undefined>(undefined)
 const PAINT_TYPES: ['color' | 'linear' | 'radial', string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
 
 /**
@@ -141,6 +143,7 @@ function PaintRow(p: {
   design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean
   target?: string; onPaint: OnPaint; onPreview?: OnPreview
 }) {
+  const kitColors = useContext(KitColors)
   const c = p.mixed ? null : colorOf(p.design, p.paint)
   const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial') ? (p.paint as Gradient) : null
   const name = p.name ?? p.label
@@ -181,7 +184,7 @@ function PaintRow(p: {
             disabled={!p.mixed && !p.paint}
             onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
           />
-          <StylePick design={p.design} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
+          <StylePick design={p.design} kitColors={kitColors} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
         </>
       )}
       {note && <span className="muted de-note" title={note}>{note}</span>}
@@ -376,6 +379,7 @@ function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void
 
 interface Props {
   design: Design
+  kitColors?: KitPanel['colors']
   layers: Layer[]
   brushes: BrushChoice[]
   pencil?: PencilSettings
@@ -629,7 +633,7 @@ const COMBINE: [BooleanOp, string][] = [['union', 'Union'], ['subtract', 'Subtra
 export function Props(p: Props) {
   const l = p.layers.length === 1 ? p.layers[0] : null
   return (
-    <aside className="de-panel de-props">
+    <KitColors.Provider value={p.kitColors}><aside className="de-panel de-props">
       <header>
         <b>{p.layers.length > 1 ? `${p.layers.length} layers selected` : 'Properties'}</b>
       </header>
@@ -716,7 +720,7 @@ export function Props(p: Props) {
         )}
         {p.children}
       </div>
-    </aside>
+    </aside></KitColors.Provider>
   )
 }
 

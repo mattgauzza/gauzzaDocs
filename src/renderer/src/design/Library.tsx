@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { strokeOutline } from '../../../shared/design/brush'
 import { fin } from '../../../shared/design/geometry'
+import { KIT_PREFIX, kitName, kitPanel, type KitPanel } from '../../../shared/design/kit'
 import { walk } from '../../../shared/design/model'
-import type { BrushDef, Design, Layer, Paint } from '../../../shared/design/types'
+import type { BrushDef, Design, Layer, Paint, Styles } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
 import type { brushLibraryRows } from './layerRows'
 
@@ -41,10 +42,11 @@ function freeName(design: Design, base: string): string {
  * Picks a color style for a paint. Choosing one paints with it; "No style" keeps the color it shows as a plain one.
  * Shows only when the design has color styles (or the paint already uses one).
  */
-export function StylePick(p: { design: Design; paint: Paint | null | undefined; label: string; onPick(paint: string): void }) {
-  const names = p.design.styles?.colors?.map(c => c.name) ?? []
+export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; paint: Paint | null | undefined; label: string; onPick(paint: string): void }) {
+  const names = p.design.styles?.colors?.filter(c => !c.name.startsWith(KIT_PREFIX)).map(c => c.name) ?? []
+  const brand = p.kitColors ?? []
   const current = p.paint?.type === 'style' ? p.paint.ref : ''
-  if (!p.paint || (!names.length && !current)) return null
+  if (!p.paint || (!names.length && !brand.length && !current)) return null
   return (
     <select
       className="de-style-pick"
@@ -59,12 +61,16 @@ export function StylePick(p: { design: Design; paint: Paint | null | undefined; 
       }}
     >
       <option value="">{current ? 'No style' : 'Style'}</option>
-      {current && !names.includes(current) && <option value={current}>{current} (missing)</option>}
+      {current && !names.includes(current) && !brand.some(c => kitName(c.name) === current) &&
+        <option value={current}>{current}{paintHex(p.design, p.paint) ? '' : ' (missing)'}</option>}
       {names.map(n => (
         <option key={n} value={n}>
           {n}
         </option>
       ))}
+      {brand.length > 0 && <optgroup label="Brand kit">
+        {brand.map(c => <option key={c.name} value={kitName(c.name)}>{c.name}</option>)}
+      </optgroup>}
     </select>
   )
 }
@@ -164,6 +170,8 @@ function BrushPreview({ def }: { def: BrushDef }) {
 
 interface LibraryProps {
   design: Design
+  brand?: KitPanel
+  kitText?: Styles['text']
   brushes: ReturnType<typeof brushLibraryRows>
   pencilBrush?: BrushDef
   onBrush(def: BrushDef): void
@@ -188,9 +196,16 @@ export function Library(p: LibraryProps) {
   const { design, layers } = p
   const [pattern, setPattern] = useState(false)
   const brushInput = useRef<HTMLInputElement>(null)
-  const colors = design.styles?.colors ?? []
+  const colors = design.styles?.colors?.filter(c => !c.name.startsWith(KIT_PREFIX)) ?? []
   const texts = design.styles?.text ?? []
   const comps = design.components ?? []
+  const ownComponents = comps.filter(c => !c.name.startsWith(KIT_PREFIX))
+  // A source item that disappeared still has a saved copy the user can detach.
+  const saved = p.brand?.note === null && design.kit ? kitPanel(design, null) : undefined
+  const liveColorNames = new Set(p.brand?.colors.map(c => c.name))
+  const liveComponentNames = new Set(p.brand?.components.map(c => c.name))
+  const kitColors = [...(p.brand?.colors ?? []), ...(saved?.colors.filter(c => !liveColorNames.has(c.name)) ?? [])]
+  const kitComponents = [...(p.brand?.components ?? []), ...(saved?.components.filter(c => !liveComponentNames.has(c.name)) ?? [])]
   const counts = useMemo(() => {
     const n = new Map<string, number>()
     const roots = [...design.artboards.flatMap(a => a.layers), ...comps.flatMap(c => (c.root ? [c.root] : []))]
@@ -208,9 +223,12 @@ export function Library(p: LibraryProps) {
   const addColor = () => fillHex && p.run([{ op: 'style', color: { name: freeName(design, 'Color'), color: fillHex } }])
 
   const texted = layers.filter(l => l.type === 'text')
-  const applyText = (i: number) => {
-    const run = texts[i].run
-    const props: Record<string, unknown> = { font: run.font, size: run.size }
+  const applyText = (run: Styles['text'][number]['run'], fromKit = false) => {
+    // Applying a kit text style copies its font properties. The saved asset in the kit belongs to that document.
+    const props: Record<string, unknown> = {
+      font: fromKit ? { family: run.font.family, weight: run.font.weight, style: run.font.style, postscript: run.font.postscript } : run.font,
+      size: run.size
+    }
     if (run.letterSpacing !== undefined) props.letterSpacing = run.letterSpacing
     if (run.lineHeight !== undefined) props.lineHeight = run.lineHeight
     p.run(texted.map(l => ({ op: 'set', layer: l.id, props })))
@@ -222,9 +240,41 @@ export function Library(p: LibraryProps) {
     const { text: _text, ...run } = r
     p.run([{ op: 'style', text: { name: freeName(design, 'Text'), run } }])
   }
+  const detach = (kind: 'color' | 'component', name: string) => p.run([{ op: 'kit', action: 'detach', kind, name }])
 
   return (
     <>
+      {p.brand && <section className="de-lib de-brand-kit" aria-label="Brand kit">
+        <h4>Brand kit</h4>
+        {p.brand.note && <p className="de-line muted">{p.brand.note}</p>}
+        {kitColors.map(c => (
+          <div className="de-lib-row" key={c.name}>
+            <button type="button" className="de-lib-name" disabled={!paintable.length}
+              title={`Paint the selection with ${c.name}`} onClick={() => apply(kitName(c.name))}>
+              <span className="de-swatch" style={{ backgroundColor: c.color }} />
+              <span>{c.name}</span>
+            </button>
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach color ${c.name}`} onClick={() => detach('color', c.name)}>Detach</button>}
+          </div>
+        ))}
+        {p.brand.text.map(s => {
+          const style = p.kitText?.find(t => t.name === s.name)
+          return style && <div className="de-lib-row" key={s.name}>
+            <button type="button" className="de-lib-name" disabled={!texted.length}
+              title={`Apply the ${s.name} text style to the selection`} onClick={() => applyText(style.run, true)}>
+              <span>{s.name}</span>
+            </button>
+            <span className="muted de-note">{`${fin(style.run.size, 0)} / ${style.run.font.weight}`}</span>
+          </div>
+        })}
+        {kitComponents.map(c => (
+          <div className="de-lib-row wrap" key={c.name}>
+            <span className="de-kit-component">{c.name}</span>
+            <button type="button" className="btn sm" aria-label={`Place ${c.name}`} onClick={() => p.onPlace(kitName(c.name))}>Place</button>
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach component ${c.name}`} onClick={() => detach('component', c.name)}>Detach</button>}
+          </div>
+        ))}
+      </section>}
       <section className="de-lib">
         <h4>Brushes</h4>
         {p.brushes.map(({ def, removable, shadowed }) => (
@@ -289,13 +339,13 @@ export function Library(p: LibraryProps) {
       <section className="de-lib">
         <h4>Text styles</h4>
         {!texts.length && <p className="de-line muted">No text styles yet</p>}
-        {texts.map((s, i) => (
+        {texts.map(s => (
           <div className="de-lib-row" key={s.name}>
             <Named
               value={s.name}
               label="Style name"
               title={texted.length ? `Give the selected text ${s.run.font?.family} ${fin(s.run.size, 0)}` : 'Select text to apply this style'}
-              onClick={() => texted.length && applyText(i)}
+              onClick={() => texted.length && applyText(s.run)}
               onCommit={to => p.run([{ op: 'style', rename: { from: s.name, to } }])}
             />
             <span className="muted de-note">{`${fin(s.run.size, 0)} / ${s.run.font?.weight ?? 400}`}</span>
@@ -310,8 +360,8 @@ export function Library(p: LibraryProps) {
       </section>
       <section className="de-lib">
         <h4>Components</h4>
-        {!comps.length && <p className="de-line muted">No components yet</p>}
-        {comps.map(c => {
+        {!ownComponents.length && <p className="de-line muted">No components yet</p>}
+        {ownComponents.map(c => {
           const n = counts.get(c.id) ?? 0
           return (
             <div className="de-lib-row wrap" key={c.id}>

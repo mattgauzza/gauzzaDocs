@@ -4,6 +4,7 @@ import { type FontSource, fontsFor, newFonts } from '../../../shared/design/font
 import { sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
+import { KIT_PREFIX, kitPanel } from '../../../shared/design/kit'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
@@ -130,6 +131,7 @@ export default function DesignEditor(props: EditorProps) {
   const fileRef = useRef(file)
   const kitRef = useRef<DesignKitResult | null>(null)
   const kitProject = useRef<Project | null>(null)
+  const markingKit = useRef(false)
   const kitReady = useRef(false)
   const kitNotes = useRef<string[]>([])
   const shownKitNotes = useRef(new Set<string>())
@@ -748,7 +750,11 @@ export default function DesignEditor(props: EditorProps) {
     // any color, written or a paint object, is checked here: one the op would refuse would lose the session's typing
     if (style.color !== undefined && style.color !== null) {
       try {
-        const doc: DesignDoc = { design: fileRef.current.design, assets: fileRef.current.assets, services: {} }
+        const { design, assets } = fileRef.current
+        // Checking an unlinked kit paint may make a copy. Keep it in the draft until the text session commits its runs.
+        const doc: DesignDoc = {
+          design: { ...design, styles: { ...design.styles } }, assets: { ...assets }, services: { kit: kitRef.current?.file }
+        }
         style.color = paintOf(doc, 'color', style.color)
       } catch (e) {
         say((e as Error)?.message || String(e))
@@ -985,7 +991,8 @@ export default function DesignEditor(props: EditorProps) {
   /** An instance of a component at the middle of the artboard in view, selected. */
   const placeInstance = async (component: string) => {
     const b = boardInSight()
-    const c = fileRef.current.design.components?.find(x => x.id === component)
+    const c = fileRef.current.design.components.find(x => x.id === component || x.name === component) ??
+      (component.startsWith(KIT_PREFIX) ? kitRef.current?.file.design.components.find(x => x.name === component.slice(KIT_PREFIX.length)) : undefined)
     if (!b || !c) return
     const w = c.root ? fin(c.root.width, 100) : 100
     const h = c.root ? fin(c.root.height, 100) : 100
@@ -1269,6 +1276,25 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
+  const isProjectKit = () => kitProject.current?.kit?.id === fileRef.current.design.id
+  const toggleProjectKit = async () => {
+    if (!kitProject.current || markingKit.current) return
+    const on = !isProjectKit()
+    const path = propsRef.current.path
+    markingKit.current = true
+    try {
+      if (on) {
+        const board = fileRef.current.design.artboards[0]
+        if (!board || !await userOps(board.id, [{ op: 'style', ids: true }])) return
+      }
+      await api.markDesignKit(path, on)
+      say(on ? "Marked as this project's brand kit" : 'Cleared the brand kit mark')
+    } catch (error) {
+      say((error as Error).message)
+    } finally {
+      markingKit.current = false
+    }
+  }
   const menus = (): Partial<Record<MenuName, MenuItem[]>> => {
     // These menus keep focus where it was, so end any text session before running the item.
     const ending = (items: MenuItem[], wait = false): MenuItem[] =>
@@ -1357,7 +1383,17 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Timeline', checked: view.timeline, run: () => live.current.toggleView('timeline') }
       ]
     }
-    return { ...m, File: ending(m.File), Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object), Select: ending(selectItems, true) }
+    const kitItem: MenuItem = {
+      label: "Use as this project's brand kit",
+      checked: isProjectKit(),
+      get disabled() { return !kitProject.current || markingKit.current },
+      title: kitProject.current ? undefined : 'Add this folder as a project first',
+      run: () => void toggleProjectKit()
+    }
+    return {
+      ...m, File: [...ending(m.File), ...ending([kitItem], true)], Edit: ending(m.Edit),
+      Insert: ending(m.Insert), Object: ending(m.Object), Select: ending(selectItems, true)
+    }
   }
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
@@ -1462,6 +1498,8 @@ export default function DesignEditor(props: EditorProps) {
   const z = zoom ?? 1
   const canUndo = past.current.length > 0
   const canRedo = future.current.length > 0
+  const kitSource = kitRef.current?.file ?? null
+  const brand = !isProjectKit() && (kitProject.current?.kit || file.design.kit) ? kitPanel(file.design, kitSource) : undefined
   const picked = board ? (() => {
     const out: Layer[] = []
     walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
@@ -1604,6 +1642,7 @@ export default function DesignEditor(props: EditorProps) {
                 <div className="editor-placeholder">Loading fonts</div>
               ) : (
                 <Canvas
+              kit={kitSource}
                   ref={canvas}
                   file={file}
                   fonts={fonts}
@@ -1645,6 +1684,7 @@ export default function DesignEditor(props: EditorProps) {
           </div>
         </div>
         <Props
+          kitColors={brand?.colors}
           onAnimate={board ? animateLayers : undefined}
           keyframes={board && (animation || view.timeline) ? {
             time: previewTime ?? 0,
@@ -1711,6 +1751,8 @@ export default function DesignEditor(props: EditorProps) {
         >
           <Library
             design={file.design}
+            brand={brand}
+            kitText={kitSource?.design.styles.text}
             layers={picked}
             brushes={brushRows}
             pencilBrush={pencil.brush}

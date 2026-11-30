@@ -186,7 +186,8 @@ edit, or a whole `apply` batch, is one undo step.
   `kit { action: 'link', kind: 'color' | 'component', name }` -> `{ ref }` saves a linked copy. A color's ref is its
   `kit/<name>` style name and a component's ref is its local ID.
   `kit { action: 'place', component: name, x?, y?, artboard? }` -> `{ id }` places an instance.
-  `kit { action: 'detach', name }` -> `{ name }` turns a linked copy into an editable local item.
+  `kit { action: 'detach', name, kind? }` -> `{ name }` turns a linked copy into an editable local item. Give `kind`
+  when a color and a component share the name.
   `style:<name>` and a component's ordinary name use the design's own item first, then the kit.
   Use `style:kit/<name>` or `component: 'kit/<name>'` to request the kit's item explicitly.
   `gdocs design kit <file>` marks the project's kit, `--list` lists it from any design, and `--off` clears the mark.

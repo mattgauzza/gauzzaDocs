@@ -8,6 +8,38 @@ export const KIT_PREFIX = 'kit/'
 export const kitName = (name: string): string => KIT_PREFIX + name
 export const KIT_NOT_FOUND = 'Brand kit not found: using saved copies'
 
+export interface KitPanel {
+  colors: { name: string; color: string; linked: boolean }[]
+  text: { name: string }[]
+  components: { name: string; linked: boolean }[]
+  note: string | null
+}
+
+export function kitPanel(design: Design, kit: KitSource | null): KitPanel {
+  const items = design.kit?.items ?? []
+  const linkedColors = new Set(items.filter(i => i.kind === 'color').map(i => i.itemId))
+  const linkedComponents = new Set(items.filter(i => i.kind === 'component').map(i => i.itemId))
+  if (kit && (!design.kit || design.kit.kitId === kit.design.id)) {
+    return {
+      colors: kit.design.styles.colors.map(c => ({ name: c.name, color: c.color, linked: linkedColors.has(c.id ?? c.name) })),
+      text: kit.design.styles.text.map(s => ({ name: s.name })),
+      components: kit.design.components.map(c => ({ name: c.name, linked: linkedComponents.has(c.id) })),
+      note: null
+    }
+  }
+  const colors = new Map(design.styles.colors.map(c => [c.name, c.color]))
+  const components = new Set(design.components.map(c => c.id))
+  return {
+    colors: items.flatMap(i => {
+      const color = i.kind === 'color' ? colors.get(kitName(i.name)) : undefined
+      return color === undefined ? [] : [{ name: i.name, color, linked: true }]
+    }),
+    text: [],
+    components: items.flatMap(i => i.kind === 'component' && i.local && components.has(i.local) ? [{ name: i.name, linked: true }] : []),
+    note: KIT_NOT_FOUND
+  }
+}
+
 export function refreshKit(target: DesignFile, kit: KitSource | null): { file: DesignFile; changed: boolean; notes: string[] } {
   const linked = target.design.kit
   if (!linked?.items.length) return { file: target, changed: false, notes: [] }
@@ -65,10 +97,10 @@ export function refreshKit(target: DesignFile, kit: KitSource | null): { file: D
   return { file: changed ? file : target, changed, notes }
 }
 
-export function detachKitItem(target: DesignFile, name: string): DesignFile {
+export function detachKitItem(target: DesignFile, name: string, kind?: KitItem['kind']): DesignFile {
   const design = structuredClone(target.design)
   const items = design.kit?.items
-  const index = items?.findIndex(item => item.name === name || kitName(item.name) === name) ?? -1
+  const index = items?.findIndex(item => (!kind || item.kind === kind) && (item.name === name || kitName(item.name) === name)) ?? -1
   if (!items || index < 0) throw new Error(`This design has no brand kit link named ${name}.`)
   const item = items[index]
   const ref = kitName(item.name)

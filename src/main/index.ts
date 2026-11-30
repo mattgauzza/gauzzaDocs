@@ -650,6 +650,17 @@ const api: Record<string, (...a: any[]) => unknown> = {
   /** A diagram's graph laid out by ELK. */
   designLayout: (graph: unknown) => work('designLayout', [graph]),
   designKit: (file: string) => work('designKit', [file]),
+  markDesignKit: async (file: string, on: boolean) => {
+    const pathName = path.resolve(file)
+    if (kindOf(pathName) !== 'design') throw new Error(`${path.basename(pathName)} isn't a design.`)
+    const marked = await setProjectKit(pathName, on, async () => {
+      if (!isOpen(pathName)) throw new Error('Open the design before marking it as the brand kit.')
+      await askWindow('agent', { path: pathName, op: { op: 'save' }, agent: { name: userName() }, own: true, requireSaved: true })
+    })
+    if (on && !marked) throw new Error(`Cannot read the design id from ${path.basename(pathName)}.`)
+    const project = await work<{ path: string } | null>('projectFor', [pathName])
+    if (project) kitChanged(project.path)
+  },
   brushes: () => work('brushes'),
   saveBrush: (def: BrushDef) => work('saveBrush', [def]),
   removeBrush: (id: string) => work('removeBrush', [id]),

@@ -182,6 +182,8 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-lib-row { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; }
 .de-lib-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .de-lib-name:hover { background: var(--hover, rgba(127, 127, 127, .12)); }
+.de-brand-kit .de-lib-name:disabled { cursor: default; opacity: .65; background: transparent; }
+.de-kit-component { flex: 1; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
 .de-brush-choice[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--accent); }
 .de-brush-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .de-brush-preview { flex: none; }

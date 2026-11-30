@@ -134,6 +134,7 @@ export const api = {
   /** A diagram's graph laid out by ELK, for the design ops' `services.layout`. */
   designLayout: (graph: ElkGraph) => window.gd.call<ElkGraph>('designLayout', graph),
   designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),
+  markDesignKit: (path: string, on: boolean) => window.gd.call<void>('markDesignKit', path, on),
   onKitChanged: (callback: (change: { project: string }) => void) => window.gd.on('kit-changed', callback),
   brushes: () => window.gd.call<BrushDef[]>('brushes'),
   saveBrush: (def: BrushDef) => window.gd.call<void>('saveBrush', def),
