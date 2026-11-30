@@ -1,5 +1,4 @@
-/* gauzzaDocs landing page: pick the right installer, fill in the latest release, start the demo video
-   and keep the outline in step with the page. The only network call is the GitHub releases API. */
+/* Select the installer for this platform and fill in release links from GitHub. */
 (function () {
   'use strict';
 
@@ -10,7 +9,7 @@
 
   var PLATFORMS = {
     windows: { asset: 'win', label: 'Download for Windows', note: '' },
-    mac: { asset: 'mac', label: 'Download for macOS', note: 'For Macs with Apple Silicon' },
+    mac: { asset: 'mac', label: 'Download for Mac (Apple Silicon)', note: 'For Macs with Apple Silicon' },
     linux: { asset: 'appimage', label: 'Download for Linux', note: 'AppImage' },
     mobile: { asset: null, label: 'See downloads on GitHub', note:'gauzzaDocs is a desktop app for Windows, macOS and Linux' },
     other: { asset: null, label: 'Download from GitHub', note: 'For Windows, macOS and Linux' }
@@ -26,7 +25,8 @@
       return navigator.maxTouchPoints > 1 ? 'mobile' : 'mac';
     }
     if (/win/i.test(platform) || /windows/i.test(ua)) return 'windows';
-    if (/linux|x11|cros/i.test(platform + ' ' + ua)) return 'linux';
+    if (/cros/i.test(ua)) return 'other';
+    if (/linux|x11/i.test(platform + ' ' + ua)) return 'linux';
     return 'other';
   }
 
@@ -52,9 +52,6 @@
 
   if (label) label.textContent = plat.label;
   renderMeta();
-
-  // The detected platform is the big button, so take it out of the list of other downloads.
-  each('.dl-alt [data-os="' + os + '"]', function (li) { li.hidden = true; });
 
   // Keep only the install note that matches this computer. Phones don't need one.
   var note = document.getElementById('install-note');
@@ -149,37 +146,4 @@
 
   loadRelease();
 
-  // ---------- demo video ----------
-
-  var video = document.getElementById('demo');
-  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (video && document.body.contains(video) && !reduceMotion) {
-    video.autoplay = true;
-    var playing = video.play();
-    if (playing && playing.catch) playing.catch(function () {});
-  }
-
-  // ---------- outline ----------
-
-  var links = Array.prototype.slice.call(document.querySelectorAll('.outline a[href^="#"]'));
-  if ('IntersectionObserver' in window && links.length) {
-    var byId = {};
-    links.forEach(function (a) { byId[a.getAttribute('href').slice(1)] = a; });
-
-    var setActive = function (id) {
-      links.forEach(function (a) { a.removeAttribute('aria-current'); });
-      if (byId[id]) byId[id].setAttribute('aria-current', 'true');
-    };
-
-    var observer = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) setActive(entry.target.id);
-      });
-    }, { rootMargin: '-30% 0px -65% 0px' });
-
-    Object.keys(byId).forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) observer.observe(el);
-    });
-  }
 })();
