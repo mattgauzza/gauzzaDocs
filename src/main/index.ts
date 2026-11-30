@@ -542,8 +542,22 @@ onWorkerEvent((name, data) => {
 })
 
 // ---------- window ----------
+function windowColors(theme = getSettings().theme) {
+  const dark = theme === 'dark' || (theme !== 'light' && nativeTheme.shouldUseDarkColors)
+  return {
+    backgroundColor: dark ? '#1b1c1f' : '#f9fbfd',
+    titleBarOverlay: { color: '#00000000', symbolColor: dark ? '#e3e3e3' : '#444746', height: 40 }
+  }
+}
+
+function updateWindowColors() {
+  if (!win || win.isDestroyed()) return
+  const colors = windowColors()
+  win.setBackgroundColor(colors.backgroundColor)
+  if (process.platform === 'win32' || process.platform === 'linux') win.setTitleBarOverlay(colors.titleBarOverlay)
+}
+
 function createWindow() {
-  const dark = nativeTheme.shouldUseDarkColors
   win = new BrowserWindow({
     width: 1360,
     height: 900,
@@ -551,17 +565,18 @@ function createWindow() {
     minHeight: 480,
     show: false,
     title: 'gauzzaDocs',
-    backgroundColor: dark ? '#1b1c1f' : '#f9fbfd',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: dark ? '#e3e3e3' : '#444746', height: 40 },
+    ...windowColors(),
     icon: path.join(__dirname, '../../resources/icon.png'),
     webPreferences: { preload: path.join(__dirname, '../preload/index.js'), sandbox: false, spellcheck: true }
   })
+  nativeTheme.on('updated', updateWindowColors)
   win.once('ready-to-show', () => win?.show())
   win.on('focus', () => win?.flashFrame(false))
   // A history failure reported before the window could hear it (a moment for its listeners to be set up).
   win.webContents.on('did-finish-load', () => setTimeout(showHistoryPaused, 1000))
   win.on('closed', () => {
+    nativeTheme.off('updated', updateWindowColors)
     win = null
     tabs = []
     closeLook()
@@ -856,6 +871,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   settings: () => getSettings(),
   setSettings: (patch: Record<string, unknown>) => {
     const next = setSettings(patch)
+    if ('theme' in patch) updateWindowColors()
     if ('spellcheck' in patch) setupSpelling(next.spellcheck !== false) // View > Check spelling
     return next
   },
