@@ -149,8 +149,16 @@ docs folder; it prints the path). Sizes: instagram, portrait, story, linkedin, x
 (a page, for diagrams in documents) or <w>x<h>. Commands that change layers print their ids. Name a layer with
 --layer and its id, a Group/Child path or its name (when no other layer has it). --artboard picks another artboard.
 
-Build in layers with names. Name every layer you add, so you and the person can find it again, then read the layers
-back to check sizes and places:
+Plan the Layers panel around what the person will select, move or edit together. For an architecture diagram, give
+the artboard a descriptive name such as "Build diagram". Make "Cloud account" a group and put the "Client A
+container" and "Client B container" card groups inside it. Put each card's background, heading, body and icon in
+that card. For a simple post, a headline and an image can stay at the top level.
+
+Use short names from the drawing. Within a card, names such as "Heading", "Job description" and "Background" are
+easy to find by their group path. Give siblings distinct names. Name arrows by what they connect, such as "GitHub
+Actions to Client A", and keep cross-card arrows in their common parent so moving one card does not carry the
+other card's arrow with it. For an SVG import, inspect the resulting tree and rename or group meaningful pieces.
+A logo used as one object can be a single named SVG layer.
 
 \`\`\`
 gdocs design add post.gdesign --type rect --name Background --w 1080 --h 1080 --fill "#0b1f3a"
@@ -171,8 +179,18 @@ Use \`gdocs design brush post.gdesign --list\` to find brush ids, --add leaf.svg
 shapes or --add brushes.gbrush to import a set of definitions. Add --pattern with an SVG to repeat the art along the
 stroke. Copying a path's style carries its brush.
 
-A layer is a group. Make an empty layer with \`gdocs design add post.gdesign --type group --props '{"name":"Layer 1"}'\`.
-Give an add op --parent "Layer 1" to put a new item in that layer.
+Create the parent first and use --parent as you add its children:
+\`\`\`
+gdocs design add diagram.gdesign --type group --name "Cloud account"
+gdocs design add diagram.gdesign --type group --name "Client A container" --parent "Cloud account"
+gdocs design add diagram.gdesign --type text --name Heading --text "Client A container" --parent "Cloud account/Client A container"
+gdocs design read diagram.gdesign
+\`\`\`
+Before handing it over, read the indented tree. Check that collapsing a card would hide all of its parts, that each
+top-level item has a recognizable purpose, and that someone could locate a particular heading without opening
+every group. Replace defaults such as "Group 1", "Text 75" and "Path 22" with names that explain what they do.
+When organizing existing layers, use their IDs to disambiguate repeated names and check the drawing after grouping
+so backgrounds, masks and connectors still appear in the intended order.
 
 Place pictures from files with --image (PNG, JPEG, GIF or WebP; up to 50 megapixels). It comes in at its own size
 unless you give --w or --h: \`gdocs design add post.gdesign --type image --name Photo --image photo.jpg --w 1080\`.

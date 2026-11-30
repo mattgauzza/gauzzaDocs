@@ -36,6 +36,7 @@ Addresses are A1 style; `sheet` picks a sheet by name or 0-based index (default:
 ## design (.gdesign)
 Every op takes `artboard`: an id or a name only one artboard has (default: the first). Layers are named by `layer` (or
 `layers`, a list or names separated by commas): an id, a Group/Child path or a name only one layer on the artboard has.
+For agent-authored drawings, group the parts that move together and give siblings distinct, descriptive names. For example, put a card heading at `Cloud account/Client A container/Heading` and name a connector for its endpoints. Use `read` to check the indented layer tree before handing over the drawing.
 A name that matches nothing fails and lists the artboard's layers. Coordinates are px from the artboard's top left.
 Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint object (`{ type: "color", color }`, or
 `{ type: "linear" | "radial", stops: [{ offset, color }], angle? }`; offsets 0 to 1, at least two stops, `angle` in
