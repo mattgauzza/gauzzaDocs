@@ -1,11 +1,12 @@
 import { shortName } from '../ops/designLayers'
 import { OpError } from '../ops/types'
+import { pathBrushOutline } from './brush'
 import type { FontSource } from './fonts'
-import { boxOf } from './geometry'
+import { boxOf, fin } from './geometry'
 import { IDENTITY, type Matrix, type Seg, mul, parsePath, pathToString, transformPath, translate, withoutArcs } from './path'
 import { ownMatrix, storedGlyphs } from './render'
 import { shapeSegs } from './shapes'
-import { textOutlines, textRuns } from './text'
+import { num, textOutlines, textRuns } from './text'
 import type { Artboard, Design, Layer } from './types'
 
 // Boolean operations on shapes (union, subtract, intersect, exclude), with paper.js. Paper is loaded the first time a
@@ -19,6 +20,7 @@ export const BOOLEAN_OPS: readonly BooleanOp[] = ['union', 'subtract', 'intersec
 /** The parts of paper this file uses. */
 interface PaperPath {
   pathData: string
+  getPathData(matrix: null, precision: number): string
   area: number
   isEmpty(): boolean
   unite(p: PaperPath, o: { insert: false }): PaperPath
@@ -76,7 +78,9 @@ const NOTHING = 0.01
  * intersect keeps what they all cover, exclude keeps what an odd number of them cover. Absolute path data in (nonzero),
  * absolute path data out with three decimals, or '' when nothing is left. Paper's items are never inserted anywhere.
  */
-export async function booleanPaths(op: BooleanOp, shapes: string[]): Promise<string> {
+export async function booleanPaths(
+  op: BooleanOp, shapes: string[], opts: { minArea?: number; precision?: number } = {}
+): Promise<string> {
   const scope = await paperScope()
   scope.activate()
   const paths = shapes.map(d => new scope.CompoundPath({ pathData: d, insert: false }))
@@ -84,8 +88,12 @@ export async function booleanPaths(op: BooleanOp, shapes: string[]): Promise<str
   const method = op === 'union' ? 'unite' : op
   let acc = paths[0]
   for (const p of paths.slice(1)) acc = acc[method](p, { insert: false })
-  if (acc.isEmpty() || Math.abs(acc.area) < NOTHING) return ''
-  return pathToString(parsePath(acc.pathData))
+  const area = Math.abs(acc.area)
+  if (acc.isEmpty() || area === 0 || area < (opts.minArea ?? NOTHING)) return ''
+  const precision = opts.precision
+  return precision === undefined
+    ? pathToString(parsePath(acc.pathData))
+    : pathToString(parsePath(acc.getPathData(null, precision)), v => num(v, precision))
 }
 
 // ---------- a layer's outline ----------
@@ -110,20 +118,34 @@ export function outerMatrix(board: Artboard, l: Layer): Matrix {
 
 /**
  * A layer's filled area as absolute artboard path data, with its own and its groups' rotation and scale baked in:
- * a rect (each corner rounded by its own radius, as cornerRadii gives them), an ellipse, a path (nonzero) or text (its
- * glyph outlines, or the outlines stored for a font that's missing, as the renderer draws them). Anything else can't be
- * combined.
+ * a rect (each corner rounded by its own radius), an ellipse, a path (its brush outline when brushed), or text (its
+ * glyph outlines or those stored for a missing font). Anything else can't be combined.
  */
-export function outlineOf(_design: Design, board: Artboard, l: Layer, fonts: FontSource): string {
+export function outlineOf(design: Design, board: Artboard, l: Layer, fonts: FontSource): string {
+  return booleanOutlineOf(design, board, l, fonts).d
+}
+
+/** The geometry and whether that geometry represents the brush, which determines the result's paint. */
+export function booleanOutlineOf(design: Design, board: Artboard, l: Layer, fonts: FontSource): { d: string; brushed: boolean } {
   let segs: Seg[]
   let at: Matrix = IDENTITY
+  let brushed = false
   switch (l.type) {
     case 'rect':
     case 'ellipse':
-    case 'path':
-      // in the box's coordinates (a path's data moved to its box), as the border's clip takes it (R18)
       segs = shapeSegs(l) ?? []
       break
+    case 'path': {
+      const brush = pathBrushOutline(design, l)
+      brushed = brush !== undefined
+      if (brush === undefined) {
+        segs = shapeSegs(l) ?? []
+      } else {
+        segs = parsePath(brush)
+        at = translate(fin(l.x, 0), fin(l.y, 0))
+      }
+      break
+    }
     case 'text': {
       // both kinds of outline are in the box's own coordinates
       const b = boxOf(l)
@@ -135,5 +157,5 @@ export function outlineOf(_design: Design, board: Artboard, l: Layer, fonts: Fon
       throw new OpError(`${shortName(l.name)} can't be combined: only rectangles, ellipses, paths and text can.`)
   }
   const m = mul(outerMatrix(board, l), mul(ownMatrix(l), at))
-  return pathToString(withoutArcs(transformPath(segs, m)))
+  return { d: pathToString(withoutArcs(transformPath(segs, m))), brushed }
 }

@@ -1,12 +1,14 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
-import { fontsFor } from '../../../shared/design/fonts'
+import { fontsFor, type FontSource } from '../../../shared/design/fonts'
 import { designToSvg } from '../../../shared/design/render'
-import type { DesignFile } from '../../../shared/design/types'
+import type { Artboard, DesignFile } from '../../../shared/design/types'
 import type { Kind } from '../../../shared/kinds'
+import { planLook } from '../../../shared/look'
 import type { FilePayload, Settings } from '../../../shared/types'
 import { slideHtml } from '../../../shared/slides/html'
-import { designNotes } from '../design/notes'
+import { animationNotes, designNotes, lookTimes } from '../design/notes'
 import { rasterize } from '../design/raster'
+import type { VideoOptions } from '../../../core/design/export'
 import { EDITORS } from '../editors'
 import { api } from '../lib'
 import { CONTENT_H, MARGIN } from '../doc/pagination'
@@ -18,8 +20,9 @@ import { CONTENT_H, MARGIN } from '../doc/pagination'
  * saves or changes anything. PNG export draws here too ('design-raster').
  */
 /** A design's artboard as shown: its drawing at the size shown, and whether it's see-through. */
-interface Board { id: string; width: number; height: number; clear: boolean; svg: string }
-interface Job { n: number; path: string; kind: Kind; payload: FilePayload; settings: Settings; boards?: Board[] }
+interface Board { width: number; height: number; clear: boolean; svg: string }
+interface Job { n: number; path: string; kind: Kind; payload: FilePayload; settings: Settings; board?: Board }
+interface DesignLook { draw: (index: number, seconds?: number) => Board; job: Job }
 interface Rect { x: number; y: number; width: number; height: number }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -93,42 +96,57 @@ function slideNotes(): string[] {
 }
 
 /**
- * A design's artboards drawn as the editor draws them (designToSvg, raster mode), each at its own size up to `side` px
- * on its long side, with the notes for them (text that doesn't fit, layers past the edge).
+ * Draw one artboard with the editor's renderer at its own size up to `side` px on its long side.
  */
-async function drawDesign(f: DesignFile, side: number): Promise<{ boards: Board[]; notes: string[] }> {
-  const fonts = await fontsFor(f.design, f.assets, ref => api.designFontBytes(ref).catch(() => null), await api.designFallbackFont())
-  const boards = f.design.artboards.map(a => {
-    const k = Math.min(1, side / Math.max(a.width, a.height, 1))
-    const size = { width: Math.max(1, Math.round(a.width * k)), height: Math.max(1, Math.round(a.height * k)) }
-    return { id: a.id, ...size, clear: !a.background, svg: designToSvg(f.design, a.id, { fonts, assets: f.assets, mode: 'raster', size }) }
-  })
-  return { boards, notes: designNotes(f.design, fonts) }
+function drawDesign(f: DesignFile, a: Artboard, fonts: FontSource, side: number, seconds?: number): Board {
+  const k = Math.min(1, side / Math.max(a.width, a.height, 1))
+  const size = { width: Math.max(1, Math.round(a.width * k)), height: Math.max(1, Math.round(a.height * k)) }
+  return { ...size, clear: !a.background, svg: designToSvg(f.design, a.id, { fonts, assets: f.assets, mode: 'raster', size, seconds }) }
 }
 
 export default function Look() {
   const [job, setJob] = useState<Job | null>(null)
   const ready = useRef<(() => void) | null>(null)
   const kind = useRef<Kind>('doc')
+  const design = useRef<DesignLook | null>(null)
 
   useEffect(() => {
-    const offPrepare = window.gd.serve('look-prepare', async (req: Omit<Job, 'n' | 'settings' | 'boards'> & { theme?: string; side?: number }) => {
+    const offPrepare = window.gd.serve('look-prepare', async (req: Omit<Job, 'n' | 'settings' | 'board'> & {
+      theme?: string; side?: number; from?: number; count?: number; limit?: number; at?: string; frames?: number
+    }) => {
       const settings = await api.settings()
       const theme = req.theme || settings.theme
       if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
       else delete document.documentElement.dataset.theme
       kind.current = req.kind
+      design.current = null
       setJob(null)
       await frames()
       if (req.payload.kind === 'design') {
-        const { boards, notes } = await drawDesign(req.payload.file, req.side ?? 1600)
-        setJob({ ...req, settings, n: Date.now(), boards })
-        await frames()
-        // pictures inside the drawing decode on their own time
-        const images = [...document.querySelectorAll('.look-artboard image')] as unknown as { decode?: () => Promise<void> }[]
-        await Promise.race([Promise.all(images.map(i => i.decode?.().catch(() => {}))), sleep(5000)])
-        await frames()
-        return { unit: 'artboard', total: boards.length, notes }
+        const f = req.payload.file
+        const artboards = f.design.artboards
+        const start = (req.from ?? 1) - 1
+        // Validate the options even when the selected artboards are static. Only animated artboards use the times.
+        const requested = lookTimes(req.at, req.frames, Infinity)
+        const count = Math.min(req.count ?? 3, artboards.length - start)
+        const shots = planLook(start, count, req.limit ?? 30, (index, remaining) => {
+          const animation = artboards[index].animation
+          if (!animation || !requested) return null
+          if (requested.length > remaining) return []
+          return lookTimes(req.at, req.frames, animation.duration, animation.fps)
+        })
+        const end = (shots.at(-1)?.index ?? start - 1) + 1
+        const fonts = await fontsFor(f.design, f.assets, ref => api.designFontBytes(ref).catch(() => null), await api.designFallbackFont())
+        design.current = {
+          job: { ...req, settings, n: Date.now() },
+          draw: (index, seconds) => {
+            const a = artboards[index]
+            if (!a) throw new Error(`There is no artboard ${index + 1}`)
+            return drawDesign(f, a, fonts, req.side ?? 1600, seconds)
+          }
+        }
+        const animation = animationNotes(f.design, fonts, start, end)
+        return { unit: 'artboard', total: artboards.length, notes: [...designNotes(f.design, fonts), ...animation], shots }
       }
       const settled = new Promise<void>(r => (ready.current = r))
       setJob({ ...req, settings, n: Date.now() })
@@ -142,9 +160,17 @@ export default function Look() {
       return { unit: 'screen', total: el ? screens(el) : 1, notes: req.kind === 'doc' ? docNotes() : [] }
     })
 
-    const offShot = window.gd.serve('look-shot', async (req: { index: number }): Promise<Rect> => {
+    const offShot = window.gd.serve('look-shot', async (req: { index: number; seconds?: number }): Promise<Rect> => {
+      if (design.current) {
+        const { draw, job } = design.current
+        setJob({ ...job, board: draw(req.index, req.seconds) })
+        await frames()
+        // Pictures inside the drawing decode on their own time.
+        const images = [...document.querySelectorAll('.look-artboard image')] as unknown as { decode?: () => Promise<void> }[]
+        await Promise.race([Promise.all(images.map(i => i.decode?.().catch(() => {}))), sleep(5000)])
+      }
       if (kind.current === 'slides' || kind.current === 'design') {
-        const unit = document.querySelectorAll<HTMLElement>('.look-unit')[req.index]
+        const unit = document.querySelectorAll<HTMLElement>('.look-unit')[kind.current === 'design' ? 0 : req.index]
         if (!unit) throw new Error(`There is no ${kind.current === 'design' ? 'artboard' : 'slide'} ${req.index + 1}`)
         unit.scrollIntoView({ block: 'start' })
         await frames()
@@ -167,22 +193,64 @@ export default function Look() {
     })
     // PNG export: a design drawn in raster mode, to PNG bytes at its pixel size
     const offRaster = window.gd.serve('design-raster', (req: { svg: string; width: number; height: number }) => rasterize(req.svg, req.width, req.height))
-    return () => (offPrepare(), offShot(), offRaster())
+    let video: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderVideo>) | undefined
+    let startFrames: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderFrames>) | undefined
+    let pngs: AsyncGenerator<Uint8Array, void, unknown> | undefined
+    const offVideo = window.gd.serve('design-video', async (req:
+      { action: 'prepare'; file: DesignFile } | { action: 'render'; options: VideoOptions; noH264?: boolean } | { action: 'finish' }
+    ) => {
+      if (req.action === 'finish') {
+        await pngs?.return()
+        pngs = undefined
+        startFrames = undefined
+        video = undefined
+        return
+      }
+      if (req.action === 'prepare') {
+        const file = req.file
+        const { renderVideo, renderFrames, videoFonts } = await import('../design/video')
+        const fonts = await videoFonts(file)
+        video = options => renderVideo({ ...options, file }, fonts)
+        startFrames = options => renderFrames({ ...options, file }, fonts)
+        return
+      }
+      if (!video) throw new Error('The video renderer is not ready.')
+      if (req.noH264 && req.options.format === 'mp4') {
+        return { noH264: true }
+      }
+      return video(req.options)
+    })
+    const offFrames = window.gd.serve('design-frames', async (req:
+      { action: 'start'; options: VideoOptions } | { action: 'next' }
+    ) => {
+      if (req.action === 'start') {
+        if (!startFrames) throw new Error('The video renderer is not ready.')
+        const { frames, ...metadata } = await startFrames(req.options)
+        pngs = frames
+        return metadata
+      }
+      if (!pngs) throw new Error('The video frames are not ready.')
+      const next = await pngs.next()
+      if (next.done) {
+        pngs = undefined
+        return null
+      }
+      return next.value
+    })
+    return () => (offPrepare(), offShot(), offRaster(), offVideo(), offFrames())
   }, [])
 
   if (!job) return <div className="look-host" />
-  if (job.boards) {
+  if (job.board) {
+    const b = job.board
     return (
       <div className="look-host look-design">
-        {job.boards.map(b => (
-          <div
-            key={b.id}
-            className={`look-unit look-artboard${b.clear ? ' clear' : ''}`}
-            style={{ width: b.width, height: b.height }}
-            // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
-            dangerouslySetInnerHTML={{ __html: b.svg }}
-          />
-        ))}
+        <div
+          className={`look-unit look-artboard${b.clear ? ' clear' : ''}`}
+          style={{ width: b.width, height: b.height }}
+          // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
+          dangerouslySetInnerHTML={{ __html: b.svg }}
+        />
       </div>
     )
   }

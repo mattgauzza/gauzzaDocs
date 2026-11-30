@@ -1,8 +1,9 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import * as store from '../core/comments'
 import { readServer } from '../core/paths'
-import { call } from './common'
+import { call, lostConnection } from './common'
 import type { Ctx } from './common'
 import { isForAgent } from '../core/subscriptions'
 
@@ -27,6 +28,17 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
       let ts = await via('comments', { path: abs(file), all: !!o.all }, () => store.list(abs(file), { all: !!o.all }))
       if (o.waiting) ts = ts.filter(waiting)
       ctx.out(ts, () => ts.map(showThread).join('\n\n') || '(no comments)')
+    })
+
+  program
+    .command('comment-image <file> <id>')
+    .description('save a comment or reply screenshot by its attachment ID')
+    .requiredOption('--out <path>', 'new file to write the screenshot to')
+    .action((file: string, id: string, options: { out: string }) => {
+      const image = store.readImage(abs(file), id)
+      const output = abs(options.out)
+      fs.writeFileSync(output, image.bytes, { flag: 'wx' })
+      ctx.out({ path: output, type: image.type, size: image.bytes.length }, () => output)
     })
 
   program
@@ -103,6 +115,15 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
       const settleMs = o.settle ? Math.max(0, Number(o.settle)) * 1000 : 0
       let batch: Record<string, unknown>[] = []
       let settleTimer: NodeJS.Timeout | undefined
+      const flushBatch = () => {
+        clearTimeout(settleTimer)
+        for (const b of batch) print(b)
+        batch = []
+        if (o.once) {
+          clearTimeout(timer)
+          process.exit(0)
+        }
+      }
       const deliver = (ev: Record<string, unknown>) => {
         if (isForAgent(ev as never, me)) ev.forYou = true
         if (!settleMs) {
@@ -112,25 +133,21 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
         }
         batch.push(ev)
         clearTimeout(settleTimer)
-        settleTimer = setTimeout(() => {
-          for (const b of batch) print(b)
-          batch = []
-          if (o.once) {
-            clearTimeout(timer)
-            process.exit(0)
-          }
-        }, settleMs)
+        settleTimer = setTimeout(flushBatch, settleMs)
       }
 
       if (o.catchUp !== false && target) {
         // Threads still waiting for this agent: the last word isn't its own, and it's the person's or addressed to it.
-        const pending = ((await call('comments', { path: target })) as store.Thread[]).filter(t => waitingFor(t, me))
+        const threads = (await call('comments', { path: target })) as store.Thread[] | null
+        if (!threads) throw lostConnection()
+        const pending = threads.filter(t => waitingFor(t, me))
         for (const t of pending) deliver({ type: 'comment', path: target, by: lastBy(t), author: lastAuthor(t), thread: t, waiting: true })
         if (pending.length && o.once && !settleMs) return
       }
 
       const q = new URLSearchParams({ agent: agentName(), ...(target ? { path: target } : {}) })
       const res = await fetch(`http://127.0.0.1:${s.port}/events?${q}`, { headers: { authorization: `Bearer ${s.token}` } })
+        .catch(error => { throw lostConnection(error) })
       if (!res.ok || !res.body) {
         const why = await res.json().then((j: { error?: string }) => j.error, () => '')
         throw new Error(why || `Could not listen (HTTP ${res.status})`)
@@ -140,7 +157,10 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
       const dec = new TextDecoder()
       let buf = ''
       for (;;) {
-        const { value, done } = await reader.read()
+        const { value, done } = await reader.read().catch(error => {
+          if (batch.length) flushBatch()
+          throw lostConnection(error)
+        })
         if (done) break
         buf += dec.decode(value, { stream: true })
         let i
@@ -160,6 +180,8 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
           deliver(ev)
         }
       }
+      if (batch.length) flushBatch()
+      throw lostConnection()
     })
 }
 
@@ -179,10 +201,14 @@ export function anchorWords(t: Pick<store.Thread, 'anchor'>): string {
 export function showThread(t: store.Thread): string {
   const lines = [
     `[${t.id}] ${t.author}${t.by === 'agent' ? ' (agent)' : ''}${t.resolved ? ' · resolved' : ''}${t.quote ? ` on "${clip(t.quote, 80)}"` : ''}${anchorWords(t)}`,
-    `    ${t.text}`
+    `    ${t.text}${imageLines(t, '    ')}`
   ]
-  for (const r of t.replies) lines.push(`    ↳ [${r.id}] ${r.author}${r.by === 'agent' ? ' (agent)' : ''}: ${r.text}`)
+  for (const r of t.replies) lines.push(`    ↳ [${r.id}] ${r.author}${r.by === 'agent' ? ' (agent)' : ''}: ${r.text}${imageLines(r, '      ')}`)
   return lines.join('\n')
+}
+
+function imageLines(message: store.Reply, indent: string): string {
+  return (message.images ?? []).map(image => `\n${indent}Screenshot ${image.id} (${image.type})`).join('')
 }
 
 const lastAuthor = (t: store.Thread) => (t.replies.length ? t.replies[t.replies.length - 1].author : t.author)
@@ -205,11 +231,11 @@ function human(ev: Record<string, unknown>): string {
   const t = ev.thread as store.Thread | undefined
   switch (ev.type) {
     case 'comment':
-      return `${ev.forYou ? '(for you) ' : ''}${ev.waiting ? 'waiting' : 'comment'} [${t!.id}] ${ev.author} on ${file}${t!.quote ? ` about "${clip(t!.quote, 100)}"` : ''}${anchorWords(t!)}:\n  ${t!.text}${
-        t!.replies.length ? '\n' + t!.replies.map(r => `  ↳ ${r.author}: ${r.text}`).join('\n') : ''}\n  (answer: gdocs reply "${ev.path}" ${t!.id} "…")`
+      return `${ev.forYou ? '(for you) ' : ''}${ev.waiting ? 'waiting' : 'comment'} [${t!.id}] ${ev.author} on ${file}${t!.quote ? ` about "${clip(t!.quote, 100)}"` : ''}${anchorWords(t!)}:\n  ${t!.text}${imageLines(t!, '  ')}${
+        t!.replies.length ? '\n' + t!.replies.map(r => `  ↳ ${r.author}: ${r.text}${imageLines(r, '    ')}`).join('\n') : ''}\n  (answer: gdocs reply "${ev.path}" ${t!.id} "…")`
     case 'reply': {
       const r = ev.reply as store.Reply
-      return `${ev.forYou ? '(for you) ' : ''}reply [${t!.id}] ${r.author} on ${file}${t!.quote ? ` (thread about "${clip(t!.quote, 60)}")` : ''}${anchorWords(t!)}:\n  ${r.text}\n  (answer: gdocs reply "${ev.path}" ${t!.id} "…")`
+      return `${ev.forYou ? '(for you) ' : ''}reply [${t!.id}] ${r.author} on ${file}${t!.quote ? ` (thread about "${clip(t!.quote, 60)}")` : ''}${anchorWords(t!)}:\n  ${r.text}${imageLines(r, '  ')}\n  (answer: gdocs reply "${ev.path}" ${t!.id} "…")`
     }
     case 'resolved':
       return `${ev.resolved ? 'resolved' : 'reopened'} [${t!.id}] by ${ev.author} on ${file}`

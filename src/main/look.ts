@@ -4,7 +4,12 @@ import path from 'node:path'
 import { BrowserWindow, type WebContents } from 'electron'
 import { docId } from '../shared/docId'
 import type { Kind } from '../shared/kinds'
+import { planLook, type LookShot } from '../shared/look'
 import type { FilePayload } from '../shared/types'
+import { NO_MP4, VIDEO_EXPORT_TIMEOUT_MS, type NoH264 } from '../shared/design/videoExport'
+import type { DesignFile } from '../shared/design/types'
+import type { FrameStream } from '../core/design/ffmpeg'
+import type { VideoOptions, VideoResult } from '../core/design/export'
 
 /**
  * `gdocs look`: lets an agent see a file the way the app shows it. A hidden offscreen window runs the same editors
@@ -24,13 +29,16 @@ export interface LookRequest {
   height?: number
   theme?: string
   out?: string
+  at?: string
+  frames?: number
 }
-export interface LookImage { n: number; file: string; width: number; height: number }
+export interface LookImage { n: number; file: string; width: number; height: number; seconds?: number }
 export interface LookResult { path: string; unit: 'slide' | 'screen' | 'artboard'; total: number; images: LookImage[]; notes: string[] }
 
 interface Rect { x: number; y: number; width: number; height: number }
 
 export const LOOK_MAX = 30
+const LOOK_DEADLINE_MS = 90_000
 /** The long side a design's artboard is shown at, at most (a smaller one is shown at its own size). */
 const ARTBOARD_SIDE = 1600
 const IDLE_MS = 90_000
@@ -42,12 +50,34 @@ let queue: Promise<unknown> = Promise.resolve()
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(n)))
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+const timeoutError = () => new Error('Looking took too long. Try again with fewer images.')
+
+function remaining(deadline: number, max = Infinity): number {
+  const time = deadline - Date.now()
+  if (time <= 0) throw timeoutError()
+  return Math.min(max, time)
+}
+
+function untilDeadline<T>(work: Promise<T>, deadline: number, error = timeoutError): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const expiry = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(error()), Math.max(0, deadline - Date.now()))))
+  return Promise.race([work, expiry]).finally(() => clearTimeout(timer))
+}
 
 /** One look at a time: they share the window. */
 export function look(req: LookRequest, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<LookResult> {
-  const run = queue.then(() => shoot(req, ask, preload, load))
+  const deadline = Date.now() + LOOK_DEADLINE_MS
+  const run = queue.then(async () => {
+    remaining(deadline)
+    try {
+      return await untilDeadline(shoot(req, ask, preload, load, deadline), deadline)
+    } catch (e) {
+      if (Date.now() >= deadline) closeLook()
+      throw e
+    }
+  })
   queue = run.catch(() => undefined)
-  return run
+  return untilDeadline(run, deadline)
 }
 
 export function closeLook() {
@@ -63,27 +93,28 @@ async function windowFor(size: { width: number; height: number } | null, preload
     if (size) w.setContentSize(size.width, size.height)
     return w
   }
-  w = new BrowserWindow({
+  const win = new BrowserWindow({
     show: false,
     width: size?.width ?? 1200,
     height: size?.height ?? 1400,
     useContentSize: true,
     webPreferences: { preload, sandbox: false, offscreen: true, spellcheck: false, backgroundThrottling: false }
   })
-  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  w.webContents.on('will-navigate', e => e.preventDefault())
-  w.on('closed', () => (w = null))
-  await load(w)
+  w = win
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', e => e.preventDefault())
+  win.on('closed', () => { if (w === win) w = null })
+  await load(win)
   // Wait for the page to start listening (React mounts after load).
-  for (let i = 0; i < 100; i++) {
-    if (await w.webContents.executeJavaScript('!!document.querySelector(".look-host")').catch(() => false)) break
+  for (let i = 0; i < 100 && !win.isDestroyed(); i++) {
+    if (await win.webContents.executeJavaScript('!!document.querySelector(".look-host")').catch(() => false)) break
     await sleep(100)
   }
   await sleep(50)
-  return w
+  return win
 }
 
-async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<LookResult> {
+async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>, deadline: number): Promise<LookResult> {
   const slides = req.kind === 'slides'
   // Slides are 13.333 x 7.5 in, which is 1280 x 720 at 96 dpi. A design shows each artboard at its own size up to
   // ARTBOARD_SIDE on its long side, so the window holds the largest. Other files get a tall, page-like window.
@@ -93,12 +124,18 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
   const win = await windowFor({ width, height }, preload, load)
   const wc = win.webContents
   try {
-    const prep = (await ask(
-      wc, 'look-prepare', { path: req.path, kind: req.kind, payload: req.payload, theme: req.theme, side: ARTBOARD_SIDE }, 45_000
-    )) as { unit: LookResult['unit']; total: number; notes?: string[] }
-    const total = Math.max(1, prep.total)
-    const from = clamp(req.from ?? 1, 1, total)
     const count = clamp(req.count ?? 3, 1, LOOK_MAX)
+    const designFrom = req.payload.kind === 'design'
+      ? clamp(req.from ?? 1, 1, Math.max(1, req.payload.file.design.artboards.length))
+      : undefined
+    const prep = (await ask(
+      wc, 'look-prepare', {
+        path: req.path, kind: req.kind, payload: req.payload, theme: req.theme, side: ARTBOARD_SIDE,
+        from: designFrom, count, limit: LOOK_MAX, at: req.at, frames: req.frames
+      }, remaining(deadline, 45_000)
+    )) as { unit: LookResult['unit']; total: number; notes?: string[]; shots?: LookShot[] }
+    const total = Math.max(1, prep.total)
+    const from = designFrom ?? clamp(req.from ?? 1, 1, total)
     const dir = req.out ? path.resolve(req.out) : DIR
     fs.mkdirSync(dir, { recursive: true })
     const tag = docId(req.path).slice(4)
@@ -106,8 +143,9 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
     if (!req.out) for (const f of fs.readdirSync(dir)) if (f.startsWith(`${tag}-`)) fs.rmSync(path.join(dir, f), { force: true })
 
     const images: LookImage[] = []
-    for (let i = from - 1; i < Math.min(total, from - 1 + count); i++) {
-      const rect = (await ask(wc, 'look-shot', { index: i }, 20_000)) as Rect
+    const shots = prep.shots ?? planLook(from - 1, Math.min(count, total - from + 1), LOOK_MAX, () => null)
+    for (const { index, seconds, suffix } of shots) {
+      const rect = (await ask(wc, 'look-shot', { index, seconds }, remaining(deadline, 20_000))) as Rect
       let img = await wc.capturePage(rect)
       if (img.isEmpty()) {
         wc.invalidate()
@@ -115,14 +153,16 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
         img = await wc.capturePage(rect)
       }
       if (img.isEmpty()) throw new Error('Could not capture the page. Try again in a moment.')
-      const file = path.join(dir, `${tag}-${prep.unit}-${i + 1}.png`)
+      remaining(deadline)
+      const file = path.join(dir, `${tag}-${prep.unit}-${index + 1}${suffix}.png`)
       await fs.promises.writeFile(file, img.toPNG())
       const size = img.getSize()
-      images.push({ n: i + 1, file, width: size.width, height: size.height })
+      images.push({ n: index + 1, file, width: size.width, height: size.height, ...(seconds !== undefined && { seconds }) })
     }
-    return { path: req.path, unit: prep.unit, total, images, notes: prep.notes || [] }
+    const fileNotes = req.payload.kind === 'design' ? req.payload.notes ?? [] : []
+    return { path: req.path, unit: prep.unit, total, images, notes: [...new Set([...fileNotes, ...(prep.notes ?? [])])] }
   } finally {
-    idle = setTimeout(closeLook, IDLE_MS)
+    if (Date.now() < deadline) idle = setTimeout(closeLook, IDLE_MS)
   }
 }
 
@@ -149,4 +189,83 @@ export function rasterize(
   })
   queue = run.catch(() => undefined)
   return run
+}
+
+interface VideoSession {
+  render(file: DesignFile, options: VideoOptions): Promise<VideoResult>
+  renderFrames(file: DesignFile, options: VideoOptions): Promise<FrameStream>
+  finish(): Promise<void>
+}
+
+/** An export owns the shared look window until it has rendered all its artboards. */
+export function withVideo<T>(
+  task: (session: VideoSession) => Promise<T>, signal: AbortSignal, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+): Promise<T> {
+  const run = queue.then(async () => {
+    signal.throwIfAborted()
+    let started = false
+    let wc: WebContents | undefined
+    const stop = () => { if (started) closeLook() }
+    signal.addEventListener('abort', stop, { once: true })
+    const finish = async () => {
+      if (!wc || wc.isDestroyed()) return
+      await ask(wc, 'design-video', { action: 'finish' })
+      wc = undefined
+    }
+    const prepare = async (file: DesignFile) => {
+      signal.throwIfAborted()
+      if (!wc) {
+        started = true
+        const win = await windowFor(null, preload, load)
+        signal.throwIfAborted()
+        wc = win.webContents
+        await ask(wc, 'design-video', { action: 'prepare', file })
+      }
+      signal.throwIfAborted()
+      return wc
+    }
+    try {
+      return await task({
+        render: async (file, options) => {
+          const contents = await prepare(file)
+          const reply = await ask(contents, 'design-video', {
+            action: 'render', options, noH264: process.env.GAUZZADOCS_NO_H264 === '1'
+          }, VIDEO_EXPORT_TIMEOUT_MS) as VideoResult | NoH264
+          if ('noH264' in reply) throw Object.assign(new Error(NO_MP4), { code: 'NO_H264' })
+          return reply
+        },
+        renderFrames: async (file, options) => {
+          const contents = await prepare(file)
+          const metadata = await ask(contents, 'design-frames', { action: 'start', options }) as Omit<FrameStream, 'frames'>
+          async function* frames() {
+            // Each request goes out after main has written the previous PNG to disk.
+            while (true) {
+              signal.throwIfAborted()
+              const bytes = await ask(contents, 'design-frames', { action: 'next' }, VIDEO_EXPORT_TIMEOUT_MS) as Uint8Array | null
+              if (bytes === null) return
+              yield bytes
+            }
+          }
+          return { ...metadata, frames: frames() }
+        },
+        finish
+      })
+    } finally {
+      try {
+        await finish()
+      } catch {
+        if (started) closeLook()
+      } finally {
+        signal.removeEventListener('abort', stop)
+        if (started && !signal.aborted) idle = setTimeout(closeLook, IDLE_MS)
+      }
+    }
+  })
+  queue = run.catch(() => undefined)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    void run.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
 }

@@ -204,6 +204,7 @@ export interface RecentFile {
 }
 
 export interface Settings {
+  ffmpegPath?: string
   docsDir: string // where new files are created
   newDocFormat: 'html' | 'md' | 'docx'
   autosave: boolean

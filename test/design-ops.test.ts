@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
 import { assetName, designZipBytes, readDesignZip } from '../src/core/formats/design'
+import { outlineOf } from '../src/shared/design/boolean'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
 import { newDesign, walk } from '../src/shared/design/model'
+import { parsePath, pathBounds } from '../src/shared/design/path'
 import { designToSvg } from '../src/shared/design/render'
 import type { Design, DesignFile, Layer } from '../src/shared/design/types'
 import { describeOps } from '../src/shared/history/describe'
@@ -46,6 +48,38 @@ const byName = (f: DesignFile, name: string): Layer => {
   return hit
 }
 const box = (l: Layer) => ({ x: l.x, y: l.y, width: l.width, height: l.height })
+
+test('an empty named group round trips, draws nothing and refits around its first child', async () => {
+  const { file, services } = await fresh()
+  const grouped = await run(file, services, { op: 'add', type: 'group', props: { name: 'Layer 1' } })
+  const group = byName(grouped.file, 'Layer 1')
+  assert.equal(group.type, 'group')
+  assert.deepEqual(group.children, [])
+  const reopened = await readDesignZip(await designZipBytes(grouped.file))
+  assert.deepEqual(layers(reopened), [group])
+  const draw = (f: DesignFile) => designToSvg(f.design, f.design.artboards[0].id, { assets: f.assets, fonts: services.fonts, mode: 'export' })
+  assert.equal(draw(reopened).replace(/<g\b[^>]*><\/g>/g, ''), draw(file))
+  const props = { name: 'Child', x: 30, y: 40, width: 50, height: 60 }
+  const added = await run(reopened, services, { op: 'add', type: 'rect', parent: group.id, props })
+  const fitted = byName(added.file, 'Layer 1')
+  assert.equal(fitted.type, 'group')
+  assert.deepEqual(fitted.children, [byName(added.file, 'Child')])
+  assert.deepEqual(box(fitted), { x: 30, y: 40, width: 50, height: 60 })
+})
+
+test('duplicate without offsets preserves the box and adds the copy just above its original', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Original', x: 15, y: 25, width: 35, height: 45 } },
+    { op: 'add', type: 'rect', props: { name: 'Above' } },
+    { op: 'group', layers: ['Original', 'Above'], name: 'Layer 1' })
+  const original = byName(added.file, 'Original')
+  const copied = await run(added.file, services, { op: 'duplicate', layer: original.id })
+  const group = byName(copied.file, 'Layer 1')
+  assert.equal(group.type, 'group')
+  assert.deepEqual(group.children.map(l => l.id), [original.id, copied.result.ids[0], byName(added.file, 'Above').id])
+  assert.deepEqual(box(group.children[1]), box(original))
+})
 
 /** The first bytes of a PNG: signature and IHDR, enough for its header to say how big it is. */
 function pngHeader(width: number, height: number): Uint8Array {
@@ -224,6 +258,24 @@ test('align left to artboard puts x at 0, and align and distribute work on the s
   assert.equal(b.x - (a.x + a.width), c.x - (b.x + b.width))
   await assert.rejects(applyDesignOp(f, { op: 'distribute', layers: ['A', 'B'], axis: 'x' }, services), /at least 3 layers/)
   await assert.rejects(applyDesignOp(f, { op: 'align', layers: ['A'], edge: 'diagonal' }, services), /left, center, right, top, middle or bottom/)
+})
+
+test('align to the artboard with together moves the layers as one block (R30)', async () => {
+  const { file, services } = await fresh('logo')
+  const { file: f } = await run(
+    file,
+    services,
+    { op: 'add', type: 'rect', props: { name: 'A', x: 0, y: 0, width: 100, height: 100 } },
+    { op: 'add', type: 'rect', props: { name: 'B', x: 200, y: 0, width: 100, height: 100 } }
+  )
+  assert.deepEqual([f.design.artboards[0].width, f.design.artboards[0].height], [1000, 1000])
+  const block = await applyDesignOp(f, { op: 'align', layers: ['A', 'B'], edge: 'center', to: 'artboard', together: true }, services)
+  assert.deepEqual([byName(block.file!, 'A').x, byName(block.file!, 'B').x], [350, 550])
+  const apart = await applyDesignOp(f, { op: 'align', layers: ['A', 'B'], edge: 'center', to: 'artboard' }, services)
+  assert.deepEqual([byName(apart.file!, 'A').x, byName(apart.file!, 'B').x], [450, 450])
+  // together without the artboard is ignored: to the selection, center keeps the block where it is
+  const sel = await applyDesignOp(f, { op: 'align', layers: ['A', 'B'], edge: 'center', together: true }, services)
+  assert.deepEqual([byName(sel.file!, 'A').x, byName(sel.file!, 'B').x], [100, 100])
 })
 
 test('duplicate gives every copied layer a new id and keeps connectors inside the copy pointing inside it', async () => {
@@ -566,10 +618,12 @@ test('a group never moves inside itself', async () => {
   await assert.rejects(applyDesignOp(f, { op: 'move', layer: 'Inner', to: { parent: 'Inner' } }, services), { message: "A group can't go inside itself" })
 })
 
-test('timing keeps only start and end, coordinates and sizes are clamped, and summaries cut long names', async () => {
+test('add keeps valid animation timing, clamps coordinates and sizes, and cuts long names in summaries', async () => {
   const { file, services } = await fresh()
-  const t = await applyDesignOp(file, { op: 'add', type: 'rect', props: { name: 'T', timing: { start: 1, end: 3, tracks: [1], in: 'x' } } }, services)
-  assert.deepEqual(byName(t.file!, 'T').timing, { start: 1, end: 3 })
+  const timing = { start: 1, end: 3, tracks: [{ prop: 'x', keys: [{ at: 1, value: 2 }] }], in: 'sparkle' }
+  const t = await applyDesignOp(file, { op: 'add', type: 'rect', props: { name: 'T', timing } }, services)
+  assert.deepEqual(byName(t.file!, 'T').timing, timing)
+  await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { timing: { tracks: [1] } } }, services), /track with an unknown property/)
   await assert.rejects(applyDesignOp(file, { op: 'add', type: 'rect', props: { timing: { start: 4, end: 2 } } }, services), { message: 'timing start must be at or before its end' })
   const far = await run(
     file,
@@ -1884,4 +1938,350 @@ test('a guide moved to where it is and a grid set to what it is record no step, 
   assert.deepEqual(none.result, {})
   // none again: nothing to take away
   assert.equal((await applyDesignOp(none.file!, { op: 'grid', none: true }, services)).file, undefined)
+})
+
+test('toPath keeps the geometry, identity and style of shapes in place', async () => {
+  const { file, services } = await fresh()
+  const { file: shapes } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box', x: 10, y: 10, width: 100, height: 50, radius: [10, 0, 0, 0],
+      rotation: 30, scaleX: -1, fill: '#147852', shadow: { x: 1, y: 2, blur: 5 }, timing: { start: 2 } } },
+    { op: 'add', type: 'ellipse', props: { name: 'Oval', x: 125, y: 150, width: 61.25, height: 83 } },
+    { op: 'add', type: 'star', props: { name: 'Star', x: 245, y: 180, width: 74, height: 53 } },
+    { op: 'add', type: 'polygon', props: { name: 'Polygon', x: 400, y: 250, width: 80, height: 90 } },
+    { op: 'add', type: 'connector', props: { name: 'Link', from: 'Box', to: 'Star' } })
+  const names = ['Box', 'Oval', 'Star', 'Polygon']
+  const converted = await run(shapes, services, { op: 'toPath', layers: names })
+  assert.deepEqual(converted.result, { ids: names.map(name => byName(shapes, name).id) })
+  assert.equal(converted.summary, 'made Box, Oval, Star and Polygon into paths')
+  assert.equal(describeOps(['toPath'], 'design'), 'Converted to paths')
+  assert.deepEqual(byName(converted.file, 'Link'), byName(shapes, 'Link'))
+
+  for (const name of names) {
+    const before = byName(shapes, name)
+    const after = byName(converted.file, name)
+    assert.equal(after.type, 'path')
+    for (const key of ['id', 'name', 'x', 'y', 'width', 'height', 'rotation', 'scaleX', 'scaleY', 'fill', 'shadow', 'timing'] as const) {
+      assert.deepEqual(after[key], before[key], name + ' ' + key)
+    }
+    for (const key of ['radius', 'radii', 'shape']) assert.ok(!(key in after), name + ' ' + key)
+    const a = shapes.design.artboards[0]
+    const b = converted.file.design.artboards[0]
+    const expected = outlineOf(shapes.design, a, before, services.fonts)
+    const actual = outlineOf(converted.file.design, b, after, services.fonts)
+    if (before.type === 'ellipse') {
+      const from = pathBounds(parsePath(expected))
+      const to = pathBounds(parsePath(actual))
+      assert.ok(from && to, name)
+      for (const key of ['x', 'y', 'w', 'h'] as const) assert.ok(Math.abs(from[key] - to[key]) < 0.01, name + ' ' + key)
+    } else {
+      assert.equal(actual, expected, name)
+    }
+    const svg = designToSvg(converted.file.design, b.id, { mode: 'raster', fonts: services.fonts, assets: converted.file.assets })
+    assert.ok(svg.includes(`d="${after.d}"`), name)
+  }
+})
+
+test('toPath keeps line arrows, including on lines with fill as their stroke', async () => {
+  const { file, services } = await fresh()
+  const { file: lines } = await run(file, services,
+    { op: 'add', type: 'line', props: { name: 'Line', width: 100, height: 40, arrow: 'end' } },
+    { op: 'add', type: 'line', props: { name: 'Filled', y: 80, width: 100, height: 40, arrow: 'end', stroke: null, fill: '#ff0000' } })
+  const converted = await run(lines, services, { op: 'toPath', layers: ['Line', 'Filled'] })
+  const line = byName(converted.file, 'Line')
+  const filled = byName(converted.file, 'Filled')
+  assert.equal(line.type, 'path')
+  assert.equal(line.d, 'M0 0L100 40')
+  assert.equal(line.arrow, 'end')
+  assert.equal(filled.type, 'path')
+  assert.equal(filled.d, 'M0 0L100 40')
+  assert.equal(filled.arrow, 'end')
+  const svg = designToSvg(converted.file.design, converted.file.design.artboards[0].id, {
+    mode: 'raster', fonts: services.fonts, assets: converted.file.assets
+  })
+  assert.match(svg, /<path[^>]*stroke="#ff0000"[^>]*marker-end=/)
+})
+
+test('toPath skips plain paths without writing and refuses other types atomically', async () => {
+  const { file, services } = await fresh()
+  const { file: layers } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box' } },
+    { op: 'add', type: 'path', props: { name: 'Curve', d: 'M0 0L100 50' } },
+    { op: 'add', type: 'text', props: { name: 'Title', text: 'Hello' } })
+  const r = await applyDesignOp(layers, { op: 'toPath', layers: ['Curve'] }, services)
+  assert.deepEqual(r.result, { ids: [], note: 'Curve is already a path.' })
+  assert.equal(r.file, undefined)
+  await assert.rejects(applyDesignOp(layers, { op: 'toPath', layers: ['Box', 'Title'] }, services), {
+    message: "Title can't become a path: only rectangles, ellipses, lines, polygons and stars can."
+  })
+  assert.equal(byName(layers, 'Box').type, 'rect')
+})
+
+test('toPath refuses a diagonal line clip mask until the mask is released', async () => {
+  const { file, services } = await fresh()
+  const { file: masked } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Box' } },
+    { op: 'add', type: 'line', props: { name: 'Diagonal', width: 100, height: 40 } },
+    { op: 'add', type: 'ellipse', props: { name: 'Dot' } },
+    { op: 'mask', name: 'Clip', layers: ['Diagonal', 'Dot'] })
+  await assert.rejects(applyDesignOp(masked, { op: 'toPath', layers: ['Box', 'Diagonal'] }, services), {
+    message: "Diagonal can't become a path while it masks other layers. Release the mask first."
+  })
+  assert.equal(byName(masked, 'Box').type, 'rect')
+  const released = await run(masked, services, { op: 'unmask', layer: 'Clip' }, { op: 'toPath', layers: ['Diagonal'] })
+  const line = byName(released.file, 'Diagonal')
+  assert.equal(line.type, 'path')
+  assert.equal(line.d, 'M0 0L100 40')
+})
+
+test('toPath keeps the native dashed ellipse start and sweep', async () => {
+  const { file, services } = await fresh()
+  const { file: ellipse } = await run(file, services, { op: 'add', type: 'ellipse', props: {
+    name: 'Dashed', x: 10, y: 20, width: 100, height: 60, fill: null, stroke: '#000000', dash: [13, 8]
+  } })
+  const converted = await run(ellipse, services, { op: 'toPath', layers: ['Dashed'] })
+  const path = byName(converted.file, 'Dashed')
+  assert.equal(path.type, 'path')
+  assert.equal(path.d, 'M100 30A50 30 0 0 1 50 60A50 30 0 0 1 0 30A50 30 0 0 1 50 0A50 30 0 0 1 100 30Z')
+  const svg = designToSvg(converted.file.design, converted.file.design.artboards[0].id, {
+    mode: 'raster', fonts: services.fonts, assets: converted.file.assets
+  })
+  assert.match(svg, /<path[^>]*d="M100 30A50 30 0 0 1 50 60[^"]*"[^>]*stroke-dasharray="13 8"/)
+})
+
+test('an unconverted ellipse keeps the existing aligned border clip path bytes', async () => {
+  const { file, services } = await fresh()
+  const { file: ellipse } = await run(file, services, { op: 'add', type: 'ellipse', props: {
+    name: 'Aligned', x: 10, y: 20, width: 100, height: 60, stroke: '#000000', strokeAlign: 'inside'
+  } })
+  const svg = designToSvg(ellipse.design, ellipse.design.artboards[0].id, {
+    mode: 'raster', fonts: services.fonts, assets: ellipse.assets
+  })
+  assert.match(svg, /<clipPath id="[^"]+"><path d="M10 50A50 30 0 0 1 110 50A50 30 0 0 1 10 50Z"\/><\/clipPath>/)
+})
+
+test('toPath keeps the native ellipse outline for a saved negative width and height', async () => {
+  const { file, services } = await fresh()
+  const { file: ellipse } = await run(file, services, { op: 'add', type: 'ellipse', props: {
+    name: 'Legacy', x: 120, y: 80, width: 100, height: 60
+  } })
+  Object.assign(byName(ellipse, 'Legacy'), { width: -100, height: -60 })
+  const converted = await run(ellipse, services, { op: 'toPath', layers: ['Legacy'] })
+  const path = byName(converted.file, 'Legacy')
+  assert.equal(path.type, 'path')
+  assert.deepEqual(box(path), { x: 120, y: 80, width: -100, height: -60 })
+  assert.equal(path.d, 'M0 -30A50 30 0 0 1 -50 0A50 30 0 0 1 -100 -30A50 30 0 0 1 -50 -60A50 30 0 0 1 0 -30Z')
+})
+
+test('toPath asks to resize zero-sized rects and ellipses before making editable paths', async () => {
+  const { file, services } = await fresh()
+  const { file: shapes } = await run(file, services,
+    { op: 'add', type: 'rect', props: { name: 'Flat', height: 0, stroke: '#000000', strokeAlign: 'inside' } },
+    { op: 'add', type: 'ellipse', props: { name: 'Narrow', width: 0, stroke: '#000000' } })
+  for (const name of ['Flat', 'Narrow']) {
+    await assert.rejects(applyDesignOp(shapes, { op: 'toPath', layers: [name] }, services), {
+      message: `${name} can't become a path with zero width or height. Resize it first.`
+    })
+  }
+})
+
+test('adding a path from stroke samples fits and positions an editable path', async () => {
+  const { file, services } = await fresh()
+  const points = Array.from({ length: 20 }, (_, i) => [i * 100 / 19, 0, i / 19])
+  const added = await run(file, services, { op: 'add', type: 'path', props: { points, stroke: '#000000', fill: 'none' } })
+  const path = layers(added.file)[0]
+  assert.ok(path.type === 'path')
+  assert.deepEqual(parsePath(path.d)[0], { c: 'M', v: [0, 0] })
+  assert.deepEqual(box(path), { x: 0, y: 0, width: 100, height: 0 })
+  assert.equal('pressure' in path, false)
+})
+
+test('adding a sampled path rejects SVG data, oversized strokes and invalid samples', async () => {
+  const { file, services } = await fresh()
+  const add = (props: Record<string, unknown>) => applyDesignOp(file, { op: 'add', type: 'path', props }, services)
+  await assert.rejects(add({ points: [], d: 'M0 0L100 0' }), /Give either d or points\./)
+  await assert.rejects(add({ points: Array.from({ length: 10001 }, (_, i) => [i, 0]) }), /A stroke can have at most 10,000 points\./)
+  await assert.rejects(add({ points: [[0, 0], [NaN, 10]] }), /Stroke points/)
+})
+
+
+test('assigning a built-in brush saves one definition, and clearing the brush also clears pressure', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
+  const set: AgentOp = { op: 'set', layer: 'Stroke', props: { brush: 'taper', pressure: [0, 2] } }
+  const applied = await run(added.file, services, set, set)
+  assert.deepEqual(applied.file.design.brushes, [
+    { id: 'taper', name: 'Taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  ])
+  const path = byName(applied.file, 'Stroke')
+  assert.equal(path.type, 'path')
+  assert.equal(path.brush, 'taper')
+  assert.deepEqual(path.pressure, [0, 1])
+  const cleared = await run(applied.file, services, { op: 'set', layer: 'Stroke', props: { brush: 'none', pressure: [0.5] } })
+  const plain = byName(cleared.file, 'Stroke')
+  assert.equal(plain.type, 'path')
+  assert.equal(plain.brush, undefined)
+  assert.equal(plain.pressure, undefined)
+})
+
+test('brush is an unknown property on a rectangle', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'rect', props: { name: 'Box' } })
+  await assert.rejects(run(added.file, services, { op: 'set', layer: 'Box', props: { brush: 'taper' } }), /Unknown property "brush"/)
+})
+
+test('setting an inline definition reserves its id without replacing a different saved brush', async () => {
+  const { file, services } = await fresh()
+  const brush = { id: 'custom', name: 'Custom', kind: 'taper', taper: { start: 0.1, end: 0.2, min: 0.1 } }
+  const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10', brush } })
+  const repeated = await run(added.file, services, { op: 'set', layer: 'Stroke', props: { brush: { ...brush } } })
+  assert.deepEqual(repeated.file.design.brushes, [brush])
+  const changed = await run(repeated.file, services, { op: 'set', layer: 'Stroke', props: { brush: { ...brush, name: 'Different' } } })
+  const [saved, other] = changed.file.design.brushes!
+  assert.deepEqual(saved, brush)
+  assert.notEqual(other.id, brush.id)
+  assert.equal(other.name, 'Different')
+  const path = byName(changed.file, 'Stroke')
+  assert.equal(path.type, 'path')
+  assert.equal(path.brush, other.id)
+})
+
+
+test('brush and pressure ops reject inputs the reader would drop or trim', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
+  const set = (props: Record<string, unknown>) => run(added.file, services, { op: 'set', layer: 'Stroke', props })
+  await assert.rejects(set({ brush: 'missing' }), {
+    message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush'
+  })
+  await assert.rejects(set({ brush: { id: 'none', name: 'Hidden', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } } }), {
+    message: 'The brush id "none" is reserved for clearing a brush.'
+  })
+  await assert.rejects(set({ pressure: [0, '0.5'] }), { message: 'pressure must be a list of numbers' })
+  await assert.rejects(set({ pressure: Array(257).fill(0) }), { message: 'A stroke can have at most 256 pressure samples.' })
+
+  added.file.design.brushes = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'brush-' + i, name: 'Brush', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 }
+  }))
+  await assert.rejects(set({ brush: 'taper' }), { message: 'A design can have at most 1,000 brushes.' })
+  await set({ brush: 'brush-0' })
+})
+
+test('brush ops list, add, rename and remove definitions, protecting paths that use them', async () => {
+  const { file, services } = await fresh()
+  const def = { id: 'local', name: 'Local', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  const added = await run(file, services, { op: 'brush', action: 'add', def })
+  assert.equal(added.result.id, def.id)
+  const list: AgentOp = { op: 'brush', action: 'list' }
+  assert.equal(isReadOp(list), true)
+  assert.equal((await applyDesignOp(added.file, list, services)).file, undefined)
+  const renamed = await run(added.file, services, { op: 'brush', action: 'rename', id: def.id, name: 'Renamed' }, list)
+  assert.deepEqual(renamed.result.brushes.find((b: { id: string }) => b.id === def.id), { id: def.id, name: 'Renamed', kind: 'taper', builtIn: false })
+  assert.deepEqual(renamed.result.brushes.find((b: { id: string }) => b.id === 'calligraphy'), { id: 'calligraphy', name: 'Calligraphy', kind: 'calligraphic', builtIn: true })
+  const path = await run(renamed.file, services, { op: 'add', type: 'path', props: { d: 'M0 0L10 10', brush: def.id } })
+  const remove: AgentOp = { op: 'brush', action: 'remove', id: def.id }
+  await assert.rejects(run(path.file, services, remove), err => err instanceof Error && err.message.includes(layers(path.file)[0].id))
+  const removed = await run(renamed.file, services, remove)
+  assert.equal(removed.file.design.brushes?.length ?? 0, 0)
+  assert.equal(describeOps(['brush'], 'design'), 'Changed brushes')
+})
+
+test('pasting a resolved brush style copies the definition across designs', async () => {
+  const a = await fresh()
+  const b = await fresh()
+  const source = await run(a.file, a.services, { op: 'add', type: 'path', props: { name: 'Source', d: 'M0 0L10 10', brush: 'calligraphy' } })
+  const dest = await run(b.file, b.services, { op: 'add', type: 'path', props: { name: 'Dest', d: 'M0 0L10 10' } })
+  const l = byName(source.file, 'Source')
+  const style = styleProps(source.file.design, l, { resolve: true })
+  assert.equal(style.brush, 'calligraphy')
+  assert.deepEqual(style.brushDef, source.file.design.brushes![0])
+  copyStyle(source.file.design, l)
+  try {
+    for (const props of [style, styleToPaste(dest.file.design)]) {
+      const pasted = await run(dest.file, b.services, { op: 'pasteStyle', layers: ['Dest'], style: props })
+      assert.deepEqual(pasted.file.design.brushes, source.file.design.brushes)
+      const path = byName(pasted.file, 'Dest')
+      assert.equal(path.type, 'path')
+      assert.equal(path.brush, 'calligraphy')
+    }
+  } finally {
+    clearStyle()
+  }
+})
+
+test('pasting a brush to several layers remaps a conflicting id once', async () => {
+  const { file, services } = await fresh()
+  const brush = { id: 'custom', name: 'Original', kind: 'calligraphic', nib: { angle: 10, roundness: 0.5 } }
+  const added = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'First', d: 'M0 0L10 10', brush } },
+    { op: 'add', type: 'path', props: { name: 'Second', d: 'M0 0L10 10' } })
+  const def = { ...brush, name: 'Copied' }
+  const pasted = await run(added.file, services, { op: 'pasteStyle', layers: ['First', 'Second'], style: { brush: brush.id, brushDef: def } })
+  const [original, copy, ...rest] = pasted.file.design.brushes!
+  assert.deepEqual(rest, [])
+  assert.deepEqual(original, brush)
+  assert.notEqual(copy.id, brush.id)
+  assert.deepEqual({ ...copy, id: brush.id }, def)
+  for (const name of ['First', 'Second']) {
+    const path = byName(pasted.file, name)
+    assert.equal(path.type, 'path')
+    assert.equal(path.brush, copy.id)
+  }
+})
+
+test('the clipboard retains a brush after its source definition is removed', async () => {
+  const { file, services } = await fresh()
+  const def = { id: 'local', name: 'Local', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  const source = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'Source', d: 'M0 0L10 10', brush: def } },
+    { op: 'add', type: 'path', props: { name: 'Dest', d: 'M0 0L10 10' } })
+  copyStyle(source.file.design, byName(source.file, 'Source'))
+  try {
+    const dest = await run(source.file, services,
+      { op: 'delete', layer: 'Source' },
+      { op: 'brush', action: 'remove', id: def.id })
+    const pasted = await run(dest.file, services, { op: 'pasteStyle', layers: ['Dest'], style: styleToPaste(dest.file.design) })
+    assert.deepEqual(pasted.file.design.brushes, [def])
+  } finally {
+    clearStyle()
+  }
+})
+
+test('custom brush IDs cannot shadow built-ins when imported, assigned inline or pasted', async () => {
+  const { file, services } = await fresh()
+  const custom = { id: 'calligraphy', name: 'Custom calligraphy', kind: 'taper', taper: { start: 0.1, end: 0.1, min: 0.4 } }
+  const added = await run(file, services, { op: 'brush', action: 'add', def: custom })
+  assert.notEqual(added.result.id, custom.id)
+  const list: AgentOp = { op: 'brush', action: 'list' }
+  const examples = await run(added.file, services,
+    { op: 'add', type: 'path', props: { name: 'Stock', d: 'M0 0L10 10', brush: custom.id } },
+    { op: 'add', type: 'path', props: { name: 'Custom', d: 'M0 0L10 10', brush: custom } },
+    list)
+  const builtIn = examples.result.brushes.find((b: { id: string }) => b.id === custom.id)
+  assert.deepEqual(builtIn, { id: custom.id, name: 'Calligraphy', kind: 'calligraphic', builtIn: true })
+  assert.deepEqual(examples.result.brushes.find((b: { id: string }) => b.id === added.result.id), {
+    id: added.result.id, name: custom.name, kind: custom.kind, builtIn: false
+  })
+  const stock = byName(examples.file, 'Stock')
+  const inline = byName(examples.file, 'Custom')
+  assert.equal(stock.type, 'path')
+  assert.equal(inline.type, 'path')
+  assert.equal(stock.brush, custom.id)
+  assert.notEqual(inline.brush, custom.id)
+  await assert.rejects(run(examples.file, services, { op: 'brush', action: 'rename', id: stock.brush, name: 'Changed' }), /built-in/i)
+
+  // A saved design from before the reservation can still contain a custom definition at the built-in ID.
+  const legacy = await fresh()
+  legacy.file.design.brushes = [structuredClone({ ...custom, kind: 'taper' as const })]
+  const source = await run(legacy.file, legacy.services, { op: 'add', type: 'path', props: { name: 'Legacy', d: 'M0 0L10 10', brush: custom.id } }, list)
+  assert.equal(source.result.brushes.find((b: { id: string }) => b.id === custom.id).builtIn, false)
+  copyStyle(source.file.design, byName(source.file, 'Legacy'))
+  try {
+    const pasted = await run(examples.file, services, { op: 'pasteStyle', layers: ['Stock'], style: styleToPaste(examples.file.design) })
+    const path = byName(pasted.file, 'Stock')
+    assert.equal(path.type, 'path')
+    assert.notEqual(path.brush, custom.id)
+    assert.deepEqual(pasted.file.design.brushes?.find(b => b.id === path.brush), { ...custom, id: path.brush })
+  } finally {
+    clearStyle()
+  }
 })

@@ -5,7 +5,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import type { Artboard, Layer, TextLayer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { type Handle, apply, handlePoints, hitTest, marquee, placeAll, resizeBox, resizeProps, rotateHandle, rotationFor } from '../src/renderer/src/design/selection'
+import { type Handle, apply, crumbs, handlePoints, hitTarget, hitTest, marquee, placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor, sameStyle } from '../src/renderer/src/design/selection'
 
 // The design canvas's hit testing and handle math: pure, in artboard coordinates.
 
@@ -23,6 +23,37 @@ const board = (...layers: Layer[]): Artboard => ({ id: 'ab', name: 'Board', widt
 const ids = (ls: Layer[]) => ls.map(l => l.id).sort()
 // resizeBox rounds to a millionth of a pixel, so a corner it keeps fixed comes back within that
 const close = (a: number[], b: number[]) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-4, `${a} vs ${b}`))
+
+test('sameStyle picks visible, unlocked layers with the same stored paint in scope', () => {
+  const red = (id: string, more: Partial<Layer> = {}) =>
+    rect(id, 0, 0, 10, 10, { fill: { type: 'color', color: '#ff0000' }, ...more })
+  const first = red('first')
+  const inner = red('inner')
+  const b = board(first, red('second'), red('third'), red('blue', { fill: { type: 'color', color: '#0000ff' } }),
+    red('locked', { locked: true }), red('hidden', { visible: false }), group('G', [inner, red('inner match')]),
+    group('H', [red('locked child')], { locked: true }))
+
+  assert.deepEqual(sameStyle(b, first, 'fill', null), ['first', 'second', 'third'])
+  assert.deepEqual(sameStyle(b, inner, 'fill', 'G'), ['inner', 'inner match'])
+  assert.deepEqual(sameStyle(b, first, 'fill', 'H'), [])
+  assert.deepEqual(sameStyle(b, first, 'stroke', null), [])
+})
+
+test('crumbs lists the artboard and the entered groups from outermost to innermost', () => {
+  const b = { ...board(group('G', [group('H', [rect('leaf', 0, 0, 10, 10)])])), name: 'Artboard' }
+  assert.deepEqual(crumbs(b, 'H'), [
+    { id: null, name: 'Artboard' }, { id: 'G', name: 'G' }, { id: 'H', name: 'H' }
+  ])
+  assert.deepEqual(crumbs(b, null), [{ id: null, name: 'Artboard' }])
+})
+
+test('sameStyle matches stroke references by stored reference', () => {
+  const first = rect('first', 0, 0, 10, 10, { stroke: { type: 'style', ref: 'Red' } })
+  const match = rect('match', 0, 0, 10, 10, { stroke: { type: 'style', ref: 'Red' } })
+  const other = rect('other', 0, 0, 10, 10, { stroke: { type: 'style', ref: 'Other red' } })
+  const literal = rect('literal', 0, 0, 10, 10, { stroke: { type: 'color', color: '#ff0000' } })
+  assert.deepEqual(sameStyle(board(first, match, other, literal), first, 'stroke', null), ['first', 'match'])
+})
 
 test('the hit test respects rotation: inside the rotated box hits, the unrotated corner does not', () => {
   // a 100 x 100 square at 100,100 turned 45 degrees: a diamond reaching 79.3 up and down from its center at 150,150
@@ -123,6 +154,46 @@ test('a resize never makes a side smaller than 1 px', () => {
   const box = resizeBox(rect('r', 100, 100, 200, 100), 'w', [100, 150], [500, 150], false)
   assert.equal(box.w, 1)
   assert.equal(box.x + box.w, 300)
+})
+
+test('select presses reserve Ctrl+Shift and locked layers for marquee, single modifiers for toggle', () => {
+  const [unlocked, locked] = placeAll([rect('unlocked', 0, 0, 20, 20), rect('locked', 20, 0, 20, 20, { locked: true })])
+  const none = { ctrl: false, shift: false }
+  const ctrl = { ctrl: true, shift: false }
+  const shift = { ctrl: false, shift: true }
+  const both = { ctrl: true, shift: true }
+  const cases = [
+    [null, none, 'marquee'],
+    [unlocked, both, 'marquee'],
+    [locked, none, 'marquee'],
+    [locked, ctrl, 'marquee'],
+    [unlocked, shift, 'toggle'],
+    [unlocked, ctrl, 'toggle'],
+    [unlocked, none, 'move']
+  ] as const
+  for (const [hit, mods, action] of cases) {
+    assert.equal(pressAction(hit, mods), action)
+    const withAlt = { ...mods, alt: true }
+    assert.equal(pressAction(hit, withAlt), action)
+  }
+})
+
+test('select presses use the painted child lock while still picking the group outside its scope', () => {
+  const locked = rect('locked', 0, 0, 20, 20, { locked: true })
+  const unlocked = rect('unlocked', 40, 0, 20, 20)
+  const b = board(group('group', [locked, unlocked]))
+  const opts = { includeLocked: true }
+  const none = { ctrl: false, shift: false }
+  const both = { ctrl: true, shift: true }
+  const lockedHit = hitTarget(b, [10, 10], opts)
+  assert.equal(lockedHit?.layer.id, 'group')
+  assert.equal(pressAction(lockedHit, none), 'marquee')
+  assert.equal(pressAction(lockedHit, both), 'marquee')
+  assert.equal(hitTest(b, [10, 10], opts)?.id, 'group')
+  assert.equal(hitTarget(b, [10, 10], { ...opts, scope: 'group' })?.layer.id, 'locked')
+  const unlockedHit = hitTarget(b, [50, 10], opts)
+  assert.equal(unlockedHit?.layer.id, 'group')
+  assert.equal(pressAction(unlockedHit, none), 'move')
 })
 
 test('the marquee selects layers whose boxes intersect it', () => {

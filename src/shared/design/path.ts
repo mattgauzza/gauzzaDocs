@@ -116,7 +116,19 @@ const ARGS: Record<string, number> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4,
  * goes on after Z starts with an explicit M. Like a browser, it keeps everything up to the first error.
  */
 export function parsePath(d: string | null | undefined): Seg[] {
-  const s = String(d ?? '')
+  return readPath(String(d ?? ''), false)!
+}
+
+/** Whether the whole string is SVG path data, with at least one segment that draws. */
+export function validDrawingPath(d: string): boolean {
+  const segments = readPath(d, true)
+  return !!segments && segments.some(s => s.c !== 'M' && s.c !== 'Z') &&
+    segments.every(s => s.v.every(Number.isFinite))
+}
+
+const SVG_SPACE = /[ \t\n\r]*/y
+
+function readPath(s: string, strict: boolean): Seg[] | null {
   const out: Seg[] = []
   let i = 0
   let cmd = ''
@@ -126,19 +138,25 @@ export function parsePath(d: string | null | undefined): Seg[] {
   let sy = 0
   let lastC: [number, number] | null = null // the second control point of the last C, for S
   let lastQ: [number, number] | null = null // the control point of the last Q, for T
+  const skip = (commaAllowed: boolean): boolean => {
+    const separator = strict ? SVG_SPACE : SEP
+    separator.lastIndex = i
+    separator.exec(s)
+    i = separator.lastIndex
+    if (!strict || !commaAllowed || s[i] !== ',') return false
+    i++
+    separator.lastIndex = i
+    separator.exec(s)
+    i = separator.lastIndex
+    return true
+  }
   const flag = (): number | null => {
-    SEP.lastIndex = i
-    SEP.exec(s)
-    i = SEP.lastIndex
     const ch = s[i]
     if (ch !== '0' && ch !== '1') return null
     i++
     return +ch
   }
   const number = (): number | null => {
-    SEP.lastIndex = i
-    SEP.exec(s)
-    i = SEP.lastIndex
     NUM.lastIndex = i
     const m = NUM.exec(s)
     if (!m) return null
@@ -147,16 +165,15 @@ export function parsePath(d: string | null | undefined): Seg[] {
     return Number.isFinite(v) ? v : null
   }
   while (i < s.length) {
-    SEP.lastIndex = i
-    SEP.exec(s)
-    i = SEP.lastIndex
-    if (i >= s.length) break
+    const comma = skip(!!cmd && cmd.toUpperCase() !== 'Z')
+    if (i >= s.length) return comma ? null : out
     const ch = s[i]
-    if (/[a-zA-Z]/.test(ch)) {
-      if (!(ch.toUpperCase() in ARGS)) break
+    const explicit = /[a-zA-Z]/.test(ch)
+    if (explicit) {
+      if (comma || !(ch.toUpperCase() in ARGS)) return strict ? null : out
       cmd = ch
       i++
-      if (!out.length && cmd.toUpperCase() !== 'M') break
+      if (!out.length && cmd.toUpperCase() !== 'M') return strict ? null : out
       if (cmd === 'Z' || cmd === 'z') {
         if (out.length && out[out.length - 1].c !== 'Z') out.push({ c: 'Z', v: [] })
         cx = sx
@@ -164,13 +181,15 @@ export function parsePath(d: string | null | undefined): Seg[] {
         lastC = lastQ = null
         continue
       }
-    } else if (!cmd || cmd === 'Z' || cmd === 'z') break
+    } else if (!cmd || cmd === 'Z' || cmd === 'z') return strict ? null : out
     const up = cmd.toUpperCase()
     const rel = cmd !== up
     const a: number[] = []
     for (let k = 0; k < ARGS[up]; k++) {
+      skip(k > 0)
       const v = up === 'A' && (k === 3 || k === 4) ? flag() : number()
-      if (v === null) return out
+      if (v === null) return strict ? null : out
+      if (strict && up === 'A' && k < 2 && v < 0) return null
       a.push(v)
     }
     const ox = rel ? cx : 0
@@ -350,7 +369,10 @@ export function arcToCubics(
 
 /** Every arc as cubic curves. */
 export function withoutArcs(segs: Seg[]): Seg[] {
-  const out: Seg[] = []
+  return [...arcFreeSegments(segs)]
+}
+
+function* arcFreeSegments(segs: Seg[]): Generator<Seg> {
   let cx = 0
   let cy = 0
   let sx = 0
@@ -358,11 +380,10 @@ export function withoutArcs(segs: Seg[]): Seg[] {
   for (const s of segs) {
     if (s.c === 'A') {
       const [rx, ry, rot, large, sweep, x, y] = s.v
-      for (const c of arcToCubics(cx, cy, rx, ry, rot, !!large, !!sweep, x, y)) out.push({ c: 'C', v: c })
-    } else out.push(s)
+      for (const c of arcToCubics(cx, cy, rx, ry, rot, !!large, !!sweep, x, y)) yield { c: 'C', v: c }
+    } else yield s
     ;[cx, cy, sx, sy] = advance(s, cx, cy, sx, sy)
   }
-  return out
 }
 
 /** The current point and subpath start after a segment. */
@@ -470,7 +491,9 @@ export function firstSubpath(segs: Seg[]): Seg[] {
 /** A point along a path and the way it heads there, in degrees (0 is +x, 90 is +y, down the page). */
 export interface PathPoint { x: number; y: number; angle: number }
 /** A path measured along its length: how long it is, and the point `s` px along it. */
-export interface PathMeasure { length: number; at(s: number): PathPoint }
+export interface PathMeasure { length: number; at(s: number): PathPoint; readonly turns: PathTurn[] }
+/** Tangents on both sides of a discontinuity at one point along the measured path. */
+export interface PathTurn { s: number; x: number; y: number; incoming: number; outgoing: number }
 
 /** Curves are cut into lines that stray at most this far (px) from them. */
 const FLATNESS = 0.1
@@ -484,7 +507,11 @@ const MOST_PIECES = 1000
  * between them, so a glyph on a curve sits square to it. Null for a path that draws no length.
  */
 export function pathMeasure(d: string): PathMeasure | null {
-  const segs = withoutArcs(firstSubpath(parsePath(d)))
+  return measureSubpath(firstSubpath(parsePath(d)))
+}
+
+/** Measure absolute segments, optionally charging for each generated line before retaining it. */
+export function measureSubpath(segs: Seg[], beforeLine?: () => void): PathMeasure | null {
   // each line: where it starts and ends, how far along it starts, its length, and the heading at each end
   const lines: { x0: number; y0: number; x1: number; y1: number; s: number; len: number; a0: number; a1: number }[] = []
   let total = 0
@@ -496,6 +523,7 @@ export function pathMeasure(d: string): PathMeasure | null {
   const push = (x1: number, y1: number, a0: number, a1: number) => {
     const len = Math.hypot(x1 - cx, y1 - cy)
     if (len > 0) {
+      beforeLine?.()
       lines.push({ x0: cx, y0: cy, x1, y1, s: total, len, a0, a1 })
       total += len
     }
@@ -515,7 +543,7 @@ export function pathMeasure(d: string): PathMeasure | null {
     }
     return Math.hypot(dx, dy) > 1e-9 ? deg(dx, dy) : chord
   }
-  for (const s of segs) {
+  for (const s of arcFreeSegments(segs)) {
     if (s.c === 'M') {
       ;[cx, cy, sx, sy] = [s.v[0], s.v[1], s.v[0], s.v[1]]
     } else if (s.c === 'L' || s.c === 'Z') {
@@ -545,6 +573,18 @@ export function pathMeasure(d: string): PathMeasure | null {
   if (!lines.length || !(total > 0) || !Number.isFinite(total)) return null
   return {
     length: total,
+    get turns(): PathTurn[] {
+      const turns: PathTurn[] = []
+      for (let i = 1; i < lines.length; i++) {
+        const prev = lines[i - 1]
+        const next = lines[i]
+        // Successive pieces of one smooth curve already share a tangent.
+        if (Math.abs((next.a0 - prev.a1 + 540) % 360 - 180) > 1e-7) {
+          turns.push({ s: next.s, x: next.x0, y: next.y0, incoming: prev.a1, outgoing: next.a0 })
+        }
+      }
+      return turns
+    },
     at(s: number): PathPoint {
       const at = Math.min(total, Math.max(0, Number.isFinite(s) ? s : 0))
       // the line holding s: the last one starting at or before it
@@ -568,9 +608,9 @@ export function pathMeasure(d: string): PathMeasure | null {
   }
 }
 
-/** Path data with three decimals. */
-export function pathToString(segs: Seg[]): string {
-  return segs.map(s => s.c + s.v.map((v, i) => (s.c === 'A' && (i === 3 || i === 4) ? (v ? '1' : '0') : num(v, 3))).join(' ')).join('')
+/** Path data, rounded to three decimals by default. */
+export function pathToString(segs: Seg[], format = (value: number) => num(value, 3)): string {
+  return segs.map(s => s.c + s.v.map((v, i) => (s.c === 'A' && (i === 3 || i === 4) ? (v ? '1' : '0') : format(v))).join(' ')).join('')
 }
 
 // Even-odd to nonzero. When no two contours cross and none crosses itself, orienting each contour by how deeply it is

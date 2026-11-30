@@ -63,6 +63,12 @@ export interface Placed {
   locked: boolean
 }
 
+/** The Select tool's action on pointer press. */
+export function pressAction(hit: Pick<Placed, 'locked'> | null, mods: { ctrl: boolean; shift: boolean }): 'marquee' | 'move' | 'toggle' {
+  if (!hit || hit.locked || (mods.ctrl && mods.shift)) return 'marquee'
+  return mods.ctrl || mods.shift ? 'toggle' : 'move'
+}
+
 /** A connector's route in its parent's space, or none when an end is missing (connectorPath never reads the design). */
 const routeOf = (l: Layer, board: Artboard, index: Map<string, Layer>): Point[] =>
   connectorPath(null as unknown as Design, board, l, index)
@@ -176,15 +182,15 @@ function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, in
 }
 
 /**
- * The topmost visible, unlocked layer that draws under `pt`, with the groups holding it (outermost first, the layer
+ * The topmost visible layer that draws under `pt`, with the groups holding it (outermost first, the layer
  * last). A clipping group's mask isn't drawn, and what the group holds only shows inside it.
  */
-function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource): Layer[] | null {
+function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource, includeLocked = false): Layer[] | null {
   const index = layerIndex(board.layers)
   const go = (list: Layer[], outer: Matrix): Layer[] | null => {
     for (let i = list.length - 1; i >= 0; i--) {
       const l = list[i]
-      if (!l || !l.visible || l.locked) continue
+      if (!l || !l.visible || (l.locked && !includeLocked)) continue
       const m = multiply(outer, ownMatrix(l))
       if (l.type === 'group') {
         let kids = Array.isArray(l.children) ? l.children : []
@@ -202,19 +208,26 @@ function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource): L
   return go(board.layers, IDENTITY)
 }
 
+type HitOptions = { scope?: string | null; tolerance?: number; fonts?: FontSource; includeLocked?: boolean; preferred?: string[] }
+
 /**
  * What a click at `pt` selects: the topmost visible, unlocked layer drawn there, as the layer directly inside `scope`
  * (a group entered with a double-click) that holds it, or as its top-level layer when it isn't inside `scope`.
  * `tolerance` (artboard pixels) widens what counts as on a line or connector, so thin ones can be clicked. With
  * `fonts`, text along a path also catches on its glyphs.
  */
-export function hitTest(
-  board: Artboard, pt: Point, opts: { scope?: string | null; tolerance?: number; fonts?: FontSource } = {}
-): Layer | null {
-  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts)
+export function hitTest(board: Artboard, pt: Point, opts: HitOptions = {}): Layer | null {
+  return hitTarget(board, pt, opts)?.layer ?? null
+}
+
+/** The layer picked at the selection scope and the lock state of the artwork under the pointer. */
+export function hitTarget(board: Artboard, pt: Point, opts: HitOptions = {}): { layer: Layer; locked: boolean } | null {
+  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts, opts.includeLocked)
   if (!chain) return null
+  const preferred = chain.findLast(layer => opts.preferred?.includes(layer.id))
   const i = opts.scope ? chain.findIndex(l => l.id === opts.scope) : -1
-  return i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0]
+  const layer = preferred ?? (i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0])
+  return { layer, locked: chain.some(l => l.locked) }
 }
 
 /** Whether a convex polygon and an upright box overlap (separating axes; touching counts). */
@@ -242,10 +255,30 @@ function overlaps(poly: Point[], r: Box): boolean {
  * whose boxes it touches, as they're drawn (turned and scaled). Hidden and locked layers are left out.
  */
 export function marquee(board: Artboard, rect: Box, scope?: string | null): Layer[] {
-  return placeAll(board.layers, board)
-    .filter(p => (scope ? p.ancestors.at(-1)?.id === scope : !p.ancestors.length) && !p.hidden && !p.locked)
+  return selectableInScope(board, scope ?? null)
     .filter(p => overlaps(corners(p), rect))
     .map(p => p.layer)
+}
+
+/** The visible, unlocked layers immediately inside the current artboard or group. */
+export function selectableInScope(board: Artboard, scope: string | null): Placed[] {
+  return placeAll(board.layers, board)
+    .filter(p => (p.ancestors.at(-1)?.id ?? null) === scope && !p.hidden && !p.locked)
+}
+
+/** Paints match by their stored values, including the name of any style reference. */
+export function sameStyle(board: Artboard, like: Layer, key: 'fill' | 'stroke', scope: string | null): string[] {
+  if (!like[key]) return []
+  const paint = JSON.stringify(like[key])
+  return selectableInScope(board, scope).filter(p => JSON.stringify(p.layer[key]) === paint).map(p => p.layer.id)
+}
+
+/** The artboard and the group path to the current scope. */
+export function crumbs(board: Artboard, scope: string | null): { id: string | null; name: string }[] {
+  const root = { id: null, name: board.name }
+  if (scope === null) return [root]
+  const found = placeAll(board.layers).find(p => p.layer.id === scope && p.layer.type === 'group')
+  return found ? [root, ...[...found.ancestors, found.layer].map(({ id, name }) => ({ id, name }))] : [root]
 }
 
 /** Rounded to a millionth of a pixel, so the arithmetic leaves no 1e-14 behind. */

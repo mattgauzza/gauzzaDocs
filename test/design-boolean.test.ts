@@ -45,6 +45,39 @@ const byId = (f: DesignFile, id: string): Layer => {
 type PathLayer = Extract<Layer, { type: 'path' }>
 const subpaths = (d: string) => parsePath(d).filter(s => s.c === 'M').length
 
+test('union combines a brushed bottom line as filled ink and uses its stroke paint', async () => {
+  const { file, services } = await fresh()
+  const { file: prepared } = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'Line', x: 10, y: 40, width: 100, height: 1, d: 'M0 0H100', fill: '#ff0000', stroke: '#123456', strokeWidth: 20 } },
+    { op: 'add', type: 'rect', props: { name: 'Rect', x: 55, y: 39, width: 10, height: 2, fill: '#00ff00' } })
+  prepared.design.brushes = [{ id: 'taper', name: 'Taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }]
+  const line = prepared.design.artboards[0].layers[0] as PathLayer
+  line.brush = 'taper'
+  const r = await run(prepared, services, { op: 'boolean', layers: ['Line', 'Rect'], operation: 'union' })
+  const result = byId(r.file, r.result.id) as PathLayer
+  assert.equal(result.y, 30)
+  assert.equal(result.height, 20)
+  assert.deepEqual(result.fill, { type: 'color', color: '#123456' })
+  assert.equal(result.stroke, null)
+  assert.equal(result.strokeWidth, undefined)
+})
+
+test('a rejected art outline uses ordinary path geometry in a boolean', async () => {
+  const { file, services } = await fresh()
+  const { file: prepared } = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'Path', width: 1, height: 1, d: 'M0 0H1', fill: '#ff0000', stroke: '#123456', strokeWidth: 20 } })
+  const board = prepared.design.artboards[0]
+  const layer = board.layers[0] as PathLayer
+  const simple = outlineOf(prepared.design, board, layer, services.fonts)
+  layer.d = 'M0 0H1'.repeat(20001)
+  const ordinary = outlineOf(prepared.design, board, layer, services.fonts)
+  prepared.design.brushes = [{ id: 'art', name: 'Art', kind: 'art', art: { d: 'M0 0H10V4H0Z', width: 10, height: 4 } }]
+  layer.brush = 'art'
+  assert.equal(outlineOf(prepared.design, board, layer, services.fonts), ordinary)
+  layer.d = 'M0 0H1'
+  assert.notEqual(outlineOf(prepared.design, board, layer, services.fonts), simple)
+})
+
 /** Whether a point on the artboard is inside a top-level path layer (its d is in its box, drawn at x, y). */
 let testScope: Promise<any> | null = null
 /** One paper scope for this file's checks (its view removed, as booleanPaths removes its own). */

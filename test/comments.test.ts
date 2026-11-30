@@ -43,6 +43,36 @@ test("a design comment keeps its anchor, and gdocs comments prints the layer and
   assert.equal(showThread(plain).split('\n')[0], `[${plain.id}] Matt on "teh"`)
 })
 
+test('comment screenshots stay readable across replies and file renames, with metadata only in the store', async () => {
+  const c = await import('../src/core/comments')
+  const file = path.join(home, 'Screenshots.md')
+  const moved = path.join(home, 'Moved screenshots.md')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const image = { type: 'image/png' as const, bytes: png }
+  const thread = c.add(file, { text: '', images: [image, image], author: 'Matt', by: 'user' })
+  const { reply } = c.reply(file, thread.id, { text: '', images: [image], author: 'Matt', by: 'user' })
+  assert.equal(thread.images?.length, 2)
+  assert.equal(reply.images?.length, 1)
+  const attachments = [...thread.images!, ...reply.images!]
+  assert.equal(new Set(attachments.map(i => i.id)).size, 3)
+  assert.ok(attachments.every(i => i.size === png.length && i.type === 'image/png'))
+  assert.ok(!fs.readFileSync(path.join(home, 'comments.json'), 'utf8').includes(png.toString('base64')))
+  for (const i of attachments) {
+    assert.deepEqual(Object.keys(i).sort(), ['id', 'size', 'type'])
+    assert.deepEqual(c.readImage(file, i.id).bytes, png)
+    assert.throws(() => c.readImage(path.join(home, 'Other.md'), i.id))
+  }
+  c.renameComments(file, moved)
+  assert.deepEqual(c.readImage(moved, attachments[0].id).bytes, png)
+  assert.throws(() => c.readImage(file, attachments[0].id))
+  const before = c.list(moved)
+  assert.throws(() => c.reply(moved, thread.id, { text: 'invalid image', images: [image, { ...image, bytes: Buffer.from('<svg/>') }], author: 'Matt', by: 'user' }))
+  assert.deepEqual(c.list(moved), before)
+  c.remove(moved, thread.id)
+  assert.throws(() => c.readImage(moved, attachments[0].id))
+  assert.equal(fs.readdirSync(path.join(home, 'comment-images')).length, 0)
+})
+
 test('edit diffs: changed lines only, capped', () => {
   assert.deepEqual(diffLines('a\nb\nc', 'a\nB\nc'), { line: 2, removed: ['b'], added: ['B'] })
   assert.deepEqual(diffLines('a\nc', 'a\nb\nc'), { line: 2, removed: [], added: ['b'] })

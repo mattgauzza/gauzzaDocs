@@ -61,6 +61,15 @@ export function ellipseSegs(l: Layer): Seg[] {
   return [{ c: 'M', v: [x, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x + w, cy] }, { c: 'A', v: [rx, ry, 0, 0, 1, x, cy] }, { c: 'Z', v: [] }]
 }
 
+/** In its local box, a converted ellipse starts at the native SVG dash origin on the right and sweeps clockwise. */
+export function nativeEllipseSegs(l: Layer): Seg[] {
+  const { x, y, w, h } = boxOf({ ...l, x: 0, y: 0 })
+  const [rx, ry] = [w / 2, h / 2]
+  const [cx, cy] = [x + rx, y + ry]
+  const arc = (ex: number, ey: number): Seg => ({ c: 'A', v: [rx, ry, 0, 0, 1, ex, ey] })
+  return [{ c: 'M', v: [x + w, cy] }, arc(cx, y + h), arc(x, cy), arc(cx, y), arc(x + w, cy), { c: 'Z', v: [] }]
+}
+
 /**
  * A rect's, ellipse's or path's own outline in its box's coordinates (the artboard's for a top-level layer), before its
  * rotation and scale: a path's data moved to where its box is. Null for any other type. Booleans (outlineOf) and the

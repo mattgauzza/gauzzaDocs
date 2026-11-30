@@ -149,16 +149,48 @@ docs folder; it prints the path). Sizes: instagram, portrait, story, linkedin, x
 (a page, for diagrams in documents) or <w>x<h>. Commands that change layers print their ids. Name a layer with
 --layer and its id, a Group/Child path or its name (when no other layer has it). --artboard picks another artboard.
 
-Build in layers with names. Name every layer you add, so you and the person can find it again, then read the layers
-back to check sizes and places:
+Plan the Layers panel around what the person will select, move or edit together. For an architecture diagram, give
+the artboard a descriptive name such as "Build diagram". Make "Cloud account" a group and put the "Client A
+container" and "Client B container" card groups inside it. Put each card's background, heading, body and icon in
+that card. For a simple post, a headline and an image can stay at the top level.
+
+Use short names from the drawing. Within a card, names such as "Heading", "Job description" and "Background" are
+easy to find by their group path. Give siblings distinct names. Name arrows by what they connect, such as "GitHub
+Actions to Client A", and keep cross-card arrows in their common parent so moving one card does not carry the
+other card's arrow with it. For an SVG import, inspect the resulting tree and rename or group meaningful pieces.
+A logo used as one object can be a single named SVG layer.
 
 \`\`\`
 gdocs design add post.gdesign --type rect --name Background --w 1080 --h 1080 --fill "#0b1f3a"
 gdocs design add post.gdesign --type text --name Headline --text "Launch day" --x 80 --y 120 --size 96 --fill "#ffffff"
 gdocs design add post.gdesign --type text --name Subhead --text "Out now" --x 80 --y 260 --size 48 --fill "#ffffff"
 gdocs design set post.gdesign --layer Headline --y 140
+gdocs design set post.gdesign --layer-ids id1,id2 --props '{"opacity":0.5,"blend":"multiply","visible":true,"locked":false}'
+gdocs design move post.gdesign --layer-ids id1,id2 --to front
 gdocs design read post.gdesign
 \`\`\`
+
+Draw a hand-made line by giving points, which gauzzaDocs smooths into curves:
+\`gdocs design add post.gdesign --type path --props '{"points":[[10,20],[25,35],[45,30]],"smoothing":2.5,"fill":"none","stroke":"#000000","strokeWidth":2}'\`.
+A path takes a saved brush id, a built-in id or an inline definition in \`brush\`. Built-in ids are \`taper\`, \`pressure-taper\`, \`calligraphy\`, \`marker\`, \`ribbon\` and \`dry-brush\`. Set \`pressure\` to up to 256 numbers evenly spaced along the path. Set \`brush\` to "none" to clear both properties.
+
+Choose a brush with \`gdocs design set post.gdesign --layer Line --brush calligraphy\`.
+Use \`gdocs design brush post.gdesign --list\` to find brush ids, --add leaf.svg to make an art brush from filled
+shapes or --add brushes.gbrush to import a set of definitions. Add --pattern with an SVG to repeat the art along the
+stroke. Copying a path's style carries its brush.
+
+Create the parent first and use --parent as you add its children:
+\`\`\`
+gdocs design add diagram.gdesign --type group --name "Cloud account"
+gdocs design add diagram.gdesign --type group --name "Client A container" --parent "Cloud account"
+gdocs design add diagram.gdesign --type text --name Heading --text "Client A container" --parent "Cloud account/Client A container"
+gdocs design read diagram.gdesign
+\`\`\`
+Before handing it over, read the indented tree. Check that collapsing a card would hide all of its parts, that each
+top-level item has a recognizable purpose, and that someone could locate a particular heading without opening
+every group. Replace defaults such as "Group 1", "Text 75" and "Path 22" with names that explain what they do.
+When organizing existing layers, use their IDs to disambiguate repeated names and check the drawing after grouping
+so backgrounds, masks and connectors still appear in the intended order.
 
 Place pictures from files with --image (PNG, JPEG, GIF or WebP; up to 50 megapixels). It comes in at its own size
 unless you give --w or --h: \`gdocs design add post.gdesign --type image --name Photo --image photo.jpg --w 1080\`.
@@ -218,6 +250,22 @@ gdocs design group post.gdesign --layers Headline,Subhead --name Title
 gdocs design align post.gdesign --layers Title --edge center --to-artboard
 \`\`\`
 
+To center several layers on the page as one block, use \`--to artboard --together\`.
+
+For a kinetic post with a Title and Logo, reveal the title one word at a time and pop the logo in half a second later:
+
+\`\`\`
+gdocs design animate post.gdesign --layer Title --effect rise --by word
+gdocs design animate post.gdesign --layer Logo --start 0.5 --in pop
+gdocs design timeline post.gdesign --duration 6
+gdocs look post.gdesign --frames 6
+gdocs design export post.gdesign --format gif
+\`\`\`
+
+Use \`--at 2 --prop opacity --value 0 --ease linear\` to set a keyframe, or \`--remove-key 2 --prop opacity\` to remove it.
+Connectors can fade. Use \`animate --clear\` to clear a layer's timing or \`timeline --none\` to turn off animation on the
+artboard and keep its layer timing. Start gauzzaDocs to preview frames or export a GIF.
+
 Use styles for brand colors. Add each color once and paint with style:<name>, so changing the style recolors every
 layer that uses it:
 
@@ -236,6 +284,12 @@ gdocs design component post.gdesign --layers Card,CardTitle --name Card
 gdocs design add post.gdesign --type instance --props '{"component":"Card","x":80,"y":900}'
 gdocs design component detach post.gdesign --layer "Card 2"
 \`\`\`
+
+Use the project's brand kit for shared colors and components. Run \`gdocs design kit post.gdesign --list\` to see
+available items. Use \`style:kit/Brand\` for a fill or stroke and \`"component":"kit/Card"\` in instance props to link the
+kit item explicitly. Without the \`kit/\` prefix, the design's own item wins. For a one-off edit, send
+\`{"op":"kit","action":"detach","name":"Brand"}\` in a design apply batch to make the saved copy editable.
+\`gdocs design kit brand.gdesign\` marks an existing project design as the kit. Add \`--off\` to clear that mark.
 
 Send batches with apply. Several changes in one JSON array land as one step the person can undo, and nothing changes
 if one fails. \`gdocs ops\` lists every op:
@@ -272,6 +326,10 @@ gdocs design svg post.gdesign --name Logo @logo.svg --x 900 --y 40
 
 If an SVG is too big to turn into layers, add --as-one to place all of it as one layer.
 
+Convert rectangles, ellipses, lines, polygons and stars to editable paths in place with the \`toPath\` op or
+\`gdocs design to-path mark.gdesign --layers Ring,Star\`. The layers keep their ids and appearance.
+Release a diagonal line's clip mask before converting it. Resize a rectangle or ellipse with zero width or height first.
+
 Make new shapes from simple ones with boolean. It combines rectangles, ellipses, paths and text into one path where
 the bottom one was, keeping its name and colors: union joins them, subtract takes the ones on top away from the bottom
 one, intersect keeps where they overlap and exclude keeps where they don't. A logo mark, a circle with a bar cut out:
@@ -282,6 +340,8 @@ gdocs design add mark.gdesign --type ellipse --name Mark --x 300 --y 300 --w 400
 gdocs design add mark.gdesign --type rect --name Bar --x 280 --y 470 --w 440 --h 60
 gdocs design boolean mark.gdesign --layers Mark,Bar --op subtract
 \`\`\`
+
+A gradient filled shape as a brightness mask fades a photo. Use \`mask --mode luminance\`, or pick \`alpha\` to use the mask's transparency. Use \`--invert\` to reverse either soft mask. Change a group's settings with \`maskMode\` and \`maskInvert\` in set props.
 
 Show a photo inside a shape with mask. The bottom layer becomes the mask and the layers above it show only inside it;
 \`unmask --layer <group>\` takes the mask off again:
@@ -301,7 +361,10 @@ fonts embedded when their license allows it and outlines otherwise, and blur, sh
 pictures; it needs the app running too, and \`--outlines\` draws all its text as shapes. A design made as a logo
 exports its SVG text as outlines, so it looks the same without its fonts: \`gdocs design settings post.gdesign
 --text-as-outlines on\` (or off) changes that for any design, and \`--live-text\` or \`--outlines\` on export overrides it
-once.
+once. Export animation with \`--format gif\` or \`--format mp4\`, one file per artboard with animation. Use
+\`--artboard <name>\` to select one and \`--width <px>\` to resize it. Both need the app running. GIF takes
+\`--fps\` (1 to 50, default 25) and \`--matte <#hex>\` for partially transparent pixels (default #ffffff). MP4
+uses the timeline's frame rate. MP4 needs this PC's H.264 encoder or an ffmpeg the user installed. Otherwise export a GIF.
 
 ## Seeing the document
 
@@ -327,6 +390,10 @@ gdocs comments <file> --waiting # threads still waiting for your answer
 gdocs reply <file> <id> "Done: moved it under Risks." --resolve
 gdocs comment <file> "Should this be a table?" --quote "Q4 numbers"
 \`\`\`
+
+Comments and replies can include pasted screenshots. Get the screenshot ID from \`gdocs comments <file>\` or
+\`gdocs listen <file>\` and save it with \`gdocs comment-image <file> <screenshot-id> --out screenshot.png\`.
+Use the extension for its listed image type.
 
 When they ask you to work on a doc with them, loop: \`listen --once\`, do what the comment asks with small edits,
 reply in the thread (resolve it when it is done), then listen again until they tell you to stop. Comments that start

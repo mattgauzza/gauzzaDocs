@@ -1,4 +1,10 @@
-import type { Artboard, Design, Layer } from './types'
+import type { Artboard, Design, Layer, Override, Paint } from './types'
+
+/** The outermost instance that supplies a part override wins, including when it omits fields. */
+export function instanceOverride(overrides: readonly Record<string, Override>[], id: string): Override | undefined {
+  for (const map of overrides) if (Object.prototype.hasOwnProperty.call(map, id)) return map[id]
+  return undefined
+}
 
 export const MAX_ARTBOARD_SIDE = 8192
 /** How reading, the ops and saving all refuse an artboard over MAX_ARTBOARD_SIDE. */
@@ -79,6 +85,28 @@ export function walk(layers: Layer[], fn: (l: Layer, parent: Layer | null, path:
     }
   }
   go(layers, null, [])
+}
+
+/** Visit each mutable paint and the layer id, artboard id, or text style name that holds it. */
+export function eachPaint(design: Design, visit: (paint: Paint, owner: string) => void): void {
+  const see = (p: unknown, owner: string): void => {
+    if (p && typeof p === 'object') visit(p as Paint, owner)
+  }
+  const roots = [...design.artboards.flatMap(a => a.layers), ...(design.components ?? []).flatMap(c => (c.root ? [c.root] : []))]
+  walk(roots, l => {
+    see(l.fill, l.id)
+    see(l.stroke, l.id)
+    if (l.type === 'text') for (const r of l.runs ?? []) see(r?.color, l.id)
+    if (l.type === 'instance') for (const o of Object.values(l.overrides ?? {})) (see(o?.fill, l.id), see(o?.stroke, l.id))
+  })
+  for (const a of design.artboards) see(a.background, a.id)
+  for (const s of design.styles?.text ?? []) see(s.run?.color, `text style "${s.name}"`)
+}
+
+export function renameStyleRefs(design: Design, from: string, to: string): void {
+  eachPaint(design, paint => {
+    if (paint.type === 'style' && paint.ref === from) paint.ref = to
+  })
 }
 
 export function artboardOf(design: Design, ref?: string): Artboard {

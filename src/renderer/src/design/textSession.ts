@@ -105,7 +105,7 @@ export class TextSessions {
   private pending = new Map<string, { runs: TextRun[]; done: Promise<void> }>()
   private listeners = new Set<Listener>()
   /** other canvas sessions (a pen path under way, a node drag) that end whenever this one does */
-  private enders = new Set<() => void>()
+  private enders = new Set<(apply?: SessionHost['apply']) => void | Promise<void>>()
 
   constructor(private host: SessionHost) {}
 
@@ -117,7 +117,7 @@ export class TextSessions {
    * Registers a canvas session that ends with these: every end() (undo, redo, save, close, quit, export, print, a menu,
    * a tool switch) and so every flush() ends it first. The pen finishes its path and a node drag cancels, there.
    */
-  onEnd(f: () => void): () => void {
+  onEnd(f: (apply?: SessionHost['apply']) => void | Promise<void>): () => void {
     this.enders.add(f)
     return () => void this.enders.delete(f)
   }
@@ -260,18 +260,23 @@ export class TextSessions {
    * Ends the session under way: one op when anything changed (a set of its runs, or a new layer's add when it has text),
    * none otherwise. Resolves once that op is in (or refused).
    */
-  end(): Promise<void> {
-    for (const f of [...this.enders]) f()
+  end(apply?: SessionHost['apply']): Promise<void> {
+    const ending = [...this.enders].map(f => f(apply))
+    // A caller already in the operation queue supplies its own writer so these ops stay in that slot.
+    const otherDone = apply && Promise.all(ending).then(() => {})
     const s = this.current
-    if (!s) return Promise.resolve()
+    if (!s) return otherDone ?? Promise.resolve()
     this.current = null
+    const write: SessionHost['apply'] = (board, ops) => apply && otherDone
+      ? otherDone.then(() => apply(board, ops))
+      : this.host.apply(board, ops)
     let done: Promise<void>
     if (s.fresh) {
       this.host.doneDrawing()
       if (!s.text.trim()) done = Promise.resolve()
       else {
         const parent = s.fresh.parent
-        done = settled(this.host.apply(s.board, [freshOp(s.fresh, s.text)]).then(r => {
+        done = settled(write(s.board, [freshOp(s.fresh, s.text)]).then(r => {
           const ids = (r as { ids?: unknown } | null)?.ids
           const list = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []
           if (list.length) this.host.added(s.board, list, parent)
@@ -280,13 +285,13 @@ export class TextSessions {
     } else if (!s.id || same(s.runs, s.start)) done = Promise.resolve()
     else {
       const key = `${s.board}\n${s.id}`
-      done = settled(this.host.apply(s.board, [{ op: 'set', layer: s.id, props: { runs: s.runs } }]))
+      done = settled(write(s.board, [{ op: 'set', layer: s.id, props: { runs: s.runs } }]))
       const entry = { runs: s.runs, done }
       this.pending.set(key, entry)
       void done.then(() => this.pending.get(key) === entry && this.pending.delete(key))
     }
     this.emit('end', s, done)
-    return done
+    return otherDone ? otherDone.then(() => done) : done
   }
 
   /**

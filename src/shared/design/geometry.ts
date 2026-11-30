@@ -31,6 +31,15 @@ export function boundsOf(pts: Point[]): Box {
 export const union = (a: Box, b: Box): Box =>
   boundsOf([[a.x, a.y], [a.x + a.w, a.y + a.h], [b.x, b.y], [b.x + b.w, b.y + b.h]])
 
+export function intersectBoxes(a: Box | undefined, b: Box | undefined): Box | undefined {
+  if (!a || !b) return undefined
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const w = Math.min(a.x + a.w, b.x + b.w) - x
+  const h = Math.min(a.y + a.h, b.y + b.h) - y
+  return w > 0 && h > 0 ? { x, y, w, h } : undefined
+}
+
 export const grow = (b: Box, by: number): Box => ({ x: b.x - by, y: b.y - by, w: b.w + 2 * by, h: b.h + 2 * by })
 
 export const centerOf = (b: Box): Point => [b.x + b.w / 2, b.y + b.h / 2]

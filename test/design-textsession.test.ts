@@ -1,15 +1,85 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
+import { linkColor, type KitSource } from '../src/shared/design/kit'
 import type { DesignFile, FontRef, TextLayer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { AgentOp } from '../src/shared/types'
 import { AGENT_CHANGED_TEXT, AGENT_REMOVED_TEXT, TextSessions, runsIn, textChange } from '../src/renderer/src/design/textSession'
+import { kitRefresh, refreshKitWhileEditing } from '../src/renderer/src/design/kitRefresh'
 import { serial } from '../src/renderer/src/design/undo'
 
 const LIB: FontRef = { family: 'Liberation Sans', weight: 400, style: 'normal' }
 const BOLD: FontRef = { family: 'Liberation Sans', weight: 700, style: 'normal' }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+const kitWithColor = (): KitSource => {
+  const design = newDesign('instagram')
+  design.styles.colors = [{ id: 'color1', name: 'Brand', color: '#aa2255' }]
+  return { design, assets: {} }
+}
+
+test('a kit rename commits pending typing once before changing the reference it uses', async () => {
+  const ed = editor(0)
+  const original = kitWithColor()
+  ed.kit = original
+  ed.file = linkColor(ed.file, original, 'Brand').file
+  runsIn(ed.file.design, ed.board, 't1')![0].color = { type: 'style', ref: 'kit/Brand' }
+  ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.input('Hello, new world', 'Hello, new'.length)
+  const next = structuredClone(original)
+  next.design.styles.colors[0].name = 'Primary'
+
+  const refreshed = await ed.enqueue(() => refreshKitWhileEditing(
+    () => ed.file, original, next, ed.texts, (_board, [op]) => ed.op(op, 'person')
+  ))
+  ed.file = refreshed.file
+  ed.kit = next
+  await ed.texts.end()
+  assert.equal(ed.text(), 'Hello, new world')
+  assert.deepEqual(runsIn(ed.file.design, ed.board, 't1')![0].color, { type: 'style', ref: 'kit/Primary' })
+  assert.equal(refreshed.dirty, false)
+  assert.equal(ed.changed, 1)
+  assert.equal(ed.past.length, 1)
+  await ed.undo()
+  ed.file = kitRefresh(ed.file, next).file
+  assert.equal(ed.text(), 'Hello world')
+  assert.deepEqual(runsIn(ed.file.design, ed.board, 't1')![0].color, { type: 'style', ref: 'kit/Primary' })
+})
+
+test('a kit color value update leaves an active text edit open', async () => {
+  const ed = editor(0)
+  const original = kitWithColor()
+  ed.kit = original
+  ed.file = linkColor(ed.file, original, 'Brand').file
+  runsIn(ed.file.design, ed.board, 't1')![0].color = { type: 'style', ref: 'kit/Brand' }
+  const active = ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.input('Hello, world', 'Hello,'.length)
+  const next = structuredClone(original)
+  next.design.styles.colors[0].color = '#ff0000'
+  const refreshed = await refreshKitWhileEditing(() => ed.file, original, next, ed.texts, (_board, [op]) => ed.op(op, 'person'))
+  assert.equal(ed.texts.current, active)
+  assert.equal(refreshed.file.design.styles.colors[0].color, '#ff0000')
+  assert.equal(ed.past.length, 0)
+})
+
+test('a pending first use of a kit color follows its identity when two source names swap', async () => {
+  const ed = editor(0)
+  const original = kitWithColor()
+  original.design.styles.colors.push({ id: 'color2', name: 'Accent', color: '#123456' })
+  ed.kit = original
+  ed.texts.start(ed.board, { id: 't1' })
+  ed.texts.select(0, 5)
+  assert.equal(ed.texts.style({ color: { type: 'style', ref: 'kit/Brand' } }), true)
+  assert.equal(ed.file.design.kit, undefined)
+  const next = structuredClone(original)
+  next.design.styles.colors[0].name = 'Accent'
+  next.design.styles.colors[1].name = 'Brand'
+  const refreshed = await refreshKitWhileEditing(() => ed.file, original, next, ed.texts, (_board, [op]) => ed.op(op, 'person'))
+  assert.deepEqual(refreshed.file.design.kit?.items, [{ kind: 'color', itemId: 'color1', name: 'Accent' }])
+  assert.deepEqual(runsIn(refreshed.file.design, ed.board, 't1')![0].color, { type: 'style', ref: 'kit/Accent' })
+  assert.equal(ed.past.length, 1)
+})
 
 /**
  * An editor as DesignEditor is one: ops, undo and redo in one serial queue, each op one undo step, applied by the real
@@ -27,6 +97,7 @@ function editor(delay = 20) {
   const ed = {
     board,
     file: { design, assets: {} } as DesignFile,
+    kit: null as KitSource | null,
     past: [] as { file: DesignFile; label: string }[],
     log: [] as string[],
     said: [] as string[],
@@ -37,7 +108,7 @@ function editor(delay = 20) {
     texts: null as unknown as TextSessions,
     async op(op: AgentOp, label: string): Promise<unknown> {
       await sleep(delay)
-      const r = await applyDesignOp(ed.file, { ...op, artboard: board })
+      const r = await applyDesignOp(ed.file, { ...op, artboard: board }, { kit: ed.kit })
       if (r.file) {
         ed.past.push({ file: ed.file, label })
         ed.file = r.file
@@ -86,6 +157,17 @@ const typeAtEnd = (ed: ReturnType<typeof editor>, text: string) => {
   const next = s.text + text
   ed.texts.input(next, next.length)
 }
+
+test('ending inside an operation slot writes the canvas session and text through the slot in order', async () => {
+  const ed = editor()
+  ed.texts.start(ed.board, { id: 't1' })
+  typeAtEnd(ed, '!')
+  ed.texts.onEnd(apply => apply?.(ed.board, [{ op: 'add', type: 'rect' }]).then(() => {}))
+  await ed.texts.end((_board, ops) => ed.op(ops[0], ops[0].op))
+  assert.deepEqual(ed.log, ['commit add', 'commit set'])
+  assert.equal(ed.text(), 'Hello world!')
+  assert.equal(ed.past.length, 2)
+})
 
 test('textChange finds the change ending at the caret', () => {
   assert.deepEqual(textChange('Hello', 'Helllo', 4), { start: 3, end: 3, insert: 'l' })

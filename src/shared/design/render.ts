@@ -1,17 +1,19 @@
+import { layerAt, swapWord, unitState, type Motion } from './animate'
+import { pathBrushOutline } from './brush'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
-import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, layerIndex, midpoint, transformedBounds, union } from './geometry'
-import { artboardOf, walk } from './model'
-import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, pathToString, transformPath, translate } from './path'
+import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, intersectBoxes, layerIndex, midpoint, transformedBounds, union } from './geometry'
+import { artboardOf, instanceOverride, walk } from './model'
+import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, parseTransform, pathBounds, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
   type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathInk, runSize, shownText,
-  textPaths, textRuns
+  textPaths, textRuns, textUnits, type TextUnit
 } from './text'
-import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextLayer, TextRun } from './types'
+import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
 
 export { connectorPath } from './geometry'
 
@@ -21,6 +23,9 @@ export { connectorPath } from './geometry'
 // never embedding the font) unless outlines are asked for, and keeps hidden layers with display="none". An svg layer
 // is an image in raster mode (the window never inlines outside SVG) and its cleaned fragment inline in export mode.
 // One budget bounds what a drawing writes, so it never throws: past it, layers are left out and listed.
+
+/** A PDF picture and its placement in artboard coordinates. */
+export interface RasterPicture { href: string; box: Box; at?: Matrix }
 
 /** A layer a drawing left out, and why, for the reply. */
 export interface Downgrade { layer: string; name: string; reason: string }
@@ -61,7 +66,7 @@ export interface RenderOptions {
    * shadowed and painted layers, drawn at 300 dpi). The picture holds the layer's own opacity, transform and effects;
    * its blend mode stays on its group.
    */
-  asImage?: Map<string, { href: string; box: Box }>
+  asImage?: Map<string, RasterPicture>
   /**
    * Draw only this layer (by id), inside its groups' transforms and nothing else of theirs, with no background: what a
    * picture for asImage is drawn from. Nothing when no layer on the artboard has the id.
@@ -69,6 +74,8 @@ export interface RenderOptions {
   only?: string
   /** The view box, in artboard coordinates, instead of the whole artboard (with `only`, rasterBox's). */
   viewBox?: Box
+  /** Fit an isolated raster layer to its rendered ink. A null size declines the picture. */
+  fitRaster?: (box: Box, at: Matrix) => { width: number; height: number } | null
 }
 
 /**
@@ -103,13 +110,25 @@ interface Scope {
   prefix: string; overrides: Record<string, Override>[]; top: boolean; ends: Ends; comps: string[]
   /** what the groups holding the layers here do to them, from their space to the artboard's (asImage undoes it) */
   at: Matrix
+  /** Optional union of the ink drawn in this scope, in its own coordinates. */
+  extent?: Extent
+}
+interface Extent { box?: Box }
+function include(extent: Extent | undefined, box: Box | undefined): void {
+  if (extent && box) extent.box = extent.box ? union(extent.box, box) : box
+}
+
+function mappedBox(b: Box, m: Matrix): Box {
+  const corners: Point[] = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]
+  return boundsOf(corners.map(([x, y]) => apply(m, x, y)))
 }
 /** The layers a connector's ends are looked for in (the artboard's, or a component's root), indexed on first use. */
 interface Ends { layers: Layer[]; index?: Map<string, Layer> }
 interface Ctx {
-  design: Design; opts: RenderOptions; defs: string[]; ids: Map<string, number>
+  design: Design; board: Artboard; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
   paints: Map<string, { sig: string; id: string }>
+  lastBrush?: { layer: Layer; outline: string | undefined }
   /** keys of the gradients in the order they were added, so a layer left out can take its own back */
   paintLog: string[]
   /** svg layers inlined so far, which numbers each one's id prefix */
@@ -159,8 +178,7 @@ const MAX_KEY = 2048
 
 /** The override a scope gives a layer: the outermost instance's first. */
 function overrideIn(scope: Scope, id: string): Override | undefined {
-  for (const map of scope.overrides) if (has(map, id)) return map[id]
-  return undefined
+  return instanceOverride(scope.overrides, id)
 }
 
 const ENTITIES: Record<string, string> = {
@@ -197,7 +215,7 @@ const BLENDS = new Set([
   'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
 ])
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
-const MAX_NESTING = 16
+export const MAX_INSTANCE_DEPTH = 16
 const CONNECTOR_WIDTH = 2
 const EMPTY_BOARD: Artboard = { id: '', name: '', width: 0, height: 0, background: null, layers: [] }
 
@@ -554,7 +572,7 @@ function borderClip(ctx: Ctx, l: Layer, key: string, align: 'inside' | 'outside'
 }
 
 /** Rotation about the box center, then scale about the box center. */
-function transformOf(l: Layer): string {
+export function transformOf(l: Layer): string {
   const b = boxOf(l)
   const cx = b.x + b.w / 2
   const cy = b.y + b.h / 2
@@ -605,12 +623,49 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   let b = l.type === 'text' ? textExtent(ctx.opts.fonts, l, overrideText) : boxOf(l)
   if (l.type === 'group') {
     walk(l.children ?? [], d => {
-      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : grow(boxOf(d), strokeReach(d))
+      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : shapeExtent(ctx, d, boxOf(d))
       // a child's own shadows and blur draw inside the group's filter too, so its region holds them
       b = union(b, transformedBounds(hasEffects(d) ? grow(own, effectReach(d)) : own, d))
     })
   }
-  return grow(b, strokeReach(l))
+  return shapeExtent(ctx, l, b)
+}
+
+function brushOutline(ctx: Ctx, l: Layer): string | undefined {
+  if (l.type !== 'path' || !l.brush) return undefined
+  if (ctx.lastBrush?.layer === l) return ctx.lastBrush.outline
+  const outline = pathBrushOutline(ctx.design, l)
+  ctx.lastBrush = { layer: l, outline }
+  return outline
+}
+
+function shapeExtent(ctx: Ctx, l: Layer, box: Box): Box {
+  const outline = brushOutline(ctx, l)
+  if (outline === undefined) return grow(box, strokeReach(l))
+  if (!outline) return box
+  const padded = grow(box, fin(l.strokeWidth, 1) / 2)
+  const ink = pathBounds(parsePath(outline))
+  return ink ? union(padded, { ...ink, x: ink.x + Number(n(fin(l.x, 0))), y: ink.y + Number(n(fin(l.y, 0))) }) : padded
+}
+
+/** Ink bounds for a leaf in a soft mask, including outlines that can extend past the layer's box. */
+function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[]): Box {
+  const glyphs = l.type === 'text' ? storedGlyphs(ctx.opts.fonts, l, overrideText, textRuns(l, overrideText)) : null
+  const d = l.type === 'path' ? l.d : glyphs
+  const ink = d ? pathBounds(parsePath(d)) : null
+  // Path layers and stored glyphs write a translate in the same precision as the SVG box attributes.
+  const origin = glyphs ? boxOf(l) : l
+  const b = ink
+    ? shapeExtent(ctx, l, { ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) })
+    : extentOf(ctx, l, overrideText, pts)
+  if (brushOutline(ctx, l) !== undefined) return b
+  const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
+  const outlined = l.type === 'path' || glyphs !== null
+  if (!stroke || offCenter(l) || !(outlined || l.type === 'rect' || l.type === 'ellipse' || l.type === 'line')) return b
+  const w = Number(n(Math.max(0, fin(l.strokeWidth, 1))))
+  // A centered path's miter can extend up to four times the stroke's half width.
+  const reach = outlined && (!l.join || l.join === 'miter') ? 2 * w : w
+  return grow(b, Math.max(0, reach - strokeReach(l)))
 }
 
 /**
@@ -691,9 +746,17 @@ function withOverride(l: Layer, o: Override | undefined): Layer {
   return out
 }
 
-const offstage = (l: Layer, s: number | undefined): boolean =>
-  s !== undefined && !!l.timing &&
-  ((typeof l.timing.start === 'number' && s < l.timing.start) || (typeof l.timing.end === 'number' && s >= l.timing.end))
+function motionOf(ctx: Ctx, l: Layer): Motion | undefined {
+  const { seconds } = ctx.opts
+  if (typeof seconds === 'number' && l.timing) return layerAt(l, seconds, ctx.board)
+}
+
+function drawnTransform(l: Layer, motion?: Motion): string {
+  const own = transformOf(l)
+  if (!motion?.matrix) return own
+  const matrix = `matrix(${motion.matrix.map(v => n(v, 8)).join(' ')})`
+  return own ? `${matrix} ${own}` : matrix
+}
 
 /** The opening attributes every layer group carries: id, name and Inkscape label (the name cut at 1,000 characters). */
 const layerAttrs = (ctx: Ctx, key: string, name: unknown): string => {
@@ -730,9 +793,12 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
   }
   try {
     if (typeof src.id !== 'string') throw new Error('a layer without an id')
-    const o = overrideIn(scope, src.id)
+    const motion = motionOf(ctx, src)
+    const override = overrideIn(scope, src.id)
+    const fill = src.type === 'connector' ? undefined : motion?.fill
+    const o: Override | undefined = fill === undefined ? override : { ...override, fill: { type: 'color', color: fill } }
     const l = withOverride(src, o)
-    const hidden = !l.visible || offstage(l, ctx.opts.seconds)
+    const hidden = !l.visible || motion?.hidden
     if (hidden && ctx.opts.mode === 'raster') return ''
     const key = safeId(scope.prefix + l.id)
     if (key.length > MAX_KEY) throw new Error('an id too long to draw with')
@@ -740,25 +806,55 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     if (scope.top) a += ' inkscape:groupmode="layer"'
     if (hidden) a += ' display="none"'
     const picture = scope.comps.length ? undefined : ctx.opts.asImage?.get(l.id)
-    if (picture) return pictureOf(ctx, l, a, scope, picture, out)
-    const opacity = Math.min(1, Math.max(0, fin(l.opacity, 1)))
+    if (picture) {
+      const svg = pictureOf(ctx, l, a, scope, picture, out)
+      const back = scope.extent && !hidden && svg ? invert(picture.at ?? scope.at) : null
+      if (back) include(scope.extent, mappedBox(picture.box, back))
+      return svg
+    }
+    const opacity = Math.min(1, Math.max(0, fin(l.opacity, 1) * (motion?.opacity ?? 1)))
     if (opacity < 1) a += ` opacity="${n(opacity, 3)}"`
     if (BLENDS.has(l.blend)) a += ` style="mix-blend-mode:${l.blend}"`
-    const tf = l.type === 'connector' ? '' : transformOf(l)
+    const tf = l.type === 'connector' ? '' : drawnTransform(l, motion)
     if (tf) a += ` transform="${tf}"`
     const overrideText = typeof o?.text === 'string' ? o.text : undefined
     const least = leastSize(ctx, l, overrideText)
     if (!spend(ctx, a.length + 8 + least)) return out(OVER_BUDGET)
     ctx.room = MAX_RENDER_OUTPUT - ctx.used + least
     const pts = l.type === 'connector' ? connectorPath(ctx.design, EMPTY_BOARD, l, endsIndex(scope.ends)) : []
-    const fid = filterFor(ctx, l, key, () => extentOf(ctx, l, overrideText, pts))
+    const container = l.type === 'group' || l.type === 'instance'
+    const soft = l.type === 'group' && l.clip && (l.maskMode === 'luminance' || l.maskMode === 'alpha')
+    const timed = typeof ctx.opts.seconds === 'number'
+    const tracked: Extent | undefined = container && (scope.extent || ((soft || timed) && hasEffects(l))) ? {} : undefined
+    const matrix = () => parseTransform(tf) ?? IDENTITY
+    const inside = l.type === 'group'
+      ? { ...scope, at: mul(scope.at, motion?.matrix ? matrix() : ownMatrix(l)) }
+      : scope
+    const revealExtent: Extent | undefined = l.type === 'text' && revealEffect(ctx, l) ? {} : undefined
+    const revealBody = l.type === 'text' && revealExtent
+      ? textSvg(ctx, l, key, ctx.opts.fonts, overrideText, o?.fill ?? undefined, revealExtent)
+      : undefined
+    let leafExtent: Box | undefined
+    const drawnExtent = () => {
+      if (container) return tracked?.box
+      if (revealExtent) return revealExtent.box
+      return leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts)
+    }
+    // A tracked container's filter needs the ink its children actually drew, in this container's space.
+    const trackedBody = tracked ? content(ctx, l, key, { ...inside, extent: tracked }, o, pts) : undefined
+    const fid = filterFor(ctx, l, key, () => (tracked || scope.extent || revealExtent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts))
     if (fid) a += ` filter="url(#${fid})"`
-    const inner = content(ctx, l, key, scope, o, pts)
+    const inner = trackedBody ?? revealBody ?? content(ctx, l, key, inside, o, pts)
     // a group's or instance's layers paid for themselves; anything else pays for what it drew beyond its least, or
     // gets back what it was charged and didn't write
     if (l.type !== 'group' && l.type !== 'instance') {
       if (inner.length < least) ctx.used -= least - inner.length
       else if (!spend(ctx, inner.length - least)) return out(OVER_BUDGET)
+    }
+    if (scope.extent && !hidden && inner) {
+      const b = drawnExtent()
+      // The rendered transform rounds its pivot, rotation and scale separately.
+      if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, matrix()))
     }
     return `<g ${a}>${inner}</g>`
   } catch (e) {
@@ -775,13 +871,15 @@ const BASE64_URL = /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*$/
  * the layer's opacity, transform and effects.
  */
 function pictureOf(
-  ctx: Ctx, l: Layer, attrs: string, scope: Scope, pic: { href: string; box: Box }, out: (reason: string) => string
+  ctx: Ctx, l: Layer, attrs: string, scope: Scope, pic: RasterPicture, out: (reason: string) => string
 ): string {
   let a = attrs
   if (BLENDS.has(l.blend)) a += ` style="mix-blend-mode:${l.blend}"`
-  const back = invert(scope.at)
+  const back = invert(pic.at ?? scope.at)
   const m = back ?? IDENTITY
-  const tf = m.every((v, i) => v === IDENTITY[i]) ? '' : ` transform="matrix(${[0, 1, 2, 3].map(i => n(m[i], 6)).join(' ')} ${n(m[4])} ${n(m[5])})"`
+  // The fitted picture cancels the actual SVG transform, which can need very small coefficients.
+  const numbers = pic.at ? m.join(' ') : `${m.slice(0, 4).map(v => n(v, 6)).join(' ')} ${n(m[4])} ${n(m[5])}`
+  const tf = m.every((v, i) => v === IDENTITY[i]) ? '' : ` transform="matrix(${numbers})"`
   const href = typeof pic.href === 'string' ? pic.href : ''
   const el = `<g ${a}><image ${boxAttrs(pic.box)}${tf} preserveAspectRatio="none" xlink:href="${BASE64_URL.test(href) ? href : esc(href)}"/></g>`
   if (!back || !spend(ctx, el.length)) return out(back ? OVER_BUDGET : NOT_DRAWN)
@@ -852,6 +950,11 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     }
     return ''
   }
+  const outline = paint ? brushOutline(ctx, l) : undefined
+  if (outline !== undefined) {
+    const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
+    return fill + (outline ? el(`${paintAttr(ctx, l.stroke, 'fill', key, pb)} fill-rule="nonzero"`, outline) : '')
+  }
   // an inside or outside border: the fill on its own, then the stroke at twice its width through a clip, so half of it
   // shows on the side asked for (R18). Clip paths, never masks, so a PDF keeps it vector.
   const align = paint ? offCenter(l) : null
@@ -904,13 +1007,97 @@ function cssFamily(f: string): string {
   return bare ? f : `'${f.replace(/['\\]/g, '\\$&')}'`
 }
 
+function revealEffect(ctx: Ctx, l: TextLayer): TextEffect | undefined {
+  const fx = l.timing?.text
+  if (ctx.opts.mode === 'raster' && typeof ctx.opts.seconds === 'number') return fx
+}
+
+function revealTextSvg(
+  ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, fx: TextEffect, overrideText: string | undefined,
+  fill: Paint | undefined, runs: TextRun[], glyphs: string | null, extent: Extent | undefined
+): string {
+  const b = boxOf(l)
+  const own: Box = { x: 0, y: 0, w: b.w, h: b.h }
+  const stroke = strokeAttr(ctx, l, key, own, l.stroke)
+  const units = new Map<number, { box: Box; emSize: number; parts: Pick<TextUnit, 'd' | 'run'>[] }>()
+  const swap = fx.effect === 'word-swap'
+  let count = 0
+  if (glyphs !== null) {
+    // Saved outlines have no mapping back to the text or runs. Reveal their original geometry as one unit.
+    const box = pathBounds(parsePath(glyphs)) ?? own
+    units.set(0, { box, emSize: runSize(runs[0]), parts: [{ d: esc(glyphs), run: 0 }] })
+    count = 1
+  } else {
+    const budget = { left: ctx.room, costs: ctx.glyphCosts }
+    for (const part of textUnits(l, fonts, swap ? 'word' : fx.by, overrideText, budget)) {
+      count = Math.max(count, part.index + 1)
+      if (!part.d) continue
+      const emSize = runSize(runs[part.run])
+      const unit = units.get(part.index)
+      if (unit) {
+        unit.box = union(unit.box, part.box)
+        unit.emSize = Math.max(unit.emSize, emSize)
+        unit.parts.push(part)
+      } else units.set(part.index, { box: part.box, emSize, parts: [part] })
+    }
+  }
+
+  const fills = new Map<number, string>()
+  const strokeWidth = stroke ? Number(n(fin(l.strokeWidth, 1))) : 0
+  const strokePad = strokeWidth * (!l.join || l.join === 'miter' ? 2 : 1)
+  const start = l.timing?.start ?? 0
+  const seconds = ctx.opts.seconds!
+  const selected = swap ? swapWord(count, seconds, start, fx.hold ?? 0.8) : -1
+  const svg: string[] = []
+  for (const [index, { box, emSize, parts }] of units) {
+    const cx = box.x + box.w / 2
+    const cy = box.y + box.h / 2
+    let x: string
+    let y: string
+    let scale: string
+    let alpha: string
+    if (swap) {
+      if (index !== selected) continue
+      const fit = Math.min(box.w > 0 ? b.w / box.w : Infinity, box.h > 0 ? b.h / box.h : Infinity)
+      scale = n(Number.isFinite(fit) ? fit : 1, 8)
+      x = n(b.x + b.w / 2 - cx * Number(scale))
+      y = n(b.y + b.h / 2 - cy * Number(scale))
+      alpha = '1'
+    } else {
+      const state = unitState(fx, index, seconds, start, emSize)
+      x = n(b.x + cx * (1 - state.scale))
+      y = n(b.y + cy * (1 - state.scale) + state.dy)
+      scale = n(state.scale, 8)
+      alpha = n(state.opacity, 3)
+    }
+    svg.push(`<g transform="translate(${x} ${y}) scale(${scale})" opacity="${alpha}">`)
+    for (const part of parts) {
+      let paint = fills.get(part.run)
+      if (paint === undefined) {
+        paint = paintAttr(ctx, fill ?? runs[part.run]?.color ?? l.fill ?? BLACK, 'fill', key, own)
+        fills.set(part.run, paint)
+      }
+      svg.push(`<path d="${part.d}"${paint}${stroke}/>`)
+    }
+    svg.push('</g>')
+    if (extent && Number(alpha) > 0) {
+      include(extent, mappedBox(grow(box, strokePad), [Number(scale), 0, 0, Number(scale), Number(x), Number(y)]))
+    }
+  }
+  return svg.join('')
+}
+
 /** Text as outlines or live `<text>`. A fill override (from an instance) replaces every run's color. */
-function textSvg(ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrideText?: string, fill?: Paint): string {
+function textSvg(
+  ctx: Ctx, l: TextLayer, key: string, fonts: FontSource, overrideText?: string, fill?: Paint, extent?: Extent
+): string {
   const b = boxOf(l)
   const runs = textRuns(l, overrideText)
+  const glyphs = storedGlyphs(fonts, l, overrideText, runs)
+  const fx = revealEffect(ctx, l)
+  if (fx) return revealTextSvg(ctx, l, key, fonts, fx, overrideText, fill, runs, glyphs, extent)
   const stroke = strokeAttr(ctx, l, key, b, l.stroke)
   const fillOf = (i: number): string => paintAttr(ctx, fill ?? runs[i]?.color ?? l.fill ?? BLACK, 'fill', key, b)
-  const glyphs = storedGlyphs(fonts, l, overrideText, runs)
   if (glyphs !== null) {
     const move = b.x || b.y ? ` transform="translate(${n(b.x)} ${n(b.y)})"` : ''
     // the glyphs are drawn translated to the box, so their paints live in the box's own space
@@ -974,23 +1161,25 @@ function imageEl(ctx: Ctx, asset: unknown, fit: string | undefined, b: Box): str
 }
 
 /**
- * Children in order. With `clip`, the first child (when visible) is the mask: its layer group holds the clip path
- * (never drawn) and the rest are clipped to it. The mask is charged for before it's built, like a layer: one that
- * can't fit leaves the group out (thrown, so the group gives back what it took).
+ * Children in order. With `clip`, the first visible mask slot supplies the hard clip geometry or the soft mask paint.
  */
 function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Scope): string {
-  const inner: Scope = { ...scope, top: false, at: mul(scope.at, ownMatrix(g)) }
+  const inner: Scope = { ...scope, top: false }
   const kids = Array.isArray(g.children) ? g.children : []
   const first = kids[0]
   const maskOverride = g.clip && kids.length > 1 ? overrideIn(scope, first.id) : undefined
   const mask = g.clip && kids.length > 1 ? withOverride(first, maskOverride) : null
-  if (mask?.visible) {
+  const motion = mask?.visible ? motionOf(ctx, mask) : undefined
+  if (mask?.visible && !motion?.hidden) {
+    if (g.maskMode === 'luminance' || g.maskMode === 'alpha') {
+      return softMaskSvg(ctx, g, key, inner, first, kids.slice(1))
+    }
     const id = nextId(ctx, 'c', key)
     const maskKey = safeId(scope.prefix + mask.id)
     const least = clipLeast(ctx, mask, typeof maskOverride?.text === 'string' ? maskOverride.text : undefined)
     if (!spend(ctx, least)) throw new OverBudget('The clip mask does not fit.')
     ctx.room = MAX_RENDER_OUTPUT - ctx.used + least
-    const holder = `<g ${layerAttrs(ctx, maskKey, mask.name)}><clipPath id="${id}">${clipShape(ctx, mask, maskKey, scope)}</clipPath></g>`
+    const holder = `<g ${layerAttrs(ctx, maskKey, mask.name)}><clipPath id="${id}">${clipShape(ctx, mask, maskKey, scope, motion)}</clipPath></g>`
     if (holder.length < least) ctx.used -= least - holder.length
     else if (!spend(ctx, holder.length - least)) throw new OverBudget('The clip mask does not fit.')
     ctx.paintings++ // the clip path is painted once, for the group that uses it
@@ -999,9 +1188,63 @@ function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Sc
   return kids.map(k => renderLayer(ctx, k, inner)).join('')
 }
 
+/** Round both edges outward to the renderer's precision. */
+function rasterFrame(b: Box): Box {
+  const down = (v: number) => Math.floor(v * 100 + 1e-7) / 100
+  const up = (v: number) => -down(-v)
+  const x = down(b.x)
+  const y = down(b.y)
+  return { x, y, w: Math.max(0.01, up(b.x + b.w) - x), h: Math.max(0.01, up(b.y + b.h) - y) }
+}
+
+const WHITE_MATRIX = '0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0'
+const INVERT_MATRIX = '-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0'
+
+function softMaskSvg(
+  ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Scope, mask: Layer, kids: Layer[]
+): string {
+  const id = nextId(ctx, 'm', key)
+  const maskExtent: Extent = {}
+  const maskPaint = renderLayer(ctx, mask, { ...scope, extent: maskExtent })
+  if (ctx.full) throw new OverBudget('The soft mask does not fit.')
+  const drawn: Extent = {}
+  const body = kids.map(l => renderLayer(ctx, l, { ...scope, extent: drawn })).join('')
+  const ink = ctx.opts.fitRaster && !g.maskInvert ? intersectBoxes(drawn.box, maskExtent.box) : drawn.box
+  include(scope.extent, ink)
+  include(drawn, maskExtent.box)
+  const b = drawn.box ?? boxOf(g)
+  const region = boxAttrs(rasterFrame(b))
+  const matrixFilter = (values: string): string => {
+    const fid = nextId(ctx, 'f', key)
+    addDef(ctx, `<filter id="${fid}" filterUnits="userSpaceOnUse" ${region} color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${values}"/></filter>`)
+    return `<g filter="url(#${fid})">`
+  }
+  let start = `<mask id="${id}" maskUnits="userSpaceOnUse" ${region}>`
+  let end = '</mask>'
+  // Whiten before compositing over black. Inverting the opaque composite gives 1 minus the original mask
+  // value everywhere, including where the mask was translucent or absent.
+  if (g.maskInvert) {
+    start += matrixFilter(INVERT_MATRIX) + `<rect ${region} fill="#000000"/>`
+    end = '</g>' + end
+  }
+  if (g.maskMode === 'alpha') {
+    start += matrixFilter(WHITE_MATRIX)
+    end = '</g>' + end
+  } else if (g.maskInvert) {
+    start += '<g style="isolation:isolate">'
+    end = '</g>' + end
+  }
+  const open = `<g mask="url(#${id})">`
+  if (!spend(ctx, start.length + end.length + open.length + 4)) throw new OverBudget('The soft mask does not fit.')
+  if (ctx.opts.counts) ctx.paintings += elementCount(start) + elementCount(maskPaint)
+  // The layers inside this definition already paid for their own markup.
+  ctx.defs.push(start + maskPaint + end)
+  return open + body + '</g>'
+}
+
 /** A layer as clip geometry: shapes and text outlines as they are, anything else as its box. */
-function clipShape(ctx: Ctx, l: Layer, key: string, scope: Scope): string {
-  const tf = transformOf(l)
+function clipShape(ctx: Ctx, l: Layer, key: string, scope: Scope, motion?: Motion): string {
+  const tf = drawnTransform(l, l.type === 'connector' ? undefined : motion)
   if (l.type === 'rect' || l.type === 'ellipse' || l.type === 'path') return shapeEl(ctx, l, key, false, tf)
   const t = tf ? ` transform="${tf}"` : ''
   if (l.type === 'text') {
@@ -1022,7 +1265,7 @@ function instanceSvg(ctx: Ctx, l: Layer & { type: 'instance' }, key: string, sco
     for (const c of Array.isArray(ctx.design.components) ? ctx.design.components : []) if (c && !ctx.comps.has(c.id)) ctx.comps.set(c.id, c)
   }
   const comp = ctx.comps.get(l.component)
-  if (!comp?.root || scope.comps.includes(comp.id) || scope.comps.length >= MAX_NESTING) return ''
+  if (!comp?.root || scope.comps.includes(comp.id) || scope.comps.length >= MAX_INSTANCE_DEPTH) return ''
   if (++ctx.instances > MAX_INSTANCES) return leftOut(ctx, l, TOO_MANY_INSTANCES)
   const r = boxOf(comp.root)
   const b = boxOf(l)
@@ -1039,9 +1282,14 @@ function instanceSvg(ctx: Ctx, l: Layer & { type: 'instance' }, key: string, sco
     ends,
     comps: [...scope.comps, comp.id],
     // (nothing inside an instance is drawn as a picture, so nothing here reads it)
-    at: scope.at
+    at: scope.at,
+    extent: scope.extent ? {} : undefined
   }
-  return `<g transform="${tf}">${renderLayer(ctx, comp.root, inner)}</g>`
+  const body = renderLayer(ctx, comp.root, inner)
+  if (inner.extent?.box) {
+    include(scope.extent, mappedBox(inner.extent.box, parseTransform(tf) ?? IDENTITY))
+  }
+  return `<g transform="${tf}">${body}</g>`
 }
 
 /** The index of where connectors in a scope find their ends, made the first time one is drawn there. */
@@ -1123,9 +1371,9 @@ function labelParts(ctx: Ctx, key: string, label: string, [mx, my]: Point, hex: 
   return { layer, fonts, rect: { x: mx - w / 2, y: my - h / 2, w, h } }
 }
 
-function newCtx(design: Design, opts: RenderOptions): Ctx {
+function newCtx(design: Design, board: Artboard, opts: RenderOptions): Ctx {
   return {
-    design, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
+    design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
     svgCache: inlineCaches(), listed: new Set(), compEnds: new Map(), room: MAX_RENDER_OUTPUT, failed: new Map(),
     escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts)
   }
@@ -1153,14 +1401,11 @@ function background(ctx: Ctx, board: Artboard, W: string, H: string): string {
  */
 export function designToSvg(design: Design, artboardId: string, opts: RenderOptions): string {
   const board = artboardOf(design, artboardId)
-  const ctx = newCtx(design, opts)
+  const ctx = newCtx(design, board, opts)
   const W = n(fin(board.width, 0))
   const H = n(fin(board.height, 0))
-  const vb = opts.viewBox
-  const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
-  const shown = opts.size
-    ? `width="${n(fin(opts.size.width, 0))}" height="${n(fin(opts.size.height, 0))}"`
-    : vb ? `width="${n(fin(vb.w, 0))}" height="${n(fin(vb.h, 0))}"` : `width="${W}" height="${H}"`
+  let vb = opts.viewBox
+  let size = opts.size
   const scope: Scope = { prefix: '', overrides: [], top: true, ends: { layers: board.layers }, comps: [], at: IDENTITY }
   let bg = ''
   let body: string
@@ -1171,10 +1416,22 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
     if (chain) {
       const layer = chain[chain.length - 1]
       const groups = chain.slice(0, -1)
-      const at = groups.reduce((m, g) => mul(m, ownMatrix(g)), IDENTITY)
-      body = renderLayer(ctx, layer, { ...scope, top: !groups.length, at })
-      for (const g of [...groups].reverse()) {
-        const tf = transformOf(g)
+      const transforms = groups.map(g => {
+        const motion = motionOf(ctx, g)
+        return { g, tf: drawnTransform(g, motion), moving: !!motion?.matrix }
+      })
+      const at = transforms.reduce((m, { g, tf, moving }) => mul(m, moving ? parseTransform(tf) ?? IDENTITY : ownMatrix(g)), IDENTITY)
+      const extent: Extent | undefined = opts.fitRaster ? {} : undefined
+      body = renderLayer(ctx, layer, { ...scope, top: !groups.length, at, extent })
+      if (opts.fitRaster) {
+        const serialized = transforms.reduce((m, { tf }) => mul(m, parseTransform(tf) ?? IDENTITY), IDENTITY)
+        const ink = extent?.box && intersectBoxes(mappedBox(extent.box, serialized), { x: 0, y: 0, w: board.width, h: board.height })
+        vb = rasterFrame(ink ?? { x: 0, y: 0, w: 0, h: 0 })
+        const fitted = opts.fitRaster(vb, serialized)
+        if (!fitted) return ''
+        size = fitted
+      }
+      for (const { tf } of transforms.reverse()) {
         if (tf) body = `<g transform="${tf}">${body}</g>`
       }
     } else body = ''
@@ -1183,6 +1440,10 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
     body = board.layers.map(l => renderLayer(ctx, l, scope)).join('')
   }
   if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
+  const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
+  const shown = size
+    ? `width="${n(fin(size.width, 0))}" height="${n(fin(size.height, 0))}"`
+    : vb ? `width="${n(fin(vb.w, 0))}" height="${n(fin(vb.h, 0))}"` : `width="${W}" height="${H}"`
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" ${shown} viewBox="${view}">` +
@@ -1223,7 +1484,7 @@ export function ownMatrix(l: Layer): Matrix {
  * only and viewBox) cuts nothing off. Its id is looked for on the artboard; one that isn't there counts as at the top.
  */
 export function rasterBox(design: Design, board: Artboard, layer: Layer, fonts: FontSource): Box {
-  const ctx = newCtx(design, { fonts, assets: {}, mode: 'raster' })
+  const ctx = newCtx(design, board, { fonts, assets: {}, mode: 'raster' })
   const pts = layer.type === 'connector' ? connectorPath(design, EMPTY_BOARD, layer, layerIndex(board.layers)) : []
   const area = grow(extentOf(ctx, layer, undefined, pts), effectReach(layer))
   const groups = (chainTo(board.layers, layer.id) ?? [layer]).slice(0, -1)
@@ -1247,7 +1508,7 @@ export function layerToSvg(design: Design, layer: Layer, opts: RenderOptions): s
       break
     }
   }
-  const ctx = newCtx(design, opts)
+  const ctx = newCtx(design, board, opts)
   const out = renderLayer(ctx, layer, { prefix: '', overrides: [], top, ends: { layers: board.layers }, comps: [], at: IDENTITY })
   if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
   if (!out || !ctx.defs.length) return out

@@ -36,6 +36,7 @@ Addresses are A1 style; `sheet` picks a sheet by name or 0-based index (default:
 ## design (.gdesign)
 Every op takes `artboard`: an id or a name only one artboard has (default: the first). Layers are named by `layer` (or
 `layers`, a list or names separated by commas): an id, a Group/Child path or a name only one layer on the artboard has.
+For agent-authored drawings, group the parts that move together and give siblings distinct, descriptive names. For example, put a card heading at `Cloud account/Client A container/Heading` and name a connector for its endpoints. Use `read` to check the indented layer tree before handing over the drawing.
 A name that matches nothing fails and lists the artboard's layers. Coordinates are px from the artboard's top left.
 Paints are `"#rrggbb"`, `"style:<name>"` (a color style), `"none"` or a paint object (`{ type: "color", color }`, or
 `{ type: "linear" | "radial", stops: [{ offset, color }], angle? }`; offsets 0 to 1, at least two stops, `angle` in
@@ -45,7 +46,7 @@ edit, or a whole `apply` batch, is one undo step.
 - `read { format?: "text", allArtboards? }` -> `{ artboard, artboards, layers, styles, components }` with one line per
   layer (`id  name  type  x,y wxh  "text"  flags`, indented by depth), or `{ content }` as plain lines with format "text"
 - `info` -> `{ artboards, layers }`
-- `export { format?: "svg" | "png" | "pdf", width?, scale?, outlines?, title?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
+- `export { format?: "svg" | "png" | "pdf" | "gif" | "mp4", width?, scale?, outlines?, title?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
   the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. `outlines: true` draws
   text as outlines and `false` keeps it live; left out, SVG follows the design's `textAsOutlines` (see `settings`).
   With "png" it's drawn
@@ -57,6 +58,10 @@ edit, or a whole `apply` batch, is one undo step.
   true`; the layers with a shadow or blur and painted layers are 300 dpi pictures the app draws first, and `notes` says
   what was drawn as shapes or pictures and why (`gdocs design export --format pdf` does all of that). With `plan: true` nothing is
   drawn: `{ artboards: [{ id, name, width, height }] }` gives every artboard (or the one named) at its export size.
+  The video formats use this plan to check for animation. `gdocs design export --format gif|mp4` draws and encodes an
+  animated artboard in the app. Use `--artboard` to pick one and `--width <px>` to resize while keeping its shape.
+  GIF takes `--fps` (1 to 50, default 25) and `--matte <#hex>` (default #ffffff). MP4 uses the artboard's fps.
+  MP4 needs this PC's H.264 encoder or an ffmpeg the user installed. Otherwise export a GIF.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,
   group, instance, connector. A polygon or star is a path made from a `shape` (it takes `shape` and no `d`): 3 sides
@@ -77,27 +82,51 @@ edit, or a whole `apply` batch, is one undo step.
   shape away and keeps `d`. Setting `d` also takes the shape away, since the data is no longer what it makes, and a
   new width or height scales `d` and keeps the shape. When `d` and a width or height come in one set and the new `d`
   already reaches that size, it isn't scaled again; give `d` or `shape`, not both); text, runs, font, size, weight, italic, color,
-  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group);
-  component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector)
+  align, valign, mode (box or point), letterSpacing, lineHeight, underline, strike, caps (text: true or false, set on every run; a run in `runs` takes them too. Caps uppercases each letter as drawn and the text stays as typed; the rules are drawn by gauzzaDocs as rectangles in the run's color, and are part of the text's outlines), onPath (text: `{ d, offset? }` runs the text along path data in its box, as a path layer keeps `d`, and makes it point text on one line whose box is the path's; `offset` (px) is where left text starts. Center centers it on the path's middle and right ends it at the end. Text longer than the path stops at its end and `read` flags it "overflow". Underline and strike aren't drawn along a path. A new width or height scales the path, box mode is refused while it's on one, and "none" takes it off), outlines (text); data (a data URL or base64; the CLI reads a file given as --image <path> or "@file"), asset, fit (image); clip (group); maskMode (a masked group: `clip`, `luminance` for brightness or `alpha` for transparency); maskInvert (a soft mask: true or false);
+  component, overrides (instance); from, to, label, route, arrow ("end", "both" or "none"), points (connector). To add a freehand path, give `points` (up to 10,000 `[x, y]` or `[x, y, pressure]` samples) in place
+  of `d` and optionally set `smoothing` (default 2.5 px). The samples are fitted to an editable path in its own box.
+  A path's `brush` takes a saved id, a built-in id or an inline brush definition. The design saves a definition when
+  first used. The id "none" is reserved. Set `brush` to "none" to clear it and its pressure. A path's `pressure` takes up to 256 numbers evenly
+  spaced along the path and clamps them to 0 through 1. Saving in 0.2.0 keeps the brush fields within that release's
+  cumulative 8 MiB budget for all unknown fields in the design.
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
+- `set { layerIds: string[], props: { opacity?, blend?, visible?, locked? } }` -> `{ ids }`: set those properties on
+  layers by exact id on one artboard. Use `gdocs design set --layer-ids id1,id2 --props '{"visible":false}'` with the design file.
 - `delete { layer, allArtboards? }` -> `{ ids }` (connectors left joining nothing go too)
 - `move { layer, to: "front" | "back" | "forward" | "backward" | { parent, index? }, allArtboards? }` -> `{ ids }`
   (`parent` "" is the top of the artboard; `index` 0 is the back)
+- `move { layerIds: string[], to: "front" | "back" | "forward" | "backward" }` -> `{ ids }`: reorder layers by exact id on
+  one artboard. The selected layers keep their relative stacking order within each sibling list. A selected group moves with its contents. Use
+  `gdocs design move --layer-ids id1,id2 --to front` with the design file.
 - `group { layers, name? }` -> `{ id }`, `ungroup { layer }` -> `{ ids, note? }`
 - `boolean { layers, operation: "union" | "subtract" | "intersect" | "exclude", name? }` -> `{ id }`: two or more
   rects, ellipses, paths or text (rotated, scaled or in groups) become one path where the bottom one was, with its
   name (or `name`), fill, stroke (with its width, dash, alignment, caps and joins), opacity and blend; the others are
   deleted. Borders never change the shape a boolean makes. They're worked bottom to top: subtract
   takes every layer above away from the bottom one. A result with nothing left is refused
-- `mask { layers, name? }` -> `{ id }` groups layers (as `group` does) so the bottom one masks the rest (`clip`);
-  `unmask { layer }` -> `{ id }` stops a group masking
+- `mask { layers, name?, mode?, invert? }` -> `{ id }` groups layers so the bottom one masks the rest. The default is
+  `clip`. The CLI takes `design mask <file> --layers a,b [--mode clip|luminance|alpha] [--invert]`. Use `set --props`
+  to change `maskMode` or `maskInvert`. Choosing Clip clears both soft mask properties.
+  `unmask { layer }` -> `{ id }` releases the mask and clears its settings.
 - `component { action: "create", layers, name? }` -> `{ component, id }` makes the layers (siblings) a component, whose
   root is a group where they were, and puts an instance of it in their place, so the artboard looks the same. A
   connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into
   a group of copies (new ids) with its overrides applied. `{ action: "rename", component, name }` and
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
-- `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard" }` -> `{ ids }`
+- `brush { action: "list" }` -> `{ brushes: [{ id, name, kind, builtIn }] }` lists the built-in and saved brushes.
+  `brush { action: "add", def }` -> `{ id }` saves a checked brush definition. `brush { action: "rename", id, name }`
+  renames a saved brush. `brush { action: "remove", id }` removes an unused saved brush. A brush used by paths cannot
+  be removed and the error lists up to 20 path ids. Use `gdocs design brush <file> --add <brush.svg|brushes.gbrush>`
+  to import brushes and `gdocs design set <file> --layer <ref> --brush <id|none>` to apply or clear one.
+  SVG brushes use visible filled paths and shapes. Convert text and SVG artwork with unsupported effects to filled
+  paths to include them. Use the returned id if an imported definition needed a different id.
+- `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
+  in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
+  Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.
+- `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard", together?: boolean }` -> `{ ids }`
+  (with `to: "artboard"` and `together`, the layers move as one block, centered or edged by their combined box;
+  otherwise `together` is ignored)
 - `distribute { layers, axis: "x" | "y" }` -> `{ ids }` (3 or more layers, equal gaps)
 - `flip { layers, axis: "x" | "y" }` -> `{ ids, note? }` mirrors layers in place inside their drawn frame: x
   flips them horizontally, y vertically. Each one's scaleX (or scaleY) and rotation are negated and it moves to its
@@ -107,9 +136,10 @@ edit, or a whole `apply` batch, is one undo step.
 - `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
   `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow (a closed path takes only "none",
   which clears one; a connector takes end, both or none, so a line's "none" takes a connector's arrowhead off and a
-  line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), opacity, blend, shadows, blur, radius, and
-  for text font, size, weight, italic, letterSpacing, lineHeight, underline, strike and caps (a text's color is its fill). From a layer,
-  letterSpacing, underline, strike and caps are always copied (off when it sets none) but lineHeight only when its text sets one, so text without
+  line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), brush (paths), opacity, blend, shadows, blur, radius, and
+  for text font, size, weight, italic, letterSpacing, lineHeight, underline, strike and caps (a text's color is its fill). Pasting
+  a plain path's style clears the target's brush and pressure. A resolved style can carry the brush definition as `brushDef`.
+  For text, letterSpacing, underline, strike and caps are always copied (off when it sets none) but lineHeight only when its text sets one, so text without
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
   take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
   `style`
@@ -134,12 +164,34 @@ edit, or a whole `apply` batch, is one undo step.
   `color` is the tint (`#ff00001a` when left out). null takes one part away. `none: true`, given on its own, takes the
   whole grid away and returns `{}`. A grid that comes out as it was, like a guide moved to where it is, records no
   step. The artboard line ends with ", 8 px grid" or ", grid 12 columns". Like guides, it shows only on the canvas
+- `animate { layers, start?, end?, in?, out?, inLength?, outLength?, keys?, removeKeys?, text?, clear? }` -> `{ ids }`.
+  `clear: true` clears each layer's timing before the rest of the patch. Times and lengths are in seconds. Use null to
+  remove a start or end. Start must be at or before end. Entrance and exit effects are fade, rise, drop, slide-left,
+  slide-right or pop. Use "none" to remove one. Lengths default to 0.5 seconds. `keys` contains `{ prop, at, value, ease? }`
+  entries for x, y, scale, rotation, opacity or fill. Fill values are hex colors. A key at the same time replaces the
+  existing one. Apply `removeKeys: [{ prop, at }]` first, matching a key within 0.001 seconds. Connectors take fade and
+  opacity keys. Text layers take `text: { effect, by, stagger?, length?, hold? }`, or `text: "none"`. The effect is
+  typewriter, fade, rise, pop or word-swap. Units are word, letter or line. `hold` sets the time per word for word swap.
+  The first animate op enables the artboard's timeline.
+- `timeline { duration?, fps?, loop?, none? }` -> `{ animation }`. A new timeline starts at 3 seconds or the latest
+  layer end or keyframe if later, up to 600 seconds, at 30 fps with looping on. Duration accepts 0.1 to 600 seconds
+  and fps accepts whole numbers from 1 to 60. Omitted fields keep their current values. `none: true`, given on its
+  own, turns off the timeline, preserves layer timing and returns `{}`. `read` shows timeline settings and layer timing.
 - `settings { textAsOutlines: true | false }` -> `{ textAsOutlines }`: whether SVG exports draw text as outlines
   (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
   records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>
   --text-as-outlines on|off`
-- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
-  (a rename moves every layer that uses the style to the new name)
+- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to }, ids?: true }` -> `{ colors, text }`.
+  A rename updates every reference. New styles get permanent IDs, and `ids: true` fills in older styles' IDs in one undo step.
+- `kit { action: 'list' }` -> `{ colors, text, components, found }` lists the project kit's items without changing the design.
+  `kit { action: 'link', kind: 'color' | 'component', name }` -> `{ ref }` saves a linked copy. A color's ref is its
+  `kit/<name>` style name and a component's ref is its local ID.
+  `kit { action: 'place', component: name, x?, y?, artboard? }` -> `{ id }` places an instance.
+  `kit { action: 'detach', name, kind? }` -> `{ name }` turns a linked copy into an editable local item. Give `kind`
+  when a color and a component share the name.
+  `style:<name>` and a component's ordinary name use the design's own item first, then the kit.
+  Use `style:kit/<name>` or `component: 'kit/<name>'` to request the kit's item explicitly.
+  `gdocs design kit <file>` marks the project's kit, `--list` lists it from any design, and `--off` clears the mark.
 - `svg { svg, name?, asOne?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning
   it (`removed` says what went). A clip path that covers everything it clips is dropped. `asOne: true` places all of it
   as one SVG layer the size of its view box instead, for SVG too big to turn into layers ("This SVG is too large to
@@ -158,9 +210,11 @@ edit, or a whole `apply` batch, is one undo step.
 - `apply { ops }` -> `{ results }`: up to 1,000 ops in order as one step; the first failure stops it with
   "op <n>: <message>" and changes nothing
 
-## comments (any kind; through `gdocs comments | comment | reply | resolve | listen`, not `gdocs op`)
+## comments (any kind; through `gdocs comments | comment | reply | resolve | listen | comment-image`)
 Threads are `{ id, author, by: "user" | "agent", text, quote?, resolved?, replies: [...] }`. `gdocs listen <file>` streams
 the person's events as JSON lines with `--json`: `comment`, `reply`, `resolved`, `deleted`, and `edit` (`{ line, removed[], added[] }`).
+Comments and replies with screenshots include `images: [{ id, type, size }]`. Save a screenshot separately with
+`gdocs comment-image <file> <screenshot-id> --out <path>`.
 
 ## pdf
 Pages are 1-based. Coordinates in points from the top-left of the page.

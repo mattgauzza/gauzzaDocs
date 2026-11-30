@@ -35,6 +35,7 @@ export function Home(props: {
   }
   const loadProjects = useCallback(() => api.projectsList().then(setProjects, () => setProjects([])), [])
   useEffect(() => void loadProjects(), [props.refreshKey])
+  useEffect(() => api.onKitChanged(() => void loadProjects()), [loadProjects])
   const project = projects?.find(p => p.path === sel)
   const [view, setView] = useState<'list' | 'grid'>('list')
 

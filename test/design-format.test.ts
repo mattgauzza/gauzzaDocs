@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
+import { buildSync } from 'esbuild'
 import JSZip from 'jszip'
 import { assetName, designZipBytes, readDesignThumbnail, readDesignZip, scanZipEntries, zipLoads } from '../src/core/formats/design'
 import { fontsFor } from '../src/shared/design/fonts'
@@ -271,7 +274,7 @@ test('validateDesign keeps what a later release wrote: it round-trips through re
   // know on a layer, a run, a paint, an override, the artboard and the design itself
   const d: any = JSON.parse(JSON.stringify(newDesign('instagram')))
   d.future = { x: 1 }
-  d.kit = { kitId: 'brand', items: [{ itemId: 'logo', name: 'Logo', copy: { layers: [1, 2] }, later: true }] }
+  d.kit = { kitId: 'brand', items: [{ itemId: 'logo', name: 'Logo', kind: 'component', local: 'comp', copy: { layers: [1, 2] }, later: true }] }
   d.thumbnailStale = true
   d.components = [{ id: 'comp', name: 'Card', future: 'c', root: { ...base, id: 'croot', name: 'Card', type: 'group', children: [{ ...base, id: 'ct', name: 'Label', type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: 'x', font, size: 12 }] }] } }]
   const board = d.artboards[0]
@@ -282,7 +285,7 @@ test('validateDesign keeps what a later release wrote: it round-trips through re
     rrect('r1', 'Box', {
       future: { x: 1 },
       fill: { type: 'linear', angle: 30, stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff', midpoint: 0.4 }], interpolation: 'oklab' },
-      timing: { start: 0.5, end: 3, in: 'rise', out: 'fade', tracks: [{ prop: 'opacity', keys: [[0, 0], [0.5, 1]], ease: 'out' }], text: { effect: 'word-swap', hold: 1.2 } }
+      timing: { start: 0.5, end: 3, in: 'rise', out: 'fade', tracks: [{ prop: 'opacity', keys: [{ at: 0, value: 0, ease: 'out' }, { at: 0.5, value: 1 }], future: true }], text: { by: 'word', effect: 'word-swap', hold: 1.2, future: true } }
     }),
     { ...base, id: 'i1', name: 'Card 1', type: 'instance', component: 'comp', overrides: { ct: { text: 'Hi', future: 'o' } } },
     { ...base, id: 't1', name: 'T', type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: 'a', font: { ...font, axes: { wdth: 90 } }, size: 12, effect: 'glow' }] }
@@ -826,6 +829,7 @@ test('a save refuses what reading would repair or refuse, in reading\'s own word
 const KNOWN_020 = (JSON.parse(fs.readFileSync('test/fixtures/known-0.2.0.json', 'utf8')) as { known: Record<string, string[]> }).known
 /** Each key a task of Amendment 1 adds, with the kind of object it's on. Each later task adds its own. */
 const NEW_KEYS: [kind: string, key: string][] = [
+  ['design', 'brushes'], ['path', 'brush'], ['path', 'pressure'],
   ['rect', 'radii'],
   // border alignment, caps and joins (Task 12b)
   ...(['rect', 'ellipse', 'line', 'path'] as const).flatMap(kind => (['strokeAlign', 'cap', 'join'] as const).map((key): [string, string] => [kind, key])),
@@ -851,7 +855,11 @@ const NEW_KEYS: [kind: string, key: string][] = [
   // a path part's data on an instance, a diagram node's icon (Task 16, R9)
   ['override', 'd'],
   // the component a diagram's nodes with an icon draw (Ruling 29)
-  ['diagram', 'iconComponent']
+  ['diagram', 'iconComponent'],
+  ['group', 'maskMode'],
+  ['group', 'maskInvert'],
+  ['timing', 'inLength'], ['timing', 'outLength'], ['timing', 'tracks'], ['timing', 'text'],
+  ['colorStyle', 'id'], ['textStyle', 'id'], ['kit', 'items']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -1112,4 +1120,332 @@ test('validateDesign keeps text along a path, and drops one whose data is not te
   assert.equal(box.l.mode, 'point')
   assert.ok(box.notes.some(n => /point text/.test(n)), box.notes.join('; '))
   assert.equal(read('M0 0').l.onPath, undefined)
+})
+
+test('reading a soft mask keeps supported settings and drops settings that cannot apply', () => {
+  const read = (props: Record<string, unknown>) => {
+    const notes: string[] = []
+    const [g] = validateDesign(rawDesign([{ ...base, id: 'g', name: 'G', type: 'group', children: [], ...props }]), notes).artboards[0].layers
+    assert.equal(g.type, 'group')
+    return { g, notes }
+  }
+  const good = read({ clip: true, maskMode: 'luminance', maskInvert: false })
+  assert.equal(good.g.maskMode, 'luminance')
+  assert.equal(good.g.maskInvert, false)
+  assert.deepEqual(good.notes, [])
+  const bad = read({ clip: true, maskMode: 'blur', maskInvert: true })
+  assert.ok(!('maskMode' in bad.g) && !('maskInvert' in bad.g))
+  assert.ok(bad.notes.some(n => /maskMode.*dropped/.test(n)))
+  assert.ok(bad.notes.some(n => /mask invert.*dropped/.test(n)))
+  const unclipped = read({ clip: false, maskMode: 'alpha', maskInvert: true })
+  assert.ok(!('maskMode' in unclipped.g) && !('maskInvert' in unclipped.g))
+  assert.ok(unclipped.notes.some(n => n.includes("a mask mode on a group that doesn't mask (dropped)")))
+  assert.ok(unclipped.notes.some(n => /mask invert.*dropped/.test(n)))
+  const invertOnly = read({ clip: true, maskInvert: true })
+  assert.ok(!('maskInvert' in invertOnly.g))
+  assert.ok(invertOnly.notes.some(n => /mask invert.*dropped/.test(n)))
+})
+
+/** Run the real unknown-field copier with the 0.2.0 key lists and without the newer field readers under test. */
+function legacyValidator(): typeof validateDesign {
+  const file = 'src/shared/design/validate.ts'
+  const source = fs.readFileSync(file, 'utf8')
+    .replace(/const KNOWN: [\s\S]*?\r?\nconst NONE/, `const KNOWN = Object.fromEntries(Object.entries(${JSON.stringify(KNOWN_020)}).map(([k, v]) => [k, new Set(v)]))\nconst NONE`)
+    .replace(/(r\.optBool\(out, 'clip'\))[\s\S]*?(\r?\n +break)/, '$1$2')
+    .replace(/^ +readAnimationTiming\(out, r\)\r?\n/gm, '')
+    .replace(/^ +readBrush(?:es|Stroke)\(.*\)\r?\n/gm, '')
+  const { outputFiles: [bundle] } = buildSync({
+    stdin: { contents: source, loader: 'ts', resolveDir: 'src/shared/design', sourcefile: file },
+    bundle: true, write: false, platform: 'node', packages: 'external', format: 'cjs'
+  })
+  const legacy = { exports: {} as { validateDesign: typeof validateDesign } }
+  runInNewContext(bundle.text, { module: legacy, require: createRequire(import.meta.url), Buffer, TextEncoder, TextDecoder })
+  return legacy.exports.validateDesign
+}
+
+test('an older validator keeps both soft mask keys through a save as unknown group fields', () => {
+  const input = rawDesign([{ ...base, id: 'g', name: 'G', type: 'group', children: [], clip: true, maskMode: 'alpha', maskInvert: true }])
+  const written = JSON.stringify(legacyValidator()(validateDesign(input)))
+  const notes: string[] = []
+  const [g] = validateDesign(JSON.parse(written), notes).artboards[0].layers
+  assert.match(written, /"maskMode":"alpha"/)
+  assert.match(written, /"maskInvert":true/)
+  assert.equal(g.type, 'group')
+  assert.equal(g.maskMode, 'alpha')
+  assert.equal(g.maskInvert, true)
+  assert.deepEqual(notes, [])
+})
+
+
+const brushFixture = { id: 'taper', name: 'Taper', kind: 'taper' as const, taper: { start: 0.2, end: 0.2, min: 0.1 } }
+const brushPath = { ...base, id: 'p1', name: 'Stroke', type: 'path' as const, d: 'M0 0L10 10', brush: 'taper', pressure: [0, 1] }
+
+test('brush definitions and pressure round trip through a design zip', async () => {
+  const design = newDesign('x')
+  design.brushes = [brushFixture]
+  design.artboards[0].layers = [brushPath]
+  assert.deepEqual((await readDesignZip(await designZipBytes({ design, assets: {} }))).design, design)
+})
+
+test('the reader keeps a missing brush reference and renders the plain stroke without a note', async () => {
+  const design = newDesign('x')
+  design.artboards[0].layers = [{ ...brushPath, stroke: { type: 'color', color: '#000000' }, strokeWidth: 2 }]
+  const notes: string[] = []
+  const read = validateDesign(design, notes)
+  assert.deepEqual(read, design)
+  assert.deepEqual(notes, [])
+  const fonts = await fontsFor(read, {}, async () => liberation, liberation)
+  const draw = () => designToSvg(read, read.artboards[0].id, { mode: 'export', assets: {}, fonts })
+  const svg = draw()
+  const [path] = read.artboards[0].layers
+  assert.equal(path.type, 'path')
+  delete path.brush
+  assert.equal(draw(), svg)
+})
+
+test('brush count and pressure limits are reported by reading and saving', () => {
+  const design = newDesign('x')
+  design.brushes = Array.from({ length: 1001 }, (_, i) => ({ ...brushFixture, id: 'brush-' + i }))
+  assert.equal(pastLimit(design)?.message, 'A design can have at most 1,000 brushes.')
+  const notes: string[] = []
+  assert.equal(validateDesign(design, notes).brushes?.length, 1000)
+  assert.ok(notes.includes('A design can have at most 1,000 brushes.'))
+
+  delete design.brushes
+  design.artboards[0].layers = [{ ...brushPath, pressure: Array(300).fill(0.5) }]
+  assert.equal(pastLimit(design)?.message, 'A stroke can have at most 256 pressure samples.')
+  const pressureNotes: string[] = []
+  const [path] = validateDesign(design, pressureNotes).artboards[0].layers
+  assert.equal(path.type, 'path')
+  assert.deepEqual(path.pressure, Array(256).fill(0.5))
+  assert.ok(pressureNotes.includes('A stroke can have at most 256 pressure samples.'))
+})
+
+
+test('an older validator keeps brush definitions, references and pressure through a save', () => {
+  const design = newDesign('x')
+  const brush = { ...brushFixture, taper: { ...brushFixture.taper, futureTaperOption: true }, futureBrushOption: 7 }
+  design.brushes = [brush]
+  design.artboards[0].layers = [brushPath]
+  const written = JSON.stringify(legacyValidator()(design))
+  const notes: string[] = []
+  const read = validateDesign(JSON.parse(written), notes)
+  assert.deepEqual(read.brushes, [brush])
+  assert.deepEqual(read.artboards[0].layers, [brushPath])
+  assert.deepEqual(notes, [])
+})
+
+
+test('reading a reserved brush id clears the stroke and drops its inaccessible definition', () => {
+  const design = newDesign('x')
+  design.brushes = [{ ...brushFixture, id: 'none' }, brushFixture]
+  design.artboards[0].layers = [{ ...brushPath, brush: 'none' }]
+  const notes: string[] = []
+  const read = validateDesign(design, notes)
+  assert.deepEqual(read.brushes, [brushFixture])
+  const [path] = read.artboards[0].layers
+  assert.equal(path.type, 'path')
+  assert.equal(path.brush, undefined)
+  assert.equal(path.pressure, undefined)
+  assert.ok(notes.some(note => note.includes('reserved')))
+})
+
+test('the older validator shares its 8 MiB unknown-field budget with the brush list', () => {
+  const design = newDesign('x')
+  // Both unknown fields are small enough to fit alone. The older reader sees layers before the design's brush list.
+  const nearlyFull = 'x'.repeat(4 * 1024 * 1024)
+  const path = { ...base, id: 'p1', name: 'Stroke', type: 'path' as const, d: 'M0 0L10 10' }
+  const first = { ...path, futureA: nearlyFull }
+  const second = { ...path, id: 'p2', futureB: nearlyFull.slice(0, -40) }
+  design.artboards[0].layers = [first, second]
+  design.brushes = [brushFixture]
+  const legacy = legacyValidator()
+  assert.deepEqual(legacy({ ...design, artboards: newDesign('x').artboards }).brushes, [brushFixture])
+  const read = legacy(design)
+  assert.equal(Object.hasOwn(read.artboards[0].layers[1], 'futureB'), true)
+  assert.equal(read.brushes, undefined)
+})
+
+const allTiming = {
+  start: 1, end: 3, in: 'sparkle', out: 'fade', inLength: 0.5, outLength: 0.25,
+  tracks: [
+    { prop: 'x', keys: [{ at: 1, value: -5, ease: 'linear' }, { at: 2, value: 10 }] },
+    { prop: 'fill', keys: [{ at: 1, value: '#abc', ease: 'step' }] }
+  ],
+  text: { by: 'word', effect: 'rise', stagger: 0.1, length: 0.4, hold: 0.8 }
+}
+
+test('animation timing round-trips through the current and 0.2.0 key lists', async () => {
+  const initial = validateDesign(rawDesign([rrect('r')]))
+  const result = await applyDesignOp({ design: initial, assets: {} }, { op: 'set', layer: 'r', props: { timing: allTiming } })
+  assert.ok(result.file)
+  const { design } = result.file
+  assert.deepEqual(design.artboards[0].layers[0].timing, allTiming)
+
+  const file = await readDesignZip(await designZipBytes({ design, assets: {} }))
+  assert.equal(file.notes, undefined)
+  assert.deepEqual(file.design, design)
+  const legacy = JSON.parse(JSON.stringify(legacyValidator()(file.design)))
+  assert.deepEqual(legacy.artboards[0].layers[0].timing, allTiming)
+  const notes: string[] = []
+  assert.deepEqual(validateDesign(legacy, notes), design)
+  assert.deepEqual(notes, [])
+})
+
+test('brand kit links and permanent style ids survive current and 0.2.0 readers', async () => {
+  const design: Design = newDesign('instagram')
+  design.components = [{ id: 'copy', name: 'kit/Card', root: { ...base, id: 'root', name: 'Card', type: 'group', children: [rect('localRect', 'Box')] } }]
+  design.styles = {
+    colors: [{ id: 'color1', name: 'kit/Brand', color: '#1a73e8' }],
+    text: [{ id: 'text1', name: 'Heading', run: { font, size: 42 } }]
+  }
+  design.kit = { kitId: 'brand', items: [
+    { kind: 'color', itemId: 'Brand Color', name: 'Brand' },
+    { kind: 'component', itemId: 'card1', name: 'Card', local: 'copy', ids: { rect: 'localRect' } }
+  ] }
+  const read = await readDesignZip(await designZipBytes({ design, assets: {} }))
+  assert.deepEqual(read.design, design)
+  assert.equal(read.notes, undefined)
+  const legacy = JSON.parse(JSON.stringify(legacyValidator()(read.design)))
+  const notes: string[] = []
+  assert.deepEqual(validateDesign(legacy, notes), design)
+  assert.deepEqual(notes, [])
+})
+
+test('reading drops malformed kit items and invalid or duplicate style ids with notes', () => {
+  const input = {
+    ...newDesign('instagram'),
+    styles: {
+      colors: [{ id: 'first', name: 'Brand', color: '#1a73e8' }, { id: 'bad id', name: 'Accent', color: '#aa3355' }],
+      text: [{ id: 'first', name: 'Body', run: { font, size: 18 } }]
+    },
+    kit: { kitId: 'brand', items: [
+      { kind: 'font', itemId: 'heading', name: 'Heading' },
+      { kind: 'color', itemId: 42, name: 'Accent' },
+      { kind: 'color', itemId: 'missing-name' },
+      { kind: 'component', itemId: 'card1', name: 'Card', local: 'missing' },
+      { kind: 'color', itemId: 'Brand', name: 'Brand', ids: { good: 'layer1', bad: 'not an id', number: 42 } }
+    ] }
+  }
+  const notes: string[] = []
+  const design = validateDesign(input, notes)
+  assert.deepEqual(design.kit?.items, [{ kind: 'color', itemId: 'Brand', name: 'Brand', ids: { good: 'layer1' } }])
+  assert.deepEqual(design.styles.colors.map(s => s.id), ['first', undefined])
+  assert.equal(design.styles.text[0].id, undefined)
+  assert.match(notes.join('\n'), /brand kit item.*dropped/)
+  assert.match(notes.join('\n'), /style id.*not valid.*dropped/)
+  assert.match(notes.join('\n'), /duplicate style id.*dropped/)
+})
+
+test('reading caps the brand kit at 10,000 items', () => {
+  const notes: string[] = []
+  const items = Array.from({ length: 10_001 }, (_, i) => ({ kind: 'color', itemId: `color${i}`, name: `Color ${i}` }))
+  const design = validateDesign({ ...newDesign('instagram'), kit: { kitId: 'brand', items } }, notes)
+  assert.deepEqual(design.kit?.items, items.slice(0, 10_000))
+  assert.match(notes.join('\n'), /10,000/)
+})
+
+test('reading repairs invalid animation timing and the set op refuses those values', async () => {
+  const notes: string[] = []
+  const input = {
+    inLength: 0, outLength: 75,
+    tracks: [
+      { prop: 'skew', keys: [] },
+      { prop: 'x', keys: [{ at: 900, value: 2e7, ease: 'bounce' }, { at: -1, value: -2e7 }, { at: 2 }] },
+      { prop: 'x', keys: [] },
+      { prop: 'y', keys: 'bad' },
+      { prop: 'scale', keys: [{ at: 0, value: 110 }] },
+      { prop: 'rotation', keys: [{ at: 0, value: -1e6 }] },
+      { prop: 'opacity', keys: [{ at: 0, value: -1 }] },
+      { prop: 'fill', keys: [{ at: 0, value: 'red' }, { at: 1, value: '#12345678' }] }
+    ],
+    text: { by: 'sentence', effect: 'fade' }
+  }
+  const raw = rawDesign([rrect('r', 'R', { timing: input })])
+  raw.artboards[0].animation = { duration: 900, fps: 30, loop: false }
+  const design = validateDesign(raw, notes)
+  assert.equal(design.artboards[0].animation?.duration, 600)
+  assert.deepEqual(design.artboards[0].layers[0].timing, {
+    inLength: 0.01, outLength: 60,
+    tracks: [
+      { prop: 'x', keys: [{ at: 0, value: -1e7 }, { at: 600, value: 1e7 }] },
+      { prop: 'scale', keys: [{ at: 0, value: 100 }] },
+      { prop: 'rotation', keys: [{ at: 0, value: -1e5 }] },
+      { prop: 'opacity', keys: [{ at: 0, value: 0 }] },
+      { prop: 'fill', keys: [{ at: 1, value: '#12345678' }] }
+    ]
+  })
+  for (const problem of [/duration/, /track.*property/, /duplicate.*track/, /sorted/, /ease/, /text effect/]) {
+    assert.ok(notes.some(note => problem.test(note)), String(problem))
+  }
+  const original = design.artboards[0].layers[0].timing
+  for (const timing of [
+    { tracks: [input.tracks[0]] }, { tracks: [input.tracks[1]] }, { tracks: [input.tracks[2], input.tracks[2]] },
+    { tracks: [{ prop: 'x', keys: [{ at: 2, value: 1 }, { at: 1, value: 0 }] }] },
+    { inLength: 0 }, { out: 5 }, { text: input.text },
+    { text: { by: 'line', effect: 'typewriter', stagger: 11 } }
+  ]) {
+    await assert.rejects(applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'r', props: { timing } }))
+    assert.deepEqual(design.artboards[0].layers[0].timing, original)
+  }
+  assert.deepEqual(validateDesign(rawDesign([rrect('r', 'R', { timing: {
+    text: { by: 'letter', effect: 'pop', stagger: 15, length: -1, hold: 0 }
+  } })])).artboards[0].layers[0].timing?.text, { by: 'letter', effect: 'pop', stagger: 10, length: 0, hold: 0.05 })
+})
+
+test('animation keyframe limits apply per track in the reader, saver and ops', async () => {
+  const keys = Array.from({ length: 1200 }, (_, i) => ({ at: i / 2, value: i }))
+  const raw = rawDesign([rrect('r', 'R', { timing: { tracks: [{ prop: 'x', keys }] } })])
+  const notes: string[] = []
+  const design = validateDesign(raw, notes)
+  assert.deepEqual(design.artboards[0].layers[0].timing?.tracks?.[0].keys, keys.slice(0, 1000))
+  const message = 'A track can have at most 1,000 keyframes.'
+  assert.ok(notes.includes(message))
+  raw.artboards[0].layers[0].timing.tracks[0].keys = keys.slice(0, 1001)
+  assert.equal(pastLimit(raw)?.message, message)
+  await assert.rejects(() => designZipBytes({ design: raw, assets: {} }), /A track can have at most 1,000 keyframes/)
+  const timing = raw.artboards[0].layers[0].timing
+  await assert.rejects(applyDesignOp({ design, assets: {} }, { op: 'set', layer: 'r', props: { timing } }), { message })
+  timing.tracks[0].keys.pop()
+  timing.tracks.push({ prop: 'y', keys: timing.tracks[0].keys })
+  assert.equal(pastLimit(raw), null)
+})
+
+test('direct ZIP saving rejects malformed timing in artboards and component roots', async () => {
+  const bad: [unknown, RegExp][] = [
+    [null, /timing that was not well formed/],
+    [{ start: -1 }, /start outside/],
+    [{ start: 3, end: 2 }, /ended before it started/],
+    [{ in: 1 }, /in that was not text/],
+    [{ inLength: 0 }, /inLength outside/],
+    [{ outLength: 61 }, /outLength outside/],
+    [{ tracks: {} }, /tracks that were not a list/],
+    [{ tracks: [{ prop: 'toString', keys: [] }] }, /unknown property/],
+    [{ tracks: [{ prop: 'opacity', keys: [{ at: 0, value: 2 }] }] }, /value outside/],
+    [{ tracks: [{ prop: 'fill', keys: [{ at: 0, value: 'red' }] }] }, /invalid fill color/],
+    [{ tracks: [{ prop: 'x', keys: [{ at: 0, value: 1, ease: 'bounce' }] }] }, /unknown keyframe ease/],
+    [{ tracks: [{ prop: 'x', keys: [{ at: 2, value: 1 }, { at: 1, value: 2 }] }] }, /keyframes out of order/],
+    [{ text: { by: 'word', effect: 'flip' } }, /invalid text effect/],
+    [{ text: { by: 'letter', effect: 'fade', hold: 0 } }, /hold outside/]
+  ]
+  for (const [timing, error] of bad) {
+    const raw = rawDesign([rrect('r', 'R', { timing })])
+    await assert.rejects(() => designZipBytes({ design: raw, assets: {} }), e =>
+      e instanceof Error && /Layer r/.test(e.message) && error.test(e.message), JSON.stringify(timing))
+  }
+  const root = { ...base, id: 'root', name: 'C', type: 'group', children: [], timing: { tracks: [null] } }
+  const component = rawDesign([], { components: [{ id: 'c', name: 'C', root }] })
+  await assert.rejects(() => designZipBytes({ design: component, assets: {} }), /Layer root.*unknown property/)
+})
+
+test('the ZIP save timing check leaves unknown extension carry limits to the reader', async () => {
+  const future = JSON.parse('['.repeat(34) + '0' + ']'.repeat(34))
+  const timing = { ...allTiming, tracks: [{ prop: 'x', keys: [{ at: 0, value: 1, future }] }] }
+  const raw = rawDesign([rrect('r', 'R', { timing })])
+  const bytes = await designZipBytes({ design: raw, assets: {} })
+  const zip = await JSZip.loadAsync(bytes)
+  assert.deepEqual(JSON.parse(await zip.files['design.json'].async('string')).artboards[0].layers[0].timing, timing)
+  const file = await readDesignZip(bytes)
+  assert.ok(file.notes?.some(note => /field this release doesn't know/.test(note)))
+  assert.deepEqual(file.design.artboards[0].layers[0].timing?.tracks?.[0].keys, [{ at: 0, value: 1 }])
 })

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { fin } from '../../../shared/design/geometry'
+import { walk } from '../../../shared/design/model'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
-import { contains, locate } from '../../../shared/ops/designLayers'
+import { BLENDS, contains, locate } from '../../../shared/ops/designLayers'
 import type { Sel } from './Canvas'
+import { groupTargets, layerDragSource, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, sharedValue, type LayerDropTarget, type LayerRow } from './layerRows'
 
 /** 24px glyphs: filled ones (eye, lock, caret) and outlined ones for each layer type. */
 const FILLED: Record<string, string> = {
@@ -23,7 +26,15 @@ const OUTLINED: Record<string, string> = {
   group: 'M3 6h7l2 2h9v11H3z',
   instance: 'M12 3l8 9-8 9-8-9z',
   connector: 'M4 17h8V7h8M17 4l3 3-3 3',
-  svg: 'M9 7l-5 5 5 5M15 7l5 5-5 5'
+  svg: 'M9 7l-5 5 5 5M15 7l5 5-5 5',
+  newLayer: 'M4 5h8l2 3h6v12H4zM8 14h8m-4-4v8',
+  groupLayers: 'M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M7 7h10v10H7z',
+  ungroup: 'M3 3h8v8H3zM13 13h8v8h-8z',
+  duplicate: 'M8 8h12v12H8zM4 16V4h12',
+  delete: 'M4 6h16m-11 0V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7',
+  up: 'M5 13l7-7 7 7m-7-7v13',
+  down: 'M5 11l7 7 7-7m-7-6v13',
+  clip: 'M3 5h13v13H3zM12 13a5 5 0 1 0 10 0 5 5 0 1 0-10 0'
 }
 export function Glyph({ name, size = 16 }: { name: string; size?: number }) {
   const filled = FILLED[name]
@@ -34,17 +45,58 @@ export function Glyph({ name, size = 16 }: { name: string; size?: number }) {
   )
 }
 
-type Zone = 'before' | 'after' | 'into'
-
 interface Props {
   design: Design
   board: Artboard
   sel: Sel
+  renaming: string | null
+  onRename(id: string | null): void
   onSelect(sel: Sel): void
+  onContextMenu(e: React.MouseEvent, target: Sel): void
   onBoard(id: string): void
   onSet(ids: string[], props: Record<string, unknown>): void
-  /** Puts a layer into `parent` (a group's id, or '' for the artboard) at `index` (0 is the back). */
-  onMove(id: string, parent: string, index: number): void
+  onSetMany(ids: string[], props: Record<string, unknown>): void
+  onMove(id: string, target: LayerDropTarget | null, open: Set<string>): void
+  onNewLayer(): void
+  onGroup(): void
+  onUngroup(): void
+  onMask(): void
+  onDuplicate(): void
+  onDelete(): void
+  onMoveRows(to: 'forward' | 'backward'): void
+}
+
+function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onCommit(value: number): void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const percent = typeof value === 'number' ? String(Number((value * 100).toPrecision(15))) : ''
+  return (
+    <label>
+      <span>Opacity</span>
+      <input
+        type="number"
+        min={0}
+        max={100}
+        step="any"
+        disabled={value === null}
+        value={draft ?? percent}
+        placeholder={value === 'mixed' ? 'Mixed' : undefined}
+        onChange={e => setDraft(e.target.value)}
+        onBlur={() => {
+          setDraft(null)
+          const next = opacityEdit(draft, value)
+          if (next !== null) onCommit(next)
+        }}
+        onKeyDown={e => {
+          if (e.key === 'Escape') setDraft(null)
+          else if (e.key === 'Enter') {
+            e.preventDefault()
+            e.currentTarget.blur()
+          }
+        }}
+      />
+      <i>%</i>
+    </label>
+  )
 }
 
 /**
@@ -54,11 +106,19 @@ interface Props {
  */
 export function Layers(p: Props) {
   const [open, setOpen] = useState<Set<string>>(() => new Set())
-  const [renaming, setRenaming] = useState<string | null>(null)
-  const [drop, setDrop] = useState<{ id: string; zone: Zone } | null>(null)
+  const { renaming, onRename } = p
+  const [drop, setDrop] = useState<LayerDropTarget | null>(null)
   const dragging = useRef<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const ids = p.sel.board === p.board.id ? p.sel.ids : []
+  const selected: Layer[] = []
+  if (ids.length) {
+    const selectedIds = new Set(ids)
+    walk(p.board.layers, l => { if (selectedIds.has(l.id)) selected.push(l) })
+  }
+  const opacity = sharedValue(selected, l => fin(l.opacity, 1))
+  const blend = sharedValue(selected, l => l.blend ?? 'normal')
+  const selectedIds = selected.map(l => l.id)
 
   // What's selected on the canvas shows here: its groups open and its row scrolled into view.
   useEffect(() => {
@@ -86,152 +146,142 @@ export function Layers(p: Props) {
     setOpen(next)
   }
 
-  /** Where a layer sits now, or null when it's gone (an agent deleted it while it was being dragged). */
-  const where = (id: string) => {
-    try {
-      return locate(p.board, id)
-    } catch {
-      return null
-    }
-  }
-
-  /**
-   * Where the dragged layer lands: in front of (above) or behind (below) a row, or at the front inside a group. Nothing
-   * happens when either layer is gone.
-   */
-  const land = (from: string, target: Layer, zone: Zone) => {
-    let parent: string
-    let index: number
-    if (zone === 'into' && target.type === 'group') {
-      parent = target.id
-      index = target.children.length
-    } else {
-      const at = where(target.id)
-      if (!at) return
-      parent = at.parent?.id ?? ''
-      index = zone === 'before' ? at.index + 1 : at.index
-    }
-    const was = where(from)
-    if (!was) return
-    // the move takes the layer out first, so a place after it in the same list is one less
-    if ((was.parent?.id ?? '') === parent) {
-      if (was.index < index) index--
-      if (was.index === index) return
-    }
-    p.onMove(from, parent, index)
-  }
-
-  const zoneOf = (e: React.DragEvent, l: Layer): Zone | null => {
-    const from = dragging.current
-    if (!from || from === l.id) return null
-    const src = where(from)
-    // a group can't go inside itself
-    if (!src || contains(src.list[src.index], l.id)) return null
+  const zoneOf = (e: React.DragEvent, row: LayerRow, next: LayerRow | undefined) => {
+    const src = layerDragSource(p.board, dragging.current)
+    // A group can't go inside itself.
+    if (!src || contains(src.list[src.index], row.layer.id)) return null
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const f = (e.clientY - r.top) / r.height
-    if (l.type === 'group' && ((f > 0.25 && f < 0.75) || (f >= 0.75 && open.has(l.id)))) return 'into'
-    return f < 0.5 ? 'before' : 'after'
+    return rowDropZone(row, next, open, (e.clientY - r.top) / r.height)
   }
 
-  const row = (l: Layer, depth: number, parent: string | null, dim: boolean): React.ReactNode => {
+  const rows = layerRows(p.board, open)
+  const hidden = new Set<string>()
+  const renderRow = (row: LayerRow, next: LayerRow | undefined) => {
+    const { layer: l, depth, parent, role } = row
     const on = ids.includes(l.id)
     const group = l.type === 'group'
     const expanded = group && open.has(l.id)
-    const hiddenHere = dim || !l.visible
+    const hiddenHere = !l.visible || (parent !== null && hidden.has(parent))
+    if (hiddenHere) hidden.add(l.id)
+    const clipLabel = role === 'mask' ? 'Mask' : role === 'masked' ? 'Masked group' : null
+    const flags = rowFlags(l)
     const mark = drop?.id === l.id ? ` drop-${drop.zone}` : ''
     return (
-      <div key={l.id}>
-        <div
-          className={`de-layer${on ? ' on' : ''}${hiddenHere ? ' dim' : ''}${p.sel.scope === l.id ? ' scope' : ''}${mark}`}
-          style={{ paddingLeft: 6 + depth * 14 }}
-          draggable={renaming !== l.id}
-          onClick={e => pick(e, l, parent)}
-          onDoubleClick={() => setRenaming(l.id)}
-          onDragStart={e => {
-            dragging.current = l.id
-            e.dataTransfer.effectAllowed = 'move'
-            e.dataTransfer.setData('text/plain', l.name)
-          }}
-          onDragEnd={() => {
-            dragging.current = null
-            setDrop(null)
-          }}
-          onDragOver={e => {
-            const zone = zoneOf(e, l)
-            if (!zone) return
-            e.preventDefault()
-            e.stopPropagation()
-            if (drop?.id !== l.id || drop.zone !== zone) setDrop({ id: l.id, zone })
-          }}
-          onDrop={e => {
-            const zone = zoneOf(e, l)
-            const from = dragging.current
-            e.preventDefault()
-            e.stopPropagation()
-            setDrop(null)
-            if (zone && from) land(from, l, zone)
-          }}
-        >
-          {group ? (
-            <button
-              className={`de-caret${expanded ? ' open' : ''}`}
-              title={expanded ? 'Collapse' : 'Expand'}
-              onClick={e => (e.stopPropagation(), toggle(l.id))}
-            >
-              <Glyph name="caret" />
-            </button>
-          ) : (
-            <span className="de-caret" />
-          )}
-          <span className="de-type">
-            <Glyph name={l.type} />
+      <div key={l.id}
+        className={`de-layer${on ? ' on' : ''}${hiddenHere ? ' dim' : ''}${p.sel.scope === l.id ? ' scope' : ''}${mark}`}
+        style={{ paddingLeft: 6 + depth * 14 }}
+        draggable={renaming !== l.id && role !== 'mask'}
+        onClick={e => pick(e, l, parent)}
+        onDoubleClick={() => onRename(l.id)}
+        onMouseDown={e => {
+          if (e.button === 2 && !(e.target as Element).closest('input')) e.preventDefault()
+        }}
+        onContextMenu={e => {
+          if ((e.target as Element).closest('input')) return
+          p.onContextMenu(e, on ? p.sel : { board: p.board.id, ids: [l.id], scope: parent })
+        }}
+        onDragStart={e => {
+          dragging.current = l.id
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/plain', l.name)
+        }}
+        onDragEnd={() => {
+          dragging.current = null
+          setDrop(null)
+        }}
+        onDragOver={e => {
+          const zone = zoneOf(e, row, next)
+          e.stopPropagation()
+          if (!zone) {
+            if (drop) setDrop(null)
+            return
+          }
+          e.preventDefault()
+          if (drop?.id !== l.id || drop.zone !== zone) setDrop({ id: l.id, zone })
+        }}
+        onDrop={e => {
+          const zone = zoneOf(e, row, next)
+          const from = dragging.current
+          e.preventDefault()
+          e.stopPropagation()
+          setDrop(null)
+          if (zone && from) p.onMove(from, { id: l.id, zone }, open)
+        }}
+      >
+        {group ? (
+          <button
+            className={`de-caret${expanded ? ' open' : ''}`}
+            title={expanded ? 'Collapse' : 'Expand'}
+            onClick={e => (e.stopPropagation(), toggle(l.id))}
+          >
+            <Glyph name="caret" />
+          </button>
+        ) : (
+          <span className="de-caret" />
+        )}
+        <span className="de-type">
+          <Glyph name={l.type} />
+        </span>
+        {clipLabel && (
+          <span className="de-layer-clip" title={clipLabel} role="img" aria-label={clipLabel}>
+            <Glyph name="clip" />
           </span>
-          {renaming === l.id ? (
-            <input
-              className="de-rename"
-              autoFocus
-              defaultValue={l.name}
-              onClick={e => e.stopPropagation()}
-              onFocus={e => e.target.select()}
-              onKeyDown={e => {
-                if (e.key === 'Enter') e.currentTarget.blur()
-                else if (e.key === 'Escape') {
-                  e.currentTarget.value = l.name
-                  e.currentTarget.blur()
-                }
-              }}
-              onBlur={e => {
-                const name = e.target.value.trim()
-                setRenaming(null)
-                if (name && name !== l.name) p.onSet([l.id], { name })
-              }}
-            />
-          ) : (
-            <span className="de-layer-name" title={l.name}>
-              {l.name || l.type}
-            </span>
-          )}
-          <button
-            className={`de-toggle${l.visible ? '' : ' set'}`}
-            title={l.visible ? 'Hide' : 'Show'}
-            onClick={e => (e.stopPropagation(), p.onSet([l.id], { visible: !l.visible }))}
-          >
-            <Glyph name={l.visible ? 'eye' : 'eyeOff'} />
-          </button>
-          <button
-            className={`de-toggle${l.locked ? ' set' : ''}`}
-            title={l.locked ? 'Unlock' : 'Lock'}
-            onClick={e => (e.stopPropagation(), p.onSet([l.id], { locked: !l.locked }))}
-          >
-            <Glyph name={l.locked ? 'lock' : 'unlock'} />
-          </button>
-        </div>
-        {expanded && [...l.children].reverse().map(k => row(k, depth + 1, l.id, hiddenHere))}
+        )}
+        {renaming === l.id ? (
+          <input
+            className="de-rename"
+            autoFocus
+            defaultValue={l.name}
+            onClick={e => e.stopPropagation()}
+            onFocus={e => e.target.select()}
+            onKeyDown={e => {
+              if (e.key === 'Enter') e.currentTarget.blur()
+              else if (e.key === 'Escape') {
+                e.currentTarget.value = l.name
+                e.currentTarget.blur()
+              }
+            }}
+            onBlur={e => {
+              const name = e.target.value.trim()
+              onRename(null)
+              if (name && name !== l.name) p.onSet([l.id], { name })
+            }}
+          />
+        ) : (
+          <span className="de-layer-name" title={l.name}>
+            {l.name || l.type}
+          </span>
+        )}
+        <button
+          className={`de-toggle ${flags.eye}`}
+          title={l.visible ? 'Hide' : 'Show'}
+          onClick={e => (e.stopPropagation(), p.onSet([l.id], { visible: !l.visible }))}
+        >
+          <Glyph name={l.visible ? 'eye' : 'eyeOff'} />
+        </button>
+        <button
+          className={`de-toggle ${flags.lock}`}
+          title={l.locked ? 'Unlock' : 'Lock'}
+          onClick={e => (e.stopPropagation(), p.onSet([l.id], { locked: !l.locked }))}
+        >
+          <Glyph name={l.locked ? 'lock' : 'unlock'} />
+        </button>
       </div>
     )
   }
 
   const boards = p.design.artboards
+  const canGroup = groupTargets(p.board, ids).length > 0
+  const buttons = [
+    { icon: 'newLayer', title: 'New layer (Ctrl+Shift+N)', run: p.onNewLayer },
+    { icon: 'groupLayers', title: 'Group (Ctrl+G)', run: p.onGroup, disabled: !canGroup },
+    { icon: 'ungroup', title: 'Ungroup (Ctrl+Shift+G)', run: p.onUngroup, disabled: !selected.some(l => l.type === 'group') },
+    { icon: 'duplicate', title: 'Duplicate in place (Ctrl+J)', run: p.onDuplicate, disabled: !selected.length },
+    { icon: 'delete', title: 'Delete', run: p.onDelete, disabled: !selected.length },
+    { icon: 'up', title: 'Move up', run: () => p.onMoveRows('forward'), disabled: !moveRowOps(p.board, ids, 'forward').length },
+    { icon: 'down', title: 'Move down', run: () => p.onMoveRows('backward'), disabled: !moveRowOps(p.board, ids, 'backward').length },
+    { icon: 'clip', title: 'Add mask', run: p.onMask, disabled: !canGroup }
+  ]
   return (
     <aside className="de-panel de-layers">
       <header>
@@ -246,12 +296,33 @@ export function Layers(p: Props) {
           </select>
         )}
       </header>
+      <div className="de-layer-controls">
+        <OpacityField
+          key={JSON.stringify([p.board.id, ...selectedIds])}
+          value={opacity}
+          onCommit={value => p.onSetMany(selectedIds, { opacity: value })}
+        />
+        <label>
+          <span>Blend</span>
+          <select
+            disabled={blend === null}
+            value={blend ?? ''}
+            onChange={e => p.onSetMany(selectedIds, { blend: e.target.value })}
+          >
+            {blend === null && <option value="" />}
+            {blend === 'mixed' && <option value="mixed" disabled>Mixed</option>}
+            {BLENDS.map(mode => (
+              <option key={mode} value={mode}>{mode[0].toUpperCase() + mode.slice(1).replace(/-/g, ' ')}</option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div
         className={`de-layer-list${drop?.id === '' ? ' drop-end' : ''}`}
         ref={listRef}
         onDragOver={e => {
           // below the last row: to the back of the artboard
-          if (!dragging.current) return
+          if (!layerDragSource(p.board, dragging.current)) return
           e.preventDefault()
           if (drop?.id !== '') setDrop({ id: '', zone: 'after' })
         }}
@@ -260,11 +331,17 @@ export function Layers(p: Props) {
           e.preventDefault()
           const from = dragging.current
           setDrop(null)
-          const was = from ? where(from) : null
-          if (from && was && (was.parent || was.index !== 0)) p.onMove(from, '', 0)
+          if (from) p.onMove(from, null, open)
         }}
       >
-        {p.board.layers.length ? [...p.board.layers].reverse().map(l => row(l, 0, null, false)) : <p className="de-empty">No layers yet</p>}
+        {p.board.layers.length ? rows.map((row, index) => renderRow(row, rows[index + 1])) : <p className="de-empty">No layers yet</p>}
+      </div>
+      <div className="de-layer-toolbar" role="group" aria-label="Layer actions">
+        {buttons.map(({ icon, title, run, disabled }) => (
+          <button key={icon} type="button" className="tb" title={title} aria-label={title} disabled={disabled} onClick={run}>
+            <Glyph name={icon} />
+          </button>
+        ))}
       </div>
     </aside>
   )

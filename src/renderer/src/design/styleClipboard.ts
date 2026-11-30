@@ -1,3 +1,4 @@
+import { KIT_PREFIX, kitColorRef, kitName } from '../../../shared/design/kit'
 import type { Design, Layer } from '../../../shared/design/types'
 import { styleProps } from '../../../shared/ops/designLayers'
 
@@ -5,18 +6,22 @@ import { styleProps } from '../../../shared/ops/designLayers'
 // by every design tab (so it's module state, not one editor's), and never on the system clipboard.
 
 interface Held {
-  /** the design it was copied from */
-  designId: string
   /** the style as it is, style references and all */
   props: Record<string, unknown>
-  /** with color styles turned into their colors, for a design that lacks those styles */
+  kitId?: string
+  linked: Map<string, string>
+  /** with named colors and definitions for pasting between designs */
   resolved: Record<string, unknown>
 }
 let held: Held | null = null
 
 /** Holds a layer's style for pasting. */
 export function copyStyle(design: Design, l: Layer): void {
-  held = { designId: design.id, props: styleProps(design, l, { resolve: false }), resolved: styleProps(design, l, { resolve: true }) }
+  held = {
+    props: styleProps(design, l, { resolve: false }), resolved: styleProps(design, l, { resolve: true }),
+    kitId: design.kit?.kitId,
+    linked: new Map(design.kit?.items.filter(i => i.kind === 'color').map(i => [kitColorRef(i), i.itemId]))
+  }
 }
 
 /**
@@ -30,9 +35,18 @@ export function styleToPaste(design: Design): Record<string, unknown> | null {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(held.props)) {
     const ref = typeof v === 'string' && v.startsWith('style:') ? v.slice(6) : null
-    if (ref === null || ref.startsWith('kit/') || names.has(ref)) out[k] = structuredClone(v)
+    const id = ref === null ? undefined : held.linked.get(ref)
+    const linked = id !== undefined && design.kit?.kitId === held.kitId
+      ? design.kit?.items.find(i => i.kind === 'color' && i.itemId === id) : undefined
+    if (linked && names.has(kitColorRef(linked))) {
+      const saved = kitColorRef(linked)
+      out[k] = saved === kitName(linked.name) ? 'style:' + saved : { type: 'style', ref: saved }
+    } else if (ref !== null && id === undefined && names.has(ref)) {
+      out[k] = ref.startsWith(KIT_PREFIX) ? { type: 'style', ref } : v
+    } else if (ref === null) out[k] = structuredClone(v)
     else if (typeof held.resolved[k] === 'string' && !(held.resolved[k] as string).startsWith('style:')) out[k] = held.resolved[k]
   }
+  if (held.resolved.brushDef) out.brush = structuredClone(held.resolved.brushDef)
   return out
 }
 

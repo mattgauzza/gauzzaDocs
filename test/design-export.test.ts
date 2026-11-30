@@ -4,8 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import {
-  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportTargets, replaceDetail, type ExportDeps
+  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportVideoDesign, exportTargets, replaceDetail, type ExportDeps
 } from '../src/core/design/export'
+import { withFfmpegFallback } from '../src/core/design/ffmpeg'
+import { FFMPEG_HELP_URL, NO_MP4 } from '../src/shared/design/mp4'
 import { insertFormat, insertFormats } from '../src/shared/design/insert'
 import { designZipBytes } from '../src/core/formats/design'
 import { runOffline } from '../src/core/ops'
@@ -678,4 +680,350 @@ test('validateDesign keeps textAsOutlines: true and reads "true" as true', () =>
   assert.equal(validateDesign({ ...raw('logo'), textAsOutlines: 7 }).textAsOutlines, undefined)
   // a design without it reads without it
   assert.ok(!('textAsOutlines' in validateDesign(raw('instagram'))))
+})
+
+test('GIF exports the animated artboard atomically at 25 fps by default', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const out = folder()
+  const p = path.join(out, 'Post.gdesign')
+  const bytes = Uint8Array.of(71, 73, 70)
+  const deps = await inMemory(file, { video: async (source, options) => {
+    assert.equal(source, p)
+    assert.equal(options.artboard, file.design.artboards[0].id)
+    assert.equal(options.fps, 25)
+    assert.equal(options.format, 'gif')
+    assert.deepEqual(fs.readdirSync(out), [])
+    return { bytes, notes: [] }
+  } })
+  const result = await exportDesign(p, { format: 'gif' }, deps)
+  assert.deepEqual(result.files, [path.join(out, 'Post.gif')])
+  assert.deepEqual(new Uint8Array(fs.readFileSync(result.files[0])), bytes)
+  assert.deepEqual(fs.readdirSync(out), ['Post.gif'])
+})
+
+test('video targets retain the artboard name when only one of several artboards is animated', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const source = path.join(out, 'Post.gdesign')
+  for (const format of ['gif', 'mp4'] as const) {
+    const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+    assert.deepEqual(await exportTargets(source, { format }, deps), [path.join(out, `Post Back.${format}`)])
+    assert.ok(deps.ops.every(op => op.op === 'export' && op.plan === true))
+    await assert.rejects(exportTargets(source, { format, artboard: file.design.artboards[0].id }, deps), /has no animation/)
+  }
+  assert.deepEqual(fs.readdirSync(out), [])
+})
+
+test('GIF rejects an invalid fps before drawing', async () => {
+  const file = { design: newDesign('96x64'), assets: {} }
+  const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+  await assert.rejects(exportDesign(path.join(folder(), 'Post.gdesign'), { format: 'gif', fps: '60' }, deps),
+    /^Error: GIF frame rate must be from 1 to 50\.$/)
+})
+
+test('video refuses a static artboard before drawing', async () => {
+  const file = { design: newDesign('96x64'), assets: {} }
+  const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+  await assert.rejects(exportDesign(path.join(folder(), 'Post.gdesign'), { format: 'gif' }, deps),
+    new Error(file.design.artboards[0].name + ' has no animation. Add some with gdocs design animate, or export a PNG.'))
+})
+
+test('video export requires the app and a file destination', async () => {
+  const file = { design: newDesign('96x64'), assets: {} }
+  const p = path.join(folder(), 'Post.gdesign')
+  await assert.rejects(exportDesign(p, { format: 'gif' }, await inMemory(file)), new Error(RENDER_NEEDS_APP))
+  const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+  await assert.rejects(exportDesign(p, { format: 'mp4', out: '-' }, deps),
+    new Error("An MP4 can't be printed here. Give --out a file or a folder."))
+})
+
+test('MP4 uses the artboard fps and reports the renderer notes', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2, fps: 30 })
+  const p = path.join(folder(), 'Post.gdesign')
+  const bytes = Uint8Array.of(0, 0, 0, 24)
+  const note = 'MP4 is drawn over white where the artboard has no background.'
+  const deps = await inMemory(file, { video: async (_source, options) => {
+    assert.equal(options.format, 'mp4')
+    assert.equal(options.fps, undefined)
+    assert.equal(options.width, 64)
+    return { bytes, notes: [note] }
+  } })
+  const result = await exportDesign(p, { format: 'mp4', fps: '25', width: '64' }, deps)
+  assert.deepEqual(result.files, [path.join(path.dirname(p), 'Post.mp4')])
+  assert.deepEqual(result.downgrades, [note])
+  assert.deepEqual(new Uint8Array(fs.readFileSync(result.files[0])), bytes)
+})
+
+test('video plans and renders every board from one snapshot even if the live design changes', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', width: 96, height: 64 },
+    { op: 'timeline', artboard: 'Back', duration: 2 }
+  )
+  const out = folder()
+  const source = path.join(out, 'Post.gdesign')
+  let live = file
+  let reads = 0
+  const renders: [string, string][] = []
+  const result = await exportVideoDesign(source, { format: 'gif' }, {
+    snapshot: async () => { reads++; return live },
+    video: async (snapshot, options) => {
+      if (!renders.length) live = { ...file, design: { ...file.design, artboards: [] } }
+      const board = snapshot.design.artboards.find(a => a.id === options.artboard)!
+      renders.push([board.id, board.name])
+      return { bytes: Uint8Array.of(renders.length), notes: [] }
+    }
+  })
+  assert.equal(reads, 1)
+  assert.deepEqual(renders, file.design.artboards.map(a => [a.id, a.name]))
+  assert.deepEqual(result.files.map(f => path.basename(f)), file.design.artboards.map(a => 'Post ' + a.name + '.gif'))
+  assert.deepEqual(result.files.map(f => fs.readFileSync(f)[0]), [1, 2])
+})
+
+test('a cancelled video export leaves existing files intact after a delayed render finally returns', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const out = folder()
+  const destination = path.join(out, 'Post.gif')
+  fs.writeFileSync(destination, 'existing')
+  const abort = new AbortController()
+  const deps = await inMemory(file, {
+    signal: abort.signal,
+    video: async () => {
+      abort.abort(new Error('Video export took too long.'))
+      await new Promise(resolve => setTimeout(resolve, 25))
+      return { bytes: Uint8Array.of(1), notes: [] }
+    }
+  })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), { format: 'gif' }, deps), /Video export took too long/)
+  assert.equal(fs.readFileSync(destination, 'utf8'), 'existing')
+  assert.deepEqual(fs.readdirSync(out), ['Post.gif'])
+})
+
+test('video download rejects a late file without replacing approved files or publishing any of its batch', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const approved = path.join(out, 'Post 96x64.gif')
+  const late = path.join(out, 'Post Back.gif')
+  fs.writeFileSync(approved, 'approved old bytes')
+  let rendered = 0
+  const deps = await inMemory(file, {
+    video: async () => ({ bytes: Uint8Array.of(++rendered), notes: [] }),
+    finishVideo: async () => fs.writeFileSync(late, 'arrived during export')
+  })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set([approved])
+  }, deps), { message: 'Post Back.gif is already there.' })
+  assert.equal(rendered, 2)
+  assert.equal(fs.readFileSync(approved, 'utf8'), 'approved old bytes')
+  assert.equal(fs.readFileSync(late, 'utf8'), 'arrived during export')
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+})
+
+test('a directory at a later target fails before any approved replacement is published', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const front = path.join(out, 'Post 96x64.gif')
+  const back = path.join(out, 'Post Back.gif')
+  fs.writeFileSync(front, 'old bytes')
+  const deps = await inMemory(file, {
+    video: async () => ({ bytes: Uint8Array.of(1), notes: [] }),
+    finishVideo: async () => fs.mkdirSync(back)
+  })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set([front, back])
+  }, deps), { message: 'Post Back.gif is a folder.' })
+  assert.equal(fs.readFileSync(front, 'utf8'), 'old bytes')
+  assert.equal(fs.statSync(back).isDirectory(), true)
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+})
+
+test('a concurrent file created after batch preflight survives exclusive publication and rolls back earlier outputs', async t => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const out = folder()
+  const first = path.join(out, 'Post 96x64.gif')
+  const late = path.join(out, 'Post Back.gif')
+  const link = fs.linkSync
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === late) {
+      assert.equal(fs.readFileSync(first)[0], 1)
+      fs.writeFileSync(late, 'created just before publication')
+    }
+    link(from, to)
+  })
+  const deps = await inMemory(file, { video: async () => ({ bytes: Uint8Array.of(1), notes: [] }) })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set()
+  }, deps), { message: 'Post Back.gif is already there.' })
+  assert.equal(fs.readFileSync(late, 'utf8'), 'created just before publication')
+  assert.deepEqual(fs.readdirSync(out), ['Post Back.gif'])
+})
+
+test('a failed replacement restores earlier approved originals and removes new outputs', async t => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'New', size: '96x64' },
+    { op: 'timeline', artboard: 'New', duration: 2 })
+  const out = folder()
+  const front = path.join(out, 'Post 96x64.gif')
+  const back = path.join(out, 'Post Back.gif')
+  const newOutput = path.join(out, 'Post New.gif')
+  fs.writeFileSync(front, 'old front')
+  fs.writeFileSync(back, 'old back')
+  const rename = fs.renameSync
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === back) {
+      assert.equal(fs.readFileSync(front)[0], 1)
+      assert.equal(fs.readFileSync(newOutput)[0], 1)
+      throw new Error('Injected publication failure')
+    }
+    rename(from, to)
+  })
+  const deps = await inMemory(file, { video: async () => ({ bytes: Uint8Array.of(1), notes: [] }) })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+    format: 'gif', replacePaths: new Set([front, back])
+  }, deps), /Injected publication failure/)
+  assert.equal(fs.readFileSync(front, 'utf8'), 'old front')
+  assert.equal(fs.readFileSync(back, 'utf8'), 'old back')
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+})
+
+test('guarded exports on filesystems without hard links use exclusive copies for outputs and backups', async t => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const deps = await inMemory(file, { video: async () => ({ bytes: Uint8Array.of(1), notes: [] }) })
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('Hard links are unsupported'), { code: process.platform === 'win32' ? 'EISDIR' : 'ENOTSUP' })
+  })
+
+  await t.test('publishes new copies and approved replacements', async () => {
+    const out = folder()
+    const front = path.join(out, 'Post 96x64.gif')
+    const back = path.join(out, 'Post Back.gif')
+    fs.writeFileSync(front, 'approved original')
+    const result = await exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set([front])
+    }, deps)
+    assert.deepEqual(result.files, [front, back])
+    assert.deepEqual(result.files.map(file => fs.readFileSync(file)[0]), [1, 1])
+    assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+  })
+
+  await t.test('preserves a late file and rolls back an earlier copied output', async t => {
+    const out = folder()
+    const back = path.join(out, 'Post Back.gif')
+    const copy = fs.copyFileSync
+    t.mock.method(fs, 'copyFileSync', (from: fs.PathLike, to: fs.PathLike, mode?: number) => {
+      assert.equal(mode, fs.constants.COPYFILE_EXCL)
+      if (to === back) fs.writeFileSync(back, 'concurrent original', { flag: 'wx' })
+      copy(from, to, mode)
+    })
+    await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set()
+    }, deps), { message: 'Post Back.gif is already there.' })
+    assert.equal(fs.readFileSync(back, 'utf8'), 'concurrent original')
+    assert.deepEqual(fs.readdirSync(out), ['Post Back.gif'])
+  })
+
+  await t.test('does not remove a copied destination that another writer replaced', async t => {
+    const out = folder()
+    const front = path.join(out, 'Post 96x64.gif')
+    const back = path.join(out, 'Post Back.gif')
+    const displaced = path.join(folder(), 'displaced.gif')
+    const copy = fs.copyFileSync
+    t.mock.method(fs, 'copyFileSync', (from: fs.PathLike, to: fs.PathLike, mode?: number) => {
+      if (to === back) {
+        fs.renameSync(front, displaced)
+        fs.writeFileSync(front, 'replacement at the first destination', { flag: 'wx' })
+        fs.writeFileSync(back, 'collision at the second destination', { flag: 'wx' })
+      }
+      copy(from, to, mode)
+    })
+    await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set()
+    }, deps), { message: 'Post Back.gif is already there.' })
+    assert.equal(fs.readFileSync(displaced)[0], 1)
+    assert.equal(fs.readFileSync(front, 'utf8'), 'replacement at the first destination')
+    assert.equal(fs.readFileSync(back, 'utf8'), 'collision at the second destination')
+    assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+  })
+
+  await t.test('restores a copied backup if a later approved replacement fails', async t => {
+    const out = folder()
+    const front = path.join(out, 'Post 96x64.gif')
+    const back = path.join(out, 'Post Back.gif')
+    fs.writeFileSync(front, 'old front')
+    fs.writeFileSync(back, 'old back')
+    const rename = fs.renameSync
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === back) throw new Error('Injected publication failure')
+      rename(from, to)
+    })
+    await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set([front, back])
+    }, deps), /Injected publication failure/)
+    assert.equal(fs.readFileSync(front, 'utf8'), 'old front')
+    assert.equal(fs.readFileSync(back, 'utf8'), 'old back')
+    assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+  })
+})
+
+for (const format of ['mp4', 'gif'] as const) {
+  test(`a native ${format} export never looks for ffmpeg`, async () => {
+    const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+    const video = withFfmpegFallback(async () => ({ bytes: Uint8Array.of(1), notes: [] }), {
+      find: () => assert.fail('should not look for ffmpeg'),
+      renderFrames: async () => assert.fail('should not render PNG frames'),
+      run: async () => assert.fail('should not run ffmpeg')
+    })
+    const result = await exportVideoDesign(path.join(folder(), 'Post.gdesign'), { format }, { snapshot: async () => file, video })
+    assert.equal(fs.readFileSync(result.files[0])[0], 1)
+    assert.deepEqual(result.downgrades, [])
+  })
+}
+
+const missingEncoder = async () => { throw Object.assign(new Error('No H.264'), { code: 'NO_H264' }) }
+
+test('MP4 export without H.264 or ffmpeg gives the README instructions', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const video = withFfmpegFallback(missingEncoder, {
+    find: () => null,
+    renderFrames: async () => assert.fail('should not render PNG frames without ffmpeg'),
+    run: async () => assert.fail('should not run ffmpeg')
+  })
+  await assert.rejects(exportVideoDesign(path.join(folder(), 'Post.gdesign'), { format: 'mp4' }, { snapshot: async () => file, video }),
+    { message: `${NO_MP4} How to add ffmpeg: ${FFMPEG_HELP_URL}` })
+})
+
+test('MP4 export without H.264 renders PNG frames through ffmpeg and reports the fallback', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const video = withFfmpegFallback(missingEncoder, {
+    find: () => 'ffmpeg',
+    renderFrames: async () => ({
+      size: { width: 96, height: 64 }, fps: 30, notes: ['Drawn over white.'],
+      frames: (async function* () { yield Uint8Array.of(1) })()
+    }),
+    run: async (_file, args) => {
+      fs.writeFileSync(args.at(-1)!, Uint8Array.of(7))
+      return { code: 0, stderr: '' }
+    }
+  })
+  const result = await exportVideoDesign(path.join(folder(), 'Post.gdesign'), { format: 'mp4' }, { snapshot: async () => file, video })
+  assert.equal(path.basename(result.files[0]), 'Post.mp4')
+  assert.equal(fs.readFileSync(result.files[0])[0], 7)
+  assert.deepEqual(result.downgrades, ['Drawn over white.', 'The MP4 was made with ffmpeg.'])
 })

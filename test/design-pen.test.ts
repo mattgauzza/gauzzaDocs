@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Point } from '../src/shared/design/geometry'
+import { parsePath, pathMeasure, pathToString, transformPath, translate } from '../src/shared/design/path'
 import { newDesign } from '../src/shared/design/model'
 import type { DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 import {
-  type Anchor, type Sub, anchorsOf, deleteAnchor, isSmooth, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, penPress, toLayerPath
+  type Anchor, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, layerPathKeeping, layerPathOf, moveAnchor, moveHandle, nearestSegment, nodeMatrix, nodePathProps, penPress, pointPress, segmentAt, selectedPointOn, toggleSmooth,
+  toLayerPath
 } from '../src/renderer/src/design/pen'
-import { apply, ownMatrix } from '../src/renderer/src/design/selection'
+import { fitPencilPath } from '../src/renderer/src/design/tools'
+import { apply, ownMatrix, placeAll } from '../src/renderer/src/design/selection'
 import { TextSessions } from '../src/renderer/src/design/textSession'
 
 // The pen's pure part: anchors with handles to path data in a layer's own box, and back; and the edits made to them.
@@ -279,4 +282,265 @@ test('a pen press on another artboard finishes the path under way and starts a n
   assert.equal(penPress(null, 'a'), 'start')
   assert.equal(penPress({ board: 'a' }, 'a'), 'add')
   assert.equal(penPress({ board: 'a' }, 'b'), 'switch')
+})
+
+const cubicAt = (p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point => {
+  const u = 1 - t
+  return [0, 1].map(k => u * u * u * p0[k] + 3 * u * u * t * p1[k] + 3 * u * t * t * p2[k] + t * t * t * p3[k]) as Point
+}
+
+test('nearestSegment finds the closest point on a segment within the tolerance', () => {
+  const subs = anchorsOf('M0 0L100 0', { x: 0, y: 0 })!
+  const hit = nearestSegment(subs, [50, 4], 6)
+  assert.ok(hit)
+  assert.equal(hit!.sub, 0)
+  assert.equal(hit!.seg, 0)
+  near(hit!.t, 0.5)
+  near(hit!.dist, 4)
+  assert.equal(nearestSegment(subs, [50, 10], 6), null)
+})
+
+test('insertAnchor splits a cubic without changing the curve', () => {
+  const sub = anchorsOf('M0 0C0 50 100 50 100 0', { x: 0, y: 0 })![0]
+  const next = insertAnchor(sub, 0, 0.5)
+  assert.equal(next.anchors.length, 3)
+  near(next.anchors[1].x, 50)
+  near(next.anchors[1].y, 37.5)
+  const [a, b, c] = next.anchors
+  for (let k = 0; k <= 20; k++) {
+    const t = k / 20
+    samePoint(cubicAt([a.x, a.y], a.out!, b.in!, [b.x, b.y], t), cubicAt([0, 0], [0, 50], [100, 50], [100, 0], t / 2))
+    samePoint(cubicAt([b.x, b.y], b.out!, c.in!, [c.x, c.y], t), cubicAt([0, 0], [0, 50], [100, 50], [100, 0], 0.5 + t / 2))
+  }
+})
+
+test('insertAnchor on the closing segment of a closed triangle keeps it closed on the same lines', () => {
+  const sub = anchorsOf('M0 0L100 0L50 100Z', { x: 0, y: 0 })![0]
+  assert.equal(sub.anchors.length, 3)
+  const next = insertAnchor(sub, 2, 0.5)
+  assert.equal(next.closed, true)
+  assert.equal(next.anchors.length, 4)
+  samePoint([next.anchors[3].x, next.anchors[3].y], [25, 50])
+  for (const a of next.anchors) assert.ok(!a.in && !a.out)
+})
+
+test('toggleSmooth makes a corner smooth along its neighbours and back to a corner', () => {
+  const sub: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 50, y: 50 }, { x: 100, y: 0 }] }
+  const smooth = toggleSmooth(sub, 1)
+  samePoint(smooth.anchors[1].in, [33.33, 50])
+  samePoint(smooth.anchors[1].out, [66.67, 50])
+  assert.equal(isSmooth(smooth.anchors[1]), true)
+  const back = toggleSmooth(smooth, 1)
+  assert.ok(!back.anchors[1].in && !back.anchors[1].out)
+  const lone = toggleSmooth({ closed: false, anchors: [{ x: 0, y: 0, out: [5, 5] }, { x: 9, y: 9 }] }, 0)
+  assert.ok(!lone.anchors[0].out)
+})
+
+test('insertAnchor at t=0.3 on an asymmetric cubic, and on a closing cubic, traces the original', () => {
+  const sub: Sub = { closed: false, anchors: [{ x: 0, y: 0, out: [10, 80] }, { x: 100, y: 20, in: [60, -30] }] }
+  const orig: Point[] = [[0, 0], [10, 80], [60, -30], [100, 20]]
+  const next = insertAnchor(sub, 0, 0.3)
+  const [a, b, c] = next.anchors
+  for (let k = 0; k <= 10; k++) {
+    const t = k / 10
+    samePoint(cubicAt([a.x, a.y], a.out!, b.in!, [b.x, b.y], t), cubicAt(orig[0], orig[1], orig[2], orig[3], t * 0.3))
+    samePoint(cubicAt([b.x, b.y], b.out!, c.in!, [c.x, c.y], t), cubicAt(orig[0], orig[1], orig[2], orig[3], 0.3 + t * 0.7))
+  }
+  const closed: Sub = { closed: true, anchors: [{ x: 0, y: 0, in: [-30, 40] }, { x: 100, y: 0 }, { x: 50, y: 60, out: [90, 90] }] }
+  const split = insertAnchor(closed, 2, 0.4)
+  assert.equal(split.anchors.length, 4)
+  assert.equal(split.closed, true)
+  const [s, m, e] = [split.anchors[2], split.anchors[3], split.anchors[0]]
+  for (let k = 0; k <= 10; k++) {
+    const t = k / 10
+    samePoint(cubicAt([s.x, s.y], s.out!, m.in!, [m.x, m.y], t), cubicAt([50, 60], [90, 90], [-30, 40], [0, 0], t * 0.4))
+    samePoint(cubicAt([m.x, m.y], m.out!, e.in!, [e.x, e.y], t), cubicAt([50, 60], [90, 90], [-30, 40], [0, 0], 0.4 + t * 0.6))
+  }
+})
+
+test('insertAnchor ignores t at the ends and a segment out of range', () => {
+  const sub = anchorsOf('M0 0L100 0', { x: 0, y: 0 })![0]
+  for (const t of [0, 1, -0.2, 1.5, NaN]) assert.equal(insertAnchor(sub, 0, t), sub)
+  assert.equal(insertAnchor(sub, 1, 0.5), sub)
+  assert.equal(insertAnchor(sub, -1, 0.5), sub)
+})
+
+test('nearestSegment on a curve, a closing segment and a second sub', () => {
+  const curve = anchorsOf('M0 0C0 50 100 50 100 0', { x: 0, y: 0 })!
+  const top = nearestSegment(curve, [50, 40], 5)
+  assert.ok(top)
+  near(top!.t, 0.5)
+  near(top!.dist, 2.5)
+  const tri = anchorsOf('M0 0L100 0L50 100Z', { x: 0, y: 0 })!
+  const closing = nearestSegment(tri, [20, 41], 3)
+  assert.ok(closing)
+  assert.equal(closing!.seg, 2)
+  const two = anchorsOf('M0 0L10 0M200 200L300 200', { x: 0, y: 0 })!
+  const second = nearestSegment(two, [250, 203], 5)
+  assert.ok(second)
+  assert.equal(second!.sub, 1)
+  assert.equal(second!.seg, 0)
+  near(second!.t, 0.5)
+})
+
+test('toggleSmooth handles are never empty, and follow uneven neighbours', () => {
+  const tri: Sub = { closed: true, anchors: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 50 }] }
+  const s = toggleSmooth(tri, 1).anchors[1]
+  assert.ok(s.in && s.out)
+  assert.ok(Math.hypot(s.in![0] - 100, s.in![1]) > 1)
+  assert.ok(Math.hypot(s.out![0] - 100, s.out![1]) > 1)
+  assert.equal(isSmooth(s), true)
+  const uneven: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 30, y: 30 }, { x: 130, y: 0 }] }
+  const u = toggleSmooth(uneven, 1).anchors[1]
+  assert.equal(isSmooth(u), true)
+  assert.ok(Math.hypot(u.out![0] - 30, u.out![1] - 30) > Math.hypot(u.in![0] - 30, u.in![1] - 30))
+})
+
+test('toggleSmooth on the end of an open sub keeps the one handle that draws, and on a closed wrap uses both neighbours', () => {
+  const open: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 90, y: 0 }, { x: 90, y: 90 }] }
+  const first = toggleSmooth(open, 0).anchors[0]
+  assert.ok(!first.in)
+  samePoint(first.out, [30, 0])
+  const last = toggleSmooth(open, 2).anchors[2]
+  assert.ok(!last.out)
+  samePoint(last.in, [90, 60])
+  assert.ok(toLayerPath(toggleSmooth(open, 0).anchors, false).d.includes('C'))
+  const ring: Sub = { closed: true, anchors: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }] }
+  const w = toggleSmooth(ring, 0).anchors[0]
+  assert.equal(isSmooth(w), true)
+  samePoint(w.out, [16.67, -16.67])
+  samePoint(w.in, [-16.67, 16.67])
+})
+
+test('point presses prefer anchors and handles over nearby segments', () => {
+  assert.equal(pointPress(true, false, false, true, false), 'toggle')
+  assert.equal(pointPress(true, false, false, false, true), 'toggle')
+  assert.equal(pointPress(true, false, false, false, false), 'drag')
+  assert.equal(pointPress(true, false, true, false, false), 'drag')
+  assert.equal(pointPress(false, true, false, false, false), 'drag')
+  assert.equal(pointPress(false, false, true, false, false), 'insert')
+  assert.equal(pointPress(false, false, false, false, false), 'none')
+})
+
+test('the point editing hint uses ASCII punctuation', () => {
+  assert.doesNotMatch(EDIT_POINTS_HINT, /\u2014/)
+})
+
+test('an open endpoint is smooth when it has its drawn handle', () => {
+  const open: Sub = { closed: false, anchors: [{ x: 0, y: 0 }, { x: 9, y: 0 }] }
+  const smoothStart = toggleSmooth(open, 0)
+  const smoothBoth = toggleSmooth(smoothStart, 1)
+  assert.equal(isSmoothAt(smoothBoth, 0), true)
+  assert.equal(isSmoothAt(smoothBoth, 1), true)
+  assert.equal(isSmoothAt(toggleSmooth(smoothBoth, 0), 0), false)
+  assert.equal(isSmoothAt({ ...smoothBoth, closed: true }, 0), false)
+})
+
+test('segment presses use screen pixels under rotation, nonuniform scale and zoom', () => {
+  const subs: Sub[] = [{ closed: false, anchors: [{ x: 0, y: 0 }, { x: 20, y: 0 }] }]
+  // The layer's line is vertical at x=10 in artboard coordinates. At 2x zoom its reach is 3 board units.
+  const matrix: [number, number, number, number, number, number] = [0, 2, -0.25, 0, 10, 20]
+  const hit = segmentAt(subs, [12.9, 40], 2, matrix)
+  assert.ok(hit)
+  assert.equal(hit.seg, 0)
+  near(hit.t, 0.5)
+  assert.equal(segmentAt(subs, [13.1, 40], 2, matrix), null)
+})
+
+test('a subsequent segment press finds its segment in the latest anchors', () => {
+  let subs: Sub[] = [{ closed: false, anchors: [{ x: 0, y: 0 }, { x: 100, y: 0 }] }]
+  const matrix: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0]
+  for (const x of [25, 75]) {
+    const hit = segmentAt(subs, [x, 0], 1, matrix)
+    assert.ok(hit)
+    subs = [insertAnchor(subs[0], hit.seg, hit.t)]
+  }
+  assert.equal(subs[0].anchors.length, 4)
+  near(subs[0].anchors[1].x, 25, 0.05)
+  near(subs[0].anchors[2].x, 75, 0.05)
+})
+
+test('undoing an insertion clears the selected index before it can target an endpoint', () => {
+  const before = 'M0 0L100 0'
+  const after = 'M0 0L50 0L100 0'
+  const selected = { s: 0, i: 1, d: after }
+  assert.deepEqual(selectedPointOn(selected, after), selected)
+  const undone = selectedPointOn(selected, before)
+  assert.equal(undone, null)
+  assert.equal(selectedPointOn(undone, after), null)
+})
+
+test('splitting and moving points on a magnified Pencil path preserves local precision through set', async () => {
+  const design = newDesign('instagram')
+  const board = design.artboards[0]
+  let file: DesignFile = { design, assets: {} }
+  const grouped = await applyDesignOp(file, { op: 'add', type: 'group', props: { name: 'Magnified', scaleX: 10000, scaleY: 10000 } }, {})
+  file = grouped.file!
+  const parent = file.design.artboards[0].layers[0].id
+  const start = { x: 201.3, y: 307.3 }
+  const end = { x: 221.3, y: 307.3 }
+  const fitted = fitPencilPath([start, end], 2.5, [0.0001, 0, 0, 0.0001, 0, 0])!
+  const added = await applyDesignOp(file, { op: 'add', type: 'path', parent, props: fitted }, {})
+  file = added.file!
+  const placedPath = () => placeAll(file.design.artboards[0].layers, board).find(q => q.layer.type === 'path')!
+  const getSubs = (q: ReturnType<typeof placedPath>) => anchorsOf((q.layer as PathLayer).d, q.box)!
+  const measure = (q: ReturnType<typeof placedPath>) => {
+    const local = transformPath(parsePath((q.layer as PathLayer).d), translate(q.box.x, q.box.y))
+    return pathMeasure(pathToString(transformPath(local, nodeMatrix(q))))!
+  }
+  const before = placedPath()
+  const split = insertAnchor(getSubs(before)[0], 0, 0.5)
+  const edited = await applyDesignOp(file, { op: 'set', layer: before.layer.id, props: nodePathProps(before, [split], true) }, {})
+  file = edited.file!
+  const after = placedPath()
+  assert.deepEqual(after.box, before.box)
+  assert.equal(getSubs(after)[0].anchors.length, 3)
+  const curve = measure(after)
+  near(curve.length, 20)
+  near(curve.at(0).x, start.x)
+  near(curve.at(0).y, start.y)
+  near(curve.at(curve.length).x, end.x)
+  near(curve.at(curve.length).y, end.y)
+
+  const sub = getSubs(after)[0]
+  const moved = moveAnchor(sub.anchors, 1, [0.02113, 0.03114])
+  const changed = await applyDesignOp(file, { op: 'set', layer: after.layer.id, props: nodePathProps(after, [{ ...sub, anchors: moved }]) }, {})
+  file = changed.file!
+  const movedCurve = measure(placedPath())
+  near(movedCurve.at(0).x, start.x)
+  near(movedCurve.at(0).y, start.y)
+  near(movedCurve.at(movedCurve.length).x, end.x)
+  near(movedCurve.at(movedCurve.length).y, end.y)
+  const middle = getSubs(placedPath())[0].anchors[1]
+  near(middle.x * 10000, 211.3)
+  near(middle.y * 10000, 311.4)
+})
+
+test('editing a rotated Pencil path preserves its rendered pivot under a magnified parent', async () => {
+  const design = newDesign('instagram')
+  const board = design.artboards[0]
+  let file: DesignFile = { design, assets: {} }
+  const grouped = await applyDesignOp(file, { op: 'add', type: 'group', props: { scaleX: 10000, scaleY: 10000 } }, {})
+  file = grouped.file!
+  const parent = file.design.artboards[0].layers[0].id
+  const fitted = fitPencilPath([{ x: 201.3, y: 307.3 }, { x: 221.3, y: 307.3 }], 2.5, [0.0001, 0, 0, 0.0001, 0, 0])!
+  const added = await applyDesignOp(file, { op: 'add', type: 'path', parent, props: { ...fitted, rotation: 30 } }, {})
+  file = added.file!
+  const placedPath = () => placeAll(file.design.artboards[0].layers, board).find(q => q.layer.type === 'path')!
+  const getSub = (q: ReturnType<typeof placedPath>) => anchorsOf((q.layer as PathLayer).d, q.box)![0]
+  const before = placedPath()
+  const sub = insertAnchor(getSub(before), 0, 0.5)
+  const original = sub.anchors.map(({ x, y }) => apply(nodeMatrix(before), [x, y]))
+  for (const delta of [0.001, 0.014]) {
+    const target: Point = [sub.anchors[1].x, sub.anchors[1].y + delta]
+    const wanted = apply(nodeMatrix(before), target)
+    const moved = moveAnchor(sub.anchors, 1, target)
+    const changed = await applyDesignOp(added.file!, { op: 'set', layer: before.layer.id, props: nodePathProps(before, [{ ...sub, anchors: moved }]) }, {})
+    file = changed.file!
+    const after = placedPath()
+    const actual = getSub(after).anchors.map(({ x, y }) => apply(nodeMatrix(after), [x, y]))
+    samePoint(actual[0], original[0])
+    samePoint(actual[1], wanted)
+    samePoint(actual[2], original[2])
+  }
 })

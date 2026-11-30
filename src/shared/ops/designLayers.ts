@@ -1,17 +1,22 @@
+import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
+import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
-import { walk } from '../design/model'
+import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
+import { newId, walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
 import { IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_PIXELS, dataUriBytes, imageInfo } from '../design/svgClean'
 import { cleanText, layoutText } from '../design/text'
 import type {
-  Artboard, BlendMode, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
+  Artboard, BlendMode, BrushDef, Component, Design, End, FontRef, Layer, Override, Paint, Shadow, ShapeSpec, TextLayer, TextOnPath, TextRun, Timing
 } from '../design/types'
 import { shadowsOf, storeShadows } from '../design/effects'
-import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG } from '../design/validate'
+import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POINTS, MAX_SHADOWS, MAX_STOPS, STROKE_ALIGNS, TOO_LONG, checkedAnimationTiming } from '../design/validate'
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
+
+export { renameStyleRefs } from '../design/model'
 
 // The design ops' working parts: finding layers on an artboard, moving and resizing them (with what they hold), and
 // reading and writing their properties from what an agent or the editor sends.
@@ -23,6 +28,7 @@ export interface DesignDoc {
   design: Design
   assets: Record<string, Uint8Array>
   services: OpServices
+  taken?: Set<string>
 }
 export type GroupLayer = Layer & { type: 'group' }
 
@@ -110,11 +116,81 @@ export function nextName(board: Artboard, base: string): string {
   return `${base} ${most + 1}`
 }
 
-export function componentOf(doc: DesignDoc, ref: unknown): Component {
+export function componentOf(doc: DesignDoc, ref: unknown, preferLocalName = false): Component {
   const comps = doc.design.components ?? []
-  const c = comps.find(x => x.id === ref) ?? comps.find(x => x.name === ref)
-  if (!c) throw new OpError(comps.length ? `No component "${String(ref)}". Components: ${comps.map(x => x.name).join(', ')}` : `No component "${String(ref)}"`)
-  return c
+  const byId = comps.find(x => x.id === ref)
+  if (byId) return byId
+  if (typeof ref === 'string') {
+    const local = comps.find(x => x.name === ref)
+    if (local && (preferLocalName || !ref.startsWith(KIT_PREFIX))) return local
+    const resolved = kitReference(doc, 'component', ref)
+    if (resolved) {
+      const component = doc.design.components.find(c => c.id === resolved)
+      if (component) return component
+    }
+    if (local) return local
+    if (!resolved && ref.startsWith(KIT_PREFIX)) linkKitItem(doc, 'component', kitSourceName(ref))
+  }
+  throw new OpError(comps.length ? `No component "${String(ref)}". Components: ${comps.map(x => x.name).join(', ')}` : `No component "${String(ref)}"`)
+}
+
+export const kitSourceName = (name: string): string => name.startsWith(KIT_PREFIX) ? name.slice(KIT_PREFIX.length) : name
+
+export function assertOwnKitName(design: Design, kind: 'component' | 'color', name: string): void {
+  const ref = kind === 'component' ? design.components.find(c => c.name === name)?.id : name
+  if (ref && linkedKitItem(design, kind, ref)) throw new OpError(`${name} comes from the brand kit. Detach it to change it here.`)
+}
+
+/** Resolve a current source or a saved kit copy, including its displayed alias. */
+export function kitReference(doc: DesignDoc, kind: 'color' | 'component', ref: string): string | undefined {
+  const source = kitSourceName(ref)
+  const kit = doc.services.kit
+  if (kit && (!doc.design.kit || doc.design.kit.kitId === kit.design.id)) {
+    const sources = kind === 'color' ? kit.design.styles.colors : kit.design.components
+    if (sources.some(c => c.name === source)) return linkKitItem(doc, kind, source).ref
+    if (ref.startsWith(KIT_PREFIX)) {
+      const panel = kitPanel(doc.design, kit)
+      const alias = (kind === 'color' ? panel.colors : panel.components).find(c => c.ref === ref)
+      if (alias) return linkKitItem(doc, kind, alias.name).ref
+    }
+  }
+  const saved = findKitItem(doc.design, ref, kind) ?? (source !== ref ? findKitItem(doc.design, source, kind) : undefined)
+  if (saved) return kind === 'color' ? kitColorRef(saved) : saved.local
+  return undefined
+}
+
+/** Adopt the copy without replacing the artboard or layer objects the current op is still editing. */
+export function linkKitItem(doc: DesignDoc, kind: 'color' | 'component', name: string): { ref: string; changed: boolean } {
+  const kit = doc.services.kit
+  if (!kit) throw new OpError(KIT_NOT_FOUND)
+  const target = { design: doc.design, assets: doc.assets }
+  let linked: { file: typeof target; ref: string }
+  try {
+    if (kind === 'color') linked = linkColor(target, kit, name)
+    else {
+      const { file, local } = linkComponent(target, kit, name, doc.taken)
+      linked = { file, ref: local }
+    }
+  } catch (error) {
+    throw new OpError((error as Error).message)
+  }
+  if (linked.file === target) return { ref: linked.ref, changed: false }
+  const design = linked.file.design
+  const taken = doc.taken
+  if (taken && kind === 'component') {
+    const previous = new Set(doc.design.components.map(c => c.id))
+    for (const component of design.components) {
+      if (previous.has(component.id)) continue
+      taken.add(component.id)
+      walk([component.root], l => { taken.add(l.id) })
+    }
+  }
+  doc.design.kit = design.kit
+  doc.design.styles.colors = design.styles.colors
+  doc.design.components = design.components
+  if (design.brushes) doc.design.brushes = design.brushes
+  Object.assign(doc.assets, linked.file.assets)
+  return { ref: linked.ref, changed: true }
 }
 
 // ---------- geometry ----------
@@ -225,7 +301,7 @@ export function resize(l: Layer, w: number, h: number): void {
 
 // ---------- property values ----------
 
-const BLENDS: BlendMode[] = [
+export const BLENDS: readonly BlendMode[] = [
   'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
   'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
 ]
@@ -238,11 +314,11 @@ const BY_TYPE: Record<string, string[]> = {
   rect: ['radius', 'strokeAlign'],
   ellipse: ['strokeAlign'],
   line: ['arrow'],
-  path: ['d', 'strokeAlign', 'arrow', 'shape'],
+  path: ['d', 'strokeAlign', 'arrow', 'shape', 'brush', 'pressure'],
   text: [...TEXT_PROPS, 'onPath'],
   image: ['data', 'asset', 'fit'],
   paint: ['data', 'asset', 'fit'],
-  group: ['clip'],
+  group: ['clip', 'maskMode', 'maskInvert'],
   instance: ['component', 'overrides'],
   connector: ['from', 'to', 'label', 'route', 'arrow', 'points'],
   svg: []
@@ -294,17 +370,19 @@ export function hexColor(v: unknown): string | null {
   return '#' + (h.length === 3 ? h.replace(/./g, c => c + c) : h)
 }
 
-function styleRef(doc: DesignDoc, name: string, key: string): Paint {
+function styleRef(doc: DesignDoc, name: string, key: string, explicitKit = false): Paint {
   if (!name) throw new OpError(`${key} names a color style without a name`)
   if (name.length > MAX_NAME) throw new OpError(TOO_LONG.name)
-  if (name.startsWith('kit/')) return { type: 'style', ref: name }
   const colors = doc.design.styles?.colors ?? []
-  if (!colors.some(c => c.name === name)) {
-    throw new OpError(
-      colors.length ? `No color style "${name}". Color styles: ${colors.map(c => c.name).join(', ')}` : `No color style "${name}". Add one with the style op first.`
-    )
-  }
-  return { type: 'style', ref: name }
+  const local = colors.some(c => c.name === name)
+  const prefixed = name.startsWith(KIT_PREFIX)
+  if (local && (!explicitKit || !prefixed)) return { type: 'style', ref: name }
+  const ref = kitReference(doc, 'color', name)
+  if (ref || local) return { type: 'style', ref: ref ?? name }
+  if (prefixed) return { type: 'style', ref: linkKitItem(doc, 'color', kitSourceName(name)).ref }
+  throw new OpError(
+    colors.length ? `No color style "${name}". Color styles: ${colors.map(c => c.name).join(', ')}` : `No color style "${name}". Add one with the style op first.`
+  )
 }
 
 /** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. */
@@ -313,7 +391,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
   if (v === null || v === 'none') return null
   if (typeof v === 'string') {
     const s = v.trim()
-    if (/^style:/i.test(s)) return styleRef(doc, s.slice(6).trim(), key)
+    if (/^style:/i.test(s)) return styleRef(doc, s.slice(6).trim(), key, true)
     const c = hexColor(s)
     if (c) return { type: 'color', color: c }
     // a paint written as JSON text, so --fill '{"type":"linear","stops":[...]}' works from a command line
@@ -478,16 +556,16 @@ export function mirrored(l: Layer, axis: 'x' | 'y', about: number): void {
   l.rotation = 0 - fin(l.rotation, 0)
 }
 
-/** A layer's start and end in seconds (nothing else is kept), the start at or before the end. */
+/** A layer's timing in seconds, with its start at or before its end. */
 function timingOf(v: unknown): Timing | undefined {
   if (v === null || v === 'none') return undefined
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('timing must be { start?, end? } in seconds, or none')
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('timing must be an object, or none')
   const given = v as Record<string, unknown>
   const t: Timing = {}
   if (given.start !== undefined) t.start = Math.min(MAX_COORD, number('timing start', given.start, 0))
   if (given.end !== undefined) t.end = Math.min(MAX_COORD, number('timing end', given.end, 0))
   if (t.start !== undefined && t.end !== undefined && t.start > t.end) throw new OpError('timing start must be at or before its end')
-  return t
+  return Object.assign(t, checkedAnimationTiming(given, message => { throw new OpError(message) }))
 }
 
 /** What an instance can override on one of its parts, read from an op's props. */
@@ -557,6 +635,7 @@ export function runsOf(doc: DesignDoc, v: unknown): TextRun[] {
 /** The props an op passes, with w and h read as width and height, and anything the layer type can't take refused. */
 export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
   const allowed = [...COMMON, ...(BY_TYPE[type] ?? [])]
+  if (type === 'path' && op.op === 'add' && op.type === 'path') allowed.push('points', 'smoothing')
   const raw = op.props === undefined ? {} : op.props
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new OpError('props must be an object')
   const out: Record<string, unknown> = {}
@@ -579,7 +658,7 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
  * before the weight and italic that pick its face.
  */
 export const STYLE_KEYS: string[] = [
-  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'opacity', 'blend', 'shadows', 'blur', 'radius',
+  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'brush', 'opacity', 'blend', 'shadows', 'blur', 'radius',
   'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight', 'underline', 'strike', 'caps'
 ]
 /** The keys that paint a fill or stroke, which only layers that draw one take. */
@@ -614,13 +693,13 @@ export function styleTakes(l: Layer, key: string, value: unknown): boolean {
  * that may not have that style. Text's letter spacing, underline, strikethrough and all caps are always given (0 or
  * false when its first run sets none); its line height only when the run sets one.
  */
-export function styleProps(design: Design, l: Layer, opts: { resolve: boolean }): Record<string, unknown> {
+export function styleProps(design: Design, l: Layer, opts: { resolve: boolean; exactPaints?: boolean }): Record<string, unknown> {
   const paint = (p: Paint | null | undefined): unknown => {
     if (!p) return 'none'
     if (p.type === 'color') return p.color
     if (p.type === 'style') {
-      const named = opts.resolve && !p.ref.startsWith('kit/') ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
-      return named ?? `style:${p.ref}`
+      const named = opts.resolve ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
+      return named ?? (opts.exactPaints ? { ...p } : `style:${p.ref}`)
     }
     return structuredClone(p)
   }
@@ -636,6 +715,13 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
   if (keys.has('cap')) out.cap = l.cap ?? 'butt'
   if (keys.has('join')) out.join = l.join ?? 'miter'
   if (keys.has('arrow')) out.arrow = (l as { arrow?: string }).arrow ?? 'none'
+  if (l.type === 'path') {
+    out.brush = l.brush ?? NO_BRUSH
+    if (opts.resolve && l.brush) {
+      const def = design.brushes?.find(b => b.id === l.brush)
+      if (def) out.brushDef = structuredClone(def)
+    }
+  }
   out.opacity = fin(l.opacity, 1)
   out.blend = l.blend || 'normal'
   out.shadows = shadowsOf(l).map(s => ({ ...s }))
@@ -808,6 +894,9 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         // data that's been edited is no longer what a shape makes (R22)
         if (l.type === 'path') delete l.shape
         break
+      case 'brush':
+      case 'pressure':
+        break // apply together below so clearing a brush always clears its pressure
       case 'text':
         if (l.type === 'text') l.runs = [{ ...(l.runs[0] ?? { font: DEFAULT_FONT, size: 24 }), text: text('text', v) }]
         break
@@ -909,6 +998,23 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         break
     }
   }
+  if (l.type === 'group' && ('clip' in props || 'maskMode' in props || 'maskInvert' in props)) {
+    // Clip has already been written, so changing both keys in one set works in either order.
+    if (props.maskMode !== undefined) {
+      if (!l.clip) throw new OpError('maskMode needs a group that masks: use mask first')
+      const mode = oneOf('maskMode', props.maskMode, ['clip', 'luminance', 'alpha'])
+      if (mode === 'clip') delete l.maskMode
+      else l.maskMode = mode
+    }
+    if (!l.clip) delete l.maskMode
+    if (props.maskInvert !== undefined) {
+      if (bool('maskInvert', props.maskInvert)) {
+        if (!l.maskMode) throw new OpError('Invert works on brightness and transparency masks.')
+        l.maskInvert = true
+      } else delete l.maskInvert
+    }
+    if (!l.maskMode) delete l.maskInvert
+  }
   if (props.overrides !== undefined) {
     if (l.type !== 'instance') throw new OpError('Only an instance has overrides')
     L.overrides = overridesOf(doc, componentOf(doc, l.component), props.overrides)
@@ -924,11 +1030,73 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
   if (props.shape !== undefined) writeShape(l, props.shape)
+  if (l.type === 'path') writeBrushStroke(doc.design, l, props)
   // a path left open has no inside or outside, and reading would drop the border alignment: it goes now (R15)
   if (l.type === 'path' && l.strokeAlign && !closedPath(l.d)) delete l.strokeAlign
   shift(l, dx, dy)
   if (l.type === 'text') fitText(doc, l, props)
   return Object.keys(props)
+}
+
+function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>, props: Record<string, unknown>): void {
+  const { brush, pressure } = props
+  let samples: number[] | undefined
+  if (pressure !== undefined) {
+    if (!Array.isArray(pressure)) throw new OpError('pressure must be a list of numbers')
+    if (pressure.length > MAX_PRESSURE) throw new OpError(TOO_LONG.pressure)
+    samples = []
+    for (const sample of pressure) {
+      if (!isPressure(sample)) throw new OpError('pressure must be a list of numbers')
+      samples.push(clampPressure(sample))
+    }
+  }
+  if (brush === NO_BRUSH) {
+    delete path.brush
+    delete path.pressure
+    return
+  }
+  if (brush !== undefined) path.brush = brushIdFor(design, brush)
+  if (samples) path.pressure = samples
+}
+
+export function brushIdFor(design: Design, value: unknown): string {
+  const saved = design.brushes ?? []
+  const ids = new Set([...saved, ...BUILTIN_BRUSHES].map(brush => brush.id))
+  let def: BrushDef | string
+  if (typeof value === 'string') {
+    if (saved.some(brush => brush.id === value)) return value
+    const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === value)
+    if (!builtIn) throw new OpError(`No brush "${value}". Brushes: ${[...ids].join(', ')}`)
+    def = checkBrush(builtIn)
+  } else def = checkBrush(value)
+  if (typeof def === 'string') throw new OpError(def)
+  const existing = saved.find(brush => brush.id === def.id)
+  if (existing && sameBrush(existing, def)) return def.id
+  const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === def.id)
+  if (saved.length >= MAX_BRUSHES) throw new OpError(TOO_LONG.brushes)
+  if (existing || (builtIn && !sameBrush(builtIn, def))) def.id = newId(ids)
+  const list = design.brushes ??= []
+  list.push(def)
+  return def.id
+}
+
+/** Fits the transient input for a path add and places the result in its own box. */
+export function pathFromStroke(input: unknown, smoothing: unknown): { d: string; x: number; y: number } {
+  if (!Array.isArray(input)) throw new OpError('Stroke points must be a list of [x, y, pressure?] samples.')
+  if (input.length > MAX_POINTS) throw new OpError('A stroke can have at most 10,000 points.')
+  const points = Array.from(input, (sample): StrokePoint => {
+    if (!Array.isArray(sample) || (sample.length !== 2 && sample.length !== 3) ||
+        !Number.isFinite(sample[0]) || !Number.isFinite(sample[1]) ||
+        (sample.length === 3 && (!Number.isFinite(sample[2]) || sample[2] < 0 || sample[2] > 1))) {
+      throw new OpError('Stroke points must be [x, y] or [x, y, pressure] with pressure from 0 to 1.')
+    }
+    return { x: sample[0], y: sample[1], p: sample[2] }
+  })
+  const fit = fitStroke(points, smoothing == null ? 2.5 : number('smoothing', smoothing, 0))
+  const segments = fit ? parsePath(fit.d) : []
+  const box = pathBounds(segments)
+  if (!box) throw new OpError('The stroke is too short to make a path.')
+  return { d: pathToString(transformPath(segments, [1, 0, 0, 1, -box.x, -box.y])), x: box.x, y: box.y }
 }
 
 const ON_PATH_POINT = "Text along a path is point text, so it can't be box text."

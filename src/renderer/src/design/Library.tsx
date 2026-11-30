@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { strokeOutline } from '../../../shared/design/brush'
 import { fin } from '../../../shared/design/geometry'
+import { KIT_PREFIX, linkedKitItem, kitName, kitPanel, type KitPanel } from '../../../shared/design/kit'
 import { walk } from '../../../shared/design/model'
-import type { Design, Layer, Paint } from '../../../shared/design/types'
+import type { BrushDef, Design, Layer, Paint, Styles } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
+import type { brushLibraryRows } from './layerRows'
 
 /** A paint's color, with a style paint's own color; null for none or a gradient. */
 export function paintHex(design: Design, paint: Paint | null | undefined): string | null {
@@ -39,10 +42,11 @@ function freeName(design: Design, base: string): string {
  * Picks a color style for a paint. Choosing one paints with it; "No style" keeps the color it shows as a plain one.
  * Shows only when the design has color styles (or the paint already uses one).
  */
-export function StylePick(p: { design: Design; paint: Paint | null | undefined; label: string; onPick(paint: string): void }) {
-  const names = p.design.styles?.colors?.map(c => c.name) ?? []
+export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; paint: Paint | null | undefined; label: string; onPick(paint: Paint | string): void }) {
+  const names = p.design.styles?.colors?.filter(c => !linkedKitItem(p.design, 'color', c.name)).map(c => c.name) ?? []
+  const brand = p.kitColors ?? []
   const current = p.paint?.type === 'style' ? p.paint.ref : ''
-  if (!p.paint || (!names.length && !current)) return null
+  if (!p.paint || (!names.length && !brand.length && !current)) return null
   return (
     <select
       className="de-style-pick"
@@ -52,17 +56,22 @@ export function StylePick(p: { design: Design; paint: Paint | null | undefined; 
       onChange={e => {
         const v = e.target.value
         const hex = paintHex(p.design, p.paint)
-        if (v) p.onPick(`style:${v}`)
+        if (v) p.onPick(names.includes(v) || brand.some(c => c.linked && (c.ref ?? kitName(c.name)) === v)
+          ? { type: 'style', ref: v } : `style:${v}`)
         else if (hex) p.onPick(hex)
       }}
     >
       <option value="">{current ? 'No style' : 'Style'}</option>
-      {current && !names.includes(current) && <option value={current}>{current} (missing)</option>}
+      {current && !names.includes(current) && !brand.some(c => (c.ref ?? kitName(c.name)) === current) &&
+        <option value={current}>{current}{paintHex(p.design, p.paint) ? '' : ' (missing)'}</option>}
       {names.map(n => (
         <option key={n} value={n}>
           {n}
         </option>
       ))}
+      {brand.length > 0 && <optgroup label="Brand kit">
+        {brand.map(c => <option key={c.ref ?? c.name} value={c.ref ?? kitName(c.name)}>{c.name}</option>)}
+      </optgroup>}
     </select>
   )
 }
@@ -151,8 +160,24 @@ function Named(p: { value: string; label: string; onCommit(v: string): void; onC
   )
 }
 
+function BrushPreview({ def }: { def: BrushDef }) {
+  const d = useMemo(() => strokeOutline('M7 12C36 -1 83 25 113 12', def, 10), [def])
+  return (
+    <svg className="de-brush-preview" width="120" height="24" viewBox="0 0 120 24" aria-hidden="true">
+      <path d={d} fill="currentColor" fillRule="evenodd" />
+    </svg>
+  )
+}
+
 interface LibraryProps {
   design: Design
+  brand?: KitPanel
+  kitText?: Styles['text']
+  brushes: ReturnType<typeof brushLibraryRows>
+  pencilBrush?: BrushDef
+  onBrush(def: BrushDef): void
+  onImportBrush(file: File, pattern: boolean): void
+  onDeleteBrush(id: string): void
   /** the selected layers */
   layers: Layer[]
   /** Runs ops on the current artboard as one undo step (a refusal shows as a message). */
@@ -170,9 +195,18 @@ interface LibraryProps {
  */
 export function Library(p: LibraryProps) {
   const { design, layers } = p
-  const colors = design.styles?.colors ?? []
+  const [pattern, setPattern] = useState(false)
+  const brushInput = useRef<HTMLInputElement>(null)
+  const colors = design.styles?.colors?.filter(c => !linkedKitItem(design, 'color', c.name)) ?? []
   const texts = design.styles?.text ?? []
   const comps = design.components ?? []
+  const ownComponents = comps.filter(c => !linkedKitItem(design, 'component', c.id))
+  // A source item that disappeared still has a saved copy the user can detach.
+  const saved = p.brand?.note === null && design.kit ? kitPanel(design, null) : undefined
+  const liveColorRefs = new Set(p.brand?.colors.map(c => c.ref ?? kitName(c.name)))
+  const liveComponentRefs = new Set(p.brand?.components.map(c => c.ref ?? kitName(c.name)))
+  const kitColors = [...(p.brand?.colors ?? []), ...(saved?.colors.filter(c => !liveColorRefs.has(c.ref ?? kitName(c.name))) ?? [])]
+  const kitComponents = [...(p.brand?.components ?? []), ...(saved?.components.filter(c => !liveComponentRefs.has(c.ref ?? kitName(c.name))) ?? [])]
   const counts = useMemo(() => {
     const n = new Map<string, number>()
     const roots = [...design.artboards.flatMap(a => a.layers), ...comps.flatMap(c => (c.root ? [c.root] : []))]
@@ -183,16 +217,19 @@ export function Library(p: LibraryProps) {
   }, [design])
 
   const paintable = layers.filter(l => colorProp(l))
-  const apply = (name: string) =>
-    p.run(paintable.map(l => ({ op: 'set', layer: l.id, props: { [colorProp(l)!]: `style:${name}` } })))
+  const apply = (paint: Paint | string) =>
+    p.run(paintable.map(l => ({ op: 'set', layer: l.id, props: { [colorProp(l)!]: paint } })))
   const one = layers.length === 1 ? layers[0] : null
   const fillHex = one ? paintHex(design, paintOf(one)) : null
   const addColor = () => fillHex && p.run([{ op: 'style', color: { name: freeName(design, 'Color'), color: fillHex } }])
 
   const texted = layers.filter(l => l.type === 'text')
-  const applyText = (i: number) => {
-    const run = texts[i].run
-    const props: Record<string, unknown> = { font: run.font, size: run.size }
+  const applyText = (run: Styles['text'][number]['run'], fromKit = false) => {
+    // Applying a kit text style copies its font properties. The saved asset in the kit belongs to that document.
+    const props: Record<string, unknown> = {
+      font: fromKit ? { family: run.font.family, weight: run.font.weight, style: run.font.style, postscript: run.font.postscript } : run.font,
+      size: run.size
+    }
     if (run.letterSpacing !== undefined) props.letterSpacing = run.letterSpacing
     if (run.lineHeight !== undefined) props.lineHeight = run.lineHeight
     p.run(texted.map(l => ({ op: 'set', layer: l.id, props })))
@@ -204,9 +241,82 @@ export function Library(p: LibraryProps) {
     const { text: _text, ...run } = r
     p.run([{ op: 'style', text: { name: freeName(design, 'Text'), run } }])
   }
+  const detach = (kind: 'color' | 'component', name: string) => p.run([{ op: 'kit', action: 'detach', kind, name }])
 
   return (
     <>
+      {p.brand && <section className="de-lib de-brand-kit" aria-label="Brand kit">
+        <h4>Brand kit</h4>
+        {p.brand.note && <p className="de-line muted">{p.brand.note}</p>}
+        {kitColors.map(c => (
+          <div className="de-lib-row" key={c.ref ?? c.name}>
+            <button type="button" className="de-lib-name" disabled={!paintable.length}
+              title={`Paint the selection with ${c.name}`} onClick={() => apply(c.linked ? { type: 'style', ref: c.ref ?? kitName(c.name) } : `style:${c.ref ?? kitName(c.name)}`)}>
+              <span className="de-swatch" style={{ backgroundColor: c.color }} />
+              <span>{c.ref?.slice(KIT_PREFIX.length) ?? c.name}</span>
+            </button>
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach color ${c.name}`} onClick={() => detach('color', c.ref ?? kitName(c.name))}>Detach</button>}
+          </div>
+        ))}
+        {p.brand.text.map(s => {
+          const style = p.kitText?.find(t => t.name === s.name)
+          return style && <div className="de-lib-row" key={s.name}>
+            <button type="button" className="de-lib-name" disabled={!texted.length}
+              title={`Apply the ${s.name} text style to the selection`} onClick={() => applyText(style.run, true)}>
+              <span>{s.name}</span>
+            </button>
+            <span className="muted de-note">{`${fin(style.run.size, 0)} / ${style.run.font.weight}`}</span>
+          </div>
+        })}
+        {kitComponents.map(c => {
+          const ref = c.ref ?? kitName(c.name)
+          const saved = c.linked ? comps.find(comp => comp.name === ref) : undefined
+          return <div className="de-lib-row wrap" key={ref}>
+            <span className="de-kit-component">{c.ref?.slice(KIT_PREFIX.length) ?? c.name}</span>
+            <button type="button" className="btn sm" aria-label={`Place ${c.name}`} onClick={() => p.onPlace(saved?.id ?? ref)}>Place</button>
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach component ${c.name}`} onClick={() => detach('component', ref)}>Detach</button>}
+          </div>
+        })}
+      </section>}
+      <section className="de-lib">
+        <h4>Brushes</h4>
+        {p.brushes.map(({ def, removable, shadowed }) => (
+          <div className="de-lib-row" key={`${def.id}:${shadowed}`}>
+            <button
+              type="button"
+              className="de-lib-name de-brush-choice"
+              aria-pressed={def === p.pencilBrush}
+              title={shadowed ? `${def.name} (library)` : def.name}
+              onClick={() => p.onBrush(def)}
+            >
+              <BrushPreview def={def} />
+              <span>{def.name}{shadowed ? ' (library)' : ''}</span>
+            </button>
+            {removable && (
+              <button type="button" className="de-x" aria-label={`Delete ${def.name} from the brush library`} title="Delete from the brush library"
+                onClick={() => p.onDeleteBrush(def.id)}>
+                &times;
+              </button>
+            )}
+          </div>
+        ))}
+        <label className="de-check">
+          <input type="checkbox" checked={pattern} onChange={e => setPattern(e.currentTarget.checked)} />
+          Import SVG as a pattern
+        </label>
+        <button type="button" className="btn sm" onClick={() => brushInput.current?.click()}>Import brush...</button>
+        <input
+          ref={brushInput}
+          type="file"
+          accept=".svg,.gbrush"
+          hidden
+          onChange={e => {
+            const file = e.currentTarget.files?.[0]
+            e.currentTarget.value = ''
+            if (file) p.onImportBrush(file, pattern)
+          }}
+        />
+      </section>
       <section className="de-lib">
         <h4>Color styles</h4>
         {!colors.length && <p className="de-line muted">No color styles yet</p>}
@@ -217,7 +327,7 @@ export function Library(p: LibraryProps) {
               value={c.name}
               label="Style name"
               title={paintable.length ? `Paint the selection with ${c.name}` : 'Select a shape or text to paint it with this style'}
-              onClick={() => paintable.length && apply(c.name)}
+              onClick={() => paintable.length && apply({ type: 'style', ref: c.name })}
               onCommit={to => p.run([{ op: 'style', rename: { from: c.name, to } }])}
             />
             <button className="de-x" aria-label={`Delete style ${c.name}`} title="Delete this style" onClick={() => p.run([{ op: 'style', remove: c.name }])}>
@@ -232,13 +342,13 @@ export function Library(p: LibraryProps) {
       <section className="de-lib">
         <h4>Text styles</h4>
         {!texts.length && <p className="de-line muted">No text styles yet</p>}
-        {texts.map((s, i) => (
+        {texts.map(s => (
           <div className="de-lib-row" key={s.name}>
             <Named
               value={s.name}
               label="Style name"
               title={texted.length ? `Give the selected text ${s.run.font?.family} ${fin(s.run.size, 0)}` : 'Select text to apply this style'}
-              onClick={() => texted.length && applyText(i)}
+              onClick={() => texted.length && applyText(s.run)}
               onCommit={to => p.run([{ op: 'style', rename: { from: s.name, to } }])}
             />
             <span className="muted de-note">{`${fin(s.run.size, 0)} / ${s.run.font?.weight ?? 400}`}</span>
@@ -253,8 +363,8 @@ export function Library(p: LibraryProps) {
       </section>
       <section className="de-lib">
         <h4>Components</h4>
-        {!comps.length && <p className="de-line muted">No components yet</p>}
-        {comps.map(c => {
+        {!ownComponents.length && <p className="de-line muted">No components yet</p>}
+        {ownComponents.map(c => {
           const n = counts.get(c.id) ?? 0
           return (
             <div className="de-lib-row wrap" key={c.id}>

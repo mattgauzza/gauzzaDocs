@@ -1,8 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Kind, baseName, extOf, kindOf, lossy, stem } from '../../shared/kinds'
 import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVersion, Settings } from '../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
 import { type Listener, api, dirOf } from './lib'
+import { FFMPEG_HELP_URL, NO_MP4 } from '../../shared/design/videoExport'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
 import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
@@ -19,7 +20,7 @@ import { usePanelSize } from './shell/resize'
 import { Onboarding } from './shell/Onboarding'
 import { Explorer } from './shell/Explorer'
 import { TabBoundary } from './shell/TabBoundary'
-import { CommentsPanel } from './shell/Comments'
+import { CommentsForTab } from './shell/Comments'
 import { HistoryPanel } from './shell/History'
 import { errorText, saveContext } from './shell/historyView'
 import { diffLines } from './shell/diff'
@@ -69,7 +70,7 @@ export default function App() {
   const [confirm, setConfirm] = useState<null | { title: string; text: string; buttons: { label: string; primary?: boolean; run(): void }[] }>(null)
   // close, quit and an editor's questions share the dialog: one that replaces another answers it no (confirmSlot)
   const slot = useRef(confirmSlot(setConfirm)).current
-  const [toast, setToast] = useState('')
+  const [toast, setToast] = useState<ReactNode>('')
   const [preview, setPreview] = useState<string | null>(null) // plugin preview id shown beside the editor
   const [homeKey, setHomeKey] = useState(0)
   const [, force] = useState(0) // re-render when a handle registers (menus depend on it)
@@ -87,10 +88,10 @@ export default function App() {
   const [tabMenu, setTabMenu] = useState<null | { id: number; x: number; y: number }>(null)
   const dragTab = useRef<number | null>(null)
 
-  const say = useCallback((msg: string) => {
+  const say = useCallback((msg: ReactNode, ms = 3500) => {
     setToast(msg)
     window.clearTimeout((say as any).t)
-    ;(say as any).t = window.setTimeout(() => setToast(''), 3500)
+    ;(say as any).t = window.setTimeout(() => setToast(''), ms)
   }, [])
   const patch = (id: number, p: Partial<Tab> | ((t: Tab) => Partial<Tab>)) =>
     setTabs(ts => ts.map(t => (t.id === id ? { ...t, ...(typeof p === 'function' ? p(t) : p) } : t)))
@@ -141,9 +142,7 @@ export default function App() {
   listenersRef.current = listeners
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [commentCount, setCommentCount] = useState(0)
-  const [draftQuote, setDraftQuote] = useState('')
-  const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | undefined>()
-  const [focusDraft, setFocusDraft] = useState(0)
+  const [commentStart, setCommentStart] = useState<{ tabId: number; quote: string; anchor?: CommentAnchor; text?: string }>()
   // Threads where an agent @mentioned the person and is waiting on them, for every open tab.
   useNeedsYouVersion()
   const asking = useNeedsYou(cur?.path ?? '')
@@ -167,21 +166,19 @@ export default function App() {
     if (commentsOpen) setHistoryOpen(false)
   }, [commentsOpen])
   const listensTo = (file: string) => listenersRef.current.filter(l => !l.path || l.path.toLowerCase() === file.toLowerCase())
-  const addComment = () => {
+  const startComment = (text?: string) => {
     const t = tabsRef.current.find(x => x.id === activeRef.current)
-    const h = t ? handles.current.get(t.id) : undefined
+    if (!t) return
+    const h = handles.current.get(t.id)
     // a design comments on its selected layer (quoted by name); text editors quote the selected text
     const at = h?.commentAnchor?.() ?? null
     const sel = at ? at.quote : h?.getSelection?.() || ''
-    setDraftAnchor(at?.anchor)
-    setDraftQuote(sel.trim())
-    setDraftText('')
+    setCommentStart({ tabId: t.id, quote: sel.trim(), anchor: at?.anchor, text })
     setCommentsOpen(true)
-    setFocusDraft(n => n + 1)
   }
+  const addComment = () => startComment()
 
   // ---------- editing UX: right-click menu commands, "ask the agent", clicking a comment highlight ----------
-  const [draftText, setDraftText] = useState('')
   const [focusedThread, setFocusedThread] = useState<{ id: string; n: number } | undefined>()
   /** Puts a request to the agent on the selection, as a comment thread a listening agent picks up. */
   const askAgent = async (prompt: string) => {
@@ -211,8 +208,7 @@ export default function App() {
       if (c.id === 'comment') addComment()
       else if (c.id === 'ask' && c.prompt) askAgent(c.prompt)
       else if (c.id === 'ask-custom') {
-        addComment()
-        setDraftText('@agent: ')
+        startComment('@agent: ')
       } else if (c.id === 'toggle-spelling') {
         const on = settingsRef.current?.spellcheck !== false
         api.setSettings({ spellcheck: !on }).then(setSettingsState)
@@ -415,7 +411,7 @@ export default function App() {
   const inFlight = useRef(new Map<number, Promise<void>>())
 
   // ---------- saving ----------
-  const save = useCallback(async (id: number, opts: { explicit?: boolean } = {}) => {
+  const save = useCallback(async (id: number, opts: { explicit?: boolean; requireSaved?: boolean } = {}) => {
     if (isRestoring(id)) {
       // Writing now would put the old content over the restore. An autosave just stops: typing during a restore marks
       // the tab changed outside when it ends, and the banner lets the person choose. A save someone asked for waits
@@ -432,7 +428,11 @@ export default function App() {
     if (opts.explicit) await finish(handles.current.get(id))
     const t = tabsRef.current.find(x => x.id === id)
     const h = handles.current.get(id)
-    if (!t || !h || !t.payload || t.large) return
+    if (!t || !h || !t.payload || t.large) {
+      if (opts.requireSaved) throw new Error('That file is no longer open')
+      return
+    }
+    if (t.external && opts.requireSaved) throw new Error('Changed by someone else; reload to see it')
     window.clearTimeout(saveTimers.current.get(id))
     if (t.external && !opts.explicit) return // never overwrite someone else's change without being asked
     patch(id, { saving: true, error: undefined })
@@ -452,6 +452,7 @@ export default function App() {
       if (taken) giveBack(id, taken)
       patch(id, { saving: false, error: (e as Error).message })
       say(`Could not save ${baseName(t.path)}: ${(e as Error).message}`)
+      if (opts.requireSaved) throw e
     } finally {
       if (inFlight.current.get(id) === flight) inFlight.current.delete(id)
       done()
@@ -738,7 +739,7 @@ export default function App() {
       return { ok: await close(t.id) }
     })
     // own: the app reading a design for itself (Insert > Design), which no agent does, so no one shows as reading
-    const offAgent = window.gd.serve('agent', async (req: { path: string; op: AgentOp; agent: AgentInfo; own?: boolean }) => {
+    const offAgent = window.gd.serve('agent', async (req: { path: string; op: AgentOp; agent: AgentInfo; own?: boolean; requireSaved?: boolean }) => {
       const t = tabFor(req.path)
       if (!t) throw new Error('That file is no longer open')
       lastUsed.current.set(t.id, Date.now())
@@ -755,7 +756,7 @@ export default function App() {
         window.setTimeout(() => force(n => n + 1), 8100)
       }
       if (req.op.op === 'save') {
-        await save(t.id, { explicit: true })
+        await save(t.id, { explicit: true, requireSaved: req.requireSaved })
         return { ok: true, path: t.path }
       }
       const watched = listensTo(t.path).length > 0 && !reading
@@ -900,7 +901,7 @@ export default function App() {
   // what's under way (a design's text session) goes in before either path reads the content
   const exportAs = (t: Tab, format: string) =>
     afterFinish(handles.current.get(t.id), async () => {
-      if (t.kind === 'design') return downloadDesign(t, format as 'svg' | 'png' | 'pdf')
+      if (t.kind === 'design') return downloadDesign(t, format as Parameters<typeof api.designDownload>[1])
       const hh = handles.current.get(t.id)
       if (!hh) return
       const payload = await (hh.peekPayload ?? hh.getPayload)()
@@ -908,8 +909,8 @@ export default function App() {
       if (out) say(`Saved ${baseName(out)}`)
     })
 
-  /** A design's artboards as SVG or PNG files, or one PDF, with what the format can't hold and any layers left out. */
-  const downloadDesign = async (t: Tab, format: 'svg' | 'png' | 'pdf') => {
+  /** Save a design and report any export notes or layers left out. */
+  const downloadDesign = async (t: Tab, format: Parameters<typeof api.designDownload>[1]) => {
     try {
       const r = await api.designDownload(t.path, format)
       if (!r) return
@@ -918,7 +919,13 @@ export default function App() {
       const saved = r.files.length === 1 ? `Saved ${baseName(r.files[0])}` : `Saved ${r.files.length} files`
       say(notes.length ? `${saved}; ${notes.join(' ')}` : saved)
     } catch (e) {
-      say((e as Error)?.message || String(e))
+      const message = (e as Error)?.message || String(e)
+      if (message.includes(NO_MP4) && message.endsWith(FFMPEG_HELP_URL)) {
+        say(<>{NO_MP4} How to add ffmpeg: <a href={FFMPEG_HELP_URL} onClick={event => {
+          event.preventDefault()
+          void api.openExternal(FFMPEG_HELP_URL)
+        }}>{FFMPEG_HELP_URL}</a></>, 15_000)
+      } else say(message)
     }
   }
 
@@ -949,6 +956,25 @@ export default function App() {
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   })
+  // Route document search before the rich editor consumes editing shortcuts such as Ctrl+H.
+  useEffect(() => {
+    const search = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.isComposing) return
+      const key = e.key.toLowerCase()
+      if (key !== 'f' && key !== 'h') return
+      const tab = tabsRef.current.find(t => t.id === activeRef.current)
+      if (tab?.kind !== 'doc' || tab.large) return
+      const dialogs = document.querySelectorAll('[role="dialog"], .doc-modal-back')
+      if (Array.from(dialogs).some(dialog => dialog.getClientRects().length > 0)) return
+      const editor = handles.current.get(tab.id)
+      if (!editor?.command) return
+      e.preventDefault()
+      e.stopPropagation()
+      editor.command(key === 'f' ? 'find' : 'replace')
+    }
+    window.addEventListener('keydown', search, true)
+    return () => window.removeEventListener('keydown', search, true)
+  }, [])
   // Ctrl+Alt+Shift+H, as in Google Docs. Caught before the editors see it (the sheet's Ctrl+H would open its find bar).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -977,13 +1003,16 @@ export default function App() {
       pdf: [],
       text: [],
       slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md']], // slides
-      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf']]
+      design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf'], ['GIF (.gif)', 'gif'], ['MP4 (.mp4)', 'mp4']]
     }
     const sep: MenuItem = { label: '', sep: true }
     // a design's Text as outlines setting, for SVG exports (inserts always outline, a PDF embeds its fonts): saved
     // in the design and changed by an op, one undo step, after what's under way is finished (cmd)
     const downloads: MenuItem[] = [
-      ...exportsFor[cur.kind].map(([label, f]) => ({ label, run: () => exportAs(cur, f) })),
+      ...exportsFor[cur.kind].map(([label, f]) => {
+        const disabled = (f === 'gif' || f === 'mp4') && !h?.hasAnimation?.()
+        return { label, disabled, title: disabled ? 'Add an animation first' : undefined, run: () => exportAs(cur, f) }
+      }),
       ...(cur.kind === 'design' ? [sep, { label: 'Text as outlines in SVG', checked: !!h?.textAsOutlines?.(), run: cmd('textAsOutlines') }] : [])
     ]
     const file: MenuItem[] = [
@@ -1017,8 +1046,9 @@ export default function App() {
       { label: 'Cut', shortcut: 'Ctrl+X', run: cmd('cut') },
       { label: 'Copy', shortcut: 'Ctrl+C', run: cmd('copy') },
       { label: 'Paste', shortcut: 'Ctrl+V', run: cmd('paste') },
-      { label: 'Select all', shortcut: 'Ctrl+A', run: cmd('selectAll') },
+      ...(ed('Select').length ? [] : [{ label: 'Select all', shortcut: 'Ctrl+A', run: cmd('selectAll') }]),
       sep,
+      ...(cur.kind === 'doc' ? [{ label: 'Find', shortcut: 'Ctrl+F', run: cmd('find') }] : []),
       { label: 'Find and replace', shortcut: 'Ctrl+H', run: cmd('replace') },
       ...(ed('Edit').length ? [sep, ...ed('Edit')] : [])
     ]
@@ -1066,7 +1096,8 @@ export default function App() {
     ]
     return [
       { name: 'File', items: file }, { name: 'Edit', items: edit }, { name: 'View', items: view },
-      { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') }, { name: 'Tools', items: tools },
+      { name: 'Insert', items: [...ed('Insert'), ...(ed('Insert').length ? [sep] : []), { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: addComment }] }, { name: 'Format', items: ed('Format') }, { name: 'Object', items: ed('Object') },
+      { name: 'Select', items: ed('Select') }, { name: 'Tools', items: tools },
       { name: 'Plugins', items: pluginMenu }, { name: 'Help', items: help }
     ]
   }, [cur, h, plugins, preview, settings, tabs, explorer])
@@ -1234,11 +1265,12 @@ export default function App() {
             )
           })}
         </div>
-        {cur && commentsOpen && active !== HOME && (
-          <CommentsPanel key={cur.path} path={cur.path} listeners={listeners} draftQuote={draftQuote} draftAnchor={draftAnchor} draftText={draftText} focusDraft={focusDraft}
+        {tabs.map(tab => (
+          <CommentsForTab key={tab.id} path={tab.path} visible={commentsOpen && tab.id === active}
+            start={commentStart?.tabId === tab.id ? commentStart : undefined} listeners={listeners}
             focusThread={focusedThread} onClose={() => setCommentsOpen(false)} onCount={setCommentCount}
-            onPick={t => t.anchor && handles.current.get(cur.id)?.showAnchor?.(t.anchor)} />
-        )}
+            onPick={t => t.anchor && handles.current.get(tab.id)?.showAnchor?.(t.anchor)} />
+        ))}
         {cur && historyOpen && active !== HOME && (
           <HistoryPanel key={cur.path} path={cur.path} dirty={cur.dirty} refreshKey={cur.mtime} onClose={() => setHistoryOpen(false)}
             onRestore={(n, o) => restoreInTab(cur.id, n, o)} onOpen={open} say={say} />

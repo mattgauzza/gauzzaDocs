@@ -1,24 +1,27 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { sample } from '../../../shared/design/animate'
+import { NO_BRUSH, sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
+import type { KitPanel } from '../../../shared/design/kit'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
-import type { BlendMode, Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
+import type { BrushDef, Design, Ease, Keyframe, Layer, LayerEffect, Override, Paint, Shadow, TextEffect, TextRun, TrackProp } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
-import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
-import { list } from '../../../shared/ops/designLayers'
+import { isColor, MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
+import { TRACK_PROPS, type AnimatePatch } from '../../../shared/ops/designAnimate'
+import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
+import { sharedValue, type BrushChoice } from './layerRows'
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
 import { type Toggle, rangeState } from './textEdit'
 import { TEXT_STYLE_ATTR } from './textSession'
+import { EFFECT_LABELS, keyHere, KEY_LABELS, secondsLabel, snapTime, TEXT_EFFECT_LABELS } from './timeline'
+import { PENCIL_SMOOTHING, type PencilSettings } from './tools'
 
-const BLENDS: BlendMode[] = [
-  'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
-  'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
-]
 /** "color-dodge" as "Color dodge". */
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ')
 const SHAPES = new Set(['rect', 'ellipse', 'line', 'path'])
@@ -127,6 +130,7 @@ type OnPaint = (v: Paint | string | null, live?: boolean) => void
 /** Shows a paint on the canvas without applying it (a stop being dragged), or stops showing it (null). */
 type OnPreview = (v: Paint | null) => void
 type Gradient = Extract<Paint, { stops: unknown }>
+const KitColors = createContext<KitPanel['colors'] | undefined>(undefined)
 const PAINT_TYPES: ['color' | 'linear' | 'radial', string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
 
 /**
@@ -139,6 +143,7 @@ function PaintRow(p: {
   design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean
   target?: string; onPaint: OnPaint; onPreview?: OnPreview
 }) {
+  const kitColors = useContext(KitColors)
   const c = p.mixed ? null : colorOf(p.design, p.paint)
   const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial') ? (p.paint as Gradient) : null
   const name = p.name ?? p.label
@@ -179,7 +184,7 @@ function PaintRow(p: {
             disabled={!p.mixed && !p.paint}
             onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
           />
-          <StylePick design={p.design} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
+          <StylePick design={p.design} kitColors={kitColors} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
         </>
       )}
       {note && <span className="muted de-note" title={note}>{note}</span>}
@@ -374,7 +379,11 @@ function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void
 
 interface Props {
   design: Design
+  kitColors?: KitPanel['colors']
   layers: Layer[]
+  brushes: BrushChoice[]
+  pencil?: PencilSettings
+  onPencil?(settings: PencilSettings): void
   /** The text a canvas session has selected in the one selected layer, which the text styles go on; else null. */
   textRange?: TextRange | null
   /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
@@ -386,18 +395,181 @@ interface Props {
   onPreview?(ids: string[], props: Record<string, unknown> | null): void
   /** Combines the selected shapes into one (a boolean). */
   onCombine?(op: BooleanOp): void
+  onGroup?(): void
+  onMask?(): void
   /** Writes one part's override on an instance as one undo step (`live` changes to the same thing share one). */
   onPart?(instance: string, part: string, props: Record<string, unknown>, live?: boolean): void
   /** A double-click on an instance's text asks for this part's field (null: the first text part); `n` is new each time. */
   focusPart?: { instance: string; part: string | null; n: number } | null
   /** Flips the selected layers in place (Shift+H and Shift+V do the same). */
   onFlip?(axis: 'x' | 'y'): void
-  /** Lines the selected layers up: to each other, or to the artboard when there's one. */
-  onAlign?(edge: AlignEdge): void
+  onEditPoints?(id: string): void
+  onEditMask?(group: string): void
+  onReleaseMask?(group: string): void
+  /** Lines the selected layers up: to each other (selection) or to the artboard; one layer always goes to the artboard. */
+  onAlign?(edge: AlignEdge, to: 'selection' | 'artboard'): void
+  /** What several layers line up to, and a change of it (the editor keeps it, so Alt+H and Alt+V agree with the panel). */
+  alignTo?: 'selection' | 'artboard'
+  onAlignTo?(to: 'selection' | 'artboard'): void
   /** Spaces three or more selected layers evenly across (x) or down (y). */
   onDistribute?(axis: 'x' | 'y'): void
+  onAnimate?(ids: string[], build: (layer: Layer) => AnimatePatch | null): void
+  keyframes?: { time: number; fps: number; duration: number }
   /** Shown below the layer's properties (the library of styles and components). */
   children?: React.ReactNode
+}
+
+const EASE_OPTIONS: [Ease, string][] = [
+  ['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['in-out', 'Ease in and out'], ['step', 'Step']
+]
+
+function Keyframes({ design, layer, controls, onAnimate }: {
+  design: Design; layer: Layer; controls: NonNullable<Props['keyframes']>; onAnimate: NonNullable<Props['onAnimate']>
+}) {
+  const { time, duration, fps } = controls
+  const at = Math.min(duration, snapTime(time, fps))
+  const edit = (prop: TrackProp, at: number, change: Partial<Pick<Keyframe, 'value' | 'ease'>>) => {
+    onAnimate([layer.id], current => {
+      const key = current.timing?.tracks?.find(track => track.prop === prop)?.keys.find(key => key.at === at)
+      return key ? { keys: [{ ...key, prop, ...change }] } : null
+    })
+  }
+  const hasColor = layer.type === 'text' || !!layer.fill || layer.timing?.tracks?.some(t => t.prop === 'fill')
+  const props = TRACK_PROPS.filter(prop => layer.type === 'connector' ? prop === 'opacity' : prop !== 'fill' || hasColor)
+  return (
+    <section className="de-keyframes">
+      <h4>Keyframes</h4>
+      {props.map(prop => {
+        const label = KEY_LABELS[prop]
+        const key = keyHere(layer, prop, time, fps)
+        const add = () => onAnimate([layer.id], current => {
+          if (keyHere(current, prop, time, fps)) return null
+          const track = current.timing?.tracks?.find(track => track.prop === prop)
+          const paint = current.type === 'text' ? current.runs[0]?.color ?? current.fill : current.fill
+          const rest = prop === 'fill' ? colorOf(design, paint) ?? '#000000' : Number(prop === 'opacity' || prop === 'scale')
+          return { keys: [{ prop, at, value: track?.keys.length ? sample(track, time) : rest }] }
+        })
+        const title = `Add a keyframe at ${secondsLabel(at)}`
+        return key ? (
+          <div className="de-grid" key={`${prop}:${key.at}`} role="group" aria-label={`${label} keyframe`}>
+            {typeof key.value === 'string' ? (
+              <label className="de-num">
+                <span>{label}</span>
+                <Field label={`${label} keyframe value`} value={key.value} onCommit={value => {
+                  const color = value.trim()
+                  if (isColor(color)) edit(prop, key.at, { value: color })
+                }} />
+              </label>
+            ) : (
+              <Num label={label} name={`${label} keyframe value`} value={key.value} onCommit={value => edit(prop, key.at, { value })} />
+            )}
+            <Choice label="Ease" title={`${label} keyframe ease`} options={EASE_OPTIONS} value={key.ease ?? 'in-out'}
+              onPick={ease => edit(prop, key.at, { ease: ease as Ease })} />
+          </div>
+        ) : (
+          <div className="de-keyframe-add" key={prop}>
+            <span>{label}</span>
+            <button type="button" className="tb" title={title} aria-label={`${label}. ${title}`} onClick={add}>
+              <span className="de-keyframe-icon" aria-hidden="true" />
+            </button>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+const EFFECTS = Object.entries(EFFECT_LABELS)
+const TEXT_EFFECTS = Object.entries(TEXT_EFFECT_LABELS)
+const TEXT_UNITS: [string, string][] = [['word', 'Word'], ['letter', 'Letter'], ['line', 'Line']]
+const TEXT_STAGGER = { word: 0.12, letter: 0.05, line: 0.25 }
+
+function effectOptions(mixed: boolean, options: [string, string][]): [string, string][] {
+  return [...(mixed ? [['mixed', 'Mixed'] as [string, string]] : []), ['none', 'None'], ...options]
+}
+
+function TimingBound({ label, value, onCommit }: { label: string; value: number | 'mixed' | null; onCommit(value: number | null): void }) {
+  return (
+    <label className="de-num">
+      <span>{label}</span>
+      <Field label={label} value={typeof value === 'number' ? fmt(value) : value === 'mixed' ? 'Mixed' : ''}
+        onCommit={input => {
+          const text = input.trim()
+          const next = text ? Number(text) : null
+          if (next === null || Number.isFinite(next)) onCommit(next)
+        }} />
+      <i>s</i>
+    </label>
+  )
+}
+
+function AnimationSettings({ layers, onAnimate }: { layers: Layer[]; onAnimate: NonNullable<Props['onAnimate']> }) {
+  const set = (patch: AnimatePatch) => onAnimate(layers.map(layer => layer.id), () => patch)
+  const effectChoices = layers.some(layer => layer.type === 'connector') ? EFFECTS.filter(([id]) => id === 'fade') : EFFECTS
+  const textIds = layers.filter(layer => layer.type === 'text').map(layer => layer.id)
+  const textEffect = sharedValue(layers, layer => layer.timing?.text?.effect ?? 'none') ?? 'none'
+  const by = sharedValue(layers, layer => layer.timing?.text?.by ?? 'word') ?? 'word'
+  const editText = (patch: Partial<TextEffect>) => onAnimate(textIds, layer => {
+    const text = layer.timing?.text
+    return text ? { text: { ...text, ...patch } } : null
+  })
+  const pickText = (effect: TextEffect['effect'] | 'none') => onAnimate(textIds, layer => ({
+    text: effect === 'none' ? 'none' : { by: 'word', ...layer.timing?.text, effect }
+  }))
+  return (
+    <section className="de-animation" aria-label="Animation">
+      <h4>Animation</h4>
+      <div className="de-grid">
+        <TimingBound label="Start" value={sharedValue(layers, layer => layer.timing?.start ?? null)} onCommit={start => set({ start })} />
+        <TimingBound label="End" value={sharedValue(layers, layer => layer.timing?.end ?? null)} onCommit={end => set({ end })} />
+      </div>
+      {(['in', 'out'] as const).map(side => {
+        const label = side === 'in' ? 'Entrance' : 'Exit'
+        const lengthKey = side === 'in' ? 'inLength' : 'outLength'
+        const current = sharedValue(layers, layer => {
+          const given = layer.timing?.[side]
+          return given && Object.hasOwn(EFFECT_LABELS, given) ? given : 'none'
+        }) ?? 'none'
+        const effect = current === 'none' || effectChoices.some(([id]) => id === current) ? current : 'mixed'
+        const length = sharedValue(layers, layer => layer.timing?.[lengthKey] ?? 0.5)
+        return (
+          <div className="de-grid" key={side} role="group" aria-label={label}>
+            <Choice label={label} title={label} value={effect} options={effectOptions(effect === 'mixed', effectChoices)}
+              onPick={value => { if (value !== 'mixed') set({ [side]: value as LayerEffect | 'none' }) }} />
+            <Num label="Length" name={`${label} length`} value={length === 'mixed' ? null : length} suffix="s" disabled={effect === 'none'}
+              onCommit={value => set({ [lengthKey]: value })} />
+          </div>
+        )
+      })}
+      {textIds.length === layers.length && (
+        <div className="de-grid de-animation-text">
+          <Choice label="Text effect" title="Text effect" value={textEffect} options={effectOptions(textEffect === 'mixed', TEXT_EFFECTS)}
+            onPick={value => { if (value !== 'mixed') pickText(value as TextEffect['effect'] | 'none') }} />
+          {textEffect !== 'none' && textEffect !== 'mixed' && (
+            <>
+              {textEffect !== 'word-swap' && (
+                <Choice label="By" title="Text effect unit" value={by}
+                  options={by === 'mixed' ? [['mixed', 'Mixed'], ...TEXT_UNITS] : TEXT_UNITS}
+                  onPick={value => { if (value !== 'mixed') editText({ by: value as TextEffect['by'] }) }} />
+              )}
+              <Num label="Stagger" value={sharedNumber(layers, layer => layer.timing?.text?.stagger ?? TEXT_STAGGER[layer.timing?.text?.by ?? 'word'])}
+                suffix="s" onCommit={stagger => editText({ stagger })} />
+              <Num label="Length" name="Text effect length" value={sharedNumber(layers, layer => layer.timing?.text?.length ?? 0.4)}
+                suffix="s" onCommit={length => editText({ length })} />
+              {textEffect === 'word-swap' && (
+                <Num label="Hold" value={sharedNumber(layers, layer => layer.timing?.text?.hold ?? 0.8)} suffix="s" onCommit={hold => editText({ hold })} />
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function sharedNumber(layers: Layer[], read: (layer: Layer) => number): number | null {
+  const value = sharedValue(layers, read)
+  return value === 'mixed' ? null : value
 }
 
 export type AlignEdge = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
@@ -463,13 +635,23 @@ const COMBINE: [BooleanOp, string][] = [['union', 'Union'], ['subtract', 'Subtra
 export function Props(p: Props) {
   const l = p.layers.length === 1 ? p.layers[0] : null
   return (
-    <aside className="de-panel de-props">
+    <KitColors.Provider value={p.kitColors}><aside className="de-panel de-props">
       <header>
-        <b>Properties</b>
+        <b>{p.layers.length > 1 ? `${p.layers.length} layers selected` : 'Properties'}</b>
       </header>
       <div className="de-props-body">
-        {!p.layers.length && <p className="de-empty">Select a layer to see its properties</p>}
-        {p.layers.length > 1 && <p className="de-empty">{p.layers.length} layers selected</p>}
+        {!p.layers.length && (p.pencil && p.onPencil
+          ? <PencilProps settings={p.pencil} brushes={p.brushes} onChange={p.onPencil} />
+          : <p className="de-empty">Select a layer to see its properties</p>)}
+        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
+        {p.layers.length > 1 && (
+          <section>
+            <div className="de-icons">
+              <button type="button" className="btn sm" disabled={!p.onGroup} onClick={p.onGroup}>Group</button>
+              {p.onMask && <button type="button" className="btn sm" onClick={p.onMask}>Use as mask</button>}
+            </div>
+          </section>
+        )}
         {p.layers.length > 1 && p.onCombine && p.layers.every(x => COMBINABLE.has(x.type)) && (
           <section>
             <h4>Combine shapes</h4>
@@ -482,14 +664,51 @@ export function Props(p: Props) {
             </div>
           </section>
         )}
-        {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {l && ['rect', 'ellipse', 'line', 'path'].includes(l.type) && p.onEditPoints && (
+          <section>
+            <button type="button" className="btn sm" onClick={() => p.onEditPoints?.(l.id)}>Edit points</button>
+          </section>
+        )}
+        {l && <LayerProps key={l.id} design={p.design} brushes={p.brushes} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {p.layers.length > 0 && p.onAnimate && <AnimationSettings key={`animation:${JSON.stringify(p.layers.map(layer => layer.id))}`} layers={p.layers} onAnimate={p.onAnimate} />}
+        {l && p.keyframes && p.onAnimate && <Keyframes key={`keyframes:${l.id}`} design={p.design} layer={l} controls={p.keyframes} onAnimate={p.onAnimate} />}
+        {l?.type === 'group' && l.clip && (
+          <section>
+            <h4>Mask</h4>
+            <div className="de-grid">
+              <Choice label="Mode" title="How the bottom layer masks the group" value={l.maskMode ?? 'clip'}
+                options={MASK_MODES} onPick={maskMode => p.onSet([l.id], { maskMode })} />
+              <label className="de-check">
+                <Tri state={l.maskInvert ? 'on' : 'off'} disabled={!l.maskMode} onChange={maskInvert => p.onSet([l.id], { maskInvert })} />
+                Invert
+              </label>
+              <button type="button" className="btn sm" disabled={!l.children.length} onClick={() => p.onEditMask?.(l.id)}>Edit mask</button>
+              <button type="button" className="btn sm" onClick={() => p.onReleaseMask?.(l.id)}>Release mask</button>
+            </div>
+          </section>
+        )}
         {p.layers.length > 0 && p.onAlign && (
           <section>
             <h4>{p.layers.length > 1 ? 'Align' : 'Align to artboard'}</h4>
+            {p.layers.length > 1 && p.onAlignTo && (
+              <div className="de-icons" role="group" aria-label="Align to">
+                <span className="de-label">Align to</span>
+                {(['selection', 'artboard'] as const).map(to => (
+                  <button
+                    key={to}
+                    type="button"
+                    className={`btn sm${(p.alignTo ?? 'selection') === to ? ' on' : ''}`}
+                    aria-pressed={(p.alignTo ?? 'selection') === to}
+                    onClick={() => p.onAlignTo?.(to)}
+                  >
+                    {to === 'selection' ? 'Selection' : 'Artboard'}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="de-icons">
               {ALIGN.map(([edge, label]) => (
-                <IconButton key={edge} icon={edge} label={label} onClick={() => p.onAlign?.(edge)} />
+                <IconButton key={edge} icon={edge} label={label} onClick={() => p.onAlign?.(edge, p.layers.length > 1 ? (p.alignTo ?? 'selection') : 'artboard')} />
               ))}
             </div>
             {p.layers.length > 2 && p.onDistribute && (
@@ -503,7 +722,7 @@ export function Props(p: Props) {
         )}
         {p.children}
       </div>
-    </aside>
+    </aside></KitColors.Provider>
   )
 }
 
@@ -534,17 +753,18 @@ function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layer
   )
 }
 
+const MASK_MODES: [string, string][] = [['clip', 'Clip'], ['luminance', 'Brightness'], ['alpha', 'Transparency']]
 const ALIGNS: [string, string][] = [['center', 'Center'], ['inside', 'Inside'], ['outside', 'Outside']]
 const CAPS: [string, string][] = [['butt', 'Flat'], ['round', 'Round'], ['square', 'Square']]
 const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bevel', 'Bevel']]
 const ARROWS: [string, string][] = [['none', 'None'], ['start', 'Start'], ['end', 'End'], ['both', 'Both']]
 
 /** A labelled select of a few values, each shown by its own words. */
-function Choice(p: { label: string; title: string; value: string; options: [string, string][]; onPick(v: string): void }) {
+function Choice(p: { label: string; title: string; value: string; options: [string, string][]; disabled?: boolean; onPick(v: string): void }) {
   return (
     <label className="de-num" title={p.title}>
       <span>{p.label}</span>
-      <select aria-label={p.label} value={p.value} onChange={e => p.onPick(e.target.value)}>
+      <select aria-label={p.label} disabled={p.disabled} value={p.value} onChange={e => p.onPick(e.target.value)}>
         {p.options.map(([v, words]) => (
           <option key={v} value={v}>
             {words}
@@ -555,11 +775,43 @@ function Choice(p: { label: string; title: string; value: string; options: [stri
   )
 }
 
+function BrushPick(p: { brushes: BrushChoice[]; value?: string; alternate?: string; onPick(def?: BrushDef): void }) {
+  const options: [string, string][] = [[NO_BRUSH, 'None']]
+  if (p.alternate) options.push(['', p.alternate])
+  for (const { def } of p.brushes) options.push([def.id, def.name])
+  return <Choice label="Brush" title="Shape of the stroke" value={p.alternate ? '' : p.value ?? NO_BRUSH}
+    options={options} onPick={id => {
+      if (id) p.onPick(p.brushes.find(({ def }) => def.id === id)?.def)
+    }} />
+}
+
+function PencilProps({ settings, brushes, onChange }: { settings: PencilSettings; brushes: BrushChoice[]; onChange(settings: PencilSettings): void }) {
+  const brush = settings.brush
+  const alternate = brush && !brushes.some(({ def }) => def.id === brush.id && (def === brush || sameBrush(def, brush)))
+    ? `${brush.name} (library)` : undefined
+  return (
+    <section>
+      <h4>Pencil</h4>
+      <div className="de-grid">
+        <BrushPick brushes={brushes} value={brush?.id} alternate={alternate} onPick={brush => onChange({ ...settings, brush })} />
+        <Num label="Size" name="Pencil size" title="Pencil size (1 to 200 px)" value={settings.size} suffix="px"
+          onCommit={size => onChange({ ...settings, size: Math.max(1, Math.min(200, size)) })} />
+        <Choice label="Smoothing" title="How closely the stroke follows what you draw" value={settings.smoothing}
+          options={Object.keys(PENCIL_SMOOTHING).map(v => [v, said(v)])}
+          onPick={smoothing => onChange({ ...settings, smoothing: smoothing as PencilSettings['smoothing'] })} />
+      </div>
+    </section>
+  )
+}
+
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
-function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
+function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; brushes: BrushChoice[]; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
+  const brush = l.type === 'path' ? l.brush : undefined
+  const brushed = !!brush && !!design.brushes?.some(def => def.id === brush)
+  const brushHint = 'Brushes draw their own shape'
   /** Previews one paint prop on this layer (null: stop). */
   const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })
   const radii: number[] = Array.isArray(l.radii) && l.radii.length === 4 ? l.radii : Array(4).fill(fin(l.radius, 0))
@@ -641,19 +893,21 @@ function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPa
           <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
-            <label className="de-num" title="Dash: the lengths of each dash and gap, like 4 2">
+            {l.type === 'path' && <BrushPick brushes={brushes} value={brush} alternate={brush && !brushed ? `${brush} (missing)` : undefined}
+              onPick={def => set({ brush: def ?? NO_BRUSH })} />}
+            <label className="de-num" title={brushed ? brushHint : 'Dash: the lengths of each dash and gap, like 4 2'}>
               <span>Dash</span>
-              <Field label="Dash" value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
+              <Field label="Dash" disabled={brushed} value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
             </label>
-            {(l.type === 'rect' || l.type === 'ellipse' || (l.type === 'path' && closedPath(l.d))) && (
-              <Choice label="Align" title="Where the stroke sits on the outline" value={l.strokeAlign ?? 'center'} options={ALIGNS} onPick={v => set({ strokeAlign: v })} />
+            {(brushed || l.type === 'rect' || l.type === 'ellipse' || (l.type === 'path' && closedPath(l.d))) && (
+              <Choice label="Align" disabled={brushed} title={brushed ? brushHint : 'Where the stroke sits on the outline'} value={l.strokeAlign ?? 'center'} options={ALIGNS} onPick={v => set({ strokeAlign: v })} />
             )}
-            {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
-              <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
+            {(brushed || l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
+              <Choice label="Caps" disabled={brushed} title={brushed ? brushHint : 'How the ends of the stroke look'} value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
             )}
-            {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
-            {(l.type === 'line' || (l.type === 'path' && (!closedPath(l.d) || (l.arrow ?? 'none') !== 'none'))) && (
-              <Choice label="Arrows" title="An arrowhead at the start, the end or both" value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
+            {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" disabled={brushed} title={brushed ? brushHint : 'How the stroke turns its corners'} value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
+            {(l.type === 'line' || (l.type === 'path' && (brushed || !closedPath(l.d) || (l.arrow ?? 'none') !== 'none'))) && (
+              <Choice label="Arrows" disabled={brushed} title={brushed ? brushHint : 'An arrowhead at the start, the end or both'} value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
             )}
           </div>
           {l.type === 'rect' && (

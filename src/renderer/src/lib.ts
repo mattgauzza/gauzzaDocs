@@ -1,10 +1,12 @@
+import type { BrushImportOptions } from '../../shared/design/brushes'
 import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
 import type { Kind } from '../../shared/kinds'
+import type { CommentImage, CommentImageInput } from '../../shared/commentImages'
 import type { Hunk } from '../../shared/diff'
-import type { ElkGraph, FontRef } from '../../shared/design/types'
+import type { BrushDef, DesignFile, ElkGraph, FontRef } from '../../shared/design/types'
 
 /** Mirrors src/core/comments.ts (kept here so the window does not import Node code). */
-export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number }
+export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number; images?: CommentImage[] }
 export interface Thread extends Reply {
   quote?: string
   anchor?: CommentAnchor
@@ -18,7 +20,7 @@ export interface MarketPlugin {
 }
 export interface Market { source: string; name?: string; categories: string[]; plugins: MarketPlugin[]; offline?: string }
 /** Mirrors core/projects.ts. */
-export interface Project { path: string; name: string; added: number; opened: number; missing?: boolean }
+export interface Project { path: string; name: string; added: number; opened: number; missing?: boolean; kit?: { id: string; path: string } }
 export interface Entry { name: string; path: string; dir: boolean; size: number; mtime: number }
 export interface Listener { id: number; agent: string; path?: string; since: number; virtual?: boolean }
 /** Mirrors src/main/agents.ts AgentStatus: an agent subscribed to a document and what it is doing. */
@@ -47,6 +49,7 @@ export interface HistoryStats { bytes: number; capBytes: number; overCapBytes?: 
 export interface SaveContext { authors: Author[]; summary?: string }
 /** A design's artboard, as the design op `read` lists it. */
 export interface DesignArtboard { id: string; name: string; width: number; height: number }
+export interface DesignKitResult { path: string; mtime: number; file: DesignFile }
 /** Mirrors core/design/export.ts DesignImage: one artboard drawn for a document, written nowhere. */
 export interface DesignImage {
   data: string | Uint8Array
@@ -72,6 +75,7 @@ export const api = {
   projectFor: (file: string) => window.gd.call<Project | null>('projectFor', file),
   listFolder: (dir: string) => window.gd.call<Entry[]>('listFolder', dir),
   searchFolder: (root: string, q: string) => window.gd.call<{ results: Entry[]; truncated: boolean }>('searchFolder', root, q),
+  pickFfmpeg: (current?: string) => window.gd.call<string | null>('pickFfmpeg', current),
   pickFolder: () => window.gd.call<string | null>('pickFolder'),
   isFolder: (p: string) => window.gd.call<boolean>('isFolder', p),
   renameEntry: (p: string, name: string) => window.gd.call<string>('renameEntry', p, name),
@@ -87,8 +91,9 @@ export const api = {
   setInstructions: (path: string | null, text: string) => window.gd.call<number>('setInstructions', path, text),
   userName: () => window.gd.call<string>('userName'),
   commentsList: (path: string, all = false) => window.gd.call<Thread[]>('commentsList', path, all),
-  commentAdd: (path: string, c: { text: string; quote?: string; anchor?: Thread['anchor'] }) => window.gd.call<Thread>('commentAdd', path, c),
-  commentReply: (path: string, id: string, text: string) => window.gd.call('commentReply', path, id, text),
+  commentAdd: (path: string, c: { text: string; quote?: string; anchor?: Thread['anchor']; images?: CommentImageInput[] }) => window.gd.call<Thread>('commentAdd', path, c),
+  commentReply: (path: string, id: string, text: string, images?: CommentImageInput[]) => window.gd.call('commentReply', path, id, text, images),
+  commentImage: (path: string, id: string) => window.gd.call<CommentImageInput>('commentImage', path, id),
   commentResolve: (path: string, id: string, resolved: boolean) => window.gd.call('commentResolve', path, id, resolved),
   commentDelete: (path: string, id: string) => window.gd.call('commentDelete', path, id),
   listeners: () => window.gd.call<Listener[]>('listeners'),
@@ -130,6 +135,14 @@ export const api = {
   designFallbackFont: () => window.gd.call<Uint8Array>('designFallbackFont'),
   /** A diagram's graph laid out by ELK, for the design ops' `services.layout`. */
   designLayout: (graph: ElkGraph) => window.gd.call<ElkGraph>('designLayout', graph),
+  designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),
+  markDesignKit: (path: string, on: boolean) => window.gd.call<void>('markDesignKit', path, on),
+  onKitChanged: (callback: (change: { project: string }) => void) => window.gd.on('kit-changed', callback),
+  brushes: () => window.gd.call<BrushDef[]>('brushes'),
+  saveBrush: (def: BrushDef) => window.gd.call<void>('saveBrush', def),
+  removeBrush: (id: string) => window.gd.call<void>('removeBrush', id),
+  importBrush: (path: string, opts?: BrushImportOptions) =>
+    window.gd.call<{ brushes: BrushDef[]; notes: string[] }>('importBrush', path, opts),
   /** Every installed font face by family, weight, style and PostScript name (the font picker). */
   fontFaces: () => window.gd.call<FontRef[]>('fontFaces'),
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) to show the kind's icon. */
@@ -143,7 +156,7 @@ export const api = {
    * File > Download for a design: saves every artboard as SVG or PNG, or all of them as one PDF, where the person picks
    * (null when they cancel).
    */
-  designDownload: (path: string, format: 'svg' | 'png' | 'pdf') =>
+  designDownload: (path: string, format: 'svg' | 'png' | 'pdf' | 'gif' | 'mp4') =>
     window.gd.call<{ files: string[]; downgrades: string[]; leftOut: number } | null>('designDownload', path, format),
   /** One artboard (the first when left out) drawn for a document as an export draws it: SVG text or PNG bytes at 2x. */
   designImage: (path: string, artboard: string | undefined, format: 'svg' | 'png') =>

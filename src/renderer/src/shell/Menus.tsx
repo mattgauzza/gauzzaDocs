@@ -55,11 +55,13 @@ export function MenuList({ items, close, className = '', style }: { items: MenuI
           <div
             key={i}
             className="menu-item-wrap"
+            title={it.title}
             onMouseEnter={e => (it.submenu || it.grid ? openSub(i, e.currentTarget) : setSub(null))}
           >
             <button
               className={`menu-item${sub?.i === i ? ' open' : ''}`}
               disabled={it.disabled}
+              title={it.title}
               onClick={e => {
                 if (it.submenu || it.grid) return openSub(i, e.currentTarget.parentElement as HTMLElement)
                 close()

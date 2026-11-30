@@ -14,8 +14,9 @@ import pkg from '../../package.json'
 import * as plugins from '../core/plugins'
 import { checkPlugin, scaffold } from '../../scripts/plugin-check.mjs'
 import { type Kind, kindOf, languageOf } from '../shared/kinds'
+import { lookContinuation } from '../shared/look'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, runOp } from './common'
+import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, lostConnection, runOp } from './common'
 import { registerCommentCommands } from './comments'
 import { registerSubscribeCommands } from './subscribe'
 import { registerProjectCommands } from './projects'
@@ -73,7 +74,8 @@ program
   .description('is the app running, and what does it have open')
   .action(async () => {
     const ping = await call('ping')
-    const open = ping ? ((await call('list')) as { path: string; kind: string; dirty: boolean }[]) : []
+    const open = ping ? ((await call('list')) as { path: string; kind: string; dirty: boolean }[] | null) : []
+    if (!open) throw lostConnection()
     out({ running: !!ping, ...(ping as object), open }, () =>
       ping
         ? `gauzzaDocs is running.\n${open.length ? open.map(t => `  ${t.dirty ? '*' : ' '} ${docId(t.path)}  ${t.path}`).join('\n') : '  (no files open)'}`
@@ -130,6 +132,8 @@ program
   .option('--from <n>', 'first slide, artboard or screen to show', '1')
   .option('--count <n>', 'how many to show', '3')
   .option('--all', 'every slide, artboard or screen (up to 30)')
+  .option('--at <seconds>', 'comma-separated times to show for animated artboards')
+  .option('--frames <n>', 'number of times to show across each animated artboard (1 to 30)')
   .option('--width <px>', 'window width (default 1200, slides 1280; designs show each artboard at up to 1600 px)')
   .option('--height <px>', 'window height (default 1400, slides 720)')
   .option('--theme <theme>', 'light or dark (default: the app theme)')
@@ -147,17 +151,19 @@ program
       height: num(o.height),
       theme: o.theme,
       out: o.out,
+      at: o.at,
+      frames: num(o.frames),
       agent: { name: program.opts().agent || process.env.GDOCS_AGENT || 'Agent' }
-    })) as { unit: string; total: number; images: { n: number; file: string; width: number; height: number }[]; notes?: string[] } | null
+    })) as { unit: string; total: number; images: { n: number; file: string; width: number; height: number; seconds?: number }[]; notes?: string[] } | null
     if (!r) {
       if (kindOf(p) === 'design') throw new Error(RENDER_NEEDS_APP)
       throw new Error('gdocs look needs gauzzaDocs running, since it pictures the file the way the app shows it. Start the app and try again.')
     }
     out(r, () => {
       const last = r.images.at(-1)?.n || 0
-      const more = last < r.total ? `\n${r.total - last} more: gdocs look ${file} --from ${last + 1}` : ''
+      const more = last < r.total ? `\n${r.total - last} more: ${lookContinuation(file, last, o)}` : ''
       const notes = r.notes?.length ? `\n\nLayout notes:\n${r.notes.map(n => `- ${n}`).join('\n')}` : ''
-      return `${r.images.map(i => `${r.unit} ${i.n} of ${r.total}: ${i.file}`).join('\n')}${more}\nOpen each image with your image viewer tool to see it.${notes}`
+      return `${r.images.map(i => `${r.unit} ${i.n} of ${r.total}${i.seconds === undefined ? '' : ` at ${i.seconds}s`}: ${i.file}`).join('\n')}${more}\nOpen each image with your image viewer tool to see it.${notes}`
     })
   })
 

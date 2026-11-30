@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
-import { readDesignZip } from '../src/core/formats/design'
+import { designZipBytes, readDesignZip } from '../src/core/formats/design'
 
 // The real CLI, bundled and run as a process against a throwaway app data folder: no app is running there, so every
 // command works on the file on disk.
@@ -44,6 +44,51 @@ const newDesign = (name: string, size = 'logo'): string => ok(['new', 'design', 
 const layerLines = (file: string): string[] => (JSON.parse(ok(['design', 'read', file, '--json'])) as { layers: string[] }).layers
 const idOf = (line: string): string => line.trim().split('  ')[0]
 
+test('design kit marks a project kit, lists its items, and unmarks it', async () => {
+  const kit = newDesign('Brand kit')
+  const poster = newDesign('Brand poster')
+  ok(['projects', 'add', work, '--name', 'Workshop'])
+  ok(['design', 'style', kit, '--color', 'Brand=#1a73e8'])
+  ok(['design', 'add', kit, '--type', 'rect', '--name', 'Badge'])
+  ok(['design', 'component', kit, '--layers', 'Badge', '--name', 'Card'])
+  const legacy = await readDesignZip(fs.readFileSync(kit))
+  delete legacy.design.styles.colors[0].id
+  fs.writeFileSync(kit, await designZipBytes(legacy))
+  assert.match(ok(['design', 'kit', kit]), /Workshop/)
+  const projects = () => JSON.parse(ok(['projects', 'list', '--json'])) as { kit?: { id: string; path: string } }[]
+  assert.equal(projects()[0].kit?.id, legacy.design.id)
+  const saved = (await readDesignZip(fs.readFileSync(kit))).design
+  assert.ok(saved.styles.colors[0].id)
+  const listed = ok(['design', 'kit', poster, '--list'])
+  assert.match(listed, /Brand/)
+  assert.match(listed, /Card/)
+  ok(['design', 'kit', kit, '--off'])
+  assert.equal(projects()[0].kit, undefined)
+})
+
+test('design animate records a text effect and a zero opacity key', async () => {
+  const file = newDesign('Animated')
+  ok(['design', 'add', file, '--type', 'text', '--name', 'Title', '--text', 'Hello world'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Box'])
+  // Distinct authors keep the offline versions from folding together.
+  ok(['design', 'animate', file, '--layer', 'Title', '--effect', 'rise', '--by', 'word', '--agent', 'Title demo'])
+  ok(['design', 'animate', file, '--layer', 'Box', '--at', '1', '--prop', 'opacity', '--value', '0', '--agent', 'Box demo'])
+  ok(['design', 'timeline', file, '--duration', '4', '--fps', '24', '--loop', 'off'])
+  const [board] = (await readDesignZip(fs.readFileSync(file))).design.artboards
+  assert.deepEqual(board.layers[0].timing?.text, { effect: 'rise', by: 'word' })
+  assert.deepEqual(board.layers[1].timing?.tracks, [{ prop: 'opacity', keys: [{ at: 1, value: 0 }] }])
+  assert.deepEqual(board.animation, { duration: 4, fps: 24, loop: false })
+  const read = ok(['design', 'read', file])
+  assert.match(read, /Title.*text rise by word/)
+  assert.match(read, /Box.*1 keyframe/)
+  const history = ok(['history', file])
+  assert.equal(history.match(/Animated layers/g)?.length, 2)
+  assert.equal(history.match(/Changed the timeline/g)?.length, 1)
+  const bad = gdocs(['design', 'animate', file, '--layer', 'Box', '--at', '1', '--prop', 'skew', '--value', '0'])
+  assert.notEqual(bad.code, 0)
+  assert.match(bad.stderr, /--prop must be x, y, scale, rotation, opacity or fill/)
+})
+
 test('new design --size logo, add a text layer, then read shows it', () => {
   const file = newDesign('Logo')
   assert.ok(file.endsWith('.gdesign') && fs.existsSync(file), file)
@@ -71,6 +116,19 @@ test('apply - with 3 ops reports 3 ids', () => {
   for (const id of ids) assert.match(out, new RegExp(id))
   const results = (JSON.parse(ok(['design', 'apply', file, '-', '--json'], JSON.stringify(ops))) as { results: { ids: string[] }[] }).results
   assert.equal(results.flatMap(r => r.ids).length, 3)
+})
+
+test('move --layer-ids reorders selected layers as one stable group', async () => {
+  const file = newDesign('Arrange')
+  ok(['design', 'apply', file, '-'], JSON.stringify(['A', 'B', 'C', 'D'].map(name => ({
+    op: 'add', type: 'rect', props: { name }
+  }))))
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  const [, b, c] = await layersOf()
+  const move = ['design', 'move', file, '--layer-ids', [c.id, b.id].join(','), '--to', 'forward']
+  ok(move)
+  assert.deepEqual((await layersOf()).map(layer => layer.name), ['A', 'D', 'B', 'C'])
+  assert.match(ok(move), /Layer order is unchanged/)
 })
 
 test('boolean --op union combines two shapes offline, and mask then unmask a group', () => {
@@ -439,4 +497,71 @@ test('component makes a component from layers, then detach, rename and delete it
   const noName = gdocs(['design', 'component', 'rename', file, '--component', 'Solo'])
   assert.notEqual(noName.code, 0)
   assert.match(noName.stderr, /needs --name/)
+})
+
+test('align --to artboard --together moves the layers by one shift, and --to-artboard still works', async () => {
+  const file = newDesign('Together')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'A', '--x', '0', '--y', '0', '--w', '100', '--h', '100'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'B', '--x', '0', '--y', '200', '--w', '100', '--h', '100'])
+  const layersOf = async () => (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  ok(['design', 'align', file, '--layers', 'A,B', '--edge', 'middle', '--to', 'artboard', '--together'])
+  const [a, b] = await layersOf()
+  // the block runs 0 to 300 on a 1000 tall artboard: both move down by 350
+  assert.deepEqual([a.y, b.y], [350, 550])
+  ok(['design', 'align', file, '--layers', 'A', '--edge', 'left', '--to-artboard'])
+  const bad = gdocs(['design', 'align', file, '--layers', 'A', '--edge', 'left', '--to', 'moon'])
+  assert.notEqual(bad.code, 0)
+})
+
+test('design to-path changes a named shape in place and records the conversion in history', () => {
+  const file = newDesign('Convert')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Box'])
+  const id = idOf(layerLines(file)[0])
+  ok(['design', 'to-path', file, '--layers', 'Box'])
+  assert.match(ok(['design', 'read', file]), new RegExp(`${id}  Box  path  `))
+  const history = ok(['history', file])
+  assert.equal(history.match(/Converted to paths/g)?.length, 1)
+})
+
+test('design set --layer-ids changes opacity, blend, visibility and locks on the named ids', async () => {
+  const file = newDesign('Layer appearance')
+  const first = ok(['design', 'add', file, '--type', 'rect', '--name', 'First']).match(/Added (\w+)/)?.[1]
+  const second = ok(['design', 'add', file, '--type', 'rect', '--name', 'Second']).match(/Added (\w+)/)?.[1]
+  assert.ok(first && second)
+  ok(['design', 'set', file, '--layer-ids', `${first},${second}`, '--props', '{"opacity":0.35,"blend":"color-burn","visible":false,"locked":true}'])
+  const layers = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  assert.deepEqual(layers.map(l => [l.opacity, l.blend, l.visible, l.locked]), [
+    [0.35, 'color-burn', false, true], [0.35, 'color-burn', false, true]
+  ])
+})
+
+test('design mask --mode luminance stores brightness mode', async () => {
+  const file = newDesign('Soft mask')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Fade'])
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Photo'])
+  ok(['design', 'mask', file, '--layers', 'Photo,Fade', '--mode', 'luminance'])
+  const [layer] = (await readDesignZip(fs.readFileSync(file))).design.artboards[0].layers
+  assert.equal(layer.type, 'group')
+  assert.equal(layer.maskMode, 'luminance')
+})
+
+test('design brush imports SVG and design set applies and clears the brush', async () => {
+  const file = newDesign('Brush demo')
+  fs.writeFileSync(path.join(work, 'leaf.svg'), '<svg viewBox="0 0 100 20"><path d="M0 10L100 0L100 20Z"/></svg>')
+  ok(['design', 'brush', file, '--add', 'leaf.svg'])
+  const { brushes } = JSON.parse(ok(['design', 'brush', file, '--list', '--json']))
+  const brush = brushes.find((b: { name: string }) => b.name === 'leaf')
+  assert.equal(brush.kind, 'art')
+  ok(['design', 'add', file, '--type', 'path', '--name', 'Line', '--props', '{"d":"M0 0L10 10"}'])
+  ok(['design', 'set', file, '--layer', 'Line', '--brush', brush.id])
+  const saved = () => readDesignZip(fs.readFileSync(file))
+  const applied = (await saved()).design
+  assert.equal(applied.brushes?.[0].id, brush.id)
+  const line = applied.artboards[0].layers[0]
+  assert.equal(line.type, 'path')
+  assert.equal(line.brush, brush.id)
+  ok(['design', 'set', file, '--layer', 'Line', '--brush', 'none'])
+  const cleared = (await saved()).design.artboards[0].layers[0]
+  assert.equal(cleared.type, 'path')
+  assert.equal(cleared.brush, undefined)
 })

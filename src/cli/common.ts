@@ -1,11 +1,19 @@
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { runOffline } from '../core/ops'
 import { readServer, samePath } from '../core/paths'
 import { describeOps } from '../shared/history/describe'
 import { kindOf } from '../shared/kinds'
+import { VIDEO_RPC_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 import type { AgentOp } from '../shared/types'
+
+export const lostConnection = (cause?: unknown) => new Error('Lost connection to gauzzaDocs.', { cause })
+
+/** A refused connection never delivered the HTTP request to the app. */
+export const connectionRefused = (error: unknown) =>
+  (error as { cause?: NodeJS.ErrnoException })?.cause?.code === 'ECONNREFUSED'
 
 /** Talks to the running app over the live-edit bridge. Returns null when the app is not running. */
 export async function call(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
@@ -18,13 +26,57 @@ export async function call(method: string, params: Record<string, unknown> = {})
       headers: { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ method, params })
     })
-  } catch {
-    return null // stale server.json: the app is not running
+  } catch (error) {
+    if (connectionRefused(error)) return null
+    // An interrupted request may already have run in the app. Its caller must not replay it on disk.
+    throw lostConnection(error)
   }
   if (res.status === 401) throw new Error('The app refused the request (token mismatch). Restart gauzzaDocs.')
-  const body = (await res.json()) as { result?: unknown; error?: string }
+  const text = await res.text().catch(error => { throw lostConnection(error) })
+  const body = JSON.parse(text) as { result?: unknown; error?: string }
   if (body.error) throw new Error(body.error)
   return body.result
+}
+
+/** Video keeps the connection open until the app has finished, including exports over fetch's header deadline. */
+export async function callVideoExport(
+  params: Record<string, unknown>, signal = AbortSignal.timeout(VIDEO_RPC_TIMEOUT_MS)
+): Promise<unknown> {
+  const server = readServer()
+  if (!server) return null
+  const body = JSON.stringify({ method: 'designExport', params })
+  try {
+    return await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: server.port, method: 'POST', path: '/rpc', signal,
+        headers: {
+          authorization: `Bearer ${server.token}`, 'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body)
+        }
+      }, res => {
+        res.setEncoding('utf8')
+        let data = ''
+        res.on('data', chunk => { data += chunk })
+        res.once('error', reject)
+        res.once('end', () => {
+          try {
+            if (res.statusCode === 401) throw new Error('The app refused the request (token mismatch). Restart gauzzaDocs.')
+            const reply = JSON.parse(data) as { result?: unknown; error?: string }
+            if (reply.error) throw new Error(reply.error)
+            resolve(reply.result)
+          } catch (error) {
+            reject(error)
+          }
+        })
+      })
+      req.once('error', reject)
+      req.end(body)
+    })
+  } catch (error) {
+    if (signal.aborted) throw videoTimeoutError()
+    if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED') return null
+    throw error
+  }
 }
 
 export const appRunning = async () => (await call('ping')) !== null
@@ -75,7 +127,7 @@ export async function runOp(file: string, op: AgentOp, opts: RunOpts = {}): Prom
   }
   // The version this edit keeps is credited to the agent, with the same wording the app uses.
   const by = opts.agent || process.env.GDOCS_AGENT || 'Agent'
-  return { result: await runOffline(p, op, { authors: [{ name: by, by: 'agent' }], summary: describeOps([op.op], kindOf(p)) }), live: false }
+  return { result: await runOffline(p, op, { authors: [{ name: by, by: 'agent' }], summary: describeOps([op], kindOf(p)) }), live: false }
 }
 
 export interface Ctx {

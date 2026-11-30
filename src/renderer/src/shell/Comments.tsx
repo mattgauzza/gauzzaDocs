@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import type { CommentAnchor } from '../../../shared/types'
 import { type Listener, type Thread, api, when } from '../lib'
 import { Icon } from './icons'
 import { usePanelSize } from './resize'
 import { JoinChip } from './JoinChip'
+import { CommentDraftImages, CommentImages, useCommentImages } from './CommentImages'
 import { agentColor } from '../../../shared/agentColors'
 import { markSeen, useNeedsYou } from './needsYou'
 
@@ -36,27 +37,66 @@ export const focusThread = (path: string, id: string) => window.dispatchEvent(ne
  * Comment threads beside the file, like Google Docs. Comments, replies and resolves made here are streamed to any
  * agent listening on the file (`gdocs listen`), and the agent's replies appear here as they arrive.
  */
-export function CommentsPanel(props: {
+interface PanelProps {
   path: string
   listeners: Listener[]
-  draftQuote: string // the selection when "Add comment" was used
-  draftAnchor?: CommentAnchor // where it points, when the editor said (a design's selected layer)
-  draftText?: string // text to start the new comment with (e.g. "@agent: ")
   onClose(): void
   onCount(n: number): void
   /** A thread was clicked: the editor shows what it points at (a design selects its layer). */
   onPick?(t: Thread): void
-  focusDraft: number // bumped to focus the new-comment box
   focusThread?: { id: string; n: number } // bumped to scroll to and flash one thread
+}
+
+interface CommentStart {
+  quote: string
+  anchor?: CommentAnchor
+  text?: string
+}
+
+// Keep the unfinished composer with its tab. Only the visible panel loads threads and subscribes to updates.
+export function CommentsForTab({ visible, start, ...panel }: PanelProps & { visible: boolean; start?: CommentStart }) {
+  const [draft, setDraft] = useState('')
+  const [selection, setSelection] = useState<CommentStart>()
+  const box = useRef<HTMLTextAreaElement>(null)
+  const images = useCommentImages()
+  useEffect(() => {
+    if (!start) return
+    setSelection(start)
+    if (start.text) setDraft(start.text)
+    const input = box.current
+    const timer = window.setTimeout(() => {
+      if (!input || input !== box.current) return
+      input.focus()
+      input.setSelectionRange(input.value.length, input.value.length)
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [start])
+  const clear = () => {
+    setSelection(undefined)
+    setDraft('')
+    images.clear()
+  }
+  if (!visible) return null
+  return <CommentsPanel key={panel.path} {...panel} onClose={() => { clear(); panel.onClose() }}
+    draft={draft} setDraft={setDraft} selection={selection} dropSelection={() => setSelection(undefined)}
+    clear={clear} images={images} box={box} />
+}
+
+function CommentsPanel(props: PanelProps & {
+  draft: string
+  setDraft(text: string): void
+  selection?: CommentStart
+  dropSelection(): void
+  clear(): void
+  images: ReturnType<typeof useCommentImages>
+  box: RefObject<HTMLTextAreaElement | null>
 }) {
   const [width, resizeHandle] = usePanelSize('comments', 340, { min: 260, max: 720, edge: 'left' })
   const [threads, setThreads] = useState<Thread[]>([])
   const [showResolved, setShowResolved] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [quote, setQuote] = useState(props.draftQuote)
-  // goes with the quote: dropping the quote comments on the whole file
-  const [anchor, setAnchor] = useState(props.draftAnchor)
-  const box = useRef<HTMLTextAreaElement>(null)
+  const { draft, images } = props
+  const quote = props.selection?.quote || ''
+  const anchor = props.selection?.anchor
   const fresh = useRef(new Set<string>()) // threads/replies that just arrived from an agent, highlighted briefly
   const needs = useNeedsYou(props.path) // threads where an agent asked the person something
 
@@ -74,18 +114,6 @@ export function CommentsPanel(props: {
     const off = window.gd.on('comments-changed', (file: string) => file.toLowerCase() === props.path.toLowerCase() && load())
     return off
   }, [props.path])
-  useEffect(() => {
-    setQuote(props.draftQuote)
-    setAnchor(props.draftAnchor)
-    if (props.draftText) setDraft(props.draftText)
-    if (props.focusDraft)
-      setTimeout(() => {
-        const b = box.current
-        if (!b) return
-        b.focus()
-        b.setSelectionRange(b.value.length, b.value.length)
-      }, 0)
-  }, [props.focusDraft])
   // Clicking a highlight in the editor brings its thread into view.
   const listRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -105,11 +133,9 @@ export function CommentsPanel(props: {
 
   const listening = props.listeners.filter(l => !l.path || l.path.toLowerCase() === props.path.toLowerCase())
   const add = async () => {
-    if (!draft.trim()) return
-    await api.commentAdd(props.path, { text: draft, quote: quote || undefined, anchor: quote ? anchor : undefined })
-    setDraft('')
-    setQuote('')
-    setAnchor(undefined)
+    if (!draft.trim() && !images.files.length) return
+    if (!await images.submit(screenshots => api.commentAdd(props.path, { text: draft, quote: quote || undefined, anchor: quote ? anchor : undefined, images: screenshots }))) return
+    props.clear()
     load()
   }
   // Newest first, with the threads that need the person on top.
@@ -147,21 +173,28 @@ export function CommentsPanel(props: {
         {quote && (
           <blockquote className="cm-quote">
             {quote.length > 240 ? quote.slice(0, 240) + '…' : quote}
-            <button className="icon-btn sm" title="Comment on the whole file instead" onClick={() => setQuote('')}><Icon name="close" size={14} /></button>
+            <button className="icon-btn sm" title="Comment on the whole file instead" onClick={props.dropSelection}><Icon name="close" size={14} /></button>
           </blockquote>
         )}
         <textarea
-          ref={box}
+          ref={props.box}
           rows={2}
           value={draft}
+          disabled={images.sending}
           placeholder={quote ? 'Comment on the selection… (Ctrl+Enter)' : 'Comment, or ask the agent for a change… (Ctrl+Enter)'}
-          onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && add()}
+          onChange={e => props.setDraft(e.target.value)}
+          onPaste={images.paste}
+          onKeyDown={e => {
+            if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+            e.preventDefault()
+            void add()
+          }}
         />
-        {draft.trim() && (
+        <CommentDraftImages draft={images} />
+        {(draft.trim() || images.files.length > 0) && (
           <div className="cm-actions">
-            <button className="btn sm" onClick={() => (setDraft(''), setQuote(''))}>Cancel</button>
-            <button className="btn sm primary" onClick={add}>Comment</button>
+            <button className="btn sm" disabled={images.sending} onClick={props.clear}>Cancel</button>
+            <button className="btn sm primary" disabled={images.sending} onClick={add}>Comment</button>
           </div>
         )}
       </div>
@@ -186,10 +219,11 @@ function Avatar({ name, by }: { name: string; by: 'user' | 'agent' }) {
 
 function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread; path: string; fresh: Set<string>; needsYou: boolean; onChange(): void; onPick?(t: Thread): void }) {
   const [reply, setReply] = useState('')
+  const images = useCommentImages()
   const [open, setOpen] = useState(false)
   const send = async () => {
-    if (!reply.trim()) return
-    await api.commentReply(path, t.id, reply)
+    if (!reply.trim() && !images.files.length) return
+    if (!await images.submit(screenshots => api.commentReply(path, t.id, reply, screenshots))) return
     setReply('')
     onChange()
   }
@@ -217,21 +251,29 @@ function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread;
         )}
       </div>
       {t.quote && <blockquote className="cm-quote">{t.quote.length > 240 ? t.quote.slice(0, 240) + '…' : t.quote}</blockquote>}
-      <p className="cm-text">{t.text}</p>
+      {t.text && <p className="cm-text">{t.text}</p>}
+      <CommentImages path={path} images={t.images} />
       {t.replies.map(r => (
         <div key={r.id} style={r.by === 'agent' ? { ['--agent' as string]: agentColor(r.author) } : undefined} className={`cm-reply${isFresh(r.id) ? ' fresh' : ''}`}>
           <div className="cm-head">
             <Avatar name={r.author} by={r.by} />
             <div className="grow"><b>{r.author}</b>{r.by === 'agent' && <span className="cm-badge">agent</span>} <span className="muted small">{when(r.created)}</span></div>
           </div>
-          <p className="cm-text">{r.text}</p>
+          {r.text && <p className="cm-text">{r.text}</p>}
+          <CommentImages path={path} images={r.images} />
         </div>
       ))}
       {(open || t.replies.length > 0) && !t.resolved && (
         <div className="cm-reply-box" onClick={e => e.stopPropagation()}>
-          <textarea rows={1} placeholder="Reply… (Ctrl+Enter)" value={reply} onChange={e => setReply(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && send()} />
-          {reply.trim() && <button className="btn sm primary" onClick={send}>Reply</button>}
+          <textarea rows={1} placeholder="Reply… (Ctrl+Enter)" value={reply} disabled={images.sending}
+            onChange={e => setReply(e.target.value)} onPaste={images.paste}
+            onKeyDown={e => {
+              if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return
+              e.preventDefault()
+              void send()
+            }} />
+          <CommentDraftImages draft={images} />
+          {(reply.trim() || images.files.length > 0) && <button className="btn sm primary" disabled={images.sending} onClick={send}>Reply</button>}
         </div>
       )}
     </div>

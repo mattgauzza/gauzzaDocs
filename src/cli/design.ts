@@ -2,12 +2,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
+import { setProjectKit } from '../core/design/kitStore'
+import { isArrangeDirection } from '../shared/design/arrange'
+import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
 import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
-import { DEFAULT_FONT, list, upTo } from '../shared/ops/designLayers'
+import { TRACK_PROPS } from '../shared/ops/designAnimate'
+import { DEFAULT_FONT, list, number, oneOf, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, refuseOpenDesign } from './common'
+import { type Ctx, RENDER_NEEDS_APP, callVideoExport, call, liveOptions, refuseOpenDesign } from './common'
 
 // gdocs design ...: commands for designs (.gdesign). Each runs one design op (src/shared/ops/design.ts) through
 // ctx.run, so it lands in the open editor as one undo step when the app has the design open, and on disk otherwise.
@@ -28,12 +32,13 @@ const idsOf = (r: Ids): string => list(r.ids ?? (r.id ? [r.id] : []))
 const said = (r: Ids, done: string): string => (r.note ? `${done}\n${r.note}` : done)
 
 const onArtboard = (c: Command) => c.option('--artboard <ref>', 'artboard by id or name (default: the first)')
-const layerOption = (c: Command) => c.requiredOption('--layer <ref>', 'the layer: its id, its name (when unique) or a Group/Child path')
+const layerHelp = 'the layer: its id, its name (when unique) or a Group/Child path'
+const layerOption = (c: Command) => c.requiredOption('--layer <ref>', layerHelp)
 
 /** Flags that write one property, and the property each writes. */
 const PROP_FLAGS: [flag: string, prop: string][] = [
   ['name', 'name'], ['x', 'x'], ['y', 'y'], ['w', 'width'], ['h', 'height'], ['fill', 'fill'], ['stroke', 'stroke'], ['text', 'text'],
-  ['font', 'font'], ['size', 'size'], ['radius', 'radius']
+  ['font', 'font'], ['size', 'size'], ['radius', 'radius'], ['brush', 'brush']
 ]
 const propOptions = (c: Command) =>
   c
@@ -92,6 +97,27 @@ export function imageFile(file: string): string {
   return `data:;base64,${bytes.toString('base64')}`
 }
 
+/** Refuse an oversized brush file without reading it into memory. */
+function readBrushFile(file: string): string {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) throw new Error('Choose a brush file.')
+    if (stat.size > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
+    const buffer = Buffer.alloc(MAX_BRUSH_FILE + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, null)
+      if (!read) break
+      length += read
+    }
+    if (length > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
+    return buffer.toString('utf8', 0, length)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 /** The properties the flags give: --props first, then each flag over it. An image's data may be "@file". */
 function propsFrom(ctx: Ctx, o: Opts): Record<string, unknown> {
   let props: Record<string, unknown> = {}
@@ -142,8 +168,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
-        'artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
+        'animate, timeline, artboard, style, kit, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -157,8 +183,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const op: AgentOp = { op: 'read', artboard: o.artboard, allArtboards: o.allArtboards ? true : undefined }
     // --json gives the layer lines as a list, with the artboards, styles and components beside them
     if (ctx.json() && !o.allArtboards) return ctx.out(await ctx.run(design(file), op, o), () => '')
-    const r = (await ctx.run(design(file), { ...op, format: 'text' }, o)) as { content: string }
-    ctx.out(r, () => r.content)
+    const r = (await ctx.run(design(file), { ...op, format: 'text' }, o)) as { content: string; notes?: string[] }
+    ctx.out(r, () => [r.content, ...(r.notes ?? [])].join('\n'))
   })
 
   liveOptions(
@@ -166,7 +192,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       onArtboard(
         d
           .command('add <file>')
-          .description('add a layer and print its id')
+          .description('add a layer and print its id. For a freehand path, use --type path and give points and optional smoothing in --props')
           .requiredOption('--type <type>', 'rect | ellipse | line | path | polygon | star | text | image | group | instance | connector')
           .option('--parent <group>', 'a group to put it in (default: the top of the artboard)')
       )
@@ -178,18 +204,24 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
 
   liveOptions(
     propOptions(
-      layerOption(
-        onArtboard(
-          d
-            .command('set <file>')
-            .description("change a layer's properties. To put it in a group, use move --to group --parent <group>")
-            .option('--part <inner>', "a layer inside an instance's component: sets its text, fill, stroke or visible for this instance only")
-            .option('--all-artboards', 'the layer of that name on every artboard that has one')
-        )
+      onArtboard(
+        d
+          .command('set <file>')
+          .description("change layer properties. To put a layer in a group, use move --to group --parent <group>")
+          .option('--layer <ref>', layerHelp)
+          .option('--brush <id>', 'path brush id, or none to clear it')
+          .option('--layer-ids <ids>', 'comma separated layer ids on one artboard for opacity, blend, visible and locked')
+          .option('--part <inner>', "a layer inside an instance's component: sets its text, fill, stroke or visible for this instance only")
+          .option('--all-artboards', 'the layer of that name on every artboard that has one')
       )
     )
-  ).action(async (file: string, o) => {
-    const op: AgentOp = { op: 'set', layer: o.layer, props: propsFrom(ctx, o), part: o.part, allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard }
+  ).action(async (file: string, o: Opts) => {
+    if (o.layer === undefined && o.layerIds === undefined) throw new Error('Give --layer or --layer-ids.')
+    const layerIds = typeof o.layerIds === 'string' ? o.layerIds.split(',').map(id => id.trim()) : undefined
+    const op: AgentOp = {
+      op: 'set', layer: o.layer, layerIds, props: propsFrom(ctx, o), part: o.part,
+      allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard
+    }
     const r = (await ctx.run(design(file), op, o)) as Ids
     ctx.out(r, () => said(r, `Changed ${idsOf(r)}.`))
   })
@@ -202,23 +234,26 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   })
 
   liveOptions(
-    layerOption(
-      onArtboard(
-        d
-          .command('move <file>')
-          .description('move a layer in front of or behind others, or into a group')
-          .requiredOption('--to <where>', 'front | back | forward | backward | group')
-          .option('--parent <group>', 'with --to group: the group (leave it out for the top of the artboard)')
-          .option('--index <n>', 'with --to group: its place there, 0 at the back (default: the front)')
-          .option('--all-artboards', 'on every artboard that has it')
-      )
+    onArtboard(
+      d
+        .command('move <file>')
+        .description('move layers in front of or behind others, or one layer into a group')
+        .option('--layer <ref>', layerHelp)
+        .option('--layer-ids <ids>', 'comma separated layer ids to reorder on one artboard')
+        .requiredOption('--to <where>', 'front | back | forward | backward | group')
+        .option('--parent <group>', 'with --to group: the group (leave it out for the top of the artboard)')
+        .option('--index <n>', 'with --to group: its place there, 0 at the back (default: the front)')
+        .option('--all-artboards', 'on every artboard that has it')
     )
-  ).action(async (file: string, o) => {
-    if (!['front', 'back', 'forward', 'backward', 'group'].includes(o.to)) throw new Error('--to must be front, back, forward, backward or group')
+  ).action(async (file: string, o: Opts) => {
+    if (o.layer === undefined && o.layerIds === undefined) throw new Error('Give --layer or --layer-ids.')
+    if (o.to !== 'group' && !isArrangeDirection(o.to)) throw new Error('--to must be front, back, forward, backward or group')
     if (o.to !== 'group' && (o.parent !== undefined || o.index !== undefined)) throw new Error('--parent and --index go with --to group')
+    const layerIds = typeof o.layerIds === 'string' ? o.layerIds.split(',').map(id => id.trim()) : undefined
     const to = o.to === 'group' ? { parent: o.parent ?? '', index: o.index } : o.to
-    const r = (await ctx.run(design(file), { op: 'move', layer: o.layer, to, allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard }, o)) as Ids
-    ctx.out(r, () => `Moved ${idsOf(r)}.`)
+    const op: AgentOp = { op: 'move', layer: o.layer, layerIds, to, allArtboards: o.allArtboards ? true : undefined, artboard: o.artboard }
+    const r = (await ctx.run(design(file), op, o)) as Ids
+    ctx.out(r, () => r.ids?.length ? `Moved ${idsOf(r)}.` : 'Layer order is unchanged.')
   })
 
   const layersOption = (c: Command) => c.requiredOption('--layers <refs>', 'layers separated by commas: ids, names or paths')
@@ -254,13 +289,21 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   })
 
   liveOptions(
-    layersOption(onArtboard(d.command('mask <file>').description('group layers so the bottom one masks the rest').option('--name <name>', 'group name')))
+    layersOption(onArtboard(d.command('to-path <file>').description('convert rectangles, ellipses, lines, polygons and stars to editable paths in place')))
   ).action(async (file: string, o) => {
-    const r = (await ctx.run(design(file), { op: 'mask', layers: o.layers, name: o.name, artboard: o.artboard }, o)) as Ids
+    const r = (await ctx.run(design(file), { op: 'toPath', layers: o.layers, artboard: o.artboard }, o)) as Ids
+    ctx.out(r, () => r.ids?.length ? said(r, `Converted ${idsOf(r)} to paths.`) : r.note ?? '')
+  })
+
+  liveOptions(
+    layersOption(onArtboard(d.command('mask <file>').description('group layers so the bottom one masks the rest')
+      .option('--name <name>', 'group name').option('--mode <mode>', 'clip, luminance or alpha').option('--invert', 'invert a brightness or transparency mask')))
+  ).action(async (file: string, o) => {
+    const r = (await ctx.run(design(file), { op: 'mask', layers: o.layers, name: o.name, mode: o.mode, invert: o.invert, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Masked them as group ${r.id}.`)
   })
 
-  liveOptions(layerOption(onArtboard(d.command('unmask <file>').description('stop a group clipping to its bottom layer')))).action(async (file: string, o) => {
+  liveOptions(layerOption(onArtboard(d.command('unmask <file>').description('release a group mask')))).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'unmask', layer: o.layer, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Released the mask on ${r.id}.`)
   })
@@ -272,11 +315,15 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           .command('align <file>')
           .description('line layers up along one edge or their middles')
           .requiredOption('--edge <edge>', 'left | center | right | top | middle | bottom')
-          .option('--to-artboard', 'align to the artboard (default: to each other, or the artboard for one layer)')
+          .option('--to <target>', 'selection (to each other) or artboard (default: to each other, or the artboard for one layer)')
+          .option('--to-artboard', 'same as --to artboard')
+          .option('--together', 'with --to artboard, move the layers as one block, keeping how they sit to each other')
       )
     )
   ).action(async (file: string, o) => {
-    const r = (await ctx.run(design(file), { op: 'align', layers: o.layers, edge: o.edge, to: o.toArtboard ? 'artboard' : undefined, artboard: o.artboard }, o)) as Ids
+    if (o.to !== undefined && o.to !== 'selection' && o.to !== 'artboard') throw new Error('--to must be selection or artboard')
+    const to = o.toArtboard ? 'artboard' : o.to
+    const r = (await ctx.run(design(file), { op: 'align', layers: o.layers, edge: o.edge, to, together: o.together ? true : undefined, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Aligned ${idsOf(r)}.`)
   })
 
@@ -426,6 +473,77 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     ctx.out(r, () => (o.none ? 'Removed the layout grid.' : 'Set the layout grid.'))
   })
 
+  liveOptions(
+    layerOption(onArtboard(
+      d.command('animate <file>')
+        .description('edit timing, keyframes and effects on a layer')
+        .option('--start <s>', 'start time in seconds, or none')
+        .option('--end <s>', 'end time in seconds, or none')
+        .option('--in <effect>', 'entrance: fade, rise, drop, slide-left, slide-right, pop or none')
+        .option('--out <effect>', 'exit: fade, rise, drop, slide-left, slide-right, pop or none')
+        .option('--in-length <s>', 'entrance length in seconds')
+        .option('--out-length <s>', 'exit length in seconds')
+        .option('--at <s>', 'time of a keyframe to add or replace')
+        .option('--prop <property>', 'x, y, scale, rotation, opacity or fill')
+        .option('--value <value>', 'the keyframe value, a number or a hex color for fill')
+        .option('--ease <ease>', 'linear, in, out, in-out or step')
+        .option('--remove-key <s>', 'time of a keyframe to remove')
+        .option('--effect <effect>', 'text effect: typewriter, fade, rise, pop, word-swap or none')
+        .option('--by <unit>', 'reveal by word, letter or line (default: word)')
+        .option('--stagger <s>', 'seconds between text units')
+        .option('--length <s>', 'length of the effect on each text unit')
+        .option('--hold <s>', 'seconds to show each word in word swap')
+        .option('--clear', 'clear the existing animation on the layer first')
+    ))
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'animate', layers: [o.layer], artboard: o.artboard, in: o.in, out: o.out, clear: o.clear }
+    for (const side of ['start', 'end'] as const) {
+      if (o[side] !== undefined) op[side] = o[side] === 'none' ? null : number(`--${side}`, o[side])
+    }
+    if (o.inLength !== undefined) op.inLength = number('--in-length', o.inLength)
+    if (o.outLength !== undefined) op.outLength = number('--out-length', o.outLength)
+    const prop = o.prop === undefined ? undefined : oneOf('--prop', o.prop, TRACK_PROPS)
+    if (o.at !== undefined) {
+      if (!prop || o.value === undefined) throw new Error('--at needs --prop and --value')
+      op.keys = [{
+        prop, at: number('--at', o.at), value: prop === 'fill' ? o.value : number('--value', o.value), ease: o.ease
+      }]
+    } else if (o.value !== undefined || o.ease !== undefined) throw new Error('--value and --ease need --at')
+    if (o.removeKey !== undefined) {
+      if (!prop) throw new Error('--remove-key needs --prop')
+      op.removeKeys = [{ prop, at: number('--remove-key', o.removeKey) }]
+    } else if (prop && o.at === undefined) throw new Error('--prop needs --at or --remove-key')
+    const textOptions = ['by', 'stagger', 'length', 'hold'] as const
+    if (o.effect === undefined || o.effect === 'none') {
+      if (textOptions.some(key => o[key] !== undefined)) throw new Error('Give a text effect to set --by, --stagger, --length or --hold')
+      op.text = o.effect
+    } else {
+      const effect: Record<string, unknown> = { effect: o.effect, by: o.by ?? 'word' }
+      for (const key of ['stagger', 'length', 'hold'] as const) {
+        if (o[key] !== undefined) effect[key] = number(`--${key}`, o[key])
+      }
+      op.text = effect
+    }
+    const r = (await ctx.run(design(file), op, o)) as Ids
+    ctx.out(r, () => `Animated ${idsOf(r)}.`)
+  })
+
+  liveOptions(
+    onArtboard(
+      d.command('timeline <file>')
+        .description("set the artboard's animation duration, frame rate and looping")
+        .option('--duration <s>', 'duration in seconds, 0.1 to 600')
+        .option('--fps <n>', 'frames per second, a whole number from 1 to 60')
+        .option('--loop <on|off>', 'whether playback loops')
+        .option('--none', 'turn off animation and keep the layers\' timing')
+    )
+  ).action(async (file: string, o) => {
+    const op: AgentOp = { op: 'timeline', artboard: o.artboard, none: o.none, duration: o.duration, fps: o.fps }
+    if (o.loop !== undefined) op.loop = oneOf('--loop', o.loop, ['on', 'off']) === 'on'
+    const r = await ctx.run(design(file), op, o)
+    ctx.out(r, () => o.none ? 'Turned off animation.' : 'Set the timeline.')
+  })
+
   // ---------- the design's settings ----------
   liveOptions(
     d
@@ -488,6 +606,72 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const text = o.text === undefined ? undefined : { name: o.text, run: { font, size: o.size } }
     const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove, rename }, o)) as { colors: string[]; text: string[] }
     ctx.out(r, () => `Color styles: ${r.colors.join(', ') || '(none)'}\nText styles: ${r.text.join(', ') || '(none)'}`)
+  })
+
+  d.command('kit <file>')
+    .description("mark this design as its project's brand kit")
+    .option('--off', 'unmark this design as the project kit')
+    .option('--list', "list the project's brand kit items from any design")
+    .action(async (file: string, o) => {
+      const p = path.resolve(design(file))
+      if (o.off && o.list) throw new Error('Use --off or --list, one at a time.')
+      if (o.list) {
+        const r = await ctx.run(p, { op: 'kit', action: 'list' }, o) as {
+          found: boolean; colors: { name: string }[]; text: { name: string }[]; components: { name: string }[]
+        }
+        ctx.out(r, () => r.found ? [
+          `Colors: ${r.colors.map(c => c.name).join(', ') || '(none)'}`,
+          `Text styles: ${r.text.map(s => s.name).join(', ') || '(none)'}`,
+          `Components: ${r.components.map(c => c.name).join(', ') || '(none)'}`
+        ].join('\n') : 'Brand kit not found')
+        return
+      }
+      const marked = await call('designKit', { path: p, on: !o.off, agent: { name: ctx.agent() } }) as {
+        marked: boolean; project?: string; id?: string
+      } | null
+      let result = marked
+      if (!result) {
+        const saved = await setProjectKit(p, !o.off, async () => {
+          await ctx.run(p, { op: 'style', ids: true }, o)
+        })
+        if (!o.off && !saved) throw new Error(`Cannot read the design id from ${path.basename(p)}.`)
+        result = { marked: !!saved, ...saved }
+      }
+      ctx.out(result, () => result.marked ? `Marked ${path.basename(p)} as the brand kit for ${result.project}.`
+        : `Cleared the brand kit mark for ${path.basename(p)}.`)
+    })
+
+  liveOptions(
+    d.command('brush <file>')
+      .description('list, import, rename or remove brushes')
+      .option('--list', 'list built-in and saved brushes')
+      .option('--add <brushFile>', 'import an SVG or .gbrush file')
+      .option('--pattern', 'import an SVG as a pattern brush')
+      .option('--remove <id>', 'remove an unused brush')
+      .option('--rename <id>', 'rename a saved brush')
+      .option('--name <name>', 'new name for a brush')
+  ).action(async (file: string, o) => {
+    design(file)
+    if ([o.list, o.add, o.remove, o.rename].filter(v => v !== undefined).length !== 1) {
+      throw new Error('Give one of --list, --add, --remove or --rename.')
+    }
+    if (o.pattern && (typeof o.add !== 'string' || !/\.svg$/i.test(o.add))) throw new Error('--pattern goes with --add <file.svg>.')
+    if ((o.name !== undefined) !== (o.rename !== undefined)) throw new Error('--rename needs --name <name>.')
+    if (o.list) {
+      const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: { id: string; name: string; kind: string; builtIn: boolean }[] }
+      ctx.out(r, () => ['Brushes:', ...r.brushes.map(b => `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
+    } else if (typeof o.add === 'string') {
+      const { brushes, notes } = await parseBrushFile(o.add, readBrushFile(o.add), { pattern: o.pattern === true })
+      if (!brushes.length) throw new Error(notes.join('\n') || 'The file has no brushes.')
+      const batch: AgentOp[] = brushes.map(def => ({ op: 'brush', action: 'add', def }))
+      const { results } = await ctx.run(file, { op: 'apply', ops: batch }, o) as { results: { id: string }[] }
+      const ids = results.map(r => r.id)
+      ctx.out({ ids, notes }, () => [`Added brushes: ${list(ids)}.`, ...notes].join('\n'))
+    } else {
+      const action = o.rename !== undefined ? 'rename' : 'remove'
+      const r = await ctx.run(file, { op: 'brush', action, id: o.rename ?? o.remove, name: o.name }, o) as { id: string }
+      ctx.out(r, () => `${action === 'rename' ? 'Renamed' : 'Removed'} brush ${r.id}.`)
+    }
   })
 
   // ---------- components ----------
@@ -635,9 +819,11 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it, ' +
             'or all of them as one PDF with a page each, which needs it too. Fonts are not embedded in SVG; a PDF embeds ' +
             'them when their license allows. SVG text is outlines when the design says so (logos do; see design settings), ' +
-            'live text otherwise'
+            'live text otherwise. GIF and MP4 save each animated artboard and need the app'
         )
-        .option('--format <format>', 'svg, png or pdf', 'svg')
+        .option('--format <format>', 'svg, png, pdf, gif or mp4', 'svg')
+        .option('--fps <n>', 'gif: 1 to 50 frames per second (default 25); mp4 uses the timeline rate')
+        .option('--matte <#hex>', 'gif: blend partially transparent pixels over this color (default #ffffff)')
         .option('--scale <n>', 'png: 1 or 2, times the size')
         .option('--width <px>', 'width, keeping the shape (svg: the size it opens at; png: the pixels before --scale)')
         .option('--outlines', 'svg and pdf: draw text as outlines, so it looks the same without its fonts')
@@ -650,14 +836,17 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     )
   ).action(async (file: string, o) => {
     const format = String(o.format).toLowerCase()
-    if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('--format must be svg, png or pdf')
+    if (format !== 'svg' && format !== 'png' && format !== 'pdf' && format !== 'gif' && format !== 'mp4')
+      throw new Error('--format must be svg, png, pdf, gif or mp4')
     if (o.outlines && o.liveText) throw new Error('Use --outlines or --live-text, not both.')
     const p = path.resolve(design(file))
     if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
     // an --out ending in a path separator is a folder (made if it isn't there): resolving would drop the separator
     const out = o.out === undefined || o.out === '-' ? o.out : path.resolve(o.out) + (/[\\/]$/.test(o.out) ? path.sep : '')
     const outlines = o.outlines ? true : o.liveText ? false : undefined
-    const opts: ExportOptions = { format, artboard: o.artboard, width: o.width, out, ...(outlines === undefined ? {} : { outlines }) }
+    const opts: ExportOptions = {
+      format, artboard: o.artboard, width: o.width, out, fps: o.fps, matte: o.matte, outlines
+    }
     let r: ExportResult
     if (format === 'svg') r = await exportDesign(p, opts, { run: op => ctx.run(p, op, o) })
     else {
@@ -665,7 +854,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       if (o.scale !== undefined && !['1', '2'].includes(String(o.scale))) throw new Error('--scale must be 1 or 2')
       if (o.offline) await refuseOpenDesign(p)
       const params = { path: p, ...opts, scale: o.scale, live: !!o.live, focus: o.focus !== false, agent: { name: ctx.agent() } }
-      const got = (await call('designExport', params)) as ExportResult | null
+      const got = (await (format === 'gif' || format === 'mp4'
+        ? callVideoExport(params) : call('designExport', params))) as ExportResult | null
       if (!got) throw new Error(RENDER_NEEDS_APP)
       r = got
     }

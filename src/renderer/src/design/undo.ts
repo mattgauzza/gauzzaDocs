@@ -1,5 +1,26 @@
 import type { Design, DesignFile } from '../../../shared/design/types'
 
+/** Whether the focused control owns its keyboard input. */
+export function typing(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''))
+}
+
+/** A closed select inside the editor can undo its committed change through design history. */
+export function historyShortcut(
+  e: Pick<KeyboardEvent, 'key' | 'target' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  editor: Pick<HTMLElement, 'contains'> | null
+): 'undo' | 'redo' | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null
+  const key = e.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return null
+  const target = e.target as HTMLElement | null
+  if (typing(target)) {
+    if (target?.tagName !== 'SELECT' || !editor?.contains(target) || target.matches(':open')) return null
+  }
+  return key === 'z' && !e.shiftKey ? 'undo' : 'redo'
+}
+
 /** Bytes the objects of a design take, by design object (designs are never changed in place: every change makes a new one). */
 const weights = new WeakMap<Design, number>()
 

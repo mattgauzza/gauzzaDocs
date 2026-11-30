@@ -1,33 +1,43 @@
+import type { ArrangeDirection } from '../../../shared/design/arrange'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type FontSource, fontsFor, newFonts } from '../../../shared/design/fonts'
+import { sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
+import { KIT_PREFIX, kitPanel } from '../../../shared/design/kit'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
+import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
 import { type Downgrade, designToSvg } from '../../../shared/design/render'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
-import type { Artboard, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
+import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
-import { type DesignDoc, paintOf } from '../../../shared/ops/designLayers'
+import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
+import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
-import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
-import { api } from '../lib'
+import type { EditorHandle, EditorProps, MenuItem, MenuName, StatusItem } from '../editor'
+import { api, type DesignKitResult, type Project } from '../lib'
+import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
-import { Canvas, type Drawn, type PanelEdit, type Sel } from './Canvas'
+import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
+import { kitRefresh, refreshKitWhileEditing } from './kitRefresh'
+import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
-import { type Tool, TOOL_KEYS, boardInView } from './tools'
+import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
+import { Timeline, type TimingEdit } from './TimelinePanel'
+import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
-import { type LastChange, joinsStep, previewSlot, serial, trimUndo } from './undo'
+import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
 import { copyStyle, styleToPaste } from './styleClipboard'
-import { type Placed, deltaIn, placeAll } from './selection'
+import { type Placed, crumbs, deltaIn, placeAll, sameStyle, selectableInScope } from './selection'
 import './design.css'
 
 /**
@@ -94,7 +104,7 @@ let editors = 0
 /** View > Snap to layers: on until switched off, kept for the session and shared by every open design. */
 let snapOn = true
 /** View > Rulers (off until switched on), Guides and Layout grid (on until switched off): for the session, as snapping (R25). */
-const view = { rulers: false, guides: true, grid: true }
+const view = { rulers: false, guides: true, grid: true, timeline: false }
 
 const fontKey = (r: FontRef) => `${r.family.toLowerCase()}|${r.weight}|${r.style}|${r.postscript ?? ''}`
 
@@ -113,18 +123,18 @@ function touched(result: unknown): string[] {
   return [...out]
 }
 
-/** Whether a key went to a place the person types in. */
-const typing = (t: EventTarget | null): boolean => {
-  const el = t as HTMLElement | null
-  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''))
-}
-
 export default function DesignEditor(props: EditorProps) {
   const propsRef = useRef(props)
   propsRef.current = props
   const loaded = props.payload.kind === 'design' ? props.payload : null
   const [file, setFileState] = useState<DesignFile>(() => loaded?.file ?? { design: newDesign(DEFAULT_DESIGN_PRESET), assets: {} })
   const fileRef = useRef(file)
+  const kitRef = useRef<DesignKitResult | null>(null)
+  const kitProject = useRef<Project | null>(null)
+  const markingKit = useRef(false)
+  const kitReady = useRef(false)
+  const kitNotes = useRef<string[]>([])
+  const shownKitNotes = useRef(new Set<string>())
   const [fonts, setFonts] = useState<FontSource | null>(null)
   /** The fonts the drawing and the ops measure with, and the design they were loaded for. */
   const fontsRef = useRef<{ source: FontSource; built: Design } | null>(null)
@@ -153,12 +163,110 @@ export default function DesignEditor(props: EditorProps) {
   /** Ops, undo and redo, one at a time in the order asked for (so an undo comes after a text session's commit). */
   const enqueue = useRef(serial()).current
   const scroller = useRef<HTMLDivElement>(null)
+  const canvas = useRef<CanvasHandle>(null)
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
+  const board = file.design.artboards.find(a => a.id === sel.board) ?? file.design.artboards[0]
+  const animation = board?.animation
+  const [timingEdit, setTimingEdit] = useState<TimingEdit | null>(null)
+  const timingPreview = useMemo(() => {
+    if (!timingEdit || board !== timingEdit.board) return null
+    const copy = structuredClone(board)
+    const { list, index } = locate(copy, timingEdit.id)
+    applyAnimate(list[index], timingEdit.patch, copy)
+    return { ...file.design, artboards: file.design.artboards.map(a => a === board ? copy : a) }
+  }, [board, file.design, timingEdit])
+  const [time, setTime] = useState<number | null>(null)
+  const [playback, setPlayback] = useState<{ start: number; clock: number } | null>(null)
+  const previewTime = time !== null && animation ? Math.min(time, animation.duration) : null
+  const scrubTime = (next: number | null) => {
+    setPlayback(null)
+    setTime(next)
+  }
+  const togglePlayback = () => {
+    if (!animation) return
+    if (playback) {
+      setPlayback(null)
+      return
+    }
+    const start = previewTime !== null && previewTime < animation.duration ? previewTime : 0
+    setTime(start)
+    setPlayback({ start, clock: performance.now() })
+  }
+  const duration = animation?.duration
+  const loop = animation?.loop
+  useLayoutEffect(() => {
+    if (!props.active || duration === undefined) setPlayback(null)
+    if (duration === undefined) setTime(null)
+  }, [props.active, duration])
+  useLayoutEffect(() => {
+    if (!props.active || !playback || duration === undefined) return
+    const tick = (now: number) => {
+      const frame = playheadAt(playback.start, playback.clock, now, duration, !!loop)
+      setTime(frame.s)
+      if (frame.done) setPlayback(null)
+      else request = requestAnimationFrame(tick)
+    }
+    let request = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(request)
+  }, [props.active, playback, duration, loop])
+
+  const [context, setContext] = useState<{ at: { x: number; y: number }; target: Sel; file: DesignFile } | null>(null)
+  const pendingContext = useRef(0)
+  const [contextBusy, setContextBusy] = useState(false)
+  const [renaming, setRenaming] = useState<string | null>(null)
   const selRef = useRef(sel)
   const select = (s: Sel) => {
+    if (s.board !== selRef.current.board) scrubTime(null)
     selRef.current = s
     setSelState(s)
+  }
+  const openContext = (e: React.MouseEvent, target: Sel) => {
+    e.preventDefault()
+    if (pendingContext.current || fileRef.current !== file) return
+    if (target.ids.length && target !== selRef.current) select(target)
+    setContext({ at: { x: e.clientX, y: e.clientY }, target, file })
+  }
+  useEffect(() => {
+    if (!props.active) setContext(null)
+  }, [props.active])
+  useEffect(() => {
+    if (!props.active) return
+    const key = (e: KeyboardEvent) => {
+      if (pendingContext.current) {
+        const target = e.target as Node | null
+        if (target && target !== document.body && !root.current?.contains(target)) return
+        const mod = (e.ctrlKey || e.metaKey) && !e.altKey
+        const k = e.key.toLowerCase()
+        if (mod && k === 'z' && !e.shiftKey) live.current.undo()
+        else if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) live.current.redo()
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
+      if (!context || e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setContext(null)
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [props.active, context])
+  const holdContextQueue = (job: () => Promise<void>) => {
+    pendingContext.current++
+    setContextBusy(true)
+    void enqueue(job).finally(() => {
+      if (--pendingContext.current === 0) setContextBusy(false)
+    })
+  }
+  const guardContextInput = (e: React.SyntheticEvent) => {
+    if (!pendingContext.current) return
+    if ((e.target as Element).closest('[data-design-history]')) {
+      if (e.type === 'mousedown') e.preventDefault()
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
   }
   const [flash, setFlash] = useState<{ ids: string[]; n: number } | null>(null)
   const [reveal, setReveal] = useState(0)
@@ -179,7 +287,7 @@ export default function DesignEditor(props: EditorProps) {
     snapOn = !snapOn
     remenu()
   }
-  /** View > Rulers, Guides or Layout grid on or off: no design changes, so nothing is ended or undone. */
+  /** View options don't end sessions or change the design. */
   const toggleView = (k: keyof typeof view, on = !view[k]) => {
     if (view[k] === on) return
     view[k] = on
@@ -189,6 +297,16 @@ export default function DesignEditor(props: EditorProps) {
   const [rulerHost, setRulerHost] = useState<HTMLDivElement | null>(null)
   const [tool, setToolState] = useState<Tool>('select')
   const toolRef = useRef<Tool>('select')
+  const [pencilSettings, setPencilSettings] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
+  const [libraryBrushes, setLibraryBrushes] = useState<BrushDef[]>([])
+  const choices = useMemo(() => brushChoices(file.design, libraryBrushes), [file.design.brushes, libraryBrushes])
+  const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes), [choices, libraryBrushes])
+  const chosenBrush = pencilSettings.brush
+  const pencil = {
+    ...pencilSettings,
+    brush: chosenBrush && brushRows.find(({ def }) => def.id === chosenBrush.id && (def === chosenBrush || sameBrush(def, chosenBrush)))?.def
+  }
+  const brushRead = useRef(0)
   const pictureInput = useRef<HTMLInputElement>(null)
   const svgInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
@@ -197,6 +315,39 @@ export default function DesignEditor(props: EditorProps) {
     setMsg(m)
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
+  }
+  const refreshBrushes = async () => {
+    const read = ++brushRead.current
+    try {
+      const brushes = await api.brushes()
+      if (read === brushRead.current) setLibraryBrushes(brushes)
+    } catch (error) {
+      if (read === brushRead.current) say((error as Error)?.message || String(error))
+    }
+  }
+  useEffect(() => {
+    if (props.active) void refreshBrushes()
+    return () => { brushRead.current++ }
+  }, [props.active])
+  const importBrush = async (file: File, pattern: boolean) => {
+    try {
+      const path = window.gd.pathFor(file)
+      const { brushes, notes } = await api.importBrush(path, { pattern })
+      await refreshBrushes()
+      const added = brushes.length === 1 ? `Imported ${brushes[0].name}.`
+        : brushes.length ? `Imported ${brushes.length} brushes.` : ''
+      say([added, ...notes].filter(Boolean).join(' ') || 'No brushes imported.')
+    } catch (error) {
+      say((error as Error)?.message || String(error))
+    }
+  }
+  const deleteBrush = async (id: string) => {
+    try {
+      await api.removeBrush(id)
+      await refreshBrushes()
+    } catch (error) {
+      say((error as Error)?.message || String(error))
+    }
   }
   /** Text edited on the canvas: at most one session at a time, each ending in at most one op (textSession.ts). */
   const textsRef = useRef<TextSessions | null>(null)
@@ -211,6 +362,7 @@ export default function DesignEditor(props: EditorProps) {
   const texts = textsRef.current
   /** Ends any text session and waits for its op and everything already queued (before a save, a close or quitting). */
   const flush = async (): Promise<void> => {
+    if (pendingContext.current) await enqueue(() => {})
     await texts.flush()
     await enqueue(() => {})
   }
@@ -244,13 +396,58 @@ export default function DesignEditor(props: EditorProps) {
   }
 
   // ---------- changes and history ----------
-  const setFile = (next: DesignFile) => {
+  const hasAnimation = (f: DesignFile) => f.design.artboards.some(board => !!board.animation)
+  const setFile = (next: DesignFile, dirty = true) => {
     const flipped = (fileRef.current.design.textAsOutlines === true) !== (next.design.textAsOutlines === true)
+    const animationChanged = hasAnimation(fileRef.current) !== hasAnimation(next)
     fileRef.current = next
+    setContext(null)
     setFileState(next)
-    propsRef.current.onChange()
-    // File > Download's Text as outlines check follows the design, through an op, an undo or an agent alike
-    if (flipped) remenu()
+    if (dirty) propsRef.current.onChange()
+    if (flipped || animationChanged) remenu()
+  }
+  const failedKitRefresh = (snapshot: DesignFile, error: unknown): ReturnType<typeof kitRefresh> => ({
+    file: snapshot, dirty: false, changed: false,
+    notes: [`Could not refresh the brand kit: ${(error as Error)?.message || error}`]
+  })
+  const showKitNotes = (refreshed: ReturnType<typeof kitRefresh>) => {
+    kitNotes.current = refreshed.notes
+    const unseen = refreshed.notes.filter(note => !shownKitNotes.current.has(note))
+    if (unseen.length) {
+      unseen.forEach(note => shownKitNotes.current.add(note))
+      say(unseen.join(' '))
+    }
+  }
+  const refreshCopies = (snapshot: DesignFile) => {
+    let refreshed: ReturnType<typeof kitRefresh>
+    try {
+      refreshed = kitRefresh(snapshot, kitRef.current?.file ?? null)
+    } catch (error) {
+      refreshed = failedKitRefresh(snapshot, error)
+    }
+    showKitNotes(refreshed)
+    return refreshed
+  }
+  const fetchKit = async (force: boolean, current = () => kitReady.current) => {
+    const path = propsRef.current.path
+    const project = await api.projectFor(path).catch(() => null)
+    const previous = kitRef.current
+    const before = kitProject.current
+    const projectChanged = project?.path !== before?.path || project?.kit?.id !== before?.kit?.id || project?.kit?.path !== before?.kit?.path
+    if (!force && !projectChanged) {
+      if (!project?.kit) return
+      if (previous && await api.mtime(previous.path).catch(() => 0) === previous.mtime) return
+    }
+    const next = project?.kit ? await api.designKit(path).catch(() => null) : null
+    if (!current() || propsRef.current.path !== path) return
+    const refreshed = await refreshKitWhileEditing(() => fileRef.current, previous?.file ?? null, next?.file ?? null, texts, applyUserOps)
+      .catch(error => failedKitRefresh(fileRef.current, error))
+    if (!current() || propsRef.current.path !== path) return
+    kitProject.current = project
+    kitRef.current = next
+    showKitNotes(refreshed)
+    if (refreshed.changed) setFile(refreshed.file, refreshed.dirty)
+    if (projectChanged || previous !== next) remenu()
   }
   /** One undo step; `merge` joins it to the step before when that was the same kind of change a moment ago. */
   const commit = (next: DesignFile, label: string, merge?: string) => {
@@ -267,29 +464,35 @@ export default function DesignEditor(props: EditorProps) {
     setFile(next)
   }
   /** Undo and redo end a text session first and go in the queue behind its commit, so they undo or redo whole steps. */
-  const undo = () => {
+  const history = (run: () => void) => {
+    if (pendingContext.current) {
+      // A submitted context command owns the unfinished session until its slot runs or is refused.
+      holdContextQueue(async () => {
+        await texts.end(applyUserOps)
+        texts.forget()
+        run()
+      })
+      return
+    }
     void texts.end()
     texts.forget()
-    void enqueue(undoNow)
+    void enqueue(run)
   }
-  const redo = () => {
-    void texts.end()
-    texts.forget()
-    void enqueue(redoNow)
-  }
+  const undo = () => history(undoNow)
+  const redo = () => history(redoNow)
   const undoNow = () => {
     const step = past.current.pop()
     if (!step) return
     lastMerge.current = null
     future.current.push({ file: fileRef.current, label: step.label })
-    setFile(step.file)
+    setFile(refreshCopies(step.file).file)
   }
   const redoNow = () => {
     const step = future.current.pop()
     if (!step) return
     lastMerge.current = null
     past.current.push({ file: fileRef.current, label: step.label })
-    setFile(step.file)
+    setFile(refreshCopies(step.file).file)
   }
   // Undo or redo can bring back a font the loaded ones don't cover: load it (the drawing uses the fallback meanwhile).
   useEffect(() => {
@@ -320,13 +523,21 @@ export default function DesignEditor(props: EditorProps) {
    * design changed while an op waited (layout, fonts), it's worked out again on what's there now. An op made while the
    * design's fonts are still loading (the panels show before the canvas) waits for them.
    */
-  const applyOp = async (op: AgentOp, name: (summary: string) => string, merge?: string) => {
-    if (!fontsRef.current) await firstFonts.current
+  type AppliedOp = Awaited<ReturnType<typeof applyDesignOp>>
+  function applyOp(op: AgentOp, name: (summary: string) => string, merge?: string): Promise<AppliedOp>
+  function applyOp(op: (file: DesignFile) => AgentOp | null, name: (summary: string) => string, merge?: string, preserveMaskOrder?: boolean): Promise<AppliedOp | null>
+  async function applyOp(
+    action: AgentOp | ((file: DesignFile) => AgentOp | null), name: (summary: string) => string,
+    merge?: string, preserveMaskOrder = false
+  ): Promise<AppliedOp | null> {
+    await firstFonts.current
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
     if (!ready) throw new Error('The fonts for this design are still loading. Try again in a moment.')
     for (let tries = 0; ; tries++) {
       const before = fileRef.current
+      const op = typeof action === 'function' ? action(before) : action
+      if (!op) return null
       // the fonts this op measures with, and the design they were loaded for
       let { source: fonts, built } = fontsRef.current ?? ready
       const load = async (f: DesignFile) => {
@@ -334,7 +545,10 @@ export default function DesignEditor(props: EditorProps) {
         built = f.design
       }
       // fetchFace: the installed font files ops pack into the design (or outline), fetched once per face
-      const services = (): OpServices => ({ fonts, layout: api.designLayout, fontBytes: fetchFace })
+      const services = (): OpServices => ({
+        fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder,
+        kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined
+      })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
       if (r.file && newFonts(built, r.file.design)) {
@@ -365,28 +579,59 @@ export default function DesignEditor(props: EditorProps) {
    * The person's ops on one artboard, as one undo step named for what they did; several go as one apply. A refusal shows
    * as a message. Resolves with the result, or null when nothing changed.
    */
-  const userOps = (board: string, ops: AgentOp[], merge?: string): Promise<unknown> => {
-    if (!ops.length) return Promise.resolve(null)
-    const op: AgentOp = ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
-    return enqueue(() => applyOp(op, s => s, merge)).then(
-      r => r.result,
+  const applyUserOps = (board: string, action: CanvasOps, merge?: string, label?: string): Promise<unknown> => {
+    if (typeof action !== 'function' && !action.length) return Promise.resolve(null)
+    const opFor = (file: DesignFile): AgentOp | null => {
+      const ops = typeof action === 'function' ? action(file) : action
+      if (!ops.length) return null
+      return ops.length === 1 ? { ...ops[0], artboard: board } : { op: 'apply', artboard: board, ops }
+    }
+    return applyOp(opFor, s => label ?? s, merge, true).then(
+      r => r?.result ?? null,
       e => {
         say((e as Error)?.message || String(e))
         return null
       }
     )
   }
+  const userOps = (...args: Parameters<typeof applyUserOps>): Promise<unknown> => {
+    const [, ops] = args
+    if (typeof ops !== 'function' && !ops.length) return Promise.resolve(null)
+    return enqueue(() => applyUserOps(...args))
+  }
+  const animateLayers = (ids: string[], build: (layer: Layer) => AnimatePatch | null) => {
+    if (!board) return
+    void userOps(board.id, current => {
+      const artboard = current.design.artboards.find(a => a.id === board.id)
+      if (!artboard) return []
+      return ids.flatMap(id => {
+        const { list, index } = locate(artboard, id)
+        const patch = build(list[index])
+        return patch ? [{ op: 'animate', layers: [id], ...patch }] : []
+      })
+    })
+  }
 
   // ---------- the selection and what it can do ----------
   const boardOf = (id: string): Artboard | undefined => fileRef.current.design.artboards.find(a => a.id === id)
   /** The selected layers that can be acted on: any inside a selected group goes with it. */
-  const tops = (): { board: string; layers: Placed[] } => {
-    const s = selRef.current
+  const tops = (s = selRef.current): { board: string; layers: Placed[] } => {
     const b = boardOf(s.board)
     if (!b) return { board: s.board, layers: [] }
     const placed = new Map(placeAll(b.layers, b).map(p => [p.layer.id, p]))
     const layers = s.ids.map(id => placed.get(id)).filter((p): p is Placed => !!p && !p.ancestors.some(a => s.ids.includes(a.id)))
     return { board: s.board, layers }
+  }
+  const chooseBrush = (brush: BrushDef) => {
+    setPencilSettings(settings => ({ ...settings, brush }))
+    const { board, layers } = tops()
+    const paths = layers.filter(({ layer, locked }) => layer.type === 'path' && !locked)
+    if (!paths.length) return
+    void texts.end()
+    void userOps(board, file => {
+      const usable = brushForDesign(file.design, brush)
+      return paths.map(({ layer }) => ({ op: 'set', layer: layer.id, props: { brush: usable } }))
+    })
   }
   const idsIn = (r: unknown): string[] => touched(r).filter(id => id !== selRef.current.board)
   const nudge = (dx: number, dy: number) => {
@@ -402,25 +647,57 @@ export default function DesignEditor(props: EditorProps) {
     }
     void userOps(board, ops, `nudge:${layers.map(p => p.layer.id).join(',')}`)
   }
-  const remove = () => {
+  const remove = (submit = userOps) => {
     const { board, layers } = tops()
-    void userOps(board, layers.map(p => ({ op: 'delete', layer: p.layer.id })))
+    return submit(board, layers.map(p => ({ op: 'delete', layer: p.layer.id })))
   }
-  const duplicate = async () => {
-    const { board, layers } = tops()
-    const r = await userOps(board, layers.map(p => ({ op: 'duplicate', layer: p.layer.id, dx: COPY_OFFSET, dy: COPY_OFFSET })))
-    if (r) select({ ...selRef.current, board, ids: idsIn(r) })
+  const newLayer = async () => {
+    await flush()
+    const { board, scope } = selRef.current
+    const r = await userOps(board, file => {
+      const artboard = file.design.artboards.find(a => a.id === board)
+      if (!artboard) return []
+      const parent = drawTarget(artboard, { ids: [], scope })
+      return [{ op: 'add', type: 'group', props: { name: nextName(artboard, 'Layer') }, ...(parent ? { parent } : {}) }]
+    })
+    const [id] = idsIn(r)
+    if (id) select({ board, ids: [id], scope: id })
   }
-  const group = async () => {
+  const duplicate = async (inPlace = false, submit = userOps) => {
     const { board, layers } = tops()
+    const originals = layers.map(p => p.layer.id)
+    const r = await submit(board, duplicateOps(originals, inPlace, COPY_OFFSET))
+    if (r) {
+      const ids = idsIn(r)
+      select({ board, ids, scope: scopeAfterDuplicate(selRef.current.scope, originals, ids) })
+    }
+  }
+  const arrange = (to: ArrangeDirection, submit = userOps) => {
+    const { board, ids } = selRef.current
+    if (!ids.length) return
+    return submit(board, file => {
+      const artboard = file.design.artboards.find(a => a.id === board)
+      if (!artboard) return []
+      const selected = new Set(ids)
+      const layerIds: string[] = []
+      walk(artboard.layers, layer => {
+        if (selected.has(layer.id)) layerIds.push(layer.id)
+      })
+      return layerIds.length ? [{ op: 'apply', ops: [{ op: 'move', layerIds, to }] }] : []
+    })
+  }
+  const group = async (submit = userOps) => {
+    const { board, ids } = selRef.current
+    const artboard = boardOf(board)
+    const layers = artboard ? groupTargets(artboard, ids) : []
     if (!layers.length) return
-    const r = await userOps(board, [{ op: 'group', layers: layers.map(p => p.layer.id) }])
+    const r = await submit(board, [{ op: 'group', layers }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
-  const ungroup = async () => {
+  const ungroup = async (submit = userOps) => {
     const { board, layers } = tops()
     const groups = layers.filter(p => p.layer.type === 'group')
-    const r = await userOps(board, groups.map(p => ({ op: 'ungroup', layer: p.layer.id })))
+    const r = await submit(board, groups.map(p => ({ op: 'ungroup', layer: p.layer.id })))
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   /** The selected shapes combined into one path, selected (booleans need two or more). */
@@ -430,11 +707,23 @@ export default function DesignEditor(props: EditorProps) {
     const r = await userOps(board, [{ op: 'boolean', layers: layers.map(p => p.layer.id), operation }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
+  const convertToPath = async (board: string, ids: string[]): Promise<boolean> => {
+    if (!ids.length) return false
+    const result = await userOps(board, [{ op: 'toPath', layers: ids }], undefined, describeOps(['toPath'], 'design')) as
+      { ids: string[]; note?: string } | null
+    if (result?.note) say(result.note)
+    return !!result?.ids.length
+  }
+  const convertSelection = async () => {
+    await flush()
+    const { board, layers } = tops()
+    await convertToPath(board, layers.map(p => p.layer.id))
+  }
   /** The selected layers grouped with the bottom one as the mask, and the group selected. */
-  const mask = async () => {
+  const mask = async (submit = userOps) => {
     const { board, layers } = tops()
     if (layers.length < 2) return say('Pick two or more layers: the bottom one becomes the mask.')
-    const r = await userOps(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
+    const r = await submit(board, [{ op: 'mask', layers: layers.map(p => p.layer.id) }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   /** A text layer the canvas is asked to edit, all of its text selected (numbered, so each ask starts one session). */
@@ -468,7 +757,11 @@ export default function DesignEditor(props: EditorProps) {
     // any color, written or a paint object, is checked here: one the op would refuse would lose the session's typing
     if (style.color !== undefined && style.color !== null) {
       try {
-        const doc: DesignDoc = { design: fileRef.current.design, assets: fileRef.current.assets, services: {} }
+        const { design, assets } = fileRef.current
+        // Checking an unlinked kit paint may make a copy. Keep it in the draft until the text session commits its runs.
+        const doc: DesignDoc = {
+          design: { ...design, styles: { ...design.styles } }, assets: { ...assets }, services: { kit: kitRef.current?.file }
+        }
         style.color = paintOf(doc, 'color', style.color)
       } catch (e) {
         say((e as Error)?.message || String(e))
@@ -530,12 +823,23 @@ export default function DesignEditor(props: EditorProps) {
     const ids = movable(layers)
     if (ids.length) void userOps(board, [{ op: 'flip', layers: ids, axis }])
   }
-  /** The selected layers lined up along an edge or their middles: to each other, or to the artboard when there's one. */
-  const alignTo = (edge: AlignEdge) => {
+  /** What several layers line up to; the panel's switch and Alt+H and Alt+V share it (one layer always goes to the artboard). */
+  const [alignTarget, setAlignTarget] = useState<'selection' | 'artboard'>('selection')
+  const alignTargetRef = useRef(alignTarget)
+  const chooseAlignTarget = (to: 'selection' | 'artboard') => {
+    alignTargetRef.current = to
+    setAlignTarget(to)
+  }
+  /**
+   * The selected layers lined up along an edge or their middles: to each other or to the artboard (the switch's value
+   * unless one is given). Several layers to the artboard move as one block, centered by their combined box (R30).
+   */
+  const alignTo = (edge: AlignEdge, target?: 'selection' | 'artboard') => {
     const { board, layers } = tops()
     const ids = movable(layers)
-    // to each other only when two or more of them can move
-    if (ids.length) void userOps(board, [{ op: 'align', layers: ids, edge, to: ids.length > 1 ? 'selection' : 'artboard' }])
+    if (!ids.length) return
+    const to = ids.length > 1 ? target ?? alignTargetRef.current : 'artboard'
+    void userOps(board, [{ op: 'align', layers: ids, edge, to, ...(to === 'artboard' && ids.length > 1 ? { together: true } : {}) }])
   }
   /** Three or more selected layers spaced evenly across (x) or down (y). */
   const distribute = (axis: 'x' | 'y') => {
@@ -561,16 +865,16 @@ export default function DesignEditor(props: EditorProps) {
     void userOps(board, [{ op: 'pasteStyle', layers: ids, style }])
   }
   /** Every selected mask group stops clipping. */
-  const unmask = () => {
+  const unmask = (submit = userOps) => {
     const { board, layers } = tops()
     const masks = layers.filter(p => p.layer.type === 'group' && p.layer.clip)
-    void userOps(board, masks.map(p => ({ op: 'unmask', layer: p.layer.id })))
+    return submit(board, masks.map(p => ({ op: 'unmask', layer: p.layer.id })))
   }
   /** The selected layers become a component and an instance takes their place, selected. */
-  const createComponent = async () => {
+  const createComponent = async (submit = userOps) => {
     const { board, layers } = tops()
     if (!layers.length) return say('Select the layers to make a component of.')
-    const r = await userOps(board, [{ op: 'component', action: 'create', layers: layers.map(p => p.layer.id) }])
+    const r = await submit(board, [{ op: 'component', action: 'create', layers: layers.map(p => p.layer.id) }])
     if (r) select({ ...selRef.current, board, ids: idsIn(r) })
   }
   /** Every selected instance becomes a plain group of copies. */
@@ -585,10 +889,57 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     const b = boardOf(s.board)
     if (!b) return
-    const ids = placeAll(b.layers, b)
-      .filter(p => (s.scope ? p.ancestors.at(-1)?.id === s.scope : !p.ancestors.length) && !p.hidden && !p.locked)
-      .map(p => p.layer.id)
-    select({ ...s, ids })
+    select({ ...s, ids: selectableInScope(b, s.scope).map(p => p.layer.id) })
+  }
+  const deselect = () => select({ ...selRef.current, ids: [] })
+  const contextItems = ({ target, file: openedOn }: NonNullable<typeof context>): MenuItem[] => {
+    const b = boardOf(target.board)
+    if (!b) return []
+    const command = (run: (submit: typeof applyUserOps) => unknown): (() => void) => () => {
+      // The guard, session completion and action share one queue slot, ahead of later agent edits.
+      holdContextQueue(async () => {
+        if (fileRef.current !== openedOn || !propsRef.current.active) return
+        await texts.end(applyUserOps)
+        if (!propsRef.current.active) return
+        if (selRef.current !== target) select(target)
+        await run(applyUserOps)
+        if (!target.ids.length) scroller.current?.focus({ preventScroll: true })
+      })
+    }
+    if (!target.ids.length) return [{ label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
+    const selected: Layer[] = []
+    const ids = new Set(target.ids)
+    walk(b.layers, layer => { if (ids.has(layer.id)) selected.push(layer) })
+    if (!selected.length) return []
+    const effective = tops(target).layers
+    const update = (submit: typeof applyUserOps, property: 'visible' | 'locked', value: boolean) => {
+      const layerIds = selected.filter(layer => layer[property] !== value).map(layer => layer.id)
+      if (layerIds.length) return submit(b.id, [{ op: 'set', layerIds, props: { [property]: value } }])
+    }
+    const actions = {
+      rename: () => {
+        select({ ...target })
+        setRenaming(selected[0].id)
+      },
+      duplicate: (submit: typeof applyUserOps) => duplicate(false, submit),
+      delete: remove,
+      group,
+      ungroup,
+      visible: (submit: typeof applyUserOps) => update(submit, 'visible', selected.every(layer => !layer.visible)),
+      locked: (submit: typeof applyUserOps) => update(submit, 'locked', !selected.every(layer => layer.locked)),
+      forward: (submit: typeof applyUserOps) => arrange('forward', submit),
+      backward: (submit: typeof applyUserOps) => arrange('backward', submit),
+      component: createComponent,
+      mask,
+      unmask
+    }
+    return layerMenu(selected, groupTargets(b, target.ids).length > 0).map(({ label, id, enabled }) => {
+      if (id === '-') return { label, sep: true }
+      if (id === 'component') enabled ||= effective.length === 1
+      if (id === 'unmask') enabled = effective.some(({ layer }) => layer.type === 'group' && !!layer.clip)
+      if (id === 'forward' || id === 'backward') enabled &&= moveRowOps(b, target.ids, id).length > 0
+      return { label, disabled: !enabled, run: command(actions[id]) }
+    })
   }
   /** Escape: out of the group entered (selecting it), else nothing selected. */
   const escape = () => {
@@ -606,9 +957,32 @@ export default function DesignEditor(props: EditorProps) {
     if (b) walk(b.layers, l => s.ids.includes(l.id) && out.push(l))
     return out
   }
+  const samePaint = (key: 'fill' | 'stroke'): Layer | undefined => {
+    const [layer] = selRef.current.ids.length === 1 ? chosen() : []
+    return layer?.[key] ? layer : undefined
+  }
+  const selectSame = (key: 'fill' | 'stroke') => {
+    const s = selRef.current
+    const b = boardOf(s.board)
+    const like = samePaint(key)
+    if (b && like) select({ ...s, ids: sameStyle(b, like, key, s.scope) })
+  }
+  const leaveTo = async (scope: string | null) => {
+    const before = selRef.current
+    if (before.scope === scope) return
+    await flush()
+    const s = selRef.current
+    const b = boardOf(s.board)
+    if (!b || !propsRef.current.active || s.board !== before.board || s.scope !== before.scope) return
+    const trail = crumbs(b, s.scope)
+    const at = trail.findIndex(c => c.id === scope)
+    const child = at >= 0 ? trail[at + 1]?.id : null
+    if (child) select({ ...s, ids: [child], scope })
+  }
   // ---------- tools ----------
   /** Picks a tool. The picture tool opens the file picker instead. */
   const setTool = (t: Tool) => {
+    if (t !== 'pencil' && toolRef.current === 'pencil') void texts.end()
     if (t === 'image') return pictureInput.current?.click()
     if (!READY.includes(t)) return
     toolRef.current = t
@@ -624,7 +998,11 @@ export default function DesignEditor(props: EditorProps) {
   /** An instance of a component at the middle of the artboard in view, selected. */
   const placeInstance = async (component: string) => {
     const b = boardInSight()
-    const c = fileRef.current.design.components?.find(x => x.id === component)
+    const kit = kitRef.current?.file
+    const source = kit && component.startsWith(KIT_PREFIX)
+      ? kitPanel(fileRef.current.design, kit).components.find(c => (c.ref ?? KIT_PREFIX + c.name) === component) : undefined
+    const c = fileRef.current.design.components.find(x => x.id === component || x.name === component) ??
+      (source && kit?.design.components.find(c => c.name === source.name))
     if (!b || !c) return
     const w = c.root ? fin(c.root.width, 100) : 100
     const h = c.root ? fin(c.root.height, 100) : 100
@@ -820,7 +1198,10 @@ export default function DesignEditor(props: EditorProps) {
   useEffect(() => {
     if (!props.active) return
     const k = (e: KeyboardEvent) => {
-      if (typing(e.target)) return
+      if (context) return
+      const history = historyShortcut(e, root.current)
+      const input = typing(e.target)
+      if (input && !history) return
       const L = live.current
       const mod = e.ctrlKey || e.metaKey
       const key = e.key.toLowerCase()
@@ -828,11 +1209,17 @@ export default function DesignEditor(props: EditorProps) {
       const here = !document.activeElement || document.activeElement === document.body || !!root.current?.contains(document.activeElement)
       let run: (() => void) | null = null
       if (mod && !e.altKey) {
-        if (key === 'z' && !e.shiftKey) run = L.undo
-        else if (key === 'y' || (key === 'z' && e.shiftKey)) run = L.redo
+        const arrangement = !input && here && ARRANGE_KEYS.find(binding => binding.code === e.code && binding.shift === e.shiftKey)
+        if (arrangement) run = () => L.arrange(arrangement.to)
+        else if (history) run = L[history]
         else if (here && key === 'g') run = e.shiftKey ? L.ungroup : L.group
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
+        else if (here && key === 'j' && !e.shiftKey) run = () => void L.duplicate(true)
+        else if (here && e.code === 'KeyN' && e.shiftKey) run = L.newLayer
         else if (here && key === 'a' && !e.shiftKey) run = L.selectAll
+        else if (here && e.code === 'KeyA' && e.shiftKey) run = () => {
+          void L.flush().then(() => { if (propsRef.current.active) L.deselect() })
+        }
         else if (here && key === 'k' && e.shiftKey) run = () => L.setTool('image')
         // the 7 key by its place, as in Illustrator (a layout may type another character there)
         else if (here && e.code === 'Digit7' && !e.shiftKey) run = () => void L.mask()
@@ -848,11 +1235,16 @@ export default function DesignEditor(props: EditorProps) {
         run = L.copyStyleNow
       } else if (mod && e.altKey && !e.shiftKey && here && e.code === 'KeyV') {
         run = L.pasteStyleNow
+      } else if (!mod && e.altKey && !e.shiftKey && here && (e.code === 'KeyH' || e.code === 'KeyV') && selRef.current.ids.length) {
+        // center across (H) or down (V), by the key's place; to what the panel's switch says
+        const edge = e.code === 'KeyH' ? 'center' : 'middle'
+        run = () => L.alignTo(edge)
       } else if (here && !mod && !e.altKey) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
         const step = e.shiftKey ? 10 : 1
         if (key === 'escape') run = toolRef.current !== 'select' ? () => L.setTool('select') : s.ids.length || s.scope ? L.escape : null
+        else if (!e.shiftKey && key === 'k' && !e.repeat) run = L.togglePlayback
         else if (!e.shiftKey && TOOL_KEYS[key]) run = () => L.setTool(TOOL_KEYS[key])
         else if (e.shiftKey && e.code === 'KeyR') run = () => L.toggleView('rulers')
         else if (!s.ids.length) run = null
@@ -871,7 +1263,7 @@ export default function DesignEditor(props: EditorProps) {
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [props.active])
+  }, [props.active, context])
 
   // ---------- the handle the shell and agents use ----------
   /** The first artboard as a PNG thumbnail, THUMBNAIL_SIDE px on its long side, drawn as the canvas draws it. */
@@ -894,14 +1286,57 @@ export default function DesignEditor(props: EditorProps) {
     return designPrintHtml(f.design, { fonts, assets: f.assets }, stem(propsRef.current.path))
   }
   // (the shell builds its menus once per tab, not per selection, so these act on whatever is selected when run)
-  const menus = (): Partial<Record<'File' | 'Edit' | 'View' | 'Insert' | 'Object', MenuItem[]>> => {
-    // a menu keeps focus where it was, so a text session is still going: Edit, Insert and Object end it first
-    const ending = (items: MenuItem[]): MenuItem[] =>
-      items.map(i => (i.run ? { ...i, run: () => (void live.current.texts.end(), i.run!()) } : i))
+  const isProjectKit = () => kitProject.current?.kit?.id === fileRef.current.design.id
+  const toggleProjectKit = async () => {
+    if (!kitProject.current || markingKit.current) return
+    const on = !isProjectKit()
+    const path = propsRef.current.path
+    markingKit.current = true
+    try {
+      if (on) {
+        const board = fileRef.current.design.artboards[0]
+        if (!board || !await userOps(board.id, [{ op: 'style', ids: true }])) return
+      }
+      await api.markDesignKit(path, on)
+      say(on ? "Marked as this project's brand kit" : 'Cleared the brand kit mark')
+    } catch (error) {
+      say((error as Error).message)
+    } finally {
+      markingKit.current = false
+    }
+  }
+  const menus = (): Partial<Record<MenuName, MenuItem[]>> => {
+    // These menus keep focus where it was, so end any text session before running the item.
+    const ending = (items: MenuItem[], wait = false): MenuItem[] =>
+      items.map(i => i.run ? {
+        ...i,
+        get disabled() { return i.disabled },
+        run: () => {
+          if (pendingContext.current || i.disabled) return
+          if (wait) {
+            void live.current.flush().then(() => { if (propsRef.current.active) i.run!() })
+          } else {
+            void live.current.texts.end()
+            i.run!()
+          }
+        }
+      } : i)
+    // The shell keeps the menu items between selections. Evaluate their availability when it opens the menu.
+    const selectItems: MenuItem[] = [
+      { label: 'Select all', shortcut: 'Ctrl+A', run: () => live.current.selectAll() },
+      { label: 'Deselect', shortcut: 'Ctrl+Shift+A', get disabled() { return !selRef.current.ids.length }, run: () => live.current.deselect() },
+      { label: '', sep: true },
+      ...(['fill', 'stroke'] as const).map(key => ({
+        label: `Select same ${key}`,
+        get disabled() { return !live.current.samePaint(key) },
+        run: () => live.current.selectSame(key)
+      }))
+    ]
     const m = {
       File: [{ label: 'Import SVG...', run: () => live.current.pickSvg() }],
       Edit: [
         { label: 'Duplicate', shortcut: 'Ctrl+D', run: () => void live.current.duplicate() },
+        { label: 'Duplicate in place', shortcut: 'Ctrl+J', run: () => void live.current.duplicate(true) },
         { label: 'Delete', shortcut: 'Del', run: () => live.current.remove() },
         { label: '', sep: true },
         { label: 'Copy style', shortcut: 'Ctrl+Alt+C', run: () => live.current.copyStyleNow() },
@@ -917,11 +1352,17 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Star', shortcut: 'S', run: () => live.current.setTool('star') },
         { label: 'Line', shortcut: 'L', run: () => live.current.setTool('line') },
         { label: 'Pen', shortcut: 'P', run: () => live.current.setTool('pen') },
+        { label: 'Pencil', shortcut: 'N', run: () => live.current.setTool('pencil') },
         { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },
         { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
         { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
       ],
       Object: [
+        { label: 'Bring forward', shortcut: 'Ctrl+]', run: () => live.current.arrange('forward') },
+        { label: 'Send backward', shortcut: 'Ctrl+[', run: () => live.current.arrange('backward') },
+        { label: 'Bring to front', shortcut: 'Ctrl+Shift+]', run: () => live.current.arrange('front') },
+        { label: 'Send to back', shortcut: 'Ctrl+Shift+[', run: () => live.current.arrange('back') },
+        { label: '', sep: true },
         { label: 'Union', run: () => void live.current.combine('union') },
         { label: 'Subtract', run: () => void live.current.combine('subtract') },
         { label: 'Intersect', run: () => void live.current.combine('intersect') },
@@ -933,6 +1374,7 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Flip horizontal', shortcut: 'Shift+H', run: () => live.current.flip('x') },
         { label: 'Flip vertical', shortcut: 'Shift+V', run: () => live.current.flip('y') },
         { label: '', sep: true },
+        { label: 'Convert to path', run: () => void live.current.convertSelection() },
         { label: 'Put text on path', run: () => void live.current.textOnPath() },
         { label: '', sep: true },
         { label: 'Create component', shortcut: 'Ctrl+Alt+K', run: () => void live.current.createComponent() },
@@ -947,23 +1389,40 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Guides', checked: view.guides, run: () => live.current.toggleView('guides') },
         { label: 'Layout grid', shortcut: 'Ctrl+Shift+4', checked: view.grid, run: () => live.current.toggleView('grid') },
         { label: '', sep: true },
-        { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
+        { label: 'Snap to layers', checked: snapOn, run: toggleSnap },
+        { label: 'Timeline', checked: view.timeline, run: () => live.current.toggleView('timeline') }
       ]
     }
-    return { ...m, File: ending(m.File), Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object) }
+    const kitItem: MenuItem = {
+      label: "Use as this project's brand kit",
+      checked: isProjectKit(),
+      get disabled() { return !kitProject.current || markingKit.current },
+      title: kitProject.current ? undefined : 'Add this folder as a project first',
+      run: () => void toggleProjectKit()
+    }
+    return {
+      ...m, File: [...ending(m.File), ...ending([kitItem], true)], Edit: ending(m.Edit),
+      Insert: ending(m.Insert), Object: ending(m.Object), Select: ending(selectItems, true)
+    }
   }
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback
   })
   live.current = {
-    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, duplicate, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines
+    pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback
   }
 
   useEffect(() => {
     let gone = false
+    let pendingKitChange = false
+    const stopKit = api.onKitChanged(({ project }) => {
+      if (kitProject.current && kitProject.current.path !== project) return
+      if (!kitReady.current) pendingKitChange = true
+      else void enqueue(() => fetchKit(true))
+    })
     const L = () => live.current
     const handle: EditorHandle = {
       language: 'design',
@@ -985,13 +1444,16 @@ export default function DesignEditor(props: EditorProps) {
       },
       getPrintHtml: () => L().printHtml(),
       textAsOutlines: () => fileRef.current.design.textAsOutlines === true,
+      hasAnimation: () => hasAnimation(fileRef.current),
       agent: (op, agent) => L().agentOp(op, agent),
       command: id => {
         // the shell's Edit menu keeps focus in a text session: it ends first
-        if (id === 'undo' || id === 'redo' || id === 'selectAll') void L().texts.end()
         if (id === 'undo') L().undo()
         else if (id === 'redo') L().redo()
-        else if (id === 'selectAll') L().selectAll()
+        else if (id === 'selectAll' && !pendingContext.current) {
+          void L().texts.end()
+          L().selectAll()
+        }
         // File > Download > Text as outlines in SVG (the shell finished the text session before asking)
         else if (id === 'textAsOutlines') L().toggleOutlines()
       },
@@ -1014,35 +1476,48 @@ export default function DesignEditor(props: EditorProps) {
         failedRef.current = msg
         setFailed(msg)
       })
+    const ready = firstFonts.current
+      .then(() => {
+        if (!gone && !failedRef.current) return enqueue(() => fetchKit(true, () => !gone))
+      })
       .finally(() => {
         if (gone) return
+        kitReady.current = true
+        if (pendingKitChange) void enqueue(() => fetchKit(true))
         handleRef.current = handle
         props.setHandle(handle)
       })
-      .then(() => {
-        // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
-        // in the home folder. Opening never writes the design file or adds a version.
-        const opened = loaded?.file
-        if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
-        // kept only while the file is still the one it was drawn from (loaded.opened)
-        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
-      })
-      .catch(() => {})
+    void ready.then(() => {
+      // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
+      // in the home folder. Opening never writes the design file or adds a version.
+      const opened = loaded?.file
+      if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
+      // kept only while the file is still the one it was drawn from (loaded.opened)
+      return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
+    }).catch(() => {})
     return () => {
       gone = true
+      kitReady.current = false
+      stopKit()
       props.setHandle(null)
     }
   }, [])
+  useEffect(() => {
+    if (props.active && kitReady.current) void enqueue(() => fetchKit(false))
+  }, [props.active, props.path])
 
   const z = zoom ?? 1
   const canUndo = past.current.length > 0
   const canRedo = future.current.length > 0
-  const board = file.design.artboards.find(a => a.id === sel.board) ?? file.design.artboards[0]
+  const kitSource = kitRef.current?.file ?? null
+  const brand = !isProjectKit() && (kitProject.current?.kit || file.design.kit) ? kitPanel(file.design, kitSource) : undefined
   const picked = board ? (() => {
     const out: Layer[] = []
     walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
     return out
   })() : []
+  const trail = board && sel.scope ? crumbs(board, sel.scope) : []
+  const groupable = board ? groupTargets(board, sel.ids).length : 0
   // the text a session on the one picked layer has selected, which the panel's text styles go on (Ruling 24)
   const session = texts.current
   const textRange: TextRange | null =
@@ -1059,12 +1534,17 @@ export default function DesignEditor(props: EditorProps) {
         }
       : null
   return (
-    <div className="de-editor" ref={root}>
+    <div
+      className="de-editor" ref={root} aria-busy={contextBusy || undefined}
+      onPointerDownCapture={guardContextInput} onMouseDownCapture={guardContextInput}
+      onClickCapture={guardContextInput} onDoubleClickCapture={guardContextInput}
+      onContextMenuCapture={guardContextInput}
+    >
       <div className="toolbar de-toolbar">
-        <button className="tb" disabled={!canUndo} title={canUndo ? `Undo ${past.current.at(-1)!.label} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={undo}>
+        <button className="tb" data-design-history disabled={!canUndo && !contextBusy} title={canUndo ? `Undo ${past.current.at(-1)!.label} (Ctrl+Z)` : 'Undo (Ctrl+Z)'} onClick={undo}>
           <Glyph d={P.undo} />
         </button>
-        <button className="tb" disabled={!canRedo} title={canRedo ? `Redo ${future.current.at(-1)!.label} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={redo}>
+        <button className="tb" data-design-history disabled={!canRedo} title={canRedo ? `Redo ${future.current.at(-1)!.label} (Ctrl+Y)` : 'Redo (Ctrl+Y)'} onClick={redo}>
           <Glyph d={P.redo} />
         </button>
         <span className="tb-sep" />
@@ -1132,56 +1612,101 @@ export default function DesignEditor(props: EditorProps) {
             design={file.design}
             board={board}
             sel={sel}
+            renaming={renaming}
+            onRename={setRenaming}
             onSelect={select}
+            onContextMenu={openContext}
             onBoard={id => select({ board: id, ids: [], scope: null })}
             onSet={(ids, p) => void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })))}
-            onMove={(id, parent, index) => void userOps(board.id, [{ op: 'move', layer: id, to: { parent, index } }])}
+            onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: [{ op: 'set', layerIds: ids, props: p }] }])}
+            onMove={(id, target, open) => void userOps(board.id, file => {
+              const current = file.design.artboards.find(a => a.id === board.id)
+              return current ? layerDropOps(current, id, target, open) : []
+            })}
+            onNewLayer={newLayer}
+            onGroup={() => void group()}
+            onUngroup={() => void ungroup()}
+            onMask={() => void mask()}
+            onDuplicate={() => void duplicate(true)}
+            onDelete={() => void remove()}
+            onMoveRows={arrange}
           />
         )}
-        <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>
-          {view.rulers && <div className="de-rulers" ref={setRulerHost} />}
-          <div className="de-canvas" ref={scroller} tabIndex={-1}>
-            {failed ? (
-              <div className="editor-placeholder">{failed}</div>
-            ) : !drawn || !fonts ? (
-              <div className="editor-placeholder">Loading fonts</div>
-            ) : (
-              <Canvas
-                file={file}
-                fonts={fonts}
-                draw={draw}
-                boards={drawn.boards}
-                zoom={z}
-                ready={zoom !== null}
-                pad={PAD}
-                gap={GAP}
-                sel={sel}
-                flash={flash}
-                reveal={reveal}
-                active={props.active}
-                snap={snapOn}
-                rulers={view.rulers ? rulerHost : null}
-                guides={view.guides}
-                grid={view.grid}
-                onShowGuides={() => toggleView('guides', true)}
-                tool={tool}
-                onTool={setTool}
-                onSay={say}
-                scroller={scroller}
-                onSelect={select}
-                onOps={userOps}
-                texts={texts}
-                onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
-                panelEdit={panelEdit}
-                editRequest={editRequest}
-                onPreviewFonts={loadPreviewFonts}
-              />
-            )}
+        <div className="de-workspace">
+          {trail.length > 1 && (
+            <nav className="de-crumbs" aria-label="Group path">
+              {trail.map(({ id, name }, i) => (
+                <span key={id ?? ''}>
+                  {i > 0 && <span aria-hidden="true">&gt;</span>}
+                  <button type="button" className="btn sm" aria-current={id === sel.scope ? 'location' : undefined}
+                    onClick={() => void leaveTo(id)}>{name}</button>
+                </span>
+              ))}
+            </nav>
+          )}
+          <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>
+            {view.rulers && <div className="de-rulers" ref={setRulerHost} />}
+            <div className="de-canvas" ref={scroller} tabIndex={-1}>
+              {failed ? (
+                <div className="editor-placeholder">{failed}</div>
+              ) : !drawn || !fonts ? (
+                <div className="editor-placeholder">Loading fonts</div>
+              ) : (
+                <Canvas
+              kit={kitSource}
+                  ref={canvas}
+                  file={file}
+                  fonts={fonts}
+                  draw={draw}
+                  boards={drawn.boards}
+                  time={timingPreview ? previewTime ?? 0 : previewTime}
+                  timingPreview={timingPreview}
+                  zoom={z}
+                  ready={zoom !== null}
+                  pad={PAD}
+                  gap={GAP}
+                  sel={sel}
+                  flash={flash}
+                  reveal={reveal}
+                  active={props.active}
+                  snap={snapOn}
+                  rulers={view.rulers ? rulerHost : null}
+                  guides={view.guides}
+                  grid={view.grid}
+                  onShowGuides={() => toggleView('guides', true)}
+                  tool={tool}
+                  pencil={pencil}
+                  onTool={setTool}
+                  onSay={say}
+                  scroller={scroller}
+                  onSelect={select}
+                  contextOpen={!!context || contextBusy}
+                  contextBusy={contextBusy}
+                  onContextMenu={openContext}
+                  onOps={userOps}
+                  texts={texts}
+                  onPart={(instance, part) => setFocusPart(f => ({ instance, part, n: (f?.n ?? 0) + 1 }))}
+                  panelEdit={panelEdit}
+                  editRequest={editRequest}
+                  onPreviewFonts={loadPreviewFonts}
+                />
+              )}
+            </div>
           </div>
         </div>
         <Props
+          kitColors={brand?.colors}
+          onAnimate={board ? animateLayers : undefined}
+          keyframes={board && (animation || view.timeline) ? {
+            time: previewTime ?? 0,
+            duration: animation?.duration ?? 3,
+            fps: animation?.fps ?? 30
+          } : undefined}
           design={file.design}
           layers={picked}
+          brushes={choices}
+          pencil={tool === 'pencil' ? pencil : undefined}
+          onPencil={setPencilSettings}
           textRange={textRange}
           onSet={(ids, p, liveChange) => {
             // a text session under way goes in first (Ruling 8): focus left it for the panel, but its end may not have run yet
@@ -1194,8 +1719,41 @@ export default function DesignEditor(props: EditorProps) {
           }}
           onPreview={(ids, p) => panelSlot.show(p && board ? { board: board.id, edits: new Map(ids.map(id => [id, p])) } : null)}
           onCombine={op => void combine(op)}
+          onGroup={groupable ? () => void group() : undefined}
+          onMask={groupable >= 2 && groupable === picked.length ? () => void mask() : undefined}
+          onEditMask={async group => {
+            if (!board) return
+            await flush()
+            if (!propsRef.current.active || selRef.current.board !== board.id) return
+            const current = boardOf(board.id)
+            const layer = current && placeAll(current.layers, current).find(p => p.layer.id === group)?.layer
+            if (layer?.type === 'group' && layer.clip && layer.children[0]) {
+              select({ board: board.id, ids: [layer.children[0].id], scope: group })
+            }
+          }}
+          onReleaseMask={async group => {
+            if (!board) return
+            await flush()
+            if (propsRef.current.active) await userOps(board.id, [{ op: 'unmask', layer: group }])
+          }}
           onFlip={flip}
+          onEditPoints={async id => {
+            if (!board) return
+            await flush()
+            if (!propsRef.current.active || !canvas.current) return
+            const current = boardOf(board.id)
+            const target = current && placeAll(current.layers, current).find(p => p.layer.id === id)
+            if (!target || target.locked) return
+            const layer = target.layer
+            if ((layer.type !== 'path' || layer.shape) && !(await convertToPath(board.id, [id]))) return
+            if (!propsRef.current.active || !canvas.current) return
+            setTool('select')
+            scroller.current?.focus({ preventScroll: true })
+            canvas.current.editPoints(board.id, id, fileRef.current)
+          }}
           onAlign={alignTo}
+          alignTo={alignTarget}
+          onAlignTo={chooseAlignTarget}
           onDistribute={distribute}
           focusPart={focusPart}
           onPart={(instance, part, props, liveChange) =>
@@ -1204,7 +1762,14 @@ export default function DesignEditor(props: EditorProps) {
         >
           <Library
             design={file.design}
+            brand={brand}
+            kitText={kitSource?.design.styles.text}
             layers={picked}
+            brushes={brushRows}
+            pencilBrush={pencil.brush}
+            onBrush={chooseBrush}
+            onImportBrush={(file, pattern) => void importBrush(file, pattern)}
+            onDeleteBrush={id => void deleteBrush(id)}
             run={ops => {
               void texts.end()
               if (board) void userOps(board.id, ops)
@@ -1214,6 +1779,25 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
+      {board && (animation || view.timeline) && (
+        <Timeline
+          key={board.id}
+          board={board}
+          active={props.active}
+          texts={texts}
+          selected={sel.ids}
+          timingEdit={timingEdit}
+          time={previewTime}
+          playing={!!playback}
+          onPlay={togglePlayback}
+          onTime={scrubTime}
+          onSettings={patch => void userOps(board.id, [{ op: 'timeline', ...patch }])}
+          onSelect={id => select({ board: board.id, ids: [id], scope: locate(board, id).parent?.id ?? null })}
+          onTimingPreview={setTimingEdit}
+          onTimingCommit={({ id, patch }) => void userOps(board.id, [{ op: 'animate', layers: [id], ...patch }])}
+        />
+      )}
+      {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} preserveFocus onClose={() => setContext(null)} />}
       {msg && (
         <div className="toast" role="status">
           {msg}

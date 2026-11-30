@@ -266,6 +266,14 @@ For logos, the Object menu has union, subtract, intersect and exclude, plus mask
 Color and text styles keep brand colors and fonts in one place, and components keep repeated parts the same.
 File > Import SVG brings an existing logo in as layers instead of redrawing it.
 
+I draw freehand with the Pencil (N), then pick a built-in brush or import one from an SVG or a .gbrush file. I can convert a shape to a path, add a point on its outline and switch individual points between corners and smooth curves.
+
+The Layers toolbar lets me group and arrange the selection. I can right-click a layer on the canvas or in the Layers panel for its actions. Ctrl+Shift-drag starts a selection rectangle even when I start on a layer. Ctrl+J duplicates the selection in place. With Align to set to Artboard, Alt+H or Alt+V centers the selected layers together. To fade a photo, I use a gradient shape as a brightness mask. An alpha mask uses the shape's transparency.
+
+I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, choose Text effect > Rise and By > Word for a title, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Download saves an animated artboard as GIF or MP4.
+
+I can mark a design as the project's brand kit from its File menu. Other designs in the project can use its colors and place its components from the Library. Linked items follow the kit when I change it. Text styles apply as copies, and I can detach a linked item to edit it locally.
+
 `gdocs design export` saves each artboard as SVG or PNG, or all of them as one PDF with a page each. The SVG keeps the
 layers as named groups, so they're still there in Inkscape. The PDF embeds its fonts when their license allows it. A
 design made at the logo size saves its SVG text as outlines, so it looks the same on a PC that doesn't have the font.
@@ -277,12 +285,18 @@ draw a design to pixels. Editing and SVG export work without it.
 ```
 gdocs new design flow --size letter --dir .      # a letter page, sized for documents
 gdocs design diagram flow.gdesign @steps.txt --name Release --live
-gdocs design add flow.gdesign --type text --text "Release plan" --x 150 --y 400 --size 24
+gdocs design add flow.gdesign --type text --name "Release plan" --text "Release plan" --x 150 --y 400 --size 24
 gdocs design read flow.gdesign                   # the artboards, then every layer
 gdocs design export flow.gdesign                 # flow.svg next to the design
 gdocs design export flow.gdesign --format png --scale 2
 gdocs design export flow.gdesign --format pdf    # one page per artboard
-gdocs look flow.gdesign
+gdocs design timeline flow.gdesign --duration 4
+gdocs design animate flow.gdesign --layer "Release plan" --effect rise --by word
+gdocs look flow.gdesign --at 1
+gdocs look flow.gdesign --frames 6
+gdocs design export flow.gdesign --format gif
+gdocs design export flow.gdesign --format mp4
+gdocs design kit flow.gdesign --list
 ```
 
 The logo tools work from the command line too:
@@ -301,6 +315,17 @@ gdocs design settings mark.gdesign --text-as-outlines on
 gdocs design svg mark.gdesign @logo.svg --name Logo --as-one   # one SVG layer instead of many
 gdocs design icons
 ```
+
+### Optional ffmpeg for MP4
+
+My PC's video encoder makes MP4 when it can. When it can't, I can export a GIF or install ffmpeg myself so
+gauzzaDocs can make an MP4. gauzzaDocs doesn't ship ffmpeg.
+
+- On Windows I run `winget install Gyan.FFmpeg`.
+- On a Mac I run `brew install ffmpeg`.
+- On Debian or Ubuntu I run `sudo apt install ffmpeg`.
+
+Then I restart gauzzaDocs so it can find ffmpeg on my PATH, or I choose the ffmpeg executable in Settings.
 
 ## Tabs and saving
 

@@ -1,17 +1,21 @@
-import { BOOLEAN_OPS, booleanPaths, outerMatrix, outlineOf, ownMatrix } from '../design/boolean'
+import { BUILTIN_BRUSHES, checkBrush, sameBrush } from '../design/brushes'
+import { arrangeRows, isArrangeDirection } from '../design/arrange'
+import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
-import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
-import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers, newId, walk } from '../design/model'
-import { apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
-import { type Downgrade, designToSvg, rasterBox } from '../design/render'
+import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex, union } from '../design/geometry'
+import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, eachPaint, findLayers, newId, walk } from '../design/model'
+import { IDENTITY, type Matrix, apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
+import { type Downgrade, type RasterPicture, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
-import { closedPath, defaultShape, shapePath, textOutline } from '../design/shapes'
+import { closedPath, defaultShape, nativeEllipseSegs, rectSegs, shapePath, textOutline } from '../design/shapes'
 import { cleanSvg, exportLimits } from '../design/svgClean'
 import { importSvg, importSvgAsOne, layerAsSvg } from '../design/svgImport'
 import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import { type FontSource, embeddableFace } from '../design/fonts'
 import { ICONS } from '../design/icons'
+import { KIT_NOT_FOUND, linkedKitItem } from '../design/kit'
+import { noAnimation } from '../design/animate'
 import type {
   Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
   TextRun
@@ -21,10 +25,12 @@ import {
   svgMarkupIn, svgMarkupOf
 } from '../design/validate'
 import type { AgentOp } from '../types'
+import { animateOp, timelineOp } from './designAnimate'
+import { kitOp } from './designKit'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  bool, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, propsOf, refit, shift, shortName,
-  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, writeProps
+  assertOwnKitName, bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
+  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { OpError, type OpHandler, type OpServices, str } from './types'
@@ -37,22 +43,25 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *   read { format: "text", allArtboards? }      -> { content }: the same as plain lines (every artboard's with allArtboards)
  *   info                                        -> { artboards, layers }: how many of each
  *   icons                                       -> { icons }: the names of the icons a diagram node can show (R9)
- *   export { format?: "svg"|"png", width?, scale?, plan? } -> { svg, artboard, width, height, drawn, leftOut? }: the
+ *   export { format?: "svg"|"png"|"pdf"|"gif"|"mp4", width?, scale?, plan? } -> { svg, artboard, width, height, drawn, leftOut? }: the
  *                                                 artboard as an SVG file (no fonts embedded); width sizes the root
  *                                                 and keeps the view box. png: drawn as the editor draws it, sized to
  *                                                 the PNG's pixels (width or the artboard's, times scale 1 or 2).
  *                                                 plan: { artboards: [{ id, name, width, height }] }, nothing drawn
  *   add { type, props?, parent?, index? }       -> { ids }   (type polygon or star adds a path with a shape)
  *   set { layer, props, part?, allArtboards? }  -> { ids }   (`part` writes an instance's override for that inner layer)
+ *   set { layerIds, props }                    -> { ids }   (opacity, blend, visible and locked on exact layer ids)
  *   delete { layer, allArtboards? }             -> { ids }
  *   move { layer, to: front|back|forward|backward|{ parent, index? }, allArtboards? } -> { ids }
+ *   move { layerIds, to: front|back|forward|backward } -> { ids }: reorder layers within each sibling list
  *   group { layers, name? } -> { id }           ungroup { layer } -> { ids }
  *   boolean { layers, operation: union|subtract|intersect|exclude, name? } -> { id }: two or more rects, ellipses,
  *                                                 paths or text combined into one path where the bottom one was (in its
  *                                                 group), with its name, fill, stroke, opacity and blend; the rest go.
  *                                                 Worked bottom to top: subtract takes every shape above from the bottom
  *                                                 one. Nothing left is refused. Runs paper.js, loaded on first use
- *   mask { layers, name? } -> { id }            groups siblings as group does, clipped to the bottom one
+ *   toPath { layers }                           -> { ids, note? }: convert shapes to editable paths in place
+ *   mask { layers, name?, mode?, invert? } -> { id }  groups siblings as group does, masked by the bottom one
  *   unmask { layer } -> { id }                  the group stops clipping
  *   component { action: create, layers, name? } -> { component, id }: sibling layers become a component (their group is
  *                                                 its root) and an instance takes their place, drawn the same.
@@ -61,7 +70,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 copies (new ids) with its overrides applied
  *                                               { action: rename, component, name }   { action: delete, component }
  *                                                 (refused while instances use it, listing up to 20 of their ids)
- *   align { layers, edge, to?: selection|artboard } -> { ids }      distribute { layers, axis: x|y } -> { ids }
+ *   align { layers, edge, to?: selection|artboard, together? } -> { ids }      distribute { layers, axis: x|y } -> { ids }
  *   flip { layers, axis: x|y }                  -> { ids, note? }: mirrors the layers in place, in their parent's space,
  *                                                 inside their drawn frame: x across (left to right), y down.
  *                                                 Each one's scaleX (or scaleY) and rotation are negated and its box
@@ -89,6 +98,8 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 { count 1 to 1,000, gutter?, margin? } or "count,gutter,margin",
  *                                                 color hex (#ff00001a when left out); none: true removes it.
  *                                                 Guides and the grid are editor aids: nothing draws them but the canvas
+ *   animate { layers, ...patch }                -> { ids }: edit layer timing, effects and keyframes
+ *   timeline { duration?, fps?, loop?, none? } -> { animation }: edit the artboard's timeline
  *   settings { textAsOutlines: true|false } -> { textAsOutlines }: whether SVG exports draw text as outlines (on
  *                                                 for designs made from the logo preset); inserts always do
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
@@ -154,19 +165,19 @@ export const designOps: OpHandler = async (payload, op, ctx) => {
 
 // ---------- the working copy and what changed ----------
 
-interface Draft extends DesignDoc {
+export interface Draft extends DesignDoc {
   /** every id in the design, so new ones never repeat one (ids deleted in the same batch stay taken) */
   taken: Set<string>
   changes: Change[]
 }
 /** One thing an op did: a verb and the layers it did it to ("set" with what: "fill"), or a whole phrase. */
-interface Change { verb: string; names: string[]; what?: string }
+export interface Change { verb: string; names: string[]; what?: string }
 
 type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
-  'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'apply'
+  'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style', 'kit',
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'brush', 'animate', 'timeline', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -201,6 +212,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return artboardOp(d, op)
     case 'style':
       return styleOp(d, op)
+    case 'kit':
+      return kitOp(d, op, addOp)
     case 'svg':
       return svgOp(d, op)
     case 'diagram':
@@ -209,6 +222,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return tidyOp(d, op)
     case 'boolean':
       return booleanOp(d, op)
+    case 'toPath':
+      return toPathOp(d, op)
     case 'mask':
       return maskOp(d, op)
     case 'unmask':
@@ -227,6 +242,14 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return gridOp(d, op)
     case 'settings':
       return settingsOp(d, op)
+    case 'brush':
+      return brushOp(d, op)
+    case 'animate': {
+      const { board, layers } = selection(d, op)
+      return animateOp(board, layers, op, d.changes)
+    }
+    case 'timeline':
+      return timelineOp(boardOf(d, op), op, d.changes)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -268,6 +291,9 @@ function takenIds(design: Design): Set<string> {
   for (const c of design.components ?? []) {
     ids.add(c.id)
     if (c.root) walk([c.root], l => ids.add(l.id))
+  }
+  for (const s of [...(design.styles?.colors ?? []), ...(design.styles?.text ?? [])]) {
+    if (s.id !== undefined) ids.add(s.id)
   }
   return ids
 }
@@ -340,23 +366,27 @@ function readOp(d: Draft, op: AgentOp): unknown {
   }
   const styles = { colors: d.design.styles?.colors ?? [], text: d.design.styles?.text ?? [] }
   const components = (d.design.components ?? []).map(c => ({ id: c.id, name: c.name }))
+  const source = (kind: 'color' | 'component', ref: string) => linkedKitItem(d.design, kind, ref) ? '(brand kit)' : '(this design)'
+  const notes = d.services.kitNotes ?? (d.design.kit && d.services.kit !== undefined &&
+    d.services.kit?.design.id !== d.design.kit.kitId ? [KIT_NOT_FOUND] : [])
   const artboards = d.design.artboards.map(a => ({
-    id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {})
+    id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {}),
+    ...(a.animation ? { animation: a.animation } : {})
   }))
   if (str(op, 'format') !== 'text') {
-    return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components }
+    return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components, ...(notes.length ? { notes } : {}) }
   }
   const out: string[] = ['Artboards:', ...d.design.artboards.map(a => `  ${a.id}  ${a.name}  ${fmt(a.width)}x${fmt(a.height)}${aidsOf(a)}`)]
   for (const b of op.allArtboards === true ? d.design.artboards : [board]) {
     const lines = linesOf(b)
     out.push(`Layers on ${b.name}:`, ...(lines.length ? lines.map(x => '  ' + x) : ['  (none)']))
   }
-  if (styles.colors.length) out.push('Color styles:', ...styles.colors.map(c => `  ${c.name}  ${c.color}`))
+  if (styles.colors.length) out.push('Color styles:', ...styles.colors.map(c => `  ${c.name}  ${c.color}  ${source('color', c.name)}`))
   if (styles.text.length) {
-    out.push('Text styles:', ...styles.text.map(s => `  ${s.name}  ${s.run.font.family} ${s.run.font.weight}${s.run.font.style === 'italic' ? ' italic' : ''} ${fmt(s.run.size)}`))
+    out.push('Text styles:', ...styles.text.map(s => `  ${s.name}  ${s.run.font.family} ${s.run.font.weight}${s.run.font.style === 'italic' ? ' italic' : ''} ${fmt(s.run.size)}  (this design)`))
   }
-  if (components.length) out.push('Components:', ...components.map(c => `  ${c.id}  ${c.name}`))
-  return { content: out.join('\n') }
+  if (components.length) out.push('Components:', ...components.map(c => `  ${c.id}  ${c.name}  ${source('component', c.id)}`))
+  return { content: out.join('\n'), ...(notes.length ? { notes } : {}) }
 }
 
 /** How many artboards and layers the design holds (layers inside groups count, a component's own layers don't). */
@@ -418,15 +448,20 @@ function exportSize(board: Artboard, format: 'svg' | 'png', op: AgentOp): { widt
  * and -) goes before every id the drawing writes, so two drawings inlined into one page don't share ids.
  */
 function exportOp(d: Draft, op: AgentOp): unknown {
-  const format = op.format === undefined ? 'svg' : oneOf('format', op.format, ['svg', 'png', 'pdf'] as const)
+  const video = op.plan === true && (op.format === 'gif' || op.format === 'mp4')
+  const format = op.format === undefined || video ? 'svg' : oneOf('format', op.format, ['svg', 'png', 'pdf'] as const)
   // text as outlines: what the op asks, else for SVG the design's own setting (on for designs made from the logo
   // preset). A PDF embeds its fonts whenever their license allows, so it outlines everything only when asked (R27)
   const asked = op.outlines === undefined || op.outlines === null ? undefined : bool('outlines', op.outlines)
   const outlines = format === 'pdf' ? asked === true : (asked ?? d.design.textAsOutlines === true)
   const boards = (): Artboard[] => (op.artboard === undefined || op.artboard === '' ? d.design.artboards : [boardOf(d, op)])
   if (op.plan === true) {
+    const selected = boards()
+    const targets = video ? selected.filter(b => b.animation) : selected
+    if (video && targets.length === 0) throw new OpError(noAnimation(selected[0]))
     return {
-      artboards: boards().map(b => {
+      ...(targets.length < selected.length ? { hasStaticArtboards: true } : {}),
+      artboards: targets.map(b => {
         const { width, height } = format === 'pdf' ? { width: fin(b.width, 0), height: fin(b.height, 0) } : exportSize(b, format, op)
         return { id: b.id, name: b.name, width, height }
       })
@@ -506,24 +541,41 @@ async function pdfExport(d: Draft, boards: Artboard[], fonts: FontSource, outlin
   // all text as outlines, asked for: no faces, so every run is drawn as outlines, and the reply says so (R27)
   if (outlines) plan = { ...plan, faces: [], notes: [...plan.notes, SHAPES_NOTE] }
   const notes = [...plan.notes]
-  const images = new Map<string, { href: string; box: Box }>()
+  const images = new Map<string, RasterPicture>()
+  const pixels = (box: Box) => ({
+    width: Math.max(1, Math.round(box.w * PDF_PICTURE_SCALE)),
+    height: Math.max(1, Math.round(box.h * PDF_PICTURE_SCALE))
+  })
+  const fits = (box: Box, width: number, height: number): boolean =>
+    box.w > 0 && box.h > 0 && width <= MAX_PNG_SIDE && height <= MAX_PNG_SIDE && width * height <= MAX_PNG_PIXELS
   const pictures: PdfExport['pictures'] = []
   for (const id of plan.raster) {
     const board = boards.find(b => findLayers(d.design, b.id, id).some(l => l.id === id))
     const layer = board && findLayers(d.design, board.id, id).find(l => l.id === id)
     if (!board || !layer) continue
-    const box = rasterBox(d.design, board, layer, fonts)
-    const width = Math.max(1, Math.round(box.w * PDF_PICTURE_SCALE))
-    const height = Math.max(1, Math.round(box.h * PDF_PICTURE_SCALE))
-    if (!(box.w > 0 && box.h > 0) || width > MAX_PNG_SIDE || height > MAX_PNG_SIDE || width * height > MAX_PNG_PIXELS) {
+    let box = rasterBox(d.design, board, layer, fonts)
+    let size = pixels(box)
+    let at: Matrix | undefined
+    const soft = plan.softRaster.has(id)
+    const svg = soft || fits(box, size.width, size.height)
+      ? designToSvg(d.design, board.id, {
+          fonts, assets: d.assets, mode: 'raster', only: id, viewBox: box, size,
+          fitRaster: soft ? (ink, serialized) => {
+            box = ink
+            size = pixels(box)
+            at = serialized
+            return fits(box, size.width, size.height) ? size : null
+          } : undefined
+        })
+      : ''
+    if (!svg) {
       notes.push(`${shortName(layer.name) || layer.id} is too big for a 300 dpi picture, so it stays vector in the PDF.`)
       continue
     }
-    const svg = designToSvg(d.design, board.id, { fonts, assets: d.assets, mode: 'raster', only: id, viewBox: box, size: { width, height } })
     // a token no drawing can write: only this <image> holds it, and the app swaps it for the picture's PNG
     const token = `gdpdf-picture-${newId()}-${pictures.length + 1}`
-    images.set(id, { href: token, box })
-    pictures.push({ token, layer: id, svg, width, height })
+    images.set(id, { href: token, box, at })
+    pictures.push({ token, layer: id, svg, ...size })
   }
   const leftOut: (Downgrade & { artboard: string })[] = []
   const html = designPdfHtml(d.design, ids, { fonts, assets: d.assets, images, downgrades: leftOut, plan, title: title || 'Design' })
@@ -550,11 +602,22 @@ function layerLine(d: Draft, l: Layer): string {
     } else if (l.missingFont) flags.push('missing font')
   }
   if (l.type === 'instance') line += `  of ${one((d.design.components ?? []).find(c => c.id === l.component)?.name ?? l.component)}`
-  if (l.type === 'group' && l.clip) flags.push('clips to its first layer')
+  if (l.type === 'group' && l.clip) {
+    const mode = l.maskMode === 'luminance' ? 'brightness' : l.maskMode === 'alpha' ? 'transparency' : null
+    flags.push(mode ? `${l.maskInvert ? 'inverted ' : ''}${mode} mask` : 'clips to its first layer')
+  }
   if (fin(l.scaleX, 1) < 0) flags.push('flipped horizontally')
   if (fin(l.scaleY, 1) < 0) flags.push('flipped vertically')
   if (l.timing && (l.timing.start !== undefined || l.timing.end !== undefined)) {
     line += `  ${fmt(fin(l.timing.start, 0))}s to ${l.timing.end === undefined ? 'end' : `${fmt(fin(l.timing.end, 0))}s`}`
+  }
+  if (l.timing) {
+    const { in: entrance, out, inLength, outLength, tracks, text } = l.timing
+    if (entrance) flags.push(`in ${one(entrance)} ${inLength ?? 0.5}s`)
+    if (out) flags.push(`out ${one(out)}${outLength === undefined ? '' : ` ${outLength}s`}`)
+    const keys = tracks?.reduce((count, track) => count + track.keys.length, 0) ?? 0
+    if (keys) flags.push(counted(keys, 'keyframe'))
+    if (text) flags.push(`text ${text.effect}${text.effect === 'word-swap' ? '' : ` by ${text.by}`}`)
   }
   if (!l.visible) flags.push('hidden')
   if (l.locked) flags.push('locked')
@@ -593,6 +656,15 @@ function addOp(d: Draft, op: AgentOp): unknown {
       layer = { ...base, type: 'line', height: 0, fill: null, stroke: black, strokeWidth: 1 }
       break
     case 'path': {
+      if ('points' in props) {
+        if ('d' in props) throw new OpError('Give either d or points.')
+        const { d: stroke, x, y } = pathFromStroke(props.points, props.smoothing)
+        delete props.points
+        props.d = stroke
+        props.x ??= x
+        props.y ??= y
+      } else if ('smoothing' in props) throw new OpError('Smoothing needs stroke points.')
+      delete props.smoothing
       if (typeof props.d !== 'string' || !props.d.trim()) throw new OpError('A path needs d (SVG path data in its box)')
       const pb = pathBox(props.d)
       layer = { ...base, type: 'path', d: props.d.trim(), width: pb.w, height: pb.h, fill: black }
@@ -649,17 +721,42 @@ function addOp(d: Draft, op: AgentOp): unknown {
   return { ids: [layer!.id] }
 }
 
+function targetsById(d: Draft, op: AgentOp): { board: Artboard; layers: Layer[] } {
+  if (op.layer !== undefined || op.part !== undefined || op.allArtboards === true) {
+    throw new OpError(op.op + " with layerIds can't also use layer, part or allArtboards")
+  }
+  const ids = op.layerIds
+  if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !id)) {
+    throw new OpError(op.op + ' with layerIds needs a nonempty list of layer ids')
+  }
+  if (ids.length > MAX_LAYERS) throw new OpError(`${op.op} takes at most ${MAX_LAYERS.toLocaleString('en-US')} layer ids`)
+  const board = boardOf(d, op)
+  const index = layerIndex(board.layers)
+  const layers = [...new Set(ids)].map(id => {
+    const layer = index.get(id)
+    if (!layer) throw new OpError(`No layer with id "${id}" on ${board.name}.`)
+    return layer
+  })
+  return { board, layers }
+}
+
 function setOp(d: Draft, op: AgentOp): unknown {
-  const found = targets(d, op)
+  const bulk = op.layerIds !== undefined
+  const byId = bulk ? targetsById(d, op) : null
+  const found = byId ? byId.layers.map(layer => ({ board: byId.board, layer })) : targets(d, op)
   let what: string[] = []
   const notes: string[] = []
   for (const { board, layer } of found) {
     if (op.part !== undefined) what = setPart(d, layer, op)
     else {
       const props = propsOf(op, layer.type)
-      if (!Object.keys(props).length) throw new OpError('"set" needs props (what to change)')
+      const keys = Object.keys(props)
+      if (!keys.length) throw new OpError('"set" needs props (what to change)')
+      if (bulk && keys.some(key => key !== 'opacity' && key !== 'blend' && key !== 'visible' && key !== 'locked')) {
+        throw new OpError('set with layerIds takes opacity, blend, visible or locked')
+      }
       what = writeProps(d, board, layer, props, notes)
-      refit(board, new Set([layer.id]))
+      if (!bulk) refit(board, new Set([layer.id]))
       // a diagram node placed by hand stays there, and its links re-route to it
       if (GEOMETRY.some(k => k in props)) pinMoved(board, layer)
     }
@@ -669,6 +766,7 @@ function setOp(d: Draft, op: AgentOp): unknown {
   if (what.length === 1 && what[0] === 'onPath') d.changes.push({ verb: "changed the text's path on", names })
   else d.changes.push({ verb: 'set', names, what: what.length > 3 ? `${what.length} properties` : list(what.map(words)) })
   const ids = found.map(f => f.layer.id)
+  if (bulk) refit(found[0].board, new Set(ids))
   return notes.length ? { ids, note: [...new Set(notes)].join(' ') } : { ids }
 }
 
@@ -733,11 +831,23 @@ function dropDangling(board: Artboard, gone: Set<string>): void {
 }
 
 function moveOp(d: Draft, op: AgentOp): unknown {
-  const found = targets(d, op)
   const to = op.to
+  if (op.layerIds !== undefined) {
+    if (!isArrangeDirection(to)) throw new OpError('move with layerIds takes front, back, forward or backward')
+    const { board, layers } = targetsById(d, op)
+    const moved: Layer[] = []
+    arrangeRows(board.layers, new Set(layers.map(layer => layer.id)), to, (siblings, ordered, rows) => {
+      for (let i = 0; i < ordered.length; i++) siblings[i] = ordered[i]
+      for (const row of rows) moved.push(row)
+    }, d.services.preserveMaskOrder)
+    // Only stacking changed, so diagram nodes, geometry and routes stay as they were.
+    if (moved.length) d.changes.push({ verb: 'moved', names: moved.map(layer => layer.name) })
+    return { ids: moved.map(layer => layer.id) }
+  }
+  const found = targets(d, op)
   for (const { board, layer } of found) {
     const at = locate(board, layer.id)
-    if (to === 'front' || to === 'back' || to === 'forward' || to === 'backward') {
+    if (isArrangeDirection(to)) {
       at.list.splice(at.index, 1)
       const i = to === 'front' ? at.list.length : to === 'back' ? 0 : to === 'forward' ? Math.min(at.index + 1, at.list.length) : Math.max(at.index - 1, 0)
       at.list.splice(i, 0, layer)
@@ -833,6 +943,57 @@ function ungroupOp(d: Draft, op: AgentOp): unknown {
   return dropped.length ? { ids, note: `Dropped the group's ${list(dropped)}, which applied to the group as a whole.` } : { ids }
 }
 
+/** Bake a shape's outline into editable path data without replacing the layer. */
+function toPathOp(d: Draft, op: AgentOp): { ids: string[]; note?: string } {
+  const { board, layers } = selection(d, op)
+  // A line clips to its box, while an open two-point path clips to an empty outline.
+  const lineMasks = new Set<Layer>()
+  walk(board.layers, layer => {
+    if (layer.type === 'group' && layer.clip && layer.children.length > 1) {
+      const first = layer.children[0]
+      if (first.type === 'line' && first.width && first.height) lineMasks.add(first)
+    }
+  })
+  const ids: string[] = []
+  const names: string[] = []
+  const notes: string[] = []
+  for (const layer of layers) {
+    let data: string
+    switch (layer.type) {
+      case 'path':
+        if (!layer.shape) {
+          notes.push(`${layer.name} is already a path.`)
+          continue
+        }
+        data = layer.d
+        delete layer.shape
+        break
+      case 'line':
+        if (lineMasks.has(layer)) throw new OpError(`${layer.name} can't become a path while it masks other layers. Release the mask first.`)
+        data = pathToString([{ c: 'M', v: [0, 0] }, { c: 'L', v: [layer.width, layer.height] }])
+        // A line with no stroke uses its fill as ink. Give that ink to the path's stroke.
+        if (!layer.stroke && layer.fill) layer.stroke = layer.fill
+        break
+      case 'rect':
+      case 'ellipse':
+        if (!layer.width || !layer.height) throw new OpError(`${layer.name} can't become a path with zero width or height. Resize it first.`)
+        data = pathToString(layer.type === 'ellipse'
+          ? nativeEllipseSegs(layer)
+          : rectSegs({ ...layer, x: 0, y: 0 }))
+        break
+      default:
+        throw new OpError(`${layer.name} can't become a path: only rectangles, ellipses, lines, polygons and stars can.`)
+    }
+    delete layer.radius
+    delete layer.radii
+    Object.assign(layer, { type: 'path', d: data })
+    ids.push(layer.id)
+    names.push(named(layer.name))
+  }
+  if (ids.length) d.changes.push({ verb: `made ${list(names)} into paths`, names: [] })
+  return notes.length ? { ids, note: notes.join(' ') } : { ids }
+}
+
 /** The layers `layers` names, refused with `few` unless there are two or more. */
 function twoOrMore(d: Draft, op: AgentOp, few: string): { board: Artboard; layers: Layer[] } {
   const v = op.layers
@@ -853,8 +1014,8 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   const operation = oneOf('operation', op.operation, BOOLEAN_OPS)
   const fonts = d.services.fonts
   if (!fonts && layers.some(l => l.type === 'text')) throw new OpError('Combining text needs fonts to draw it, and none were given.')
-  const shapes = layers.map(l => outlineOf(d.design, board, l, fonts as FontSource))
-  const out = await booleanPaths(operation, shapes)
+  const shapes = layers.map(l => booleanOutlineOf(d.design, board, l, fonts as FontSource))
+  const out = await booleanPaths(operation, shapes.map(shape => shape.d))
   if (!out) {
     throw new OpError(
       operation === 'subtract' ? 'Nothing is left once the shapes on top are taken away.'
@@ -868,18 +1029,22 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   if (!back) throw new OpError(`The group holding ${named(bottom.name)} is scaled to nothing, so the result has nowhere to go.`)
   const segs = transformPath(parsePath(out), back)
   const b = pathBounds(segs) ?? { x: 0, y: 0, w: 0, h: 0 }
-  const fill: Paint | null = bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
+  const brushed = shapes[0].brushed
+  const fill: Paint | null = brushed ? bottom.stroke ?? null
+    : bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
   const layer: Layer = {
     id: newId(d.taken), name: op.name === undefined ? bottom.name : nameOf('name', op.name), type: 'path', visible: bottom.visible,
     locked: false, opacity: bottom.opacity, blend: bottom.blend, x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1,
-    scaleY: 1, d: pathToString(transformPath(segs, translate(-b.x, -b.y))), fill, stroke: bottom.stroke ?? null
+    scaleY: 1, d: pathToString(transformPath(segs, translate(-b.x, -b.y))), fill, stroke: brushed ? null : bottom.stroke ?? null
   }
-  if (bottom.strokeWidth !== undefined) layer.strokeWidth = bottom.strokeWidth
-  if (Array.isArray(bottom.dash)) layer.dash = [...bottom.dash]
-  // the bottom layer's whole stroke look goes with its stroke: borders never change what's combined (R19)
-  if (bottom.strokeAlign !== undefined) layer.strokeAlign = bottom.strokeAlign
-  if (bottom.cap !== undefined) layer.cap = bottom.cap
-  if (bottom.join !== undefined) layer.join = bottom.join
+  if (!brushed) {
+    // Ordinary borders keep their stroke look and never change what's combined (R19).
+    if (bottom.strokeWidth !== undefined) layer.strokeWidth = bottom.strokeWidth
+    if (Array.isArray(bottom.dash)) layer.dash = [...bottom.dash]
+    if (bottom.strokeAlign !== undefined) layer.strokeAlign = bottom.strokeAlign
+    if (bottom.cap !== undefined) layer.cap = bottom.cap
+    if (bottom.join !== undefined) layer.join = bottom.join
+  }
   const at = locate(board, bottom.id)
   at.list.splice(at.index, 1, layer)
   const gone = new Set([bottom.id])
@@ -900,7 +1065,11 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
 function maskOp(d: Draft, op: AgentOp): unknown {
   const { board, layers } = twoOrMore(d, op, 'Pick two or more layers: the bottom one becomes the mask.')
   const group = groupLayers(d, board, layers, op.name, 'Group')
-  group.clip = true
+  writeProps(d, board, group, {
+    clip: true,
+    ...(op.mode === undefined ? {} : { maskMode: op.mode }),
+    ...(op.invert === undefined ? {} : { maskInvert: op.invert })
+  })
   d.changes.push({ verb: 'masked', names: layers.map(l => l.name) })
   return { id: group.id }
 }
@@ -912,20 +1081,49 @@ function unmaskOp(d: Draft, op: AgentOp): unknown {
   if (g.type !== 'group') throw new OpError(`"${g.name}" isn't a group`)
   if (!g.clip) throw new OpError(`"${g.name}" isn't masked`)
   delete g.clip
+  delete g.maskMode
+  delete g.maskInvert
   d.changes.push({ verb: 'unmasked', names: [g.name] })
   return { id: g.id }
 }
 
+function layerCorners(layer: Layer, parent: Matrix): Point[] {
+  const b = boxOf(layer)
+  const matrix = mul(parent, ownMatrix(layer))
+  return ([[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]] as Point[])
+    .map(([x, y]) => apply(matrix, x, y))
+}
+
 function alignOp(d: Draft, op: AgentOp): unknown {
-  const { board, layers } = selection(d, op)
+  const { board, layers: selected } = selection(d, op)
   const edge = oneOf('edge', op.edge, ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const)
-  const to = op.to === undefined ? (layers.length > 1 ? 'selection' : 'artboard') : oneOf('to', op.to, ['selection', 'artboard'] as const)
+  const to = op.to === undefined ? (selected.length > 1 ? 'selection' : 'artboard') : oneOf('to', op.to, ['selection', 'artboard'] as const)
+  const placements: { layer: Layer; bounds: Box; back: Matrix | null }[] = []
+  if (to === 'artboard') {
+    const chosen = new Set(selected)
+    const visit = (layers: Layer[], parent: Matrix): void => {
+      for (const layer of layers) {
+        if (chosen.has(layer)) {
+          const back = invert(parent)
+          if (!back) throw new OpError('Cannot align a layer inside a group with zero scale.')
+          placements.push({ layer, bounds: pointsBounds(layerCorners(layer, parent)), back })
+        } else if (layer.type === 'group') visit(layer.children, mul(parent, ownMatrix(layer)))
+      }
+    }
+    visit(board.layers, IDENTITY)
+  } else for (const layer of selected) placements.push({ layer, bounds: boundsOf(layer), back: null })
+  const layers = placements.map(p => p.layer)
   const area: Box = to === 'artboard' ? { x: 0, y: 0, w: fin(board.width, 0), h: fin(board.height, 0) } : boundsOfLayers(layers)
-  for (const l of layers) {
-    const b = boundsOf(l)
+  // together (R30), to the artboard only: the layers keep their arrangement and move by the one shift that lines their
+  // combined box up; anywhere else the flag is ignored
+  const together = to === 'artboard' && op.together === true
+  const whole = together ? placements.map(p => p.bounds).reduce(union) : null
+  for (const { layer, bounds, back } of placements) {
+    const b = whole ?? bounds
     const dx = edge === 'left' ? area.x - b.x : edge === 'right' ? area.x + area.w - (b.x + b.w) : edge === 'center' ? area.x + area.w / 2 - (b.x + b.w / 2) : 0
     const dy = edge === 'top' ? area.y - b.y : edge === 'bottom' ? area.y + area.h - (b.y + b.h) : edge === 'middle' ? area.y + area.h / 2 - (b.y + b.h / 2) : 0
-    shift(l, dx, dy)
+    if (back) shift(layer, back[0] * dx + back[2] * dy, back[1] * dx + back[3] * dy)
+    else shift(layer, dx, dy)
   }
   refit(board, new Set(layers.map(l => l.id)))
   for (const l of layers) pinMoved(board, l)
@@ -978,11 +1176,7 @@ function flipOp(d: Draft, op: AgentOp): unknown {
     about = () => (axis === 'x' ? cx : cy)
   } else {
     // the boxes' corners as drawn on the artboard, and the middle of their bounds carried back into each parent's space
-    const corners = flips.flatMap(l => {
-      const b = boxOf(l)
-      const m = mul(outerMatrix(board, l), ownMatrix(l))
-      return ([[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]] as Point[]).map(([x, y]) => apply(m, x, y))
-    })
+    const corners = flips.flatMap(l => layerCorners(l, outerMatrix(board, l)))
     const [cx, cy] = mid(pointsBounds(corners))
     about = l => {
       const back = invert(outerMatrix(board, l))
@@ -1019,13 +1213,14 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   let style: Record<string, unknown>
   if (given(op.from)) {
     source = layerOn(board, op.from)
-    style = styleProps(d.design, source, { resolve: false })
+    style = styleProps(d.design, source, { resolve: false, exactPaints: true })
   } else {
     const s = op.style
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new OpError('style must be an object of properties, like { "fill": "#ff0000" }')
     style = s as Record<string, unknown>
-    for (const k of Object.keys(style)) if (!STYLE_KEYS.includes(k)) throw new OpError(`A style doesn't take "${k}". It takes: ${STYLE_KEYS.join(', ')}`)
+    for (const k of Object.keys(style)) if (k !== 'brushDef' && !STYLE_KEYS.includes(k)) throw new OpError(`A style doesn't take "${k}". It takes: ${STYLE_KEYS.join(', ')}`)
   }
+  if (style.brushDef != null) style = { ...style, brush: style.brushDef }
   const others = layers.filter(l => l !== source)
   if (!others.length) throw new OpError('Pick layers to paste the style onto.')
   // each layer with the keys its type takes, in STYLE_KEYS order whatever order the style came in (a font before its
@@ -1035,7 +1230,12 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
     .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style && styleTakes(l, k, style[k])).map(k => [k, style[k]])) }))
     .filter(w => Object.keys(w.props).length)
   if (!writes.length) throw new OpError('None of these layers take that style.')
-  for (const w of writes) writeProps(d, board, w.l, w.props)
+  let brushId: string | undefined
+  for (const { l, props } of writes) {
+    if (brushId && 'brush' in props) props.brush = brushId
+    writeProps(d, board, l, props)
+    if (!brushId && 'brush' in props && l.type === 'path') brushId = l.brush
+  }
   const onto = writes.map(w => w.l)
   refit(board, new Set(onto.map(l => l.id)))
   d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
@@ -1176,7 +1376,7 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
 /** How many of something: "1 guide", "3 guides". */
 const counted = (n: number, one: string): string => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`
 
-/** What an artboard line says of its guides and layout grid: ", 3 guides, 8 px grid, grid 12 columns" (R25). */
+/** What an artboard line says of its guides, layout grid and animation. */
 function aidsOf(a: Artboard): string {
   const parts: string[] = []
   if (a.guides?.length) parts.push(counted(a.guides.length, 'guide'))
@@ -1184,6 +1384,11 @@ function aidsOf(a: Artboard): string {
   if (g?.size !== undefined) parts.push(`${fmt(g.size)} px grid`)
   const tracks = [g?.columns && counted(g.columns.count, 'column'), g?.rows && counted(g.rows.count, 'row')].filter(Boolean)
   if (tracks.length) parts.push(`grid ${tracks.join(' and ')}`)
+  if (a.animation) {
+    const { duration, fps, loop } = a.animation
+    parts.push(`${duration}s at ${fps} fps`)
+    if (loop) parts.push('loops')
+  }
   return parts.map(p => `, ${p}`).join('')
 }
 
@@ -1313,23 +1518,22 @@ function styleOp(d: Draft, op: AgentOp): unknown {
   const styles = (d.design.styles ??= { colors: [], text: [] })
   styles.colors ??= []
   styles.text ??= []
-  if (op.color === undefined && op.text === undefined && op.remove === undefined && op.rename === undefined) {
-    throw new OpError('"style" needs color, text, remove or rename')
+  if (op.color === undefined && op.text === undefined && op.remove === undefined && op.rename === undefined && op.ids !== true) {
+    throw new OpError('"style" needs color, text, remove, rename or ids: true')
   }
   if (op.rename !== undefined) {
     const r = (op.rename ?? {}) as Record<string, unknown>
     if (typeof op.rename !== 'object' || Array.isArray(op.rename)) throw new OpError('rename must be { from, to }')
     const from = nameOf('style name', r.from)
     const to = nameOf('new style name', r.to)
+    assertOwnKitName(d.design, 'color', from)
+    assertOwnKitName(d.design, 'color', to)
     const hit = [...styles.colors, ...styles.text].filter(s => s.name === from)
     if (!hit.length) throw new OpError(`No style "${from}"`)
     if (from !== to) {
       if ([...styles.colors, ...styles.text].some(s => s.name === to)) throw new OpError(`There's already a style "${to}"`)
       for (const s of hit) s.name = to
-      // layers that paint with it follow, wherever they are
-      eachPaint(d.design, p => {
-        if (p.type === 'style' && p.ref === from) p.ref = to
-      })
+      renameStyleRefs(d.design, from, to)
       d.changes.push({ verb: `renamed style ${named(from)}`, names: [] })
     }
   }
@@ -1343,17 +1547,19 @@ function styleOp(d: Draft, op: AgentOp): unknown {
       const c = op.color as Record<string, unknown>
       ;[name, value] = [nameOf('style name', c.name), c.color]
     } else throw new OpError('color must be { name, color } or Name=#rrggbb')
+    assertOwnKitName(d.design, 'color', name)
     const color = hexColor(value)
     if (!color) throw new OpError('A color style needs a color like #rrggbb')
     const had = styles.colors.find(c => c.name === name)
     if (had) had.color = color
-    else styles.colors.push({ name, color })
+    else styles.colors.push({ id: newId(d.taken), name, color })
     d.changes.push({ verb: `${had ? 'changed' : 'added'} style ${named(name)}`, names: [] })
   }
   if (op.text !== undefined) {
     if (!op.text || typeof op.text !== 'object') throw new OpError('text must be { name, run: { font, size } }')
     const t = op.text as Record<string, unknown>
     const name = nameOf('style name', t.name)
+    assertOwnKitName(d.design, 'color', name)
     const r = (t.run ?? {}) as Record<string, unknown>
     const run: Omit<TextRun, 'text'> = { font: fontOf(r.font ?? DEFAULT_FONT.family), size: Math.min(MAX_SIZE, number('size', r.size ?? 24, 0.1)) }
     if (r.color !== undefined) {
@@ -1364,11 +1570,12 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (r.lineHeight !== undefined) run.lineHeight = Math.min(MAX_SIZE, number('lineHeight', r.lineHeight, 0))
     const had = styles.text.find(s => s.name === name)
     if (had) had.run = run
-    else styles.text.push({ name, run })
+    else styles.text.push({ id: newId(d.taken), name, run })
     d.changes.push({ verb: `${had ? 'changed' : 'added'} style ${named(name)}`, names: [] })
   }
   if (op.remove !== undefined) {
     const name = nameOf('style name', op.remove)
+    assertOwnKitName(d.design, 'color', name)
     if (!styles.colors.some(c => c.name === name) && !styles.text.some(s => s.name === name)) throw new OpError(`No style "${name}"`)
     const users = styleUsers(d.design, name)
     if (users.length) {
@@ -1379,27 +1586,14 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     styles.text = styles.text.filter(s => s.name !== name)
     d.changes.push({ verb: `removed style ${named(name)}`, names: [] })
   }
-  return { colors: styles.colors.map(c => c.name), text: styles.text.map(s => s.name) }
-}
-
-/**
- * Calls `visit` with every paint in the design, and who holds it (a layer's id, an artboard's id for its background,
- * or `text style "<name>"`): fills and strokes, text run colors, instance overrides, component roots, artboard
- * backgrounds and text styles' colors. The paints themselves are passed, so a visitor can change them.
- */
-function eachPaint(design: Design, visit: (paint: Paint, owner: string) => void): void {
-  const see = (p: unknown, owner: string): void => {
-    if (p && typeof p === 'object') visit(p as Paint, owner)
+  if (op.ids === true) {
+    const missing = [...styles.colors, ...styles.text].filter(s => s.id === undefined)
+    if (missing.length) {
+      for (const s of missing) s.id = newId(d.taken)
+      d.changes.push({ verb: 'gave styles ids', names: [] })
+    }
   }
-  const roots = [...design.artboards.flatMap(a => a.layers), ...(design.components ?? []).flatMap(c => (c.root ? [c.root] : []))]
-  walk(roots, l => {
-    see(l.fill, l.id)
-    see(l.stroke, l.id)
-    if (l.type === 'text') for (const r of l.runs ?? []) see(r?.color, l.id)
-    if (l.type === 'instance') for (const o of Object.values(l.overrides ?? {})) (see(o?.fill, l.id), see(o?.stroke, l.id))
-  })
-  for (const a of design.artboards) see(a.background, a.id)
-  for (const s of design.styles?.text ?? []) see(s.run?.color, `text style "${s.name}"`)
+  return { colors: styles.colors.map(c => c.name), text: styles.text.map(s => s.name) }
 }
 
 /** Who paints with the color style `name`: see eachPaint (each once). */
@@ -1448,6 +1642,57 @@ function svgOp(d: Draft, op: AgentOp): unknown {
   return { id: g.id, removed: r.removed, kept: r.kept }
 }
 
+// ---------- brushes ----------
+
+function brushOp(d: Draft, op: AgentOp): unknown {
+  const saved = d.design.brushes ?? []
+  if (op.action === 'list') {
+    const brushes = new Map(BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }]))
+    for (const def of saved) {
+      const { id, name, kind } = def
+      const stock = BUILTIN_BRUSHES.find(b => b.id === id)
+      brushes.set(id, { id, name, kind, builtIn: !!stock && sameBrush(stock, def) })
+    }
+    return { brushes: [...brushes.values()] }
+  }
+  if (op.action === 'add') {
+    const def = checkBrush(op.def)
+    if (typeof def === 'string') throw new OpError(def)
+    const before = saved.length
+    const id = brushIdFor(d.design, def)
+    if (d.design.brushes!.length !== before) d.changes.push({ verb: `added brush ${named(def.name)}`, names: [] })
+    return { id }
+  }
+  if (op.action !== 'remove' && op.action !== 'rename') throw new OpError('Choose brush add, remove, rename or list.')
+  const id = str(op, 'id')
+  const brush = saved.find(b => b.id === id)
+  if (!brush) {
+    if (BUILTIN_BRUSHES.some(b => b.id === id)) throw new OpError('Choose a brush saved in this design.')
+    throw new OpError(`No brush "${id}".`)
+  }
+  if (op.action === 'rename') {
+    const stock = BUILTIN_BRUSHES.find(b => b.id === id)
+    if (stock && sameBrush(stock, brush)) throw new OpError('Built-in brushes keep their names.')
+    const def = checkBrush({ ...brush, name: op.name })
+    if (typeof def === 'string') throw new OpError(def)
+    if (def.name !== brush.name) {
+      d.changes.push({ verb: `renamed brush ${named(brush.name)}`, names: [] })
+      brush.name = def.name
+    }
+  } else {
+    const refs = new Set<string>()
+    const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(c => c.root ? [c.root] : [])]
+    walk(roots, l => {
+      if (refs.size < 20 && l.type === 'path' && l.brush === id) refs.add(l.id)
+    })
+    if (refs.size) throw new OpError(`Brush "${id}" is used by paths: ${[...refs].join(', ')}.`)
+    d.design.brushes = saved.filter(b => b !== brush)
+    if (!d.design.brushes.length) delete d.design.brushes
+    d.changes.push({ verb: `removed brush ${named(brush.name)}`, names: [] })
+  }
+  return { id }
+}
+
 // ---------- components ----------
 
 function componentOp(d: Draft, op: AgentOp): unknown {
@@ -1457,15 +1702,18 @@ function componentOp(d: Draft, op: AgentOp): unknown {
     case 'detach':
       return detachInstance(d, op)
     case 'rename': {
-      const c = componentOf(d, op.component)
+      const c = componentOf(d, op.component, true)
       const name = nameOf('name', op.name)
+      assertOwnKitName(d.design, 'component', c.name)
+      assertOwnKitName(d.design, 'component', name)
       if ((d.design.components ?? []).some(x => x !== c && x.name === name)) throw new OpError(`There's already a component named "${name}"`)
       c.name = name
       d.changes.push({ verb: `renamed component ${named(name)}`, names: [] })
       return { component: c.id }
     }
     case 'delete': {
-      const c = componentOf(d, op.component)
+      const c = componentOf(d, op.component, true)
+      assertOwnKitName(d.design, 'component', c.name)
       const users: string[] = []
       const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(x => (x.root ? [x.root] : []))]
       walk(roots, l => {
@@ -1505,6 +1753,7 @@ function createComponent(d: Draft, op: AgentOp): unknown {
     name = `Component ${n}`
   } else {
     name = nameOf('name', op.name)
+    assertOwnKitName(d.design, 'component', name)
     if (comps.some(c => c.name === name)) throw new OpError(`There's already a component named "${name}"`)
   }
   // a diagram's layers stay where its group keeps them

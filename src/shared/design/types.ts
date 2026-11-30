@@ -12,7 +12,19 @@ export interface FontRef { family: string; weight: number; style: 'normal' | 'it
 export interface TextRun { text: string; font: FontRef; size: number; color?: Paint; letterSpacing?: number; lineHeight?: number; underline?: boolean; strike?: boolean; caps?: boolean }
 /** A shadow: `inner` draws it inside the layer, over it; `spread` (px) grows it, or shrinks it when negative (R17). */
 export interface Shadow { x: number; y: number; blur: number; color: string; inner?: boolean; spread?: number }
-export interface Timing { start?: number; end?: number; in?: string; out?: string; tracks?: unknown[]; text?: unknown }
+export type Ease = 'linear' | 'in' | 'out' | 'in-out' | 'step'
+export type TrackProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'fill'
+export interface Keyframe { at: number; value: number | string; ease?: Ease }
+export interface Track { prop: TrackProp; keys: Keyframe[] }
+export type LayerEffect = 'fade' | 'rise' | 'drop' | 'slide-left' | 'slide-right' | 'pop'
+export interface TextEffect {
+  by: 'word' | 'letter' | 'line'; effect: 'typewriter' | 'fade' | 'rise' | 'pop' | 'word-swap'
+  stagger?: number; length?: number; hold?: number
+}
+export interface Timing {
+  start?: number; end?: number; in?: string; out?: string; inLength?: number; outLength?: number
+  tracks?: Track[]; text?: TextEffect
+}
 interface Base {
   id: string; name: string; visible: boolean; locked: boolean; opacity: number; blend: BlendMode
   x: number; y: number; width: number; height: number; rotation: number; scaleX: number; scaleY: number
@@ -37,11 +49,18 @@ export interface ShapeSpec { kind: 'polygon' | 'star'; count: number; ratio?: nu
 export interface TextOnPath { d: string; offset?: number }
 /** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
 export type Arrow = 'none' | 'start' | 'end' | 'both'
+export interface BrushDef {
+  id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern'
+  taper?: { start: number; end: number; min: number }
+  nib?: { angle: number; roundness: number }
+  art?: { d: string; width: number; height: number }
+  pressure?: boolean
+}
 export type Layer =
   | (Base & { type: 'rect' | 'ellipse' })
   | (Base & { type: 'line'; arrow?: Arrow })
   // path data in the layer box's coordinates; `shape` is what made it, while it's still just that (R22)
-  | (Base & { type: 'path'; d: string; arrow?: Arrow; shape?: ShapeSpec })
+  | (Base & { type: 'path'; d: string; arrow?: Arrow; shape?: ShapeSpec; brush?: string; pressure?: number[] })
   | (Base & {
       type: 'text'; runs: TextRun[]; mode: 'box' | 'point'; align: 'left' | 'center' | 'right' | 'justify'
       valign: 'top' | 'middle' | 'bottom'; outlines?: boolean; glyphs?: string; missingFont?: boolean
@@ -52,7 +71,8 @@ export type Layer =
       onPath?: TextOnPath
     })
   | (Base & { type: 'image' | 'paint'; asset: string; fit?: 'fill' | 'contain' | 'cover' })
-  | (Base & { type: 'group'; children: Layer[]; clip?: boolean }) // clip: the first child masks the rest
+  // clip: the first child masks the rest. With no mode it clips to the child's geometry.
+  | (Base & { type: 'group'; children: Layer[]; clip?: boolean; maskMode?: 'luminance' | 'alpha'; maskInvert?: boolean })
   | (Base & { type: 'instance'; component: string; overrides: Record<string, Override> })
   | (Base & {
       type: 'connector'; from: End; to: End; label?: string; route: 'straight' | 'orthogonal'
@@ -63,7 +83,20 @@ export interface End { layer: string; side?: 'auto' | 'top' | 'right' | 'bottom'
 /** What an instance changes on one of its component's layers. `d` is a path layer's data (a diagram node's icon, R9). */
 export interface Override { text?: string; fill?: Paint; stroke?: Paint; visible?: boolean; asset?: string; d?: string }
 export interface Component { id: string; name: string; root: Layer & { type: 'group' } }
-export interface Styles { colors: { name: string; color: string }[]; text: { name: string; run: Omit<TextRun, 'text'> }[] }
+export interface Styles {
+  colors: { id?: string; name: string; color: string }[]
+  text: { id?: string; name: string; run: Omit<TextRun, 'text'> }[]
+}
+export interface KitItem {
+  itemId: string
+  /** True if linked before the source color had an ID. False distinguishes a stable ID equal to its name. */
+  byName?: boolean
+  name: string
+  kind: 'color' | 'component'
+  /** Local component id, or the saved color style name when its usual kit/<name> is occupied. */
+  local?: string
+  ids?: Record<string, string>
+}
 export interface Diagram {
   name: string; direction: 'right' | 'down' | 'left' | 'up'; spacing: number; nodeComponent: string
   /** the component its nodes with an icon draw (Ruling 29), while it has any: a key 0.2.0 keeps as unknown */
@@ -89,7 +122,9 @@ export interface Artboard {
 }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
-  kit?: { kitId: string; items: { itemId: string; name: string; copy: unknown }[] }; thumbnailStale?: boolean
+  kit?: { kitId: string; items: KitItem[] }
+  brushes?: BrushDef[]
+  thumbnailStale?: boolean
   /**
    * SVG exports draw text as outlines unless asked for live text (inserts into documents always do, and a PDF embeds
    * its fonts either way): designs made from the logo preset start with it on, and op `settings` changes it. A key

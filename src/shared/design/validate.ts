@@ -1,7 +1,8 @@
+import { BRUSH_PATH_TOO_LONG, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
-import type { Design, Layer, Override, Paint } from './types'
+import type { Design, Layer, Override, Paint, Timing, TrackProp } from './types'
 
 // A design read from a file, checked against the schema in types.ts before anything else touches it. design.json is
 // whatever a file holds, so every field this release knows is checked for its type and size, ids are made safe and
@@ -17,10 +18,13 @@ export const MAX_COMPONENTS = 10_000
 export const MAX_RUNS = 1000
 export const MAX_LAYER_TEXT = 100_000
 export const MAX_DESIGN_TEXT = 1_000_000
+export const MAX_KIT_ITEMS = 10_000
 /** Longest a name (or a connector label) may be; longer ones are cut. */
 export const MAX_NAME = 1000
 /** Coordinates are clamped to +/- this, sizes (width, height, font size, stroke width) to +/- MAX_SIZE, as the ops do. */
 export const MAX_COORD = 1e7
+export const MAX_DURATION = 600
+export const MAX_KEYS = 1000
 export const MAX_SIZE = 1e5
 /** Most stops a gradient keeps. */
 export const MAX_STOPS = 256
@@ -60,7 +64,7 @@ const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.i
 /** A value for a message, never converted with String() (an object's toString could be anything). */
 const shown = (v: unknown): string => (typeof v === 'string' ? (v.length > 40 ? v.slice(0, 37) + '...' : v) : typeof v)
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
-const isColor = (v: unknown): v is string => typeof v === 'string' && COLOR.test(v)
+export const isColor = (v: unknown): v is string => typeof v === 'string' && COLOR.test(v)
 
 /** The largest design.json a design may come to once its repairs are written back (what reading accepts). */
 export const MAX_REPAIRED = 64 * 1024 * 1024
@@ -105,7 +109,13 @@ export const TOO_LONG = {
   shadows: `A layer can have at most ${MAX_SHADOWS} shadows.`,
   shape: `shape count must be a whole number from 3 to ${MAX_SHAPE_COUNT}`,
   guides: `An artboard can have at most ${count(MAX_GUIDES)} guides.`,
-  tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`
+  tracks: `A layout grid can have at most ${count(MAX_TRACKS)} columns or rows.`,
+  keyframes: `A track can have at most ${count(MAX_KEYS)} keyframes.`,
+  duration: `An animation duration can be at most ${MAX_DURATION} seconds.`,
+  kitItems: `A design can have at most ${count(MAX_KIT_ITEMS)} brand kit links.`,
+  brushes: `A design can have at most ${count(MAX_BRUSHES)} brushes.`,
+  pressure: `A stroke can have at most ${MAX_PRESSURE} pressure samples.`,
+  brushPath: BRUSH_PATH_TOO_LONG
 }
 
 // The zip itself: reading refuses one past these before it opens design.json (core/formats/design.ts).
@@ -144,11 +154,11 @@ interface Usage {
    * artboards with more than 1,000 guides and layout grids with more than 1,000 columns or rows
    */
   bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
-  guides: number; tracks: number
+  guides: number; tracks: number; keyframes: number; durations: number; kitItems: number; brushes: number; pressure: number; brushPaths: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, kitItems: 0, brushes: 0, pressure: 0, brushPaths: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -200,7 +210,15 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (manyStops(l.stroke)) u.stops++
     if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
     if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
-    if (l.type === 'path' && isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
+    if (isObj(l.timing) && Array.isArray(l.timing.tracks)) {
+      for (const track of l.timing.tracks) {
+        if (isObj(track) && Array.isArray(track.keys) && track.keys.length > MAX_KEYS) u.keyframes++
+      }
+    }
+    if (l.type === 'path') {
+      if (isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
+      if (Array.isArray(l.pressure) && l.pressure.length > MAX_PRESSURE) u.pressure++
+    }
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -249,6 +267,12 @@ function measure(u: Usage, roots: readonly unknown[]): void {
 function usageOf(design: Design): Usage {
   const u = noUsage()
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+  u.kitItems = list(design.kit?.items).length
+  const brushList = list(design.brushes)
+  u.brushes = brushList.length
+  for (const brush of brushList.slice(0, MAX_BRUSHES)) {
+    if (isObj(brush) && isObj(brush.art) && typeof brush.art.d === 'string' && brush.art.d.length > MAX_BRUSH_PATH) u.brushPaths++
+  }
   const comps = list(design.components)
   u.components = comps.length
   measure(u, comps.map(c => (isObj(c) ? c.root : undefined)))
@@ -257,6 +281,7 @@ function usageOf(design: Design): Usage {
     if (!isObj(a)) continue
     for (const side of [a.width, a.height]) if (typeof side === 'number' && side > u.side) u.side = side
     if (longName(a.name)) u.names++
+    if (isObj(a.animation) && typeof a.animation.duration === 'number' && a.animation.duration > MAX_DURATION) u.durations++
     if (manyStops(a.background)) u.stops++
     if (Array.isArray(a.guides) && a.guides.length > MAX_GUIDES) u.guides++
     if (isObj(a.grid)) for (const t of [a.grid.columns, a.grid.rows]) if (isObj(t) && typeof t.count === 'number' && t.count > MAX_TRACKS) u.tracks++
@@ -312,7 +337,13 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
   { key: 'shadows', most: 0, message: TOO_LONG.shadows },
   { key: 'shapes', most: 0, message: TOO_LONG.shape },
   { key: 'guides', most: 0, message: TOO_LONG.guides },
-  { key: 'tracks', most: 0, message: TOO_LONG.tracks }
+  { key: 'tracks', most: 0, message: TOO_LONG.tracks },
+  { key: 'keyframes', most: 0, message: TOO_LONG.keyframes },
+  { key: 'durations', most: 0, message: TOO_LONG.duration },
+  { key: 'kitItems', most: MAX_KIT_ITEMS, message: TOO_LONG.kitItems },
+  { key: 'brushes', most: MAX_BRUSHES, message: TOO_LONG.brushes },
+  { key: 'pressure', most: 0, message: TOO_LONG.pressure },
+  { key: 'brushPaths', most: 0, message: TOO_LONG.brushPath }
 ]
 
 /**
@@ -323,7 +354,8 @@ const CHECKS: { key: keyof Usage; most: number; reason?: (u: Usage) => string; m
  * where it says one): an artboard over 8192 px, an svg layer over 5 MB, and anything reading would cut, drop or clamp
  * (a name or label over 1,000 characters, a gradient over 256 stops, a dash over 1,000 lengths, a connector over
  * 10,000 points, a layer box over 100,000 px per side, a layer with more than 8 shadows, a shape count that isn't a whole number from 3 to 100, an artboard with more than
- * 1,000 guides, a layout grid with more than 1,000 columns or rows). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
+ * 1,000 guides, a layout grid with more than 1,000 columns or rows, a track with more than 1,000 keyframes or an
+ * animation over 600 seconds). Where `op` is set, an op says that instead. Given `before` (the design an op started from, or what limitsOf measured of it), a limit counts only when
  * `design` takes more of it than `before` did, so an op that doesn't make a design worse (a delete, say) is never
  * refused for what it already was.
  */
@@ -464,7 +496,11 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
  */
 const KNOWN: Record<string, Set<string>> = {
   // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
-  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines'),
+  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines brushes'),
+  brush: keys('id name kind taper nib art pressure'),
+  brushTaper: keys('start end min'),
+  brushNib: keys('angle roundness'),
+  brushArt: keys('d width height'),
   // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
   artboard: keys('id name width height background layers animation diagrams guides grid'),
   guide: keys('axis at'),
@@ -475,12 +511,12 @@ const KNOWN: Record<string, Set<string>> = {
   // strokeAlign: border alignment (R18), on the shapes that have an inside, also new to 0.2.0
   // arrow on lines and paths, and a path's shape (R21, R22): more keys 0.2.0 keeps as unknown, so it opens these files
   rect: keys(`${BASE_KEYS} radii strokeAlign`), ellipse: keys(`${BASE_KEYS} strokeAlign`), line: keys(`${BASE_KEYS} arrow`),
-  path: keys(`${BASE_KEYS} d strokeAlign arrow shape`),
+  path: keys(`${BASE_KEYS} d strokeAlign arrow shape brush pressure`),
   // onPath: text along a path (R28), a key 0.2.0 keeps as unknown (it draws such text as plain point text)
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont onPath`),
   onPath: keys('d offset'),
   image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
-  group: keys(`${BASE_KEYS} children clip`),
+  group: keys(`${BASE_KEYS} children clip maskMode maskInvert`),
   instance: keys(`${BASE_KEYS} component overrides`),
   connector: keys(`${BASE_KEYS} from to label route arrow points`),
   svg: keys(`${BASE_KEYS} svg`),
@@ -498,8 +534,10 @@ const KNOWN: Record<string, Set<string>> = {
   end: keys('layer side'),
   // inner and spread (R17): 0.2.0 keeps them on a shadow as unknown keys
   shadow: keys('x y blur color inner spread'),
-  // tracks and text effects arrive in a later release: until then their values count as unknown
-  timing: keys('start end in out'),
+  timing: keys('start end in out inLength outLength tracks text'),
+  track: keys('prop keys'),
+  keyframe: keys('at value ease'),
+  textEffect: keys('by effect stagger length hold'),
   animation: keys('duration fps loop'),
   // direction, spacing, nodeComponent and layer aren't read here: they're kept like unknown fields, within the same bounds
   // iconComponent (Ruling 29) is checked: it must name a component, else it's dropped
@@ -507,9 +545,10 @@ const KNOWN: Record<string, Set<string>> = {
   // a part's layer is checked only when it's text (a reference to follow); otherwise it's kept like an unknown field
   diagramPart: keys('layer'),
   styles: keys('colors text'),
-  colorStyle: keys('name color'),
-  textStyle: keys('name run'),
-  kit: keys('kitId')
+  colorStyle: keys('name color id'),
+  textStyle: keys('name run id'),
+  kit: keys('kitId items'),
+  kitItem: keys('itemId name kind local ids byName')
 }
 const NONE = new Set<string>()
 
@@ -523,6 +562,11 @@ const NONE = new Set<string>()
 function kept(o: Obj, kind: string, r: Reader): Obj {
   const known = Object.prototype.hasOwnProperty.call(KNOWN, kind) ? KNOWN[kind] : NONE
   const out: Obj = {}
+  // Saving checks this release's schema. The reader's document-wide extension budget still applies on opening.
+  if (r.knownOnly) {
+    for (const k of known) if (Object.prototype.hasOwnProperty.call(o, k)) out[k] = o[k]
+    return out
+  }
   for (const k of Object.keys(o)) {
     if (k === '__proto__') continue
     if (!known.has(k) && !r.keepUnknown(o[k], k.length + 4)) continue
@@ -565,11 +609,12 @@ class Reader {
   componentScopes = new Map<string, Scope>()
   componentIds = newScope()
 
-  constructor(size: number) {
+  constructor(size: number, private readonly rejectRepair?: (message: string) => never, readonly knownOnly = false) {
     this.size = size
   }
 
   note(s: string): void {
+    this.rejectRepair?.(s)
     const n = this.notes.get(s)
     if (n !== undefined) this.notes.set(s, n + 1)
     else if (this.notes.size < MAX_NOTES) this.notes.set(s, 1)
@@ -719,13 +764,17 @@ class Reader {
   }
 
   /** An optional number: kept (clamped) when it is one, dropped with a note when it isn't. */
-  optNum(o: Obj, k: string, lo: number, hi: number): void {
+  optNum(o: Obj, k: string, lo: number, hi: number, noteClamp = false): void {
     if (o[k] === undefined) return
     const v = this.number(o[k], k)
     if (v === undefined) {
       this.note(`${k} that was not a number (dropped)`)
       delete o[k]
-    } else o[k] = clamp(v, lo, hi)
+    } else {
+      const clamped = clamp(v, lo, hi)
+      if (noteClamp && clamped !== v) this.note(`${k} outside ${lo} to ${hi} (clamped)`)
+      o[k] = clamped
+    }
   }
 
   /** An optional true or false. */
@@ -867,7 +916,7 @@ function runStyle(v: Obj, r: Reader, kind: 'run' | 'styleRun'): Obj {
 
 /**
  * A layer's timing: start and end in seconds (start at or before end), its entrance and exit effects and its keyframe
- * tracks and text effects (a later release's), each kept when it has the right type.
+ * tracks and text effects, each kept when it has the right type.
  */
 function timing(v: unknown, r: Reader): Obj | undefined {
   if (!isObj(v)) {
@@ -875,19 +924,118 @@ function timing(v: unknown, r: Reader): Obj | undefined {
     return undefined
   }
   const out = kept(v, 'timing', r)
-  r.optNum(out, 'start', 0, MAX_COORD)
-  r.optNum(out, 'end', 0, MAX_COORD)
+  r.optNum(out, 'start', 0, MAX_COORD, r.knownOnly)
+  r.optNum(out, 'end', 0, MAX_COORD, r.knownOnly)
   if (typeof out.start === 'number' && typeof out.end === 'number' && out.start > out.end) {
     r.note('a timing that ended before it started (its end dropped)')
     delete out.end
   }
   r.optText(out, 'in')
   r.optText(out, 'out')
-  if (out.tracks !== undefined && !Array.isArray(out.tracks)) {
+  readAnimationTiming(out, r)
+  return out
+}
+
+export function checkTimingForSave(v: unknown, reject: (message: string) => never): void {
+  if (v !== undefined) timing(v, new Reader(0, reject, true))
+}
+
+/** Read the same fields for ops, which reject any repair that the file reader would make. */
+export function checkedAnimationTiming(given: Obj, reject: (message: string) => never): Timing {
+  const r = new Reader(0, reject)
+  const out: Obj = {}
+  for (const key of ['in', 'out', 'inLength', 'outLength', 'tracks', 'text']) {
+    if (given[key] !== undefined) out[key] = given[key]
+  }
+  r.optText(out, 'in')
+  r.optText(out, 'out')
+  readAnimationTiming(out, r)
+  return out as Timing
+}
+
+const TRACK_BOUNDS = {
+  x: [-MAX_COORD, MAX_COORD], y: [-MAX_COORD, MAX_COORD], scale: [0, 100],
+  rotation: [-1e5, 1e5], opacity: [0, 1]
+} as const satisfies Record<Exclude<TrackProp, 'fill'>, readonly [number, number]>
+const EASES = new Set(['linear', 'in', 'out', 'in-out', 'step'])
+const TEXT_UNITS = new Set(['word', 'letter', 'line'])
+const TEXT_EFFECTS = new Set(['typewriter', 'fade', 'rise', 'pop', 'word-swap'])
+const isOneOf = (v: unknown, values: Set<string>): boolean => typeof v === 'string' && values.has(v)
+
+function readAnimationTiming(out: Obj, r: Reader): void {
+  r.optNum(out, 'inLength', 0.01, 60, true)
+  r.optNum(out, 'outLength', 0.01, 60, true)
+  if (Array.isArray(out.tracks)) out.tracks = animationTracks(out.tracks, r)
+  else if (out.tracks !== undefined) {
     r.note('timing tracks that were not a list (dropped)')
     delete out.tracks
   }
-  return out
+  if (out.text === undefined) return
+  if (!isObj(out.text) || !isOneOf(out.text.by, TEXT_UNITS) || !isOneOf(out.text.effect, TEXT_EFFECTS)) {
+    r.note('an invalid text effect (dropped)')
+    delete out.text
+    return
+  }
+  const effect = kept(out.text, 'textEffect', r)
+  r.optNum(effect, 'stagger', 0, 10, true)
+  r.optNum(effect, 'length', 0, 60, true)
+  r.optNum(effect, 'hold', 0.05, 60, true)
+  out.text = effect
+}
+
+function animationTracks(tracks: unknown[], r: Reader): Obj[] {
+  const seen = new Set<TrackProp>()
+  const list: Obj[] = []
+  for (const track of tracks) {
+    if (!isObj(track) || typeof track.prop !== 'string' ||
+        (track.prop !== 'fill' && !Object.prototype.hasOwnProperty.call(TRACK_BOUNDS, track.prop))) {
+      r.note('a timing track with an unknown property (dropped)')
+      continue
+    }
+    const prop = track.prop as TrackProp
+    if (seen.has(prop)) {
+      r.note('a duplicate timing track (dropped)')
+      continue
+    }
+    if (!Array.isArray(track.keys)) {
+      r.note('a timing track without a keyframe list (dropped)')
+      continue
+    }
+    seen.add(prop)
+    if (track.keys.length > MAX_KEYS) r.note(TOO_LONG.keyframes)
+    const frames: (Obj & { at: number })[] = []
+    let unsorted = false
+    for (const given of track.keys.slice(0, MAX_KEYS)) {
+      if (!isObj(given) || given.at === undefined || given.value === undefined) {
+        r.note('a keyframe without a time or value (dropped)')
+        continue
+      }
+      const frame = kept(given, 'keyframe', r)
+      r.optNum(frame, 'at', 0, MAX_DURATION, true)
+      if (prop === 'fill') {
+        if (!isColor(frame.value)) {
+          r.note('a keyframe with an invalid fill color (dropped)')
+          continue
+        }
+      } else {
+        const [lo, hi] = TRACK_BOUNDS[prop]
+        r.optNum(frame, 'value', lo, hi, true)
+      }
+      if (typeof frame.at !== 'number' || frame.value === undefined) continue
+      if (frame.ease !== undefined && !isOneOf(frame.ease, EASES)) {
+        r.note('an unknown keyframe ease (dropped)')
+        delete frame.ease
+      }
+      if (frames.length && frames[frames.length - 1].at > frame.at) unsorted = true
+      frames.push(frame as Obj & { at: number })
+    }
+    if (unsorted) {
+      r.note('timing keyframes out of order (sorted)')
+      frames.sort((a, b) => a.at - b.at)
+    }
+    list.push({ ...kept(track, 'track', r), keys: frames })
+  }
+  return list
 }
 
 function shadow(v: unknown, r: Reader): Obj | undefined {
@@ -1045,6 +1193,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
   if (type === 'line' || type === 'path') r.optOneOf(out, 'arrow', ARROWS)
   switch (type) {
     case 'path':
+      readBrushStroke(out, r)
       if (typeof raw.d !== 'string') {
         r.note('path data that was not text (the path draws nothing)')
         out.d = ''
@@ -1114,6 +1263,18 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
       }
       out.children = (children as unknown[]).map(c => layer(r, c, depth + 1, scope)).filter((c): c is Layer => c !== null)
       r.optBool(out, 'clip')
+      if (out.maskMode !== undefined && out.clip !== true) {
+        r.note("a mask mode on a group that doesn't mask (dropped)")
+        delete out.maskMode
+      }
+      r.optOneOf(out, 'maskMode', ['luminance', 'alpha'])
+      if (out.maskInvert !== undefined && !out.maskMode) {
+        r.note(out.clip !== true
+          ? "a mask invert setting on a group that doesn't mask (dropped)"
+          : 'a mask invert setting without a soft mask mode (dropped)')
+        delete out.maskInvert
+      }
+      r.optBool(out, 'maskInvert')
       break
     }
     case 'instance':
@@ -1188,6 +1349,61 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
 
 // ---------- the design ----------
 
+function readBrushStroke(out: Obj, r: Reader): void {
+  if (out.brush === NO_BRUSH) {
+    r.note('a stroke with the reserved brush id "none" (brush and pressure cleared)')
+    delete out.brush
+    delete out.pressure
+    return
+  }
+  if (out.brush !== undefined && !isBrushId(out.brush)) {
+    r.note('a stroke brush id that was not valid (dropped)')
+    delete out.brush
+  }
+  if (out.pressure === undefined) return
+  if (Array.isArray(out.pressure)) {
+    if (out.pressure.length > MAX_PRESSURE) r.note(TOO_LONG.pressure)
+    const samples = out.pressure.slice(0, MAX_PRESSURE)
+    if (Array.from(samples).every(isPressure)) {
+      if (samples.some(v => v < 0 || v > 1)) r.note('pressure samples outside 0 to 1 (clamped)')
+      out.pressure = samples.map(clampPressure)
+      return
+    }
+  }
+  r.note('stroke pressure that was not a list of numbers (dropped)')
+  delete out.pressure
+}
+
+function readBrushes(design: Obj, r: Reader): void {
+  if (design.brushes === undefined) return
+  if (!Array.isArray(design.brushes)) {
+    r.note('brushes that were not a list (dropped)')
+    delete design.brushes
+    return
+  }
+  if (design.brushes.length > MAX_BRUSHES) r.note(TOO_LONG.brushes)
+  const seen = new Set<string>()
+  const brushes: Obj[] = []
+  for (const raw of design.brushes.slice(0, MAX_BRUSHES)) {
+    const brush = checkBrush(raw)
+    if (typeof brush === 'string') {
+      r.note(brush + ' The brush was dropped.')
+      continue
+    }
+    if (seen.has(brush.id)) {
+      r.note('a duplicate brush id (the first definition was kept)')
+      continue
+    }
+    seen.add(brush.id)
+    const out = kept(raw, 'brush', r)
+    for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt']] as const) {
+      if (brush[key]) out[key] = kept(raw[key], kind, r)
+    }
+    brushes.push(out)
+  }
+  design.brushes = brushes
+}
+
 function styles(v: unknown, r: Reader): Obj {
   if (!isObj(v)) {
     if (v !== undefined) r.note('styles that were not well formed (dropped)')
@@ -1195,18 +1411,71 @@ function styles(v: unknown, r: Reader): Obj {
     return { colors: [], text: [] }
   }
   const out = kept(v, 'styles', r)
+  const seenIds = new Set<string>()
+  const checkId = (style: Obj): Obj => {
+    const id = style.id
+    if (id === undefined) return style
+    if (typeof id !== 'string' || !ID.test(id)) r.note('a style id that was not valid (dropped)')
+    else if (seenIds.has(id)) r.note('a duplicate style id (dropped)')
+    else {
+      seenIds.add(id)
+      return style
+    }
+    delete style.id
+    return style
+  }
   const colors: Obj[] = []
   for (const c of Array.isArray(v.colors) ? v.colors : []) {
-    if (isObj(c) && typeof c.name === 'string' && isColor(c.color)) colors.push({ ...kept(c, 'colorStyle', r), name: r.name(c.name, ''), color: c.color })
+    if (isObj(c) && typeof c.name === 'string' && isColor(c.color)) colors.push(checkId({ ...kept(c, 'colorStyle', r), name: r.name(c.name, ''), color: c.color }))
     else r.note('a color style that was not well formed (dropped)')
   }
   const text: Obj[] = []
   for (const t of Array.isArray(v.text) ? v.text : []) {
-    if (isObj(t) && typeof t.name === 'string' && isObj(t.run)) text.push({ ...kept(t, 'textStyle', r), name: r.name(t.name, ''), run: runStyle(t.run, r, 'styleRun') })
+    if (isObj(t) && typeof t.name === 'string' && isObj(t.run)) text.push(checkId({ ...kept(t, 'textStyle', r), name: r.name(t.name, ''), run: runStyle(t.run, r, 'styleRun') }))
     else r.note('a text style that was not well formed (dropped)')
   }
   out.colors = colors
   out.text = text
+  return out
+}
+
+function readKit(v: unknown, r: Reader): Obj | undefined {
+  if (!isObj(v) || typeof v.kitId !== 'string' || !Array.isArray(v.items)) {
+    r.note('a brand kit link that was not well formed (dropped)')
+    return undefined
+  }
+  if (v.items.length > MAX_KIT_ITEMS) r.note('brand kit items beyond 10,000 (dropped)')
+  const out = kept(v, 'kit', r)
+  const items: Obj[] = []
+  for (const item of v.items.slice(0, MAX_KIT_ITEMS)) {
+    if (!isObj(item) || typeof item.itemId !== 'string' || typeof item.name !== 'string' ||
+        (item.kind !== 'color' && item.kind !== 'component')) {
+      r.note('a brand kit item that was not well formed (dropped)')
+      continue
+    }
+    const local = typeof item.local === 'string' ? follow(r.componentIds, item.local) : undefined
+    if (item.kind === 'component' && local === undefined) {
+      r.note('a brand kit item with no matching local component (dropped)')
+      continue
+    }
+    const link = kept(item, 'kitItem', r)
+    if (link.byName !== undefined && typeof link.byName !== 'boolean') delete link.byName
+    if (item.kind === 'component') link.local = local
+    else r.optText(link, 'local', MAX_NAME)
+    if (isObj(item.ids)) {
+      const ids: [string, string][] = []
+      for (const [from, to] of Object.entries(item.ids)) {
+        if (from !== '__proto__' && typeof to === 'string' && ID.test(to)) ids.push([from, to])
+        else r.note('a brand kit layer id mapping that was not valid (dropped)')
+      }
+      link.ids = Object.fromEntries(ids)
+    } else if (item.ids !== undefined) {
+      r.note('brand kit layer id mappings that were not an object (dropped)')
+      delete link.ids
+    }
+    items.push(link)
+  }
+  out.items = items
   return out
 }
 
@@ -1410,7 +1679,9 @@ function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; sc
   if (out.animation !== undefined) {
     if (isObj(out.animation)) {
       const an = kept(out.animation, 'animation', r)
-      an.duration = r.num(out.animation, 'duration', 0, 0, MAX_SIZE)
+      const duration = r.num(out.animation, 'duration', 0, 0, Infinity)
+      if (duration > MAX_DURATION) r.note(TOO_LONG.duration)
+      an.duration = Math.min(duration, MAX_DURATION)
       an.fps = r.num(out.animation, 'fps', 30, 1, 60)
       an.loop = r.bool(out.animation, 'loop', false)
       out.animation = an
@@ -1544,17 +1815,11 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
   design.artboards = artboards
   design.components = components
   design.styles = styles(raw.styles, r)
+  readBrushes(design, r)
   if (design.kit !== undefined) {
-    const k = design.kit
-    // its items are a later release's data, kept like any unknown field (so within the same bounds); a kit whose items
-    // can't be kept is dropped whole
-    const out = isObj(k) && typeof k.kitId === 'string' && Array.isArray(k.items) && k.items.every(isObj) ? kept(k, 'kit', r) : null
-    if (out && Array.isArray(out.items)) design.kit = out
-    else if (out) delete design.kit
-    else {
-      r.note('a brand kit link that was not well formed (dropped)')
-      delete design.kit
-    }
+    const kit = readKit(design.kit, r)
+    if (kit) design.kit = kit
+    else delete design.kit
   }
   if (design.thumbnailStale !== undefined) r.optBool(design, 'thumbnailStale')
   r.optBool(design, 'textAsOutlines')
