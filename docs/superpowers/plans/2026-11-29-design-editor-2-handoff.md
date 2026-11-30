@@ -2,6 +2,12 @@
 
 For the agent picking this up. Read this, then the plan, then go.
 
+## Codex checkpoint after manual pass D
+
+The Library, style picker, File menu and project badge are at 2de8fc5. Open designs follow the kit at 92cc099. Open kit marking explicitly saves the current edits and permanent style IDs before publishing the project marker at d377eff. Failure to save leaves the project unmarked. Both Windows themes passed the autosave-off checks.
+
+Manual pass D passed 8 of 8 scenarios in each theme at d377eff. Live color refresh kept the open design's undo history and saved bytes intact. Rename recovery, project removal, detach and local editing all passed. The SVG export and the PNG embedded in the saved Word document showed the expected resolved colors. The report is in manual-d/report.md in the ignored plan workspace. Task 47 and the whole-branch review follow this checkpoint.
+
 ## Codex checkpoint after manual pass C
 
 Tasks 1 through 43, including 35a, passed review on the local design-editor-2 branch. Tasks 44 and 45 are in progress. The timeline panel is at 0fdcdfe, layer bars at e9f97f2, keyframes at da14bdf, and animation properties at b9b4230. Optional installed FFmpeg export is at 4410993 and 6b63de1. Brand kit linking and refresh are at b994829 and 93956bb.
