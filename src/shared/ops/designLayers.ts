@@ -483,7 +483,7 @@ export function mirrored(l: Layer, axis: 'x' | 'y', about: number): void {
 /** A layer's timing in seconds, with its start at or before its end. */
 function timingOf(v: unknown): Timing | undefined {
   if (v === null || v === 'none') return undefined
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('timing must be { start?, end? } in seconds, or none')
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OpError('timing must be an object, or none')
   const given = v as Record<string, unknown>
   const t: Timing = {}
   if (given.start !== undefined) t.start = Math.min(MAX_COORD, number('timing start', given.start, 0))

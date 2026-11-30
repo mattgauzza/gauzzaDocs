@@ -1356,3 +1356,42 @@ test('animation keyframe limits apply per track in the reader, saver and ops', a
   timing.tracks.push({ prop: 'y', keys: timing.tracks[0].keys })
   assert.equal(pastLimit(raw), null)
 })
+
+test('direct ZIP saving rejects malformed timing in artboards and component roots', async () => {
+  const bad: [unknown, RegExp][] = [
+    [null, /timing that was not well formed/],
+    [{ start: -1 }, /start outside/],
+    [{ start: 3, end: 2 }, /ended before it started/],
+    [{ in: 1 }, /in that was not text/],
+    [{ inLength: 0 }, /inLength outside/],
+    [{ outLength: 61 }, /outLength outside/],
+    [{ tracks: {} }, /tracks that were not a list/],
+    [{ tracks: [{ prop: 'toString', keys: [] }] }, /unknown property/],
+    [{ tracks: [{ prop: 'opacity', keys: [{ at: 0, value: 2 }] }] }, /value outside/],
+    [{ tracks: [{ prop: 'fill', keys: [{ at: 0, value: 'red' }] }] }, /invalid fill color/],
+    [{ tracks: [{ prop: 'x', keys: [{ at: 0, value: 1, ease: 'bounce' }] }] }, /unknown keyframe ease/],
+    [{ tracks: [{ prop: 'x', keys: [{ at: 2, value: 1 }, { at: 1, value: 2 }] }] }, /keyframes out of order/],
+    [{ text: { by: 'word', effect: 'flip' } }, /invalid text effect/],
+    [{ text: { by: 'letter', effect: 'fade', hold: 0 } }, /hold outside/]
+  ]
+  for (const [timing, error] of bad) {
+    const raw = rawDesign([rrect('r', 'R', { timing })])
+    await assert.rejects(() => designZipBytes({ design: raw, assets: {} }), e =>
+      e instanceof Error && /Layer r/.test(e.message) && error.test(e.message), JSON.stringify(timing))
+  }
+  const root = { ...base, id: 'root', name: 'C', type: 'group', children: [], timing: { tracks: [null] } }
+  const component = rawDesign([], { components: [{ id: 'c', name: 'C', root }] })
+  await assert.rejects(() => designZipBytes({ design: component, assets: {} }), /Layer root.*unknown property/)
+})
+
+test('the ZIP save timing check leaves unknown extension carry limits to the reader', async () => {
+  const future = JSON.parse('['.repeat(34) + '0' + ']'.repeat(34))
+  const timing = { ...allTiming, tracks: [{ prop: 'x', keys: [{ at: 0, value: 1, future }] }] }
+  const raw = rawDesign([rrect('r', 'R', { timing })])
+  const bytes = await designZipBytes({ design: raw, assets: {} })
+  const zip = await JSZip.loadAsync(bytes)
+  assert.deepEqual(JSON.parse(await zip.files['design.json'].async('string')).artboards[0].layers[0].timing, timing)
+  const file = await readDesignZip(bytes)
+  assert.ok(file.notes?.some(note => /field this release doesn't know/.test(note)))
+  assert.deepEqual(file.design.artboards[0].layers[0].timing?.tracks?.[0].keys, [{ at: 0, value: 1 }])
+})

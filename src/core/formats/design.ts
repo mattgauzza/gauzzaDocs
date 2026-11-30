@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import type { Design, DesignFile, Layer } from '../../shared/design/types'
 import {
-  MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, assetRefs, pastLimit, pastZipLimit, validateDesign
+  MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, assetRefs, checkTimingForSave, pastLimit, pastZipLimit, validateDesign
 } from '../../shared/design/validate'
 
 type JSZipT = InstanceType<typeof import('jszip')>
@@ -142,7 +142,7 @@ function saveFailure(e: unknown): Error {
 
 /**
  * design.json for a design, or a plain error saying why it can't be saved: past a limit reading enforces (pastLimit,
- * the same check every op makes: reading would refuse it, or drop SVG layers past 16 MB), an asset pointer outside
+ * the same check every op makes), layer timing the reader would repair, an asset pointer outside
  * assets/, values nested too deep to write, or a design.json over 64 MB (reading would refuse it). Nothing is written
  * that can't be read.
  */
@@ -151,7 +151,7 @@ function designJson(design: Design): string {
   const past = pastLimit(design)
   if (past) throw new Error(past.svg ? SVG_TOO_LARGE_TO_SAVE : past.message ?? unreadableToSave(past.reason))
   try {
-    checkAssetRefs(design)
+    checkDesignData(design, true)
   } catch (e) {
     throw e instanceof RangeError ? saveFailure(e) : e
   }
@@ -240,10 +240,13 @@ function eachLayer(design: Design, fn: (l: Layer) => void): void {
   for (const c of design.components) go([c.root])
 }
 
-function checkAssetRefs(design: Design): void {
+function checkDesignData(design: Design, saving = false): void {
   eachLayer(design, l => {
     for (const a of layerAssets(l)) {
       if (typeof a !== 'string' || !ASSET_RE.test(a)) throw new Error(`Layer ${l.id} points outside assets/`)
+    }
+    if (saving && l.timing !== undefined) {
+      checkTimingForSave(l.timing, message => { throw new Error(`Layer ${l.id} timing: ${message}`) })
     }
   })
   for (const s of design.styles.text) {
@@ -272,7 +275,7 @@ export async function readDesignZip(bytes: Uint8Array): Promise<DesignFile & { n
   }
   const notes: string[] = []
   const design = validateDesign(raw, notes, json.length)
-  checkAssetRefs(design)
+  checkDesignData(design)
   const assets: Record<string, Uint8Array> = {}
   for (const name of Object.keys(zip.files)) {
     if (!ASSET_RE.test(name) || zip.files[name].dir) continue

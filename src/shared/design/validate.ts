@@ -557,6 +557,11 @@ const NONE = new Set<string>()
 function kept(o: Obj, kind: string, r: Reader): Obj {
   const known = Object.prototype.hasOwnProperty.call(KNOWN, kind) ? KNOWN[kind] : NONE
   const out: Obj = {}
+  // Saving checks this release's schema. The reader's document-wide extension budget still applies on opening.
+  if (r.knownOnly) {
+    for (const k of known) if (Object.prototype.hasOwnProperty.call(o, k)) out[k] = o[k]
+    return out
+  }
   for (const k of Object.keys(o)) {
     if (k === '__proto__') continue
     if (!known.has(k) && !r.keepUnknown(o[k], k.length + 4)) continue
@@ -599,7 +604,7 @@ class Reader {
   componentScopes = new Map<string, Scope>()
   componentIds = newScope()
 
-  constructor(size: number, private readonly rejectRepair?: (message: string) => never) {
+  constructor(size: number, private readonly rejectRepair?: (message: string) => never, readonly knownOnly = false) {
     this.size = size
   }
 
@@ -754,13 +759,17 @@ class Reader {
   }
 
   /** An optional number: kept (clamped) when it is one, dropped with a note when it isn't. */
-  optNum(o: Obj, k: string, lo: number, hi: number): void {
+  optNum(o: Obj, k: string, lo: number, hi: number, noteClamp = false): void {
     if (o[k] === undefined) return
     const v = this.number(o[k], k)
     if (v === undefined) {
       this.note(`${k} that was not a number (dropped)`)
       delete o[k]
-    } else o[k] = clamp(v, lo, hi)
+    } else {
+      const clamped = clamp(v, lo, hi)
+      if (noteClamp && clamped !== v) this.note(`${k} outside ${lo} to ${hi} (clamped)`)
+      o[k] = clamped
+    }
   }
 
   /** An optional true or false. */
@@ -910,8 +919,8 @@ function timing(v: unknown, r: Reader): Obj | undefined {
     return undefined
   }
   const out = kept(v, 'timing', r)
-  r.optNum(out, 'start', 0, MAX_COORD)
-  r.optNum(out, 'end', 0, MAX_COORD)
+  r.optNum(out, 'start', 0, MAX_COORD, r.knownOnly)
+  r.optNum(out, 'end', 0, MAX_COORD, r.knownOnly)
   if (typeof out.start === 'number' && typeof out.end === 'number' && out.start > out.end) {
     r.note('a timing that ended before it started (its end dropped)')
     delete out.end
@@ -920,6 +929,10 @@ function timing(v: unknown, r: Reader): Obj | undefined {
   r.optText(out, 'out')
   readAnimationTiming(out, r)
   return out
+}
+
+export function checkTimingForSave(v: unknown, reject: (message: string) => never): void {
+  if (v !== undefined) timing(v, new Reader(0, reject, true))
 }
 
 /** Read the same fields for ops, which reject any repair that the file reader would make. */
@@ -944,17 +957,9 @@ const TEXT_UNITS = new Set(['word', 'letter', 'line'])
 const TEXT_EFFECTS = new Set(['typewriter', 'fade', 'rise', 'pop', 'word-swap'])
 const isOneOf = (v: unknown, values: Set<string>): boolean => typeof v === 'string' && values.has(v)
 
-function animationNumber(out: Obj, key: string, lo: number, hi: number, r: Reader): void {
-  const value = out[key]
-  r.optNum(out, key, lo, hi)
-  if (typeof out[key] === 'number' && (Number(value) < lo || Number(value) > hi)) {
-    r.note(`${key} outside ${lo} to ${hi} (clamped)`)
-  }
-}
-
 function readAnimationTiming(out: Obj, r: Reader): void {
-  animationNumber(out, 'inLength', 0.01, 60, r)
-  animationNumber(out, 'outLength', 0.01, 60, r)
+  r.optNum(out, 'inLength', 0.01, 60, true)
+  r.optNum(out, 'outLength', 0.01, 60, true)
   if (Array.isArray(out.tracks)) out.tracks = animationTracks(out.tracks, r)
   else if (out.tracks !== undefined) {
     r.note('timing tracks that were not a list (dropped)')
@@ -967,9 +972,9 @@ function readAnimationTiming(out: Obj, r: Reader): void {
     return
   }
   const effect = kept(out.text, 'textEffect', r)
-  animationNumber(effect, 'stagger', 0, 10, r)
-  animationNumber(effect, 'length', 0, 60, r)
-  animationNumber(effect, 'hold', 0.05, 60, r)
+  r.optNum(effect, 'stagger', 0, 10, true)
+  r.optNum(effect, 'length', 0, 60, true)
+  r.optNum(effect, 'hold', 0.05, 60, true)
   out.text = effect
 }
 
@@ -1001,7 +1006,7 @@ function animationTracks(tracks: unknown[], r: Reader): Obj[] {
         continue
       }
       const frame = kept(given, 'keyframe', r)
-      animationNumber(frame, 'at', 0, MAX_DURATION, r)
+      r.optNum(frame, 'at', 0, MAX_DURATION, true)
       if (prop === 'fill') {
         if (!isColor(frame.value)) {
           r.note('a keyframe with an invalid fill color (dropped)')
@@ -1009,7 +1014,7 @@ function animationTracks(tracks: unknown[], r: Reader): Obj[] {
         }
       } else {
         const [lo, hi] = TRACK_BOUNDS[prop]
-        animationNumber(frame, 'value', lo, hi, r)
+        r.optNum(frame, 'value', lo, hi, true)
       }
       if (typeof frame.at !== 'number' || frame.value === undefined) continue
       if (frame.ease !== undefined && !isOneOf(frame.ease, EASES)) {
