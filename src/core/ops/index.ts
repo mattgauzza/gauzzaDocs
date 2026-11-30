@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { Kind } from '../../shared/kinds'
 import { textOps } from '../../shared/ops/text'
 import { designOps } from '../../shared/ops/design'
+import { refreshKit } from '../../shared/design/kit'
 import { isReadOp } from '../../shared/ops/readOps'
 import type { OpHandler, OpResult, OpServices } from '../../shared/ops/types'
 import { type FontSource, fontsFor, newFonts } from '../../shared/design/fonts'
@@ -13,6 +14,7 @@ import { readDesignZip } from '../formats/design'
 import { withDesignLock } from '../design/lock'
 import { layoutDiagram } from '../design/layout'
 import { fallbackFontBytes } from '../design/fallbackFont'
+import { kitOf } from '../design/kitStore'
 import { fontFaceBytes, installedFamilies } from '../systemFonts'
 import type { WriteContext } from '../history'
 import { findInFile, indexFile, isLarge, readLines } from '../large'
@@ -87,15 +89,18 @@ async function watchedFonts(payload: FilePayload & { kind: 'design' }, touched: 
  * (keepFonts), or failed after using one, it's worked out again with the installed fonts, and once more when that
  * brings in a font the file didn't use (a font it packed, say), so its text is measured in it.
  */
-async function applyOffline(payload: FilePayload & { kind: 'design' }, op: AgentOp, p: string): Promise<OpResult> {
-  if (op.op === 'info') return designOps(payload, op, { path: p, services: { layout: layoutDiagram } })
+async function applyOffline(payload: FilePayload & { kind: 'design' }, op: AgentOp, p: string, kitServices: Pick<OpServices, 'kit' | 'kitNotes'>): Promise<OpResult> {
+  if (op.op === 'info' || (op.op === 'kit' && op.action === 'list')) {
+    return designOps(payload, op, { path: p, services: { ...kitServices, layout: layoutDiagram } })
+  }
   if (op.op === 'read') {
     const { design, assets } = payload.file
     const fonts = await fontsFor(design, assets, async () => null, await fallbackFontBytes())
-    return designOps(payload, op, { path: p, services: { fonts, installed: await installedFamilies(), layout: layoutDiagram } })
+    return designOps(payload, op, { path: p, services: { ...kitServices, fonts, installed: await installedFamilies(), layout: layoutDiagram } })
   }
   let used = false
   const watched: OpServices = {
+    ...kitServices,
     fonts: await watchedFonts(payload, () => (used = true)),
     // asking for a font to pack needs the installed fonts: the op is worked out again with them
     fontBytes: async () => {
@@ -111,7 +116,7 @@ async function applyOffline(payload: FilePayload & { kind: 'design' }, op: Agent
   } catch (e) {
     if (!used) throw e
   }
-  let services = await servicesFor(payload)
+  let services = { ...await servicesFor(payload), ...kitServices }
   let r: OpResult = await designOps(payload, op, { path: p, services })
   if (r.payload?.kind === 'design' && newFonts(payload.file.design, r.payload.file.design)) {
     services = { ...services, fonts: (await servicesFor(r.payload)).fonts }
@@ -132,7 +137,9 @@ async function runDesignOffline(file: string, op: AgentOp, ctx?: WriteContext): 
   const go = async (): Promise<unknown> => {
     const loaded = await readStamped(p)
     const payload = designPayload(await readDesignZip(loaded.bytes))
-    const r = await applyOffline(payload, op, p)
+    const kit = (await kitOf(p))?.file ?? null
+    const refreshed = refreshKit(payload.file, kit)
+    const r = await applyOffline({ ...payload, file: refreshed.file }, op, p, { kit, kitNotes: refreshed.notes })
     if (!r.payload || r.payload.kind !== 'design' || op.dryRun) return r.result
     await offlineHooks.beforeSave?.(p)
     const now = await fs.promises.stat(p)

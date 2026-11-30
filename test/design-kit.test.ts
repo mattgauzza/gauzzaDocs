@@ -5,7 +5,8 @@ import path from 'node:path'
 import { test, type TestContext } from 'node:test'
 import JSZip from 'jszip'
 import { designIdOf, findKit, kitOf, setProjectKit } from '../src/core/design/kitStore'
-import { designZipBytes } from '../src/core/formats/design'
+import { designZipBytes, readDesignZip } from '../src/core/formats/design'
+import { runOffline } from '../src/core/ops'
 import { addProject, findProject, removeProject, renameProject, touchProject } from '../src/core/projects'
 import { fontsFor } from '../src/shared/design/fonts'
 import { detachKitItem, KIT_NOT_FOUND, linkColor, linkComponent, refreshKit, type KitSource } from '../src/shared/design/kit'
@@ -13,6 +14,8 @@ import { newDesign } from '../src/shared/design/model'
 import { designToSvg } from '../src/shared/design/render'
 import type { Component, DesignFile, Layer, Paint } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
+import { isReadOp } from '../src/shared/ops/readOps'
+import { describeOps } from '../src/shared/history/describe'
 
 async function fixture(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gd-kit-'))
@@ -413,4 +416,96 @@ test('detaching a kit component preserves the instance target and leaves the oth
   assert.equal(detached.design.components[0].id, local)
   assert.deepEqual(detached.design.artboards[0].layers, file.design.artboards[0].layers)
   assert.deepEqual(detached.design.kit?.items, [{ kind: 'color', itemId: 'c1', name: 'Brand' }])
+})
+
+test('paint style resolution prefers own colors and links kit colors on demand', async () => {
+  const kit = brandKit()
+  const target = blank()
+  target.design.artboards[0].layers.push({ ...layer, type: 'rect', id: 'poster-box', name: 'Box' })
+  const paint = (ref: string) => ({ op: 'set', layer: 'poster-box', props: { fill: `style:${ref}` } })
+  const linked = await applyDesignOp(target, paint('Brand'), { kit })
+  assert.ok(linked.file)
+  assert.deepEqual(linked.file.design.artboards[0].layers[0].fill, style('kit/Brand'))
+  assert.equal(linked.file.design.kit?.items[0].itemId, 'c1')
+
+  target.design.styles.colors.push({ name: 'Brand', color: '#886633' })
+  const own = await applyDesignOp(target, paint('Brand'), { kit })
+  assert.ok(own.file)
+  assert.deepEqual(own.file.design.artboards[0].layers[0].fill, style('Brand'))
+  assert.equal(own.file.design.kit, undefined)
+  const explicit = await applyDesignOp(target, paint('kit/Brand'), { kit })
+  assert.deepEqual(explicit.file?.design.artboards[0].layers[0].fill, style('kit/Brand'))
+  assert.equal(explicit.file?.design.kit?.items[0].itemId, 'c1')
+  assert.deepEqual((await applyDesignOp(linked.file, paint('kit/Brand'), { kit: null })).file?.design.kit, linked.file.design.kit)
+})
+
+test('kit ops link, place, list and detach with ordinary ops protecting saved copies', async () => {
+  const kit = brandKit()
+  const target = blank()
+  target.design.components.push(component('own-card', 'Card', []))
+  const services = { kit }
+  const link = { op: 'kit', action: 'link', kind: 'color', name: 'Brand' }
+  const { file, result } = await applyDesignOp(target, link, services)
+  assert.ok(file)
+  assert.deepEqual(result, { ref: 'kit/Brand' })
+  await assert.rejects(applyDesignOp(file, { op: 'style', remove: 'kit/Brand' }, services),
+    /kit\/Brand comes from the brand kit. Detach it to change it here/)
+  const place = await applyDesignOp(file, { op: 'kit', action: 'place', component: 'Card', x: 45, y: 60 }, services)
+  assert.ok(place.file)
+  const local = place.file.design.components.find(c => c.name === 'kit/Card')
+  assert.ok(local)
+  const instance = place.file.design.artboards[0].layers[0]
+  assert.ok(instance.type === 'instance')
+  assert.equal(instance.component, local.id)
+  assert.deepEqual(place.result, { id: instance.id })
+  assert.deepEqual([instance.x, instance.y], [45, 60])
+  await assert.rejects(applyDesignOp(place.file, { op: 'component', action: 'rename', component: local.id, name: 'New' }, services),
+    /kit\/Card comes from the brand kit. Detach it to change it here/)
+  const read = await applyDesignOp(place.file, { op: 'read', format: 'text' }, { kit: null })
+  const report = read.result as { content: string; notes?: string[] }
+  assert.match(report.content, /kit\/Brand.*\(brand kit\)/)
+  assert.match(report.content, /kit\/Card.*\(brand kit\)/)
+  assert.match(report.content, /own-card.*\(this design\)/)
+  assert.deepEqual(report.notes, [KIT_NOT_FOUND])
+  const listing = { op: 'kit', action: 'list' }
+  assert.equal(isReadOp(listing), true)
+  const listed = await applyDesignOp(place.file, listing, services)
+  assert.match(JSON.stringify(listed.result), /Brand.*Card/)
+  assert.equal(listed.file, undefined)
+  const detach = { op: 'kit', action: 'detach', name: 'Brand' }
+  assert.deepEqual((await applyDesignOp(place.file, detach, services)).result, { name: 'Brand' })
+  assert.equal(describeOps([link, detach], 'design'), 'Linked brand kit items and detached a brand kit item')
+})
+
+test('ordinary instance creation keeps own components ahead of implicit kit resolution', async () => {
+  const kit = brandKit()
+  const target = blank()
+  target.design.components.push(component('own-card', 'Card', []))
+  const add = (ref: string) => ({ op: 'add', type: 'instance', props: { component: ref } })
+  const own = await applyDesignOp(target, add('Card'), { kit })
+  const explicit = await applyDesignOp(target, add('kit/Card'), { kit })
+  const implicit = await applyDesignOp(blank(), add('Card'), { kit })
+  assert.equal(own.file?.design.kit, undefined)
+  assert.equal(explicit.file?.design.components[1].name, 'kit/Card')
+  assert.equal(implicit.file?.design.components[0].name, 'kit/Card')
+})
+
+test('offline reads refresh kit copies in memory and the next editing op saves the refresh', async t => {
+  const { kit: kitPath, design, from } = await fixture(t)
+  design.styles.colors.push({ id: 'brand-id', name: 'Brand', color: '#1a73e8' })
+  const kit = { design, assets: {} }
+  await fs.writeFile(kitPath, await designZipBytes(kit))
+  await setProjectKit(kitPath, true)
+  const target = linkColor(blank(), kit, 'Brand').file
+  await fs.writeFile(from, await designZipBytes(target))
+  const before = await fs.readFile(from)
+  design.styles.colors[0].color = '#ff0000'
+  await fs.writeFile(kitPath, await designZipBytes(kit))
+  const read = await runOffline(from, { op: 'read', format: 'text' }) as { content: string }
+  assert.match(read.content, /kit\/Brand +#ff0000/)
+  assert.deepEqual(await fs.readFile(from), before)
+  await runOffline(from, { op: 'add', type: 'rect', props: { name: 'Box', fill: 'style:Brand' } })
+  const saved = (await readDesignZip(await fs.readFile(from))).design
+  assert.equal(saved.styles.colors[0].color, '#ff0000')
+  assert.deepEqual(saved.artboards[0].layers[0].fill, style('kit/Brand'))
 })

@@ -10,7 +10,7 @@ import {
 } from '../core/paths'
 import type { BrushDef, DesignFile } from '../shared/design/types'
 import { withPrintPolicy, wrapHtml } from '../shared/convert'
-import { describeOps } from '../shared/history/describe'
+import { describeOps, historyOp } from '../shared/history/describe'
 import { type Kind, OPEN_FILTERS, extOf, kindOf, stem } from '../shared/kinds'
 import type { AgentInfo, AgentOp, FilePayload, OpenFile } from '../shared/types'
 import * as comments from '../core/comments'
@@ -25,6 +25,7 @@ import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { LOOK_MAX, closeLook, look, rasterize, withVideo } from './look'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions } from '../core/design/export'
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
+import { setProjectKit } from '../core/design/kitStore'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
@@ -316,6 +317,18 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         loadLook
       )
     }
+    case 'designKit': {
+      if (kindOf(file) !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
+      const on = params.on !== false
+      const marked = await setProjectKit(file, on, async () => {
+        const op: AgentOp = { op: 'style', ids: true }
+        if (isOpen(file)) await askWindow('agent', { path: file, op, agent })
+        else await work('runOffline', [file, op, { ...asAgent(agent), summary: 'Gave styles IDs' }])
+      })
+      if (on && !marked) throw new Error(`Cannot read the design id from ${path.basename(file)}.`)
+      sendToWindow('design-kit-changed', file)
+      return { marked: !!marked, ...marked }
+    }
     // PNG and PDF export of a design: drawn by the op (in the open editor, unsaved changes and all, else from disk), then
     // to pixels in the hidden look window or printed to PDF, and written here. The CLI runs SVG export itself.
     case 'designExport': {
@@ -360,15 +373,15 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         opened = !!(await openInWindow(file, { focus: false }))
       if (opened || isOpen(file)) {
         const result = await askWindow('agent', { path: file, op, agent })
-        if (edits) logHistory(file, 'agent-op', agent.name, op.op)
+        if (edits) logHistory(file, 'agent-op', agent.name, historyOp(op))
         return { result, live: true }
       }
       if (op.op === 'save') return { result: { ok: true, note: 'not open; nothing to save' }, live: false }
       // The version this edit keeps is credited to the agent.
-      const offline = await work('runOffline', [file, op, { ...asAgent(agent), summary: describeOps([op.op], kindOf(file)) }])
+      const offline = await work('runOffline', [file, op, { ...asAgent(agent), summary: describeOps([op], kindOf(file)) }])
       // Other agents hear about edits made on disk too (live edits are diffed by the window instead).
       if (!isReadOp(op)) bridge?.emit({ type: 'edit', by: 'agent', author: agent.name, path: file, summary: `${op.op} (on disk)` })
-      if (edits) logHistory(file, 'agent-op', agent.name, op.op)
+      if (edits) logHistory(file, 'agent-op', agent.name, historyOp(op))
       return { result: offline, live: false }
     }
     // ---------- version history (the CLI reads and writes it directly; these need the app) ----------

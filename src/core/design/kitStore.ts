@@ -28,7 +28,7 @@ export async function designIdOf(file: string): Promise<string | null> {
   }
 }
 
-export async function setProjectKit(file: string, on: boolean): Promise<{ project: string; id: string } | null> {
+export async function setProjectKit(file: string, on: boolean, beforeMark?: () => Promise<void>): Promise<{ project: string; id: string } | null> {
   const project = projectFor(file)
   const root = project && await realPath(project.path)
   const real = await realPath(file)
@@ -37,6 +37,10 @@ export async function setProjectKit(file: string, on: boolean): Promise<{ projec
   }
   const id = await designIdOf(file)
   if (!id) return null
+  if (on && beforeMark) {
+    await beforeMark()
+    if (await designIdOf(file) !== id) throw new Error('The design changed while marking the brand kit. Reload it and try again.')
+  }
   const updated = updateProjectKit(project.path, kit => on ? { id, path: norm(file) } : kit?.id === id ? undefined : kit)
   return on && updated ? { project: updated.name, id } : null
 }

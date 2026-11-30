@@ -1,6 +1,7 @@
 import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
+import { KIT_NOT_FOUND, KIT_PREFIX, kitName, linkColor, linkComponent } from '../design/kit'
 import { newId, walk } from '../design/model'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
@@ -27,6 +28,7 @@ export interface DesignDoc {
   design: Design
   assets: Record<string, Uint8Array>
   services: OpServices
+  taken?: Set<string>
 }
 export type GroupLayer = Layer & { type: 'group' }
 
@@ -117,8 +119,56 @@ export function nextName(board: Artboard, base: string): string {
 export function componentOf(doc: DesignDoc, ref: unknown): Component {
   const comps = doc.design.components ?? []
   const c = comps.find(x => x.id === ref) ?? comps.find(x => x.name === ref)
-  if (!c) throw new OpError(comps.length ? `No component "${String(ref)}". Components: ${comps.map(x => x.name).join(', ')}` : `No component "${String(ref)}"`)
-  return c
+  if (c) return c
+  if (typeof ref === 'string') {
+    const source = kitSourceName(ref)
+    const saved = comps.find(x => x.name === kitName(source))
+    if (saved) return saved
+    if (ref.startsWith(KIT_PREFIX) || doc.services.kit?.design.components.some(x => x.name === source)) {
+      const { ref: id } = linkKitItem(doc, 'component', source)
+      return doc.design.components.find(x => x.id === id)!
+    }
+  }
+  throw new OpError(comps.length ? `No component "${String(ref)}". Components: ${comps.map(x => x.name).join(', ')}` : `No component "${String(ref)}"`)
+}
+
+export const kitSourceName = (name: string): string => name.startsWith(KIT_PREFIX) ? name.slice(KIT_PREFIX.length) : name
+
+export function assertOwnKitName(name: string): void {
+  if (name.startsWith(KIT_PREFIX)) throw new OpError(`${name} comes from the brand kit. Detach it to change it here.`)
+}
+
+/** Adopt the copy without replacing the artboard or layer objects the current op is still editing. */
+export function linkKitItem(doc: DesignDoc, kind: 'color' | 'component', name: string): { ref: string; changed: boolean } {
+  const kit = doc.services.kit
+  if (!kit) throw new OpError(KIT_NOT_FOUND)
+  const target = { design: doc.design, assets: doc.assets }
+  let linked: { file: typeof target; ref: string }
+  try {
+    if (kind === 'color') linked = linkColor(target, kit, name)
+    else {
+      const { file, local } = linkComponent(target, kit, name, doc.taken)
+      linked = { file, ref: local }
+    }
+  } catch (error) {
+    throw new OpError((error as Error).message)
+  }
+  if (linked.file === target) return { ref: linked.ref, changed: false }
+  const design = linked.file.design
+  const taken = doc.taken
+  if (taken && kind === 'component') {
+    const previous = new Set(doc.design.components.map(c => c.id))
+    for (const component of design.components) {
+      if (previous.has(component.id)) continue
+      taken.add(component.id)
+      walk([component.root], l => { taken.add(l.id) })
+    }
+  }
+  doc.design.kit = design.kit
+  doc.design.styles.colors = design.styles.colors
+  doc.design.components = design.components
+  Object.assign(doc.assets, linked.file.assets)
+  return { ref: linked.ref, changed: true }
 }
 
 // ---------- geometry ----------
@@ -301,14 +351,17 @@ export function hexColor(v: unknown): string | null {
 function styleRef(doc: DesignDoc, name: string, key: string): Paint {
   if (!name) throw new OpError(`${key} names a color style without a name`)
   if (name.length > MAX_NAME) throw new OpError(TOO_LONG.name)
-  if (name.startsWith('kit/')) return { type: 'style', ref: name }
   const colors = doc.design.styles?.colors ?? []
-  if (!colors.some(c => c.name === name)) {
-    throw new OpError(
-      colors.length ? `No color style "${name}". Color styles: ${colors.map(c => c.name).join(', ')}` : `No color style "${name}". Add one with the style op first.`
-    )
+  if (colors.some(c => c.name === name)) return { type: 'style', ref: name }
+  const source = kitSourceName(name)
+  const saved = kitName(source)
+  if (colors.some(c => c.name === saved)) return { type: 'style', ref: saved }
+  if (name.startsWith(KIT_PREFIX) || doc.services.kit?.design.styles.colors.some(c => c.name === source)) {
+    return { type: 'style', ref: linkKitItem(doc, 'color', source).ref }
   }
-  return { type: 'style', ref: name }
+  throw new OpError(
+    colors.length ? `No color style "${name}". Color styles: ${colors.map(c => c.name).join(', ')}` : `No color style "${name}". Add one with the style op first.`
+  )
 }
 
 /** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. */

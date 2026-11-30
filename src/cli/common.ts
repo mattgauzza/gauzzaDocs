@@ -118,7 +118,7 @@ export async function runOp(file: string, op: AgentOp, opts: RunOpts = {}): Prom
   }
   // The version this edit keeps is credited to the agent, with the same wording the app uses.
   const by = opts.agent || process.env.GDOCS_AGENT || 'Agent'
-  return { result: await runOffline(p, op, { authors: [{ name: by, by: 'agent' }], summary: describeOps([op.op], kindOf(p)) }), live: false }
+  return { result: await runOffline(p, op, { authors: [{ name: by, by: 'agent' }], summary: describeOps([op], kindOf(p)) }), live: false }
 }
 
 export interface Ctx {

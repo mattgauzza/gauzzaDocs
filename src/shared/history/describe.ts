@@ -4,6 +4,8 @@
  * Op names: src/shared/ops.md and src/shared/ops/*.ts (plus the PDF ops in src/core/ops/pdf.ts).
  */
 
+import type { AgentOp } from '../types'
+
 /** A phrase, or [one, several] when the count changes the words. */
 type Phrase = string | [string, string]
 
@@ -84,6 +86,8 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     textPath: 'Put text on a path',
     guide: 'Changed guides',
     brush: 'Changed brushes',
+    kitLink: 'Linked brand kit items',
+    kitDetach: 'Detached a brand kit item',
     grid: 'Changed the layout grid',
     animate: 'Animated layers',
     timeline: 'Changed the timeline',
@@ -109,13 +113,22 @@ export function describeOp(op: string, kind?: string, count = 1): string {
   return typeof p === 'string' ? p : count > 1 ? p[1] : p[0]
 }
 
+export function historyOp(op: AgentOp): string {
+  if (op.op !== 'kit') return op.op
+  if (op.action === 'detach') return 'kitDetach'
+  return op.action === 'link' || op.action === 'place' ? 'kitLink' : op.op
+}
+
 /**
  * What a run of agent ops did, in the order they first happened, each once: "Replaced text, changed cells and
  * formatted". More than `most` different things end with "and N more". Empty for no ops.
  */
-export function describeOps(ops: string[], kind?: string, most = 4): string {
+export function describeOps(ops: (string | AgentOp)[], kind?: string, most = 4): string {
   const counts = new Map<string, number>()
-  for (const op of ops) if (op) counts.set(op, (counts.get(op) || 0) + 1)
+  for (const value of ops) {
+    const op = typeof value === 'string' ? value : historyOp(value)
+    if (op) counts.set(op, (counts.get(op) || 0) + 1)
+  }
   const phrases: string[] = []
   for (const [op, n] of counts) {
     const p = describeOp(op, kind, n)

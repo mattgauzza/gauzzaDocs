@@ -180,8 +180,16 @@ edit, or a whole `apply` batch, is one undo step.
   (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
   records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>
   --text-as-outlines on|off`
-- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to } }` -> `{ colors, text }`
-  (a rename moves every layer that uses the style to the new name)
+- `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to }, ids?: true }` -> `{ colors, text }`.
+  A rename updates every reference. New styles get permanent IDs, and `ids: true` fills in older styles' IDs in one undo step.
+- `kit { action: 'list' }` -> `{ colors, text, components, found }` lists the project kit's items without changing the design.
+  `kit { action: 'link', kind: 'color' | 'component', name }` -> `{ ref }` saves a linked copy. A color's ref is its
+  `kit/<name>` style name and a component's ref is its local ID.
+  `kit { action: 'place', component: name, x?, y?, artboard? }` -> `{ id }` places an instance.
+  `kit { action: 'detach', name }` -> `{ name }` turns a linked copy into an editable local item.
+  `style:<name>` and a component's ordinary name use the design's own item first, then the kit.
+  Use `style:kit/<name>` or `component: 'kit/<name>'` to request the kit's item explicitly.
+  `gdocs design kit <file>` marks the project's kit, `--list` lists it from any design, and `--off` clears the mark.
 - `svg { svg, name?, asOne?, parent?, index?, x?, y? }` -> `{ id, removed, kept }` imports SVG as a group after cleaning
   it (`removed` says what went). A clip path that covers everything it clips is dropped. `asOne: true` places all of it
   as one SVG layer the size of its view box instead, for SVG too big to turn into layers ("This SVG is too large to

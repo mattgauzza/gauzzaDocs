@@ -14,6 +14,7 @@ import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import { type FontSource, embeddableFace } from '../design/fonts'
 import { ICONS } from '../design/icons'
+import { KIT_NOT_FOUND, KIT_PREFIX } from '../design/kit'
 import { noAnimation } from '../design/animate'
 import type {
   Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
@@ -25,9 +26,10 @@ import {
 } from '../design/validate'
 import type { AgentOp } from '../types'
 import { animateOp, timelineOp } from './designAnimate'
+import { kitOp } from './designKit'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
+  assertOwnKitName, bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
   STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
@@ -174,7 +176,7 @@ export interface Change { verb: string; names: string[]; what?: string }
 type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
-  'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
+  'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style', 'kit',
   'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'brush', 'animate', 'timeline', 'apply'
 ]
 
@@ -210,6 +212,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return artboardOp(d, op)
     case 'style':
       return styleOp(d, op)
+    case 'kit':
+      return kitOp(d, op, addOp)
     case 'svg':
       return svgOp(d, op)
     case 'diagram':
@@ -362,24 +366,27 @@ function readOp(d: Draft, op: AgentOp): unknown {
   }
   const styles = { colors: d.design.styles?.colors ?? [], text: d.design.styles?.text ?? [] }
   const components = (d.design.components ?? []).map(c => ({ id: c.id, name: c.name }))
+  const source = (name: string) => name.startsWith(KIT_PREFIX) ? '(brand kit)' : '(this design)'
+  const notes = d.services.kitNotes ?? (d.design.kit && d.services.kit !== undefined &&
+    d.services.kit?.design.id !== d.design.kit.kitId ? [KIT_NOT_FOUND] : [])
   const artboards = d.design.artboards.map(a => ({
     id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {}),
     ...(a.animation ? { animation: a.animation } : {})
   }))
   if (str(op, 'format') !== 'text') {
-    return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components }
+    return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components, ...(notes.length ? { notes } : {}) }
   }
   const out: string[] = ['Artboards:', ...d.design.artboards.map(a => `  ${a.id}  ${a.name}  ${fmt(a.width)}x${fmt(a.height)}${aidsOf(a)}`)]
   for (const b of op.allArtboards === true ? d.design.artboards : [board]) {
     const lines = linesOf(b)
     out.push(`Layers on ${b.name}:`, ...(lines.length ? lines.map(x => '  ' + x) : ['  (none)']))
   }
-  if (styles.colors.length) out.push('Color styles:', ...styles.colors.map(c => `  ${c.name}  ${c.color}`))
+  if (styles.colors.length) out.push('Color styles:', ...styles.colors.map(c => `  ${c.name}  ${c.color}  ${source(c.name)}`))
   if (styles.text.length) {
-    out.push('Text styles:', ...styles.text.map(s => `  ${s.name}  ${s.run.font.family} ${s.run.font.weight}${s.run.font.style === 'italic' ? ' italic' : ''} ${fmt(s.run.size)}`))
+    out.push('Text styles:', ...styles.text.map(s => `  ${s.name}  ${s.run.font.family} ${s.run.font.weight}${s.run.font.style === 'italic' ? ' italic' : ''} ${fmt(s.run.size)}  ${source(s.name)}`))
   }
-  if (components.length) out.push('Components:', ...components.map(c => `  ${c.id}  ${c.name}`))
-  return { content: out.join('\n') }
+  if (components.length) out.push('Components:', ...components.map(c => `  ${c.id}  ${c.name}  ${source(c.name)}`))
+  return { content: out.join('\n'), ...(notes.length ? { notes } : {}) }
 }
 
 /** How many artboards and layers the design holds (layers inside groups count, a component's own layers don't). */
@@ -1500,6 +1507,8 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (typeof op.rename !== 'object' || Array.isArray(op.rename)) throw new OpError('rename must be { from, to }')
     const from = nameOf('style name', r.from)
     const to = nameOf('new style name', r.to)
+    assertOwnKitName(from)
+    assertOwnKitName(to)
     const hit = [...styles.colors, ...styles.text].filter(s => s.name === from)
     if (!hit.length) throw new OpError(`No style "${from}"`)
     if (from !== to) {
@@ -1519,6 +1528,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
       const c = op.color as Record<string, unknown>
       ;[name, value] = [nameOf('style name', c.name), c.color]
     } else throw new OpError('color must be { name, color } or Name=#rrggbb')
+    assertOwnKitName(name)
     const color = hexColor(value)
     if (!color) throw new OpError('A color style needs a color like #rrggbb')
     const had = styles.colors.find(c => c.name === name)
@@ -1530,6 +1540,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (!op.text || typeof op.text !== 'object') throw new OpError('text must be { name, run: { font, size } }')
     const t = op.text as Record<string, unknown>
     const name = nameOf('style name', t.name)
+    assertOwnKitName(name)
     const r = (t.run ?? {}) as Record<string, unknown>
     const run: Omit<TextRun, 'text'> = { font: fontOf(r.font ?? DEFAULT_FONT.family), size: Math.min(MAX_SIZE, number('size', r.size ?? 24, 0.1)) }
     if (r.color !== undefined) {
@@ -1545,6 +1556,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
   }
   if (op.remove !== undefined) {
     const name = nameOf('style name', op.remove)
+    assertOwnKitName(name)
     if (!styles.colors.some(c => c.name === name) && !styles.text.some(s => s.name === name)) throw new OpError(`No style "${name}"`)
     const users = styleUsers(d.design, name)
     if (users.length) {
@@ -1673,6 +1685,8 @@ function componentOp(d: Draft, op: AgentOp): unknown {
     case 'rename': {
       const c = componentOf(d, op.component)
       const name = nameOf('name', op.name)
+      assertOwnKitName(c.name)
+      assertOwnKitName(name)
       if ((d.design.components ?? []).some(x => x !== c && x.name === name)) throw new OpError(`There's already a component named "${name}"`)
       c.name = name
       d.changes.push({ verb: `renamed component ${named(name)}`, names: [] })
@@ -1680,6 +1694,7 @@ function componentOp(d: Draft, op: AgentOp): unknown {
     }
     case 'delete': {
       const c = componentOf(d, op.component)
+      assertOwnKitName(c.name)
       const users: string[] = []
       const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(x => (x.root ? [x.root] : []))]
       walk(roots, l => {
@@ -1719,6 +1734,7 @@ function createComponent(d: Draft, op: AgentOp): unknown {
     name = `Component ${n}`
   } else {
     name = nameOf('name', op.name)
+    assertOwnKitName(name)
     if (comps.some(c => c.name === name)) throw new OpError(`There's already a component named "${name}"`)
   }
   // a diagram's layers stay where its group keeps them

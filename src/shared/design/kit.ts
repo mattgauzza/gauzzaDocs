@@ -112,6 +112,13 @@ function copyColor(design: Design, items: KitItem[], source: ColorStyle): string
 export function linkColor(target: DesignFile, kit: KitSource, name: string): { file: DesignFile; ref: string } {
   const source = kit.design.styles.colors.find(c => c.name === name)
   if (!source) throw new Error(`The brand kit has no color named ${name}.`)
+  if (target.design.kit?.kitId === kit.design.id) {
+    const item = target.design.kit.items.find(i => i.kind === 'color' && i.itemId === (source.id ?? source.name))
+    if (item) {
+      const ref = kitName(item.name)
+      if (target.design.styles.colors.find(c => c.name === ref)?.color === source.color) return { file: target, ref }
+    }
+  }
   const { file, items } = startLink(target, kit)
   const ref = copyColor(file.design, items, source)
   return { file, ref }
@@ -131,7 +138,7 @@ function idsOf(design: Design): Set<string> {
   return ids
 }
 
-export function linkComponent(target: DesignFile, kit: KitSource, name: string): { file: DesignFile; local: string } {
+export function linkComponent(target: DesignFile, kit: KitSource, name: string, occupied?: ReadonlySet<string>): { file: DesignFile; local: string } {
   const source = kit.design.components.find(c => c.name === name)
   if (!source) throw new Error(`The brand kit has no component named ${name}.`)
   if (target.design.kit?.kitId === kit.design.id) {
@@ -140,12 +147,13 @@ export function linkComponent(target: DesignFile, kit: KitSource, name: string):
   }
 
   const { file, items } = startLink(target, kit)
-  const local = copyComponents(file, kit, items, [source]).get(source.id)!
+  const local = copyComponents(file, kit, items, [source], occupied).get(source.id)!
   return { file, local }
 }
 
-function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], originals: Component[]): Map<string, string> {
+function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], originals: Component[], occupied?: ReadonlySet<string>): Map<string, string> {
   const taken = idsOf(file.design)
+  if (occupied) for (const id of occupied) taken.add(id)
   // Newly allocated IDs must avoid both the target's IDs and any source parts we can keep as-is.
   const reserved = new Set([...taken, ...idsOf(kit.design)])
   const sources = new Map(kit.design.components.map(c => [c.id, c]))

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
-import { readDesignZip } from '../src/core/formats/design'
+import { designZipBytes, readDesignZip } from '../src/core/formats/design'
 
 // The real CLI, bundled and run as a process against a throwaway app data folder: no app is running there, so every
 // command works on the file on disk.
@@ -43,6 +43,28 @@ const newDesign = (name: string, size = 'logo'): string => ok(['new', 'design', 
 /** The layer lines `design read --json` gives. */
 const layerLines = (file: string): string[] => (JSON.parse(ok(['design', 'read', file, '--json'])) as { layers: string[] }).layers
 const idOf = (line: string): string => line.trim().split('  ')[0]
+
+test('design kit marks a project kit, lists its items, and unmarks it', async () => {
+  const kit = newDesign('Brand kit')
+  const poster = newDesign('Brand poster')
+  ok(['projects', 'add', work, '--name', 'Workshop'])
+  ok(['design', 'style', kit, '--color', 'Brand=#1a73e8'])
+  ok(['design', 'add', kit, '--type', 'rect', '--name', 'Badge'])
+  ok(['design', 'component', kit, '--layers', 'Badge', '--name', 'Card'])
+  const legacy = await readDesignZip(fs.readFileSync(kit))
+  delete legacy.design.styles.colors[0].id
+  fs.writeFileSync(kit, await designZipBytes(legacy))
+  assert.match(ok(['design', 'kit', kit]), /Workshop/)
+  const projects = () => JSON.parse(ok(['projects', 'list', '--json'])) as { kit?: { id: string; path: string } }[]
+  assert.equal(projects()[0].kit?.id, legacy.design.id)
+  const saved = (await readDesignZip(fs.readFileSync(kit))).design
+  assert.ok(saved.styles.colors[0].id)
+  const listed = ok(['design', 'kit', poster, '--list'])
+  assert.match(listed, /Brand/)
+  assert.match(listed, /Card/)
+  ok(['design', 'kit', kit, '--off'])
+  assert.equal(projects()[0].kit, undefined)
+})
 
 test('design animate records a text effect and a zero opacity key', async () => {
   const file = newDesign('Animated')

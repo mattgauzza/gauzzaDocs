@@ -1,4 +1,5 @@
 import type { FontSource } from '../design/fonts'
+import type { KitSource } from '../design/kit'
 import type { ElkGraph, FontRef } from '../design/types'
 import type { AgentOp, FilePayload } from '../types'
 
@@ -12,6 +13,9 @@ export interface OpResult {
 /** What some ops need from where they run: fonts to measure text with, and diagram layout (which runs in node only). */
 export interface OpServices {
   fonts?: FontSource
+  /** Undefined when not looked up, null when the project's kit could not be loaded. */
+  kit?: KitSource | null
+  kitNotes?: string[]
   layout?: (graph: ElkGraph) => Promise<ElkGraph>
   /**
    * A font file's bytes as installed here (null when it isn't), so a design op packs the fonts its text brings in, or

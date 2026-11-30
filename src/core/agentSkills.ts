@@ -267,6 +267,12 @@ gdocs design add post.gdesign --type instance --props '{"component":"Card","x":8
 gdocs design component detach post.gdesign --layer "Card 2"
 \`\`\`
 
+Use the project's brand kit for shared colors and components. Run \`gdocs design kit post.gdesign --list\` to see
+available items. Use \`style:kit/Brand\` for a fill or stroke and \`"component":"kit/Card"\` in instance props to link the
+kit item explicitly. Without the \`kit/\` prefix, the design's own item wins. For a one-off edit, send
+\`{"op":"kit","action":"detach","name":"Brand"}\` in a design apply batch to make the saved copy editable.
+\`gdocs design kit brand.gdesign\` marks an existing project design as the kit. Add \`--off\` to clear that mark.
+
 Send batches with apply. Several changes in one JSON array land as one step the person can undo, and nothing changes
 if one fails. \`gdocs ops\` lists every op:
 

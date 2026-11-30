@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
+import { setProjectKit } from '../core/design/kitStore'
 import { isArrangeDirection } from '../shared/design/arrange'
 import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import { ICONS } from '../shared/design/icons'
@@ -168,7 +169,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     .command('design')
     .description(
       'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
-        'animate, timeline, artboard, style, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
+        'animate, timeline, artboard, style, kit, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   liveOptions(
@@ -182,8 +183,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const op: AgentOp = { op: 'read', artboard: o.artboard, allArtboards: o.allArtboards ? true : undefined }
     // --json gives the layer lines as a list, with the artboards, styles and components beside them
     if (ctx.json() && !o.allArtboards) return ctx.out(await ctx.run(design(file), op, o), () => '')
-    const r = (await ctx.run(design(file), { ...op, format: 'text' }, o)) as { content: string }
-    ctx.out(r, () => r.content)
+    const r = (await ctx.run(design(file), { ...op, format: 'text' }, o)) as { content: string; notes?: string[] }
+    ctx.out(r, () => [r.content, ...(r.notes ?? [])].join('\n'))
   })
 
   liveOptions(
@@ -606,6 +607,39 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove, rename }, o)) as { colors: string[]; text: string[] }
     ctx.out(r, () => `Color styles: ${r.colors.join(', ') || '(none)'}\nText styles: ${r.text.join(', ') || '(none)'}`)
   })
+
+  d.command('kit <file>')
+    .description("mark this design as its project's brand kit")
+    .option('--off', 'unmark this design as the project kit')
+    .option('--list', "list the project's brand kit items from any design")
+    .action(async (file: string, o) => {
+      const p = path.resolve(design(file))
+      if (o.off && o.list) throw new Error('Use --off or --list, one at a time.')
+      if (o.list) {
+        const r = await ctx.run(p, { op: 'kit', action: 'list' }, o) as {
+          found: boolean; colors: { name: string }[]; text: { name: string }[]; components: { name: string }[]
+        }
+        ctx.out(r, () => r.found ? [
+          `Colors: ${r.colors.map(c => c.name).join(', ') || '(none)'}`,
+          `Text styles: ${r.text.map(s => s.name).join(', ') || '(none)'}`,
+          `Components: ${r.components.map(c => c.name).join(', ') || '(none)'}`
+        ].join('\n') : 'Brand kit not found')
+        return
+      }
+      const marked = await call('designKit', { path: p, on: !o.off, agent: { name: ctx.agent() } }) as {
+        marked: boolean; project?: string; id?: string
+      } | null
+      let result = marked
+      if (!result) {
+        const saved = await setProjectKit(p, !o.off, async () => {
+          await ctx.run(p, { op: 'style', ids: true }, o)
+        })
+        if (!o.off && !saved) throw new Error(`Cannot read the design id from ${path.basename(p)}.`)
+        result = { marked: !!saved, ...saved }
+      }
+      ctx.out(result, () => result.marked ? `Marked ${path.basename(p)} as the brand kit for ${result.project}.`
+        : `Cleared the brand kit mark for ${path.basename(p)}.`)
+    })
 
   liveOptions(
     d.command('brush <file>')
