@@ -968,7 +968,9 @@ export default function App() {
       const key = e.key.toLowerCase()
       if (key !== 'f' && key !== 'h') return
       const tab = tabsRef.current.find(t => t.id === activeRef.current)
-      if (tab?.kind !== 'doc' || tab.large || document.querySelector('[role="dialog"], .doc-modal-back')) return
+      if (tab?.kind !== 'doc' || tab.large) return
+      const dialogs = document.querySelectorAll('[role="dialog"], .doc-modal-back')
+      if (Array.from(dialogs).some(dialog => dialog.getClientRects().length > 0)) return
       const editor = handles.current.get(tab.id)
       if (!editor?.command) return
       e.preventDefault()
