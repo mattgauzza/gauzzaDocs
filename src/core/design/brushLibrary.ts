@@ -51,33 +51,29 @@ async function libraryEntries(): Promise<fs.Dirent[]> {
   }
 }
 
-async function definitionsIn(name: string): Promise<BrushDef[]> {
-  const { brushes } = await parseBrushFile(name, await readBrushFile(path.join(dir, name)), {})
-  return brushes
-}
-
-async function holdsOnlyBrush(name: string, id: string): Promise<boolean> {
+async function libraryBrushIn(entry: fs.Dirent): Promise<BrushDef | undefined> {
+  if (!entry.isFile()) return
   try {
-    const defs = await definitionsIn(name)
-    return defs.length === 1 && defs[0].id === id
-  } catch (error) {
-    if (isMissing(error)) return false
-    throw error
+    const { name } = entry
+    const { brushes, notes } = await parseBrushFile(name, await readBrushFile(path.join(dir, name)), {})
+    // Library files each own one brush by name. Import files can hold multiple and recover valid entries.
+    if (notes.length || brushes.length !== 1) return
+    const [def] = brushes
+    const folded = name.toLowerCase()
+    if (folded === encodedBrushName(def.id) || folded === rawBrushName(def.id).toLowerCase()) return def
+  } catch {
+    // An unreadable slot never qualifies for overwrite or deletion.
   }
 }
 
 export async function listLibraryBrushes(): Promise<BrushDef[]> {
   const brushes = new Map<string, { def: BrushDef; priority: number }>()
-  const files = (await libraryEntries()).filter(e => e.isFile() && path.extname(e.name).toLowerCase() === '.gbrush')
-  for (const name of files.map(e => e.name).sort()) {
-    try {
-      for (const def of await definitionsIn(name)) {
-        const priority = name === encodedBrushName(def.id) ? 2 : name === rawBrushName(def.id) ? 1 : 0
-        if (priority > (brushes.get(def.id)?.priority ?? -1)) brushes.set(def.id, { def, priority })
-      }
-    } catch {
-      // A single unreadable file, including one removed during listing, doesn't hide the rest of the library.
-    }
+  const files = (await libraryEntries()).filter(e => path.extname(e.name).toLowerCase() === '.gbrush')
+  for (const entry of files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    const def = await libraryBrushIn(entry)
+    if (!def) continue
+    const priority = entry.name.toLowerCase() === encodedBrushName(def.id) ? 2 : entry.name === rawBrushName(def.id) ? 1 : 0
+    if (priority > (brushes.get(def.id)?.priority ?? -1)) brushes.set(def.id, { def, priority })
   }
   return [...brushes.values()].map(entry => entry.def)
 }
@@ -99,15 +95,19 @@ async function retryBrushFileChange(change: () => Promise<void>): Promise<void> 
 
 async function nameForSave(id: string): Promise<string> {
   const encoded = encodedBrushName(id)
+  const entries = await libraryEntries()
+  const stored = entries.find(e => e.name.toLowerCase() === encoded)
+  if (stored) {
+    if ((await libraryBrushIn(stored))?.id === id) return stored.name
+    throw new Error('The brush library file is unreadable or has invalid contents.')
+  }
   if (!canUseRawName(id)) return encoded
 
-  const entries = await libraryEntries()
-  if (entries.some(e => e.name === encoded)) return encoded
   const raw = rawBrushName(id)
   const claims = entries.filter(e => e.name.toLowerCase() === raw)
   if (!claims.length) return raw
   // A release that used raw filenames may have kept a different ID in this slot.
-  if (claims.length === 1 && claims[0].name === raw && claims[0].isFile() && await holdsOnlyBrush(raw, id)) return raw
+  if (claims.length === 1 && claims[0].name === raw && (await libraryBrushIn(claims[0]))?.id === id) return raw
   return encoded
 }
 
@@ -146,14 +146,13 @@ async function unlinkBrushFile(name: string): Promise<void> {
 export async function removeLibraryBrush(id: string): Promise<void> {
   if (!isBrushId(id)) throw new Error('A brush needs an id of up to 64 letters, digits, underscores or hyphens.')
   return mutate(async () => {
-    const raw = rawBrushName(id).toLowerCase()
-    // Read the actual directory spelling and check the stored ID before removing a legacy file.
-    for (const entry of await libraryEntries()) {
-      if (entry.isFile() && entry.name.toLowerCase() === raw && await holdsOnlyBrush(entry.name, id)) {
-        await unlinkBrushFile(entry.name)
+    const entries = await libraryEntries()
+    // Delete verified legacy files first so a stale copy can't reappear if deletion fails.
+    for (const name of [rawBrushName(id).toLowerCase(), encodedBrushName(id)]) {
+      for (const entry of entries.filter(e => e.name.toLowerCase() === name)) {
+        if ((await libraryBrushIn(entry))?.id === id) await unlinkBrushFile(entry.name)
       }
     }
-    await unlinkBrushFile(encodedBrushName(id))
   })
 }
 

@@ -180,3 +180,71 @@ test('import reports what saved when an individual brush cannot be written', asy
   assert.ok(result.notes.some(note => note.includes('"missed"') && note.includes('No space left on device')))
   assert.deepEqual(await listLibraryBrushes(), [first, last])
 })
+
+test('an oversized raw file does not prevent saving or removing an independent brush', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  await fs.promises.mkdir(dir, { recursive: true })
+  const raw = path.join(dir, brush.id + '.gbrush')
+  const oversized = Buffer.alloc(1024 * 1024 + 1, 32)
+  await fs.promises.writeFile(raw, oversized)
+  assert.deepEqual(await listLibraryBrushes(), [])
+  await saveLibraryBrush(brush)
+  assert.deepEqual(await listLibraryBrushes(), [brush])
+  await removeLibraryBrush(brush.id)
+  assert.deepEqual(await listLibraryBrushes(), [])
+  assert.deepEqual(await fs.promises.readFile(raw), oversized)
+})
+
+test('a temporarily unreadable legacy file does not block removing the encoded brush', async t => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  const mixed = { ...brush, id: 'Imported-Ink' }
+  await saveLibraryBrush(mixed)
+  const raw = path.join(dir, mixed.id + '.gbrush')
+  const legacy = JSON.stringify({ format: 1, brushes: [mixed] })
+  await fs.promises.writeFile(raw, legacy)
+  const open = fs.promises.open
+  t.mock.method(fs.promises, 'open', async (file: fs.PathLike, flags?: string | number, mode?: fs.Mode) => {
+    if (file === raw) throw Object.assign(new Error('Could not read the brush'), { code: 'EACCES' })
+    return open(file, flags, mode)
+  })
+  await removeLibraryBrush(mixed.id)
+  assert.deepEqual(await listLibraryBrushes(), [])
+  assert.equal(await fs.promises.readFile(raw, 'utf8'), legacy)
+})
+
+test('the library lists only single-brush files whose names identify their definitions', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  await saveLibraryBrush(brush)
+  const mixed = { ...brush, id: 'mixed' }
+  const wrong = { ...brush, id: 'wrong' }
+  const invalid = { ...brush, id: 'invalid' }
+  const files = [
+    ['mixed.gbrush', [mixed, wrong]],
+    ['other.gbrush', [wrong]],
+    ['invalid.gbrush', [invalid, null]],
+  ] as const
+  for (const [name, brushes] of files) {
+    await fs.promises.writeFile(path.join(dir, name), JSON.stringify({ format: 1, brushes }))
+  }
+  assert.deepEqual(await listLibraryBrushes(), [brush])
+  await removeLibraryBrush(mixed.id)
+  await removeLibraryBrush(wrong.id)
+  await removeLibraryBrush(invalid.id)
+  for (const [name, brushes] of files) {
+    assert.deepEqual(JSON.parse(await fs.promises.readFile(path.join(dir, name), 'utf8')), { format: 1, brushes })
+  }
+})
+
+test('an occupied encoded slot preserves an invalid library file', async () => {
+  const { listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } = await library()
+  const candidate = { ...brush, id: 'Mixed-Case' }
+  await saveLibraryBrush(candidate)
+  const [name] = await fs.promises.readdir(dir)
+  const file = path.join(dir, name)
+  const replaced = JSON.stringify({ format: 1, brushes: [candidate, brush] })
+  await fs.promises.writeFile(file, replaced)
+  assert.deepEqual(await listLibraryBrushes(), [])
+  await removeLibraryBrush(candidate.id)
+  await assert.rejects(saveLibraryBrush(candidate), /library file/)
+  assert.equal(await fs.promises.readFile(file, 'utf8'), replaced)
+})
