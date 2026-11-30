@@ -5,7 +5,9 @@ import path from 'node:path'
 import { test, type TestContext } from 'node:test'
 import JSZip from 'jszip'
 import { designIdOf, findKit, kitOf, setProjectKit } from '../src/core/design/kitStore'
+import { loadFile } from '../src/core/files'
 import { designZipBytes, readDesignZip } from '../src/core/formats/design'
+import { listVersions } from '../src/core/history'
 import { runOffline } from '../src/core/ops'
 import { addProject, findProject, removeProject, renameProject, touchProject } from '../src/core/projects'
 import { fontsFor } from '../src/shared/design/fonts'
@@ -16,6 +18,7 @@ import type { Component, DesignFile, Layer, Paint } from '../src/shared/design/t
 import { applyDesignOp } from '../src/shared/ops/design'
 import { isReadOp } from '../src/shared/ops/readOps'
 import { describeOps } from '../src/shared/history/describe'
+import { kitRefresh } from '../src/renderer/src/design/kitRefresh'
 
 async function fixture(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gd-kit-'))
@@ -45,6 +48,29 @@ test('marking a design stores the kit id and path through project updates', asyn
   assert.deepEqual(findProject(folder)?.kit, marked)
   addProject(folder)
   assert.deepEqual(findProject(folder)?.kit, marked)
+})
+
+test('opening and refreshing linked kit copies updates memory without writing bytes or a version', async t => {
+  const { kit, design, from } = await fixture(t)
+  design.styles.colors.push({ id: 'brand', name: 'Brand', color: '#123456' })
+  const original = { design, assets: {} }
+  await fs.writeFile(kit, await designZipBytes(original))
+  await setProjectKit(kit, true)
+  const target = linkColor({ design: newDesign('logo'), assets: {} }, original, 'Brand').file
+  const saved = await designZipBytes(target)
+  await fs.writeFile(from, saved)
+  const versions = listVersions(from).length
+  design.styles.colors[0].color = '#654321'
+  await fs.writeFile(kit, await designZipBytes(original))
+
+  const { payload } = await loadFile(from)
+  assert.equal(payload.kind, 'design')
+  const refreshed = kitRefresh(payload.file, (await kitOf(from))?.file ?? null)
+  assert.equal(refreshed.changed, true)
+  assert.equal(refreshed.dirty, false)
+  assert.equal(refreshed.file.design.styles.colors.find(color => color.name === 'kit/Brand')?.color, '#654321')
+  assert.deepEqual(await fs.readFile(from), Buffer.from(saved))
+  assert.equal(listVersions(from).length, versions)
 })
 
 test('breadth-first lookup follows a renamed kit and saves its current path', async t => {

@@ -17,11 +17,12 @@ import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/d
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName, StatusItem } from '../editor'
-import { api } from '../lib'
+import { api, type DesignKitResult, type Project } from '../lib'
 import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
+import { kitRefresh } from './kitRefresh'
 import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
@@ -127,6 +128,11 @@ export default function DesignEditor(props: EditorProps) {
   const loaded = props.payload.kind === 'design' ? props.payload : null
   const [file, setFileState] = useState<DesignFile>(() => loaded?.file ?? { design: newDesign(DEFAULT_DESIGN_PRESET), assets: {} })
   const fileRef = useRef(file)
+  const kitRef = useRef<DesignKitResult | null>(null)
+  const kitProject = useRef<Project | null>(null)
+  const kitReady = useRef(false)
+  const kitNotes = useRef<string[]>([])
+  const shownKitNotes = useRef(new Set<string>())
   const [fonts, setFonts] = useState<FontSource | null>(null)
   /** The fonts the drawing and the ops measure with, and the design they were loaded for. */
   const fontsRef = useRef<{ source: FontSource; built: Design } | null>(null)
@@ -389,14 +395,50 @@ export default function DesignEditor(props: EditorProps) {
 
   // ---------- changes and history ----------
   const hasAnimation = (f: DesignFile) => f.design.artboards.some(board => !!board.animation)
-  const setFile = (next: DesignFile) => {
+  const setFile = (next: DesignFile, dirty = true) => {
     const flipped = (fileRef.current.design.textAsOutlines === true) !== (next.design.textAsOutlines === true)
     const animationChanged = hasAnimation(fileRef.current) !== hasAnimation(next)
     fileRef.current = next
     setContext(null)
     setFileState(next)
-    propsRef.current.onChange()
+    if (dirty) propsRef.current.onChange()
     if (flipped || animationChanged) remenu()
+  }
+  const refreshCopies = (snapshot: DesignFile) => {
+    let refreshed: ReturnType<typeof kitRefresh>
+    try {
+      refreshed = kitRefresh(snapshot, kitRef.current?.file ?? null)
+    } catch (error) {
+      refreshed = {
+        file: snapshot, dirty: false, changed: false,
+        notes: [`Could not refresh the brand kit: ${(error as Error)?.message || error}`]
+      }
+    }
+    kitNotes.current = refreshed.notes
+    const unseen = refreshed.notes.filter(note => !shownKitNotes.current.has(note))
+    if (unseen.length) {
+      unseen.forEach(note => shownKitNotes.current.add(note))
+      say(unseen.join(' '))
+    }
+    return refreshed
+  }
+  const fetchKit = async (force: boolean, current = () => kitReady.current) => {
+    const path = propsRef.current.path
+    const project = await api.projectFor(path).catch(() => null)
+    const previous = kitRef.current
+    const before = kitProject.current
+    const projectChanged = project?.path !== before?.path || project?.kit?.id !== before?.kit?.id || project?.kit?.path !== before?.kit?.path
+    if (!force && !projectChanged) {
+      if (!project?.kit) return
+      if (previous && await api.mtime(previous.path).catch(() => 0) === previous.mtime) return
+    }
+    const next = project?.kit ? await api.designKit(path).catch(() => null) : null
+    if (!current() || propsRef.current.path !== path) return
+    kitProject.current = project
+    kitRef.current = next
+    const refreshed = refreshCopies(fileRef.current)
+    if (refreshed.changed) setFile(refreshed.file, refreshed.dirty)
+    if (projectChanged || previous !== next) remenu()
   }
   /** One undo step; `merge` joins it to the step before when that was the same kind of change a moment ago. */
   const commit = (next: DesignFile, label: string, merge?: string) => {
@@ -434,14 +476,14 @@ export default function DesignEditor(props: EditorProps) {
     if (!step) return
     lastMerge.current = null
     future.current.push({ file: fileRef.current, label: step.label })
-    setFile(step.file)
+    setFile(refreshCopies(step.file).file)
   }
   const redoNow = () => {
     const step = future.current.pop()
     if (!step) return
     lastMerge.current = null
     past.current.push({ file: fileRef.current, label: step.label })
-    setFile(step.file)
+    setFile(refreshCopies(step.file).file)
   }
   // Undo or redo can bring back a font the loaded ones don't cover: load it (the drawing uses the fallback meanwhile).
   useEffect(() => {
@@ -479,7 +521,7 @@ export default function DesignEditor(props: EditorProps) {
     action: AgentOp | ((file: DesignFile) => AgentOp | null), name: (summary: string) => string,
     merge?: string, preserveMaskOrder = false
   ): Promise<AppliedOp | null> {
-    if (!fontsRef.current) await firstFonts.current
+    await firstFonts.current
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
     if (!ready) throw new Error('The fonts for this design are still loading. Try again in a moment.')
@@ -494,7 +536,10 @@ export default function DesignEditor(props: EditorProps) {
         built = f.design
       }
       // fetchFace: the installed font files ops pack into the design (or outline), fetched once per face
-      const services = (): OpServices => ({ fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder })
+      const services = (): OpServices => ({
+        fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder,
+        kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined
+      })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
       if (r.file && newFonts(built, r.file.design)) {
@@ -1326,6 +1371,12 @@ export default function DesignEditor(props: EditorProps) {
 
   useEffect(() => {
     let gone = false
+    let pendingKitChange = false
+    const stopKit = api.onKitChanged(({ project }) => {
+      if (kitProject.current && kitProject.current.path !== project) return
+      if (!kitReady.current) pendingKitChange = true
+      else void enqueue(() => fetchKit(true))
+    })
     const L = () => live.current
     const handle: EditorHandle = {
       language: 'design',
@@ -1379,25 +1430,34 @@ export default function DesignEditor(props: EditorProps) {
         failedRef.current = msg
         setFailed(msg)
       })
+      .then(async () => {
+        if (!gone && !failedRef.current) await fetchKit(true, () => !gone)
+      })
       .finally(() => {
         if (gone) return
+        kitReady.current = true
+        if (pendingKitChange) void enqueue(() => fetchKit(true))
         handleRef.current = handle
         props.setHandle(handle)
       })
-      .then(() => {
-        // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
-        // in the home folder. Opening never writes the design file or adds a version.
-        const opened = loaded?.file
-        if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
-        // kept only while the file is still the one it was drawn from (loaded.opened)
-        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
-      })
-      .catch(() => {})
+    void firstFonts.current.then(() => {
+      // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
+      // in the home folder. Opening never writes the design file or adds a version.
+      const opened = loaded?.file
+      if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
+      // kept only while the file is still the one it was drawn from (loaded.opened)
+      return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
+    }).catch(() => {})
     return () => {
       gone = true
+      kitReady.current = false
+      stopKit()
       props.setHandle(null)
     }
   }, [])
+  useEffect(() => {
+    if (props.active && kitReady.current) void enqueue(() => fetchKit(false))
+  }, [props.active, props.path])
 
   const z = zoom ?? 1
   const canUndo = past.current.length > 0

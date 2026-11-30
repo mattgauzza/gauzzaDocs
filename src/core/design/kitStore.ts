@@ -82,12 +82,13 @@ export async function findKit(file: string): Promise<{ path: string; id: string 
   return current?.id === saved.id && samePath(current.path, found) ? current : null
 }
 
-export async function kitOf(file: string): Promise<{ path: string; file: DesignFile } | null> {
+export async function kitOf(file: string): Promise<{ path: string; mtime: number; file: DesignFile } | null> {
   const kit = await findKit(file)
   if (!kit) return null
   try {
+    const { mtimeMs: mtime } = await fs.stat(kit.path)
     const design = await readDesignZip(await fs.readFile(kit.path))
-    return design.design.id === kit.id ? { path: kit.path, file: design } : null
+    return design.design.id === kit.id ? { path: kit.path, mtime, file: design } : null
   } catch {
     return null
   }

@@ -4,6 +4,11 @@ import { fontFaceBytes, listFontFaces, systemFontBytes } from '../core/systemFon
 import { importBrushFile, listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } from '../core/design/brushLibrary'
 import { fallbackFontBytes } from '../core/design/fallbackFont'
 import { layoutDiagram } from '../core/design/layout'
+import { designIdOf, findKit, kitOf } from '../core/design/kitStore'
+import { samePath } from '../core/paths'
+import { kindOf } from '../shared/kinds'
+import { isReadOp } from '../shared/ops/readOps'
+import type { AgentOp, FilePayload } from '../shared/types'
 import { findInFile, forgetIndex, indexFile, readLines } from '../core/large'
 import { runOffline } from '../core/ops'
 import * as plugins from '../core/plugins'
@@ -23,6 +28,20 @@ import { historyJobs } from './historyJobs'
  */
 type Fn = (args: any[], progress: (p: unknown) => void) => unknown
 
+const kits = new Map<string, NonNullable<projects.Project['kit']>>()
+
+async function kitSaved(file: string, id?: string) {
+  if (kindOf(file) !== 'design') return
+  const project = projects.projectFor(file)
+  if (!project?.kit || (id ?? await designIdOf(file)) !== project.kit.id) return
+  const cached = kits.get(project.path)
+  const kit = cached?.id === project.kit.id && samePath(cached.path, project.kit.path) && samePath(cached.path, file)
+    ? cached : await findKit(file)
+  if (!kit) return
+  kits.set(project.path, kit)
+  if (samePath(kit.path, file)) parentPort!.postMessage({ event: 'kit-saved', project: project.path })
+}
+
 const fns: Record<string, Fn> = {
   // An outside change (another program wrote the file) is kept as a version before the file is shown.
   loadFile: async ([file]) => (await checkOutside(file), loadFile(file)),
@@ -34,6 +53,7 @@ const fns: Record<string, Fn> = {
   designFontBytes: ([ref]) => fontFaceBytes(ref),
   designFallbackFont: () => fallbackFontBytes(),
   designLayout: ([graph]) => layoutDiagram(graph),
+  designKit: ([file]) => kitOf(file),
   // A design's card on the Home screen: its thumbnail as a data URL, or null for the kind's icon.
   designThumbnail: ([file]) => designThumbnail(file),
   // The thumbnail the editor drew for a design whose own was stale, kept under the home folder (never in the file).
@@ -91,7 +111,19 @@ parentPort!.on('message', async (msg: { id: number; fn: string; args: unknown[] 
   try {
     const fn = fns[msg.fn]
     if (!fn) throw new Error(`Unknown worker job ${msg.fn}`)
-    parentPort!.postMessage({ id: msg.id, result: await fn(msg.args, progress) })
+    const result = await fn(msg.args, progress)
+    parentPort!.postMessage({ id: msg.id, result })
+    const file = msg.args[0]
+    if (typeof file !== 'string') return
+    if (msg.fn === 'saveFile') {
+      const payload = msg.args[1] as FilePayload
+      if (payload.kind === 'design') void kitSaved(file, payload.file.design.id).catch(() => {})
+    } else if (msg.fn === 'historyRestore') {
+      void kitSaved(file).catch(() => {})
+    } else if (msg.fn === 'runOffline') {
+      const op = msg.args[1] as AgentOp
+      if (!op.dryRun && !isReadOp(op)) void kitSaved(file).catch(() => {})
+    }
   } catch (e) {
     parentPort!.postMessage({ id: msg.id, error: (e as Error)?.message || String(e) })
   }

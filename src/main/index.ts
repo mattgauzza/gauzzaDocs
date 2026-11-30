@@ -326,7 +326,8 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         else await work('runOffline', [file, op, { ...asAgent(agent), summary: 'Gave styles IDs' }])
       })
       if (on && !marked) throw new Error(`Cannot read the design id from ${path.basename(file)}.`)
-      sendToWindow('design-kit-changed', file)
+      const project = await work<{ path: string } | null>('projectFor', [file])
+      if (project) kitChanged(project.path)
       return { marked: !!marked, ...marked }
     }
     // PNG and PDF export of a design: drawn by the op (in the open editor, unsaved changes and all, else from disk), then
@@ -460,6 +461,10 @@ function sendToWindow(channel: string, ...args: unknown[]) {
   }
 }
 
+function kitChanged(project: string) {
+  sendToWindow('kit-changed', { project })
+}
+
 /** A rename in the app takes the version history of the file (or of every file in the folder) with it, credited to the person. Never fails the rename. */
 const carryHistory = (from: string, to: string) => void work('historyMove', [path.resolve(from), path.resolve(to), userName()]).catch(() => {})
 
@@ -524,6 +529,11 @@ function showHistoryPaused() {
   win.webContents.send('history-paused', historyPaused)
 }
 onWorkerEvent((name, data) => {
+  if (name === 'kit-saved') {
+    const project = (data as { project?: unknown })?.project
+    if (typeof project === 'string') kitChanged(project)
+    return
+  }
   if (name !== 'history-paused' || historyPaused) return
   historyPaused = String((data as { reason?: unknown })?.reason || 'unknown error')
   showHistoryPaused()
@@ -639,6 +649,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   designFallbackFont: () => work('designFallbackFont'),
   /** A diagram's graph laid out by ELK. */
   designLayout: (graph: unknown) => work('designLayout', [graph]),
+  designKit: (file: string) => work('designKit', [file]),
   brushes: () => work('brushes'),
   saveBrush: (def: BrushDef) => work('saveBrush', [def]),
   removeBrush: (id: string) => work('removeBrush', [id]),

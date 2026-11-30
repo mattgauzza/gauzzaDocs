@@ -2,7 +2,7 @@ import type { BrushImportOptions } from '../../shared/design/brushes'
 import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
 import type { Kind } from '../../shared/kinds'
 import type { Hunk } from '../../shared/diff'
-import type { BrushDef, ElkGraph, FontRef } from '../../shared/design/types'
+import type { BrushDef, DesignFile, ElkGraph, FontRef } from '../../shared/design/types'
 
 /** Mirrors src/core/comments.ts (kept here so the window does not import Node code). */
 export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number }
@@ -19,7 +19,7 @@ export interface MarketPlugin {
 }
 export interface Market { source: string; name?: string; categories: string[]; plugins: MarketPlugin[]; offline?: string }
 /** Mirrors core/projects.ts. */
-export interface Project { path: string; name: string; added: number; opened: number; missing?: boolean }
+export interface Project { path: string; name: string; added: number; opened: number; missing?: boolean; kit?: { id: string; path: string } }
 export interface Entry { name: string; path: string; dir: boolean; size: number; mtime: number }
 export interface Listener { id: number; agent: string; path?: string; since: number; virtual?: boolean }
 /** Mirrors src/main/agents.ts AgentStatus: an agent subscribed to a document and what it is doing. */
@@ -48,6 +48,7 @@ export interface HistoryStats { bytes: number; capBytes: number; overCapBytes?: 
 export interface SaveContext { authors: Author[]; summary?: string }
 /** A design's artboard, as the design op `read` lists it. */
 export interface DesignArtboard { id: string; name: string; width: number; height: number }
+export interface DesignKitResult { path: string; mtime: number; file: DesignFile }
 /** Mirrors core/design/export.ts DesignImage: one artboard drawn for a document, written nowhere. */
 export interface DesignImage {
   data: string | Uint8Array
@@ -132,6 +133,8 @@ export const api = {
   designFallbackFont: () => window.gd.call<Uint8Array>('designFallbackFont'),
   /** A diagram's graph laid out by ELK, for the design ops' `services.layout`. */
   designLayout: (graph: ElkGraph) => window.gd.call<ElkGraph>('designLayout', graph),
+  designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),
+  onKitChanged: (callback: (change: { project: string }) => void) => window.gd.on('kit-changed', callback),
   brushes: () => window.gd.call<BrushDef[]>('brushes'),
   saveBrush: (def: BrushDef) => window.gd.call<void>('saveBrush', def),
   removeBrush: (id: string) => window.gd.call<void>('removeBrush', id),
