@@ -83,9 +83,9 @@ export function swapWord(count: number, s: number, start: number, hold: number):
   if (s < start || count === 0) return -1
   const index = Math.floor((s - start) / hold)
   if (index >= count - 1) return count - 1
-  // A decimal frame time and its hold boundary can differ by a rounding step.
+  // Multiplying the hold and adding the start can accumulate rounding in the boundary.
   const next = start + (index + 1) * hold
-  const tolerance = Number.EPSILON * Math.max(Math.abs(s), Math.abs(next))
+  const tolerance = 2 * Number.EPSILON * Math.max(Math.abs(s), Math.abs(next))
   return next - s <= tolerance ? index + 1 : index
 }
 

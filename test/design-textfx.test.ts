@@ -349,13 +349,14 @@ test('word swap advances from the layer start and holds the last word', () => {
 })
 
 test('word swap advances at exact decimal hold boundaries', () => {
-  for (const [seconds, start, hold, selected] of [
-    [1.2, 1, 0.2, 1],
-    [72 / 30, 0, 0.8, 3],
-    [599.91, 599.86, 0.05, 1]
+  for (const [count, seconds, start, hold, selected] of [
+    [4, 1.2, 1, 0.2, 1],
+    [4, 72 / 30, 0, 0.8, 3],
+    [4, 599.91, 599.86, 0.05, 1],
+    [10, 727 / 25, 4.42, 4.11, 6]
   ]) {
-    assert.equal(animate.swapWord(4, seconds, start, hold), selected, String(seconds))
-    assert.equal(animate.swapWord(4, seconds - 1e-9, start, hold), selected - 1, String(seconds - 1e-9))
+    assert.equal(animate.swapWord(count, seconds, start, hold), selected, String(seconds))
+    assert.equal(animate.swapWord(count, seconds - 1e-9, start, hold), selected - 1, String(seconds - 1e-9))
   }
 })
 
