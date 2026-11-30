@@ -150,6 +150,20 @@
 
   loadRelease();
 
+  var demo = document.querySelector('#demo video');
+  var playButton = document.querySelector('#demo .play');
+  if (demo && playButton) {
+    playButton.hidden = !demo.paused;
+    playButton.addEventListener('click', function () {
+      demo.play().catch(function () { demo.focus(); });
+    });
+    demo.addEventListener('play', function () {
+      if (document.activeElement === playButton) demo.focus();
+      playButton.hidden = true;
+    });
+    demo.addEventListener('ended', function () { playButton.hidden = false; });
+  }
+
   // ---------- outline ----------
 
   var links = Array.prototype.slice.call(document.querySelectorAll('.outline a[href^="#"]'));
