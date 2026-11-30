@@ -1,3 +1,4 @@
+import { BUILTIN_BRUSHES, checkBrush } from '../design/brushes'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
@@ -24,7 +25,7 @@ import {
 import type { AgentOp } from '../types'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  bool, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
+  bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
   STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
@@ -170,7 +171,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style',
-  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'brush', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -233,6 +234,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return gridOp(d, op)
     case 'settings':
       return settingsOp(d, op)
+    case 'brush':
+      return brushOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -1162,8 +1165,9 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
     const s = op.style
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new OpError('style must be an object of properties, like { "fill": "#ff0000" }')
     style = s as Record<string, unknown>
-    for (const k of Object.keys(style)) if (!STYLE_KEYS.includes(k)) throw new OpError(`A style doesn't take "${k}". It takes: ${STYLE_KEYS.join(', ')}`)
+    for (const k of Object.keys(style)) if (k !== 'brushDef' && !STYLE_KEYS.includes(k)) throw new OpError(`A style doesn't take "${k}". It takes: ${STYLE_KEYS.join(', ')}`)
   }
+  if (style.brushDef != null) style = { ...style, brush: style.brushDef }
   const others = layers.filter(l => l !== source)
   if (!others.length) throw new OpError('Pick layers to paste the style onto.')
   // each layer with the keys its type takes, in STYLE_KEYS order whatever order the style came in (a font before its
@@ -1173,7 +1177,12 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
     .map(l => ({ l, props: Object.fromEntries(styleKeysFor(l.type).filter(k => k in style && styleTakes(l, k, style[k])).map(k => [k, style[k]])) }))
     .filter(w => Object.keys(w.props).length)
   if (!writes.length) throw new OpError('None of these layers take that style.')
-  for (const w of writes) writeProps(d, board, w.l, w.props)
+  let brushId: string | undefined
+  for (const { l, props } of writes) {
+    if (brushId && 'brush' in props) props.brush = brushId
+    writeProps(d, board, l, props)
+    if (!brushId && 'brush' in props && l.type === 'path') brushId = l.brush
+  }
   const onto = writes.map(w => w.l)
   refit(board, new Set(onto.map(l => l.id)))
   d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
@@ -1584,6 +1593,51 @@ function svgOp(d: Draft, op: AgentOp): unknown {
   refit(board, new Set([g.id]))
   d.changes.push({ verb: `imported SVG as ${named(name)}`, names: [] })
   return { id: g.id, removed: r.removed, kept: r.kept }
+}
+
+// ---------- brushes ----------
+
+function brushOp(d: Draft, op: AgentOp): unknown {
+  const saved = d.design.brushes ?? []
+  if (op.action === 'list') {
+    const brushes = new Map(BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }]))
+    for (const { id, name, kind } of saved) brushes.set(id, { id, name, kind, builtIn: brushes.has(id) })
+    return { brushes: [...brushes.values()] }
+  }
+  if (op.action === 'add') {
+    const def = checkBrush(op.def)
+    if (typeof def === 'string') throw new OpError(def)
+    const before = saved.length
+    const id = brushIdFor(d.design, def)
+    if (d.design.brushes!.length !== before) d.changes.push({ verb: `added brush ${named(def.name)}`, names: [] })
+    return { id }
+  }
+  if (op.action !== 'remove' && op.action !== 'rename') throw new OpError('Choose brush add, remove, rename or list.')
+  const id = str(op, 'id')
+  const brush = saved.find(b => b.id === id)
+  if (!brush) {
+    if (BUILTIN_BRUSHES.some(b => b.id === id)) throw new OpError('Choose a brush saved in this design.')
+    throw new OpError(`No brush "${id}".`)
+  }
+  if (op.action === 'rename') {
+    const def = checkBrush({ ...brush, name: op.name })
+    if (typeof def === 'string') throw new OpError(def)
+    if (def.name !== brush.name) {
+      d.changes.push({ verb: `renamed brush ${named(brush.name)}`, names: [] })
+      brush.name = def.name
+    }
+  } else {
+    const refs = new Set<string>()
+    const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(c => c.root ? [c.root] : [])]
+    walk(roots, l => {
+      if (refs.size < 20 && l.type === 'path' && l.brush === id) refs.add(l.id)
+    })
+    if (refs.size) throw new OpError(`Brush "${id}" is used by paths: ${[...refs].join(', ')}.`)
+    d.design.brushes = saved.filter(b => b !== brush)
+    if (!d.design.brushes.length) delete d.design.brushes
+    d.changes.push({ verb: `removed brush ${named(brush.name)}`, names: [] })
+  }
+  return { id }
 }
 
 // ---------- components ----------

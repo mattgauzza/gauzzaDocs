@@ -2163,3 +2163,83 @@ test('brush and pressure ops reject inputs the reader would drop or trim', async
   await assert.rejects(set({ brush: 'taper' }), { message: 'A design can have at most 1,000 brushes.' })
   await set({ brush: 'brush-0' })
 })
+
+test('brush ops list, add, rename and remove definitions, protecting paths that use them', async () => {
+  const { file, services } = await fresh()
+  const def = { id: 'local', name: 'Local', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  const added = await run(file, services, { op: 'brush', action: 'add', def })
+  assert.equal(added.result.id, def.id)
+  const list: AgentOp = { op: 'brush', action: 'list' }
+  assert.equal(isReadOp(list), true)
+  assert.equal((await applyDesignOp(added.file, list, services)).file, undefined)
+  const renamed = await run(added.file, services, { op: 'brush', action: 'rename', id: def.id, name: 'Renamed' }, list)
+  assert.deepEqual(renamed.result.brushes.find((b: { id: string }) => b.id === def.id), { id: def.id, name: 'Renamed', kind: 'taper', builtIn: false })
+  assert.deepEqual(renamed.result.brushes.find((b: { id: string }) => b.id === 'calligraphy'), { id: 'calligraphy', name: 'Calligraphy', kind: 'calligraphic', builtIn: true })
+  const path = await run(renamed.file, services, { op: 'add', type: 'path', props: { d: 'M0 0L10 10', brush: def.id } })
+  const remove: AgentOp = { op: 'brush', action: 'remove', id: def.id }
+  await assert.rejects(run(path.file, services, remove), err => err instanceof Error && err.message.includes(layers(path.file)[0].id))
+  const removed = await run(renamed.file, services, remove)
+  assert.equal(removed.file.design.brushes?.length ?? 0, 0)
+  assert.equal(describeOps(['brush'], 'design'), 'Changed brushes')
+})
+
+test('pasting a resolved brush style copies the definition across designs', async () => {
+  const a = await fresh()
+  const b = await fresh()
+  const source = await run(a.file, a.services, { op: 'add', type: 'path', props: { name: 'Source', d: 'M0 0L10 10', brush: 'calligraphy' } })
+  const dest = await run(b.file, b.services, { op: 'add', type: 'path', props: { name: 'Dest', d: 'M0 0L10 10' } })
+  const l = byName(source.file, 'Source')
+  const style = styleProps(source.file.design, l, { resolve: true })
+  assert.equal(style.brush, 'calligraphy')
+  assert.deepEqual(style.brushDef, source.file.design.brushes![0])
+  copyStyle(source.file.design, l)
+  try {
+    for (const props of [style, styleToPaste(dest.file.design)]) {
+      const pasted = await run(dest.file, b.services, { op: 'pasteStyle', layers: ['Dest'], style: props })
+      assert.deepEqual(pasted.file.design.brushes, source.file.design.brushes)
+      const path = byName(pasted.file, 'Dest')
+      assert.equal(path.type, 'path')
+      assert.equal(path.brush, 'calligraphy')
+    }
+  } finally {
+    clearStyle()
+  }
+})
+
+test('pasting a brush to several layers remaps a conflicting id once', async () => {
+  const { file, services } = await fresh()
+  const brush = { id: 'custom', name: 'Original', kind: 'calligraphic', nib: { angle: 10, roundness: 0.5 } }
+  const added = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'First', d: 'M0 0L10 10', brush } },
+    { op: 'add', type: 'path', props: { name: 'Second', d: 'M0 0L10 10' } })
+  const def = { ...brush, name: 'Copied' }
+  const pasted = await run(added.file, services, { op: 'pasteStyle', layers: ['First', 'Second'], style: { brush: brush.id, brushDef: def } })
+  const [original, copy, ...rest] = pasted.file.design.brushes!
+  assert.deepEqual(rest, [])
+  assert.deepEqual(original, brush)
+  assert.notEqual(copy.id, brush.id)
+  assert.deepEqual({ ...copy, id: brush.id }, def)
+  for (const name of ['First', 'Second']) {
+    const path = byName(pasted.file, name)
+    assert.equal(path.type, 'path')
+    assert.equal(path.brush, copy.id)
+  }
+})
+
+test('the clipboard retains a brush after its source definition is removed', async () => {
+  const { file, services } = await fresh()
+  const def = { id: 'local', name: 'Local', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }
+  const source = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'Source', d: 'M0 0L10 10', brush: def } },
+    { op: 'add', type: 'path', props: { name: 'Dest', d: 'M0 0L10 10' } })
+  copyStyle(source.file.design, byName(source.file, 'Source'))
+  try {
+    const dest = await run(source.file, services,
+      { op: 'delete', layer: 'Source' },
+      { op: 'brush', action: 'remove', id: def.id })
+    const pasted = await run(dest.file, services, { op: 'pasteStyle', layers: ['Dest'], style: styleToPaste(dest.file.design) })
+    assert.deepEqual(pasted.file.design.brushes, [def])
+  } finally {
+    clearStyle()
+  }
+})

@@ -5,18 +5,16 @@ import { styleProps } from '../../../shared/ops/designLayers'
 // by every design tab (so it's module state, not one editor's), and never on the system clipboard.
 
 interface Held {
-  /** the design it was copied from */
-  designId: string
   /** the style as it is, style references and all */
   props: Record<string, unknown>
-  /** with color styles turned into their colors, for a design that lacks those styles */
+  /** with named colors and definitions for pasting between designs */
   resolved: Record<string, unknown>
 }
 let held: Held | null = null
 
 /** Holds a layer's style for pasting. */
 export function copyStyle(design: Design, l: Layer): void {
-  held = { designId: design.id, props: styleProps(design, l, { resolve: false }), resolved: styleProps(design, l, { resolve: true }) }
+  held = { props: styleProps(design, l, { resolve: false }), resolved: styleProps(design, l, { resolve: true }) }
 }
 
 /**
@@ -33,6 +31,7 @@ export function styleToPaste(design: Design): Record<string, unknown> | null {
     if (ref === null || ref.startsWith('kit/') || names.has(ref)) out[k] = structuredClone(v)
     else if (typeof held.resolved[k] === 'string' && !(held.resolved[k] as string).startsWith('style:')) out[k] = held.resolved[k]
   }
+  if (held.resolved.brushDef) out.brush = structuredClone(held.resolved.brushDef)
   return out
 }
 

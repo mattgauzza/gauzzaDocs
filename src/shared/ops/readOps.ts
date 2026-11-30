@@ -9,6 +9,6 @@ const READS = new Set(['read', 'info', 'find', 'outline', 'get', 'sheets', 'char
  * imports.
  */
 export function isReadOp(op: AgentOp): boolean {
-  if (READS.has(op.op)) return true
+  if (READS.has(op.op) || (op.op === 'brush' && op.action === 'list')) return true
   return op.op === 'svg' && op.get !== undefined && op.get !== false
 }

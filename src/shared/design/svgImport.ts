@@ -27,11 +27,14 @@ type GroupLayer = Layer & { type: 'group' }
 export interface ImportOptions {
   /** Measures text so its baseline lands exactly; without it the ascent is estimated. */
   fonts?: FontSource
+  /** Place shapes in the root view box, independent of the SVG's display size. */
+  inViewBox?: boolean
   /** Ids already used in the design; new ids avoid them. */
   taken?: Set<string>
 }
 export interface ImportResult {
   group: GroupLayer
+  viewport: { width: number; height: number }
   removed: string[]
   kept: string[]
   assets: Record<string, Uint8Array>
@@ -910,7 +913,12 @@ export function importSvg(svg: string, name: string, opts: ImportOptions = {}): 
   const { root, removed } = cleanSvgRoot(svg)
   const kept: string[] = []
   applyStyles(root, n => kept.push(n))
-  const { m, vp, frame } = rootFrame(root)
+  const vb = opts.inViewBox ? viewBoxOf(root) : null
+  const { m, vp, frame } = vb ? {
+    m: translate(-vb[0], -vb[1]),
+    vp: { vw: vb[2], vh: vb[3] },
+    frame: { x: 0, y: 0, w: vb[2], h: vb[3] }
+  } : rootFrame(root)
   const ctx: Ctx = { ...vp, budget: { elements: 0, bytes: 0, json: 0, paints: 0 }, sizes: new Map(), ids: idMap(root), taken: opts.taken ?? new Set(), counts: {}, kept, assets: {}, frame, fonts: opts.fonts }
   ctx.sizes = expandedSizes(root, ctx.ids)
   const s = styleOf(root, {})
@@ -921,7 +929,7 @@ export function importSvg(svg: string, name: string, opts: ImportOptions = {}): 
   }
   const b = children.length ? layersBox(children) : (frame ?? { x: 0, y: 0, w: 0, h: 0 })
   const group: GroupLayer = charge(ctx, { ...base(ctx, name, b, s, false), type: 'group', children })
-  return { group, removed, kept, assets: ctx.assets }
+  return { group, viewport: { width: frame?.w ?? vp.vw, height: frame?.h ?? vp.vh }, removed, kept, assets: ctx.assets }
 }
 
 /**

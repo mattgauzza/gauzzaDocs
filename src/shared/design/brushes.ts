@@ -1,8 +1,11 @@
-import { validDrawingPath } from './path'
-import type { BrushDef } from './types'
+import { parsePath, pathToString, transformPath, translate, validDrawingPath, withoutArcs, type Seg } from './path'
+import type { BrushDef, Layer } from './types'
 
 export const NO_BRUSH = 'none'
 export const MAX_BRUSHES = 1000
+export const MAX_BRUSH_FILE = 1024 * 1024
+export const BRUSH_FILE_TOO_LARGE = 'A brush file can be at most 1 MB.'
+const MAX_FILE_BRUSHES = 100
 export const MAX_PRESSURE = 256
 export const MAX_BRUSH_PATH = 100_000
 export const BRUSH_PATH_TOO_LONG = 'Brush art needs valid SVG path data of at most 100,000 characters.'
@@ -60,6 +63,93 @@ export function checkBrush(v: unknown): BrushDef | string {
     brush.pressure = pressure
   }
   return brush
+}
+
+/** SVG fills close every subpath, including paths with no explicit closing command. */
+function filledOutline(layer: Layer & { type: 'path' }): string {
+  const closed: Seg[] = []
+  const close = () => {
+    if (closed.length && closed.at(-1)?.c !== 'Z') closed.push({ c: 'Z', v: [] })
+  }
+  for (const seg of transformPath(parsePath(layer.d), translate(layer.x, layer.y))) {
+    if (seg.c === 'M') close()
+    closed.push(seg)
+  }
+  close()
+  return pathToString(withoutArcs(closed))
+}
+
+type BrushFile = { brushes: BrushDef[]; notes: string[] }
+
+export async function parseBrushFile(name: string, text: string, opts: { pattern?: boolean }): Promise<BrushFile> {
+  const fail = (message: string): BrushFile => ({ brushes: [], notes: [message] })
+  const file = name.split(/[\\/]/).at(-1) ?? ''
+  const ext = file.slice(file.lastIndexOf('.')).toLowerCase()
+  if (ext !== '.svg' && ext !== '.gbrush') return fail('Brushes come as .svg or .gbrush files.')
+  if (text.length > MAX_BRUSH_FILE || new TextEncoder().encode(text).length > MAX_BRUSH_FILE) return fail(BRUSH_FILE_TOO_LARGE)
+
+  if (ext === '.gbrush') {
+    const result: BrushFile = { brushes: [], notes: [] }
+    const invalid = 'A .gbrush file needs format 1 and a list of brushes.'
+    let value: unknown
+    try { value = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { return fail(invalid) }
+    if (!object(value) || value.format !== 1 || !Array.isArray(value.brushes)) return fail(invalid)
+    if (value.brushes.length > MAX_FILE_BRUSHES) result.notes.push('Only the first 100 brushes in the file were read.')
+    for (const [i, valueOfBrush] of value.brushes.slice(0, MAX_FILE_BRUSHES).entries()) {
+      const def = checkBrush(valueOfBrush)
+      if (typeof def === 'string') result.notes.push(`Brush ${i + 1} was skipped. ${def}`)
+      else result.brushes.push(def)
+    }
+    return result
+  }
+
+  // These modules depend on brush rendering, so load them only when reading an SVG brush.
+  const [{ importSvg }, { booleanPaths }] = await Promise.all([import('./svgImport'), import('./boolean')])
+  // Running the union for a lone operand gives disjoint contours consistent winding while preserving holes.
+  const unite = (paths: string[]) => booleanPaths('union', paths.length === 1 ? [paths[0], paths[0]] : paths)
+  const label = file.slice(0, -ext.length).trim() || 'Brush'
+  try {
+    const { group, viewport, removed, kept } = importSvg(text, label, { inViewBox: true })
+    let outlineSize = 0
+    function outline(layer: Layer & { type: 'path' }): string {
+      if (layer.d.length > MAX_BRUSH_PATH - outlineSize) throw new Error(BRUSH_PATH_TOO_LONG)
+      const d = filledOutline(layer)
+      outlineSize += d.length
+      if (outlineSize > MAX_BRUSH_PATH) throw new Error(BRUSH_PATH_TOO_LONG)
+      return d
+    }
+    async function outlines(layer: Layer): Promise<string[]> {
+      if (layer.visible === false || layer.opacity === 0) return []
+      if (layer.type === 'path' && layer.fill) {
+        const d = outline(layer)
+        return d ? [d] : []
+      }
+      if (layer.type !== 'group') return []
+      const [clip, ...content] = layer.clip ? layer.children : []
+      const paths: string[] = []
+      for (const child of layer.clip ? content : layer.children) {
+        for (const path of await outlines(child)) paths.push(path)
+      }
+      if (clip?.type !== 'path' || !paths.length) return paths
+      const union = await unite(paths)
+      if (!union) return []
+      if (union.length > MAX_BRUSH_PATH) throw new Error(BRUSH_PATH_TOO_LONG)
+      const d = await booleanPaths('intersect', [union, outline(clip)])
+      if (d.length > MAX_BRUSH_PATH) throw new Error(BRUSH_PATH_TOO_LONG)
+      return d ? [d] : []
+    }
+    const d = await unite(await outlines(group))
+    const notes = [...removed, ...kept]
+    if (!d) return { brushes: [], notes: [...notes, 'The SVG has no filled shapes for a brush.'] }
+    const stem = label.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64)
+    const def = checkBrush({
+      id: !stem || stem === NO_BRUSH ? 'brush' : stem,
+      name: label, kind: opts.pattern ? 'pattern' : 'art', art: { d, ...viewport }
+    })
+    return typeof def === 'string' ? { brushes: [], notes: [...notes, def] } : { brushes: [def], notes }
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : 'The SVG brush could not be read.')
+  }
 }
 
 export const isPressure = finite

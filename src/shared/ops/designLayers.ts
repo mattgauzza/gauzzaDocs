@@ -582,7 +582,7 @@ export function propsOf(op: AgentOp, type: string): Record<string, unknown> {
  * before the weight and italic that pick its face.
  */
 export const STYLE_KEYS: string[] = [
-  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'opacity', 'blend', 'shadows', 'blur', 'radius',
+  'fill', 'stroke', 'strokeWidth', 'dash', 'strokeAlign', 'cap', 'join', 'arrow', 'brush', 'opacity', 'blend', 'shadows', 'blur', 'radius',
   'font', 'size', 'weight', 'italic', 'letterSpacing', 'lineHeight', 'underline', 'strike', 'caps'
 ]
 /** The keys that paint a fill or stroke, which only layers that draw one take. */
@@ -639,6 +639,13 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean })
   if (keys.has('cap')) out.cap = l.cap ?? 'butt'
   if (keys.has('join')) out.join = l.join ?? 'miter'
   if (keys.has('arrow')) out.arrow = (l as { arrow?: string }).arrow ?? 'none'
+  if (l.type === 'path') {
+    out.brush = l.brush ?? NO_BRUSH
+    if (opts.resolve && l.brush) {
+      const def = design.brushes?.find(b => b.id === l.brush)
+      if (def) out.brushDef = structuredClone(def)
+    }
+  }
   out.opacity = fin(l.opacity, 1)
   out.blend = l.blend || 'normal'
   out.shadows = shadowsOf(l).map(s => ({ ...s }))
@@ -976,7 +983,7 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
   if (samples) path.pressure = samples
 }
 
-function brushIdFor(design: Design, value: unknown): string {
+export function brushIdFor(design: Design, value: unknown): string {
   const saved = design.brushes ?? []
   const ids = new Set([...saved, ...BUILTIN_BRUSHES].map(brush => brush.id))
   let def: BrushDef | string

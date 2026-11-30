@@ -83,6 +83,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     pasteStyle: 'Pasted a style',
     textPath: 'Put text on a path',
     guide: 'Changed guides',
+    brush: 'Changed brushes',
     grid: 'Changed the layout grid',
     settings: 'Changed text as outlines',
     apply: 'Changed the design',

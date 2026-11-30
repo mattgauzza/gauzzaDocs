@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { Command } from 'commander'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
 import { isArrangeDirection } from '../shared/design/arrange'
+import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
 import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
@@ -35,7 +36,7 @@ const layerOption = (c: Command) => c.requiredOption('--layer <ref>', layerHelp)
 /** Flags that write one property, and the property each writes. */
 const PROP_FLAGS: [flag: string, prop: string][] = [
   ['name', 'name'], ['x', 'x'], ['y', 'y'], ['w', 'width'], ['h', 'height'], ['fill', 'fill'], ['stroke', 'stroke'], ['text', 'text'],
-  ['font', 'font'], ['size', 'size'], ['radius', 'radius']
+  ['font', 'font'], ['size', 'size'], ['radius', 'radius'], ['brush', 'brush']
 ]
 const propOptions = (c: Command) =>
   c
@@ -92,6 +93,27 @@ export function imageFile(file: string): string {
     throw cantRead
   }
   return `data:;base64,${bytes.toString('base64')}`
+}
+
+/** Refuse an oversized brush file without reading it into memory. */
+function readBrushFile(file: string): string {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) throw new Error('Choose a brush file.')
+    if (stat.size > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
+    const buffer = Buffer.alloc(MAX_BRUSH_FILE + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, null)
+      if (!read) break
+      length += read
+    }
+    if (length > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
+    return buffer.toString('utf8', 0, length)
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 /** The properties the flags give: --props first, then each flag over it. An image's data may be "@file". */
@@ -185,6 +207,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           .command('set <file>')
           .description("change layer properties. To put a layer in a group, use move --to group --parent <group>")
           .option('--layer <ref>', layerHelp)
+          .option('--brush <id>', 'path brush id, or none to clear it')
           .option('--layer-ids <ids>', 'comma separated layer ids on one artboard for opacity, blend, visible and locked')
           .option('--part <inner>', "a layer inside an instance's component: sets its text, fill, stroke or visible for this instance only")
           .option('--all-artboards', 'the layer of that name on every artboard that has one')
@@ -510,6 +533,39 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const text = o.text === undefined ? undefined : { name: o.text, run: { font, size: o.size } }
     const r = (await ctx.run(design(file), { op: 'style', color: o.color, text, remove: o.remove, rename }, o)) as { colors: string[]; text: string[] }
     ctx.out(r, () => `Color styles: ${r.colors.join(', ') || '(none)'}\nText styles: ${r.text.join(', ') || '(none)'}`)
+  })
+
+  liveOptions(
+    d.command('brush <file>')
+      .description('list, import, rename or remove brushes')
+      .option('--list', 'list built-in and saved brushes')
+      .option('--add <brushFile>', 'import an SVG or .gbrush file')
+      .option('--pattern', 'import an SVG as a pattern brush')
+      .option('--remove <id>', 'remove an unused brush')
+      .option('--rename <id>', 'rename a saved brush')
+      .option('--name <name>', 'new name for a brush')
+  ).action(async (file: string, o) => {
+    design(file)
+    if ([o.list, o.add, o.remove, o.rename].filter(v => v !== undefined).length !== 1) {
+      throw new Error('Give one of --list, --add, --remove or --rename.')
+    }
+    if (o.pattern && (typeof o.add !== 'string' || !/\.svg$/i.test(o.add))) throw new Error('--pattern goes with --add <file.svg>.')
+    if ((o.name !== undefined) !== (o.rename !== undefined)) throw new Error('--rename needs --name <name>.')
+    if (o.list) {
+      const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: { id: string; name: string; kind: string; builtIn: boolean }[] }
+      ctx.out(r, () => ['Brushes:', ...r.brushes.map(b => `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
+    } else if (typeof o.add === 'string') {
+      const { brushes, notes } = await parseBrushFile(o.add, readBrushFile(o.add), { pattern: o.pattern === true })
+      if (!brushes.length) throw new Error(notes.join('\n') || 'The file has no brushes.')
+      const batch: AgentOp[] = brushes.map(def => ({ op: 'brush', action: 'add', def }))
+      const { results } = await ctx.run(file, { op: 'apply', ops: batch }, o) as { results: { id: string }[] }
+      const ids = results.map(r => r.id)
+      ctx.out({ ids, notes }, () => [`Added brushes: ${list(ids)}.`, ...notes].join('\n'))
+    } else {
+      const action = o.rename !== undefined ? 'rename' : 'remove'
+      const r = await ctx.run(file, { op: 'brush', action, id: o.rename ?? o.remove, name: o.name }, o) as { id: string }
+      ctx.out(r, () => `${action === 'rename' ? 'Renamed' : 'Removed'} brush ${r.id}.`)
+    }
   })
 
   // ---------- components ----------

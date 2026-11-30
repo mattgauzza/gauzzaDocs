@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { BUILTIN_BRUSHES, checkBrush } from '../src/shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, checkBrush, parseBrushFile } from '../src/shared/design/brushes'
 import { brushWidth, pathBrushOutline, strokeOutline } from '../src/shared/design/brush'
 import { parsePath, pathBounds } from '../src/shared/design/path'
 import { newDesign } from '../src/shared/design/model'
@@ -370,4 +370,50 @@ test('closed sweep cells and round joins count against the nib budget', () => {
 test('zero pressure needs no generated-geometry budget', () => {
   const { design, layer } = brushDesign({ brush: 'pressure', pressure: [0, 0] })
   assert.equal(pathBrushOutline(design, layer, 1), '')
+})
+test('an SVG file becomes one brush with its filled outlines and view box', async () => {
+  const { brushes, notes } = await parseBrushFile('leaf.svg', '<svg viewBox="0 0 100 20"><path d="M0 10L100 0L100 20Z"/><circle cx="10" cy="10" r="5"/></svg>', {})
+  assert.deepEqual(notes, [])
+  assert.equal(brushes.length, 1)
+  const [brush] = brushes
+  assert.equal(brush.name, 'leaf')
+  assert.equal(brush.kind, 'art')
+  assert.equal(brush.art?.width, 100)
+  assert.equal(brush.art?.height, 20)
+  assert.equal(parsePath(brush.art!.d).filter(s => s.c === 'M').length, 1)
+  const separate = await parseBrushFile('leaf.svg', '<svg width="200" height="100" viewBox="10 20 100 20"><path d="M10 30L110 20L110 40Z"/><circle cx="20" cy="23" r="1"/></svg>', { pattern: true })
+  assert.deepEqual(separate.notes, [])
+  assert.equal(separate.brushes[0].kind, 'pattern')
+  const art = separate.brushes[0].art!
+  assert.deepEqual({ width: art.width, height: art.height }, { width: 100, height: 20 })
+  assert.equal(parsePath(art.d).filter(s => s.c === 'M').length, 2)
+  const bounds = pathBounds(parsePath(art.d))
+  assert.equal(bounds?.x, 0)
+  assert.equal(bounds?.y, 0)
+})
+
+test('brush files keep valid definitions and report bad entries or formats', async () => {
+  const brush = BUILTIN_BRUSHES[0]
+  const result = await parseBrushFile('mixed.gbrush', JSON.stringify({ format: 1, brushes: [brush, {}] }), {})
+  assert.deepEqual(result.brushes, [brush])
+  assert.equal(result.notes.length, 1)
+  assert.deepEqual(await parseBrushFile('leaf.abr', '', {}), {
+    brushes: [], notes: ['Brushes come as .svg or .gbrush files.']
+  })
+})
+
+test('brush files bound UTF-8 size and the number of definitions', async () => {
+  const large = await parseBrushFile('large.gbrush', 'é'.repeat(MAX_BRUSH_FILE / 2 + 1), {})
+  assert.deepEqual(large, { brushes: [], notes: [BRUSH_FILE_TOO_LARGE] })
+  const defs = Array.from({ length: 101 }, (_, i) => ({ ...BUILTIN_BRUSHES[0], id: 'brush-' + i }))
+  const capped = await parseBrushFile('large.gbrush', JSON.stringify({ format: 1, brushes: defs }), {})
+  assert.deepEqual(capped.brushes, defs.slice(0, 100))
+  assert.match(capped.notes[0], /first 100/)
+})
+
+test('an SVG compound path keeps disjoint filled contours with opposite winding', async () => {
+  const svg = '<svg viewBox="0 0 30 10"><path d="M0 0L10 0L10 10L0 10Z M20 0L20 10L30 10L30 0Z"/></svg>'
+  const { brushes, notes } = await parseBrushFile('compound.svg', svg, {})
+  assert.deepEqual(notes, [])
+  assert.equal(parsePath(brushes[0].art!.d).filter(s => s.c === 'M').length, 2)
 })

@@ -499,3 +499,24 @@ test('design mask --mode luminance stores brightness mode', async () => {
   assert.equal(layer.type, 'group')
   assert.equal(layer.maskMode, 'luminance')
 })
+
+test('design brush imports SVG and design set applies and clears the brush', async () => {
+  const file = newDesign('Brush demo')
+  fs.writeFileSync(path.join(work, 'leaf.svg'), '<svg viewBox="0 0 100 20"><path d="M0 10L100 0L100 20Z"/></svg>')
+  ok(['design', 'brush', file, '--add', 'leaf.svg'])
+  const { brushes } = JSON.parse(ok(['design', 'brush', file, '--list', '--json']))
+  const brush = brushes.find((b: { name: string }) => b.name === 'leaf')
+  assert.equal(brush.kind, 'art')
+  ok(['design', 'add', file, '--type', 'path', '--name', 'Line', '--props', '{"d":"M0 0L10 10"}'])
+  ok(['design', 'set', file, '--layer', 'Line', '--brush', brush.id])
+  const saved = () => readDesignZip(fs.readFileSync(file))
+  const applied = (await saved()).design
+  assert.equal(applied.brushes?.[0].id, brush.id)
+  const line = applied.artboards[0].layers[0]
+  assert.equal(line.type, 'path')
+  assert.equal(line.brush, brush.id)
+  ok(['design', 'set', file, '--layer', 'Line', '--brush', 'none'])
+  const cleared = (await saved()).design.artboards[0].layers[0]
+  assert.equal(cleared.type, 'path')
+  assert.equal(cleared.brush, undefined)
+})

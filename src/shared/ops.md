@@ -109,6 +109,11 @@ edit, or a whole `apply` batch, is one undo step.
   connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into
   a group of copies (new ids) with its overrides applied. `{ action: "rename", component, name }` and
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
+- `brush { action: "list" }` -> `{ brushes: [{ id, name, kind, builtIn }] }` lists the built-in and saved brushes.
+  `brush { action: "add", def }` -> `{ id }` saves a checked brush definition. `brush { action: "rename", id, name }`
+  renames a saved brush. `brush { action: "remove", id }` removes an unused saved brush. A brush used by paths cannot
+  be removed and the error lists up to 20 path ids. Use `gdocs design brush <file> --add <brush.svg|brushes.gbrush>`
+  to import brushes and `gdocs design set <file> --layer <ref> --brush <id|none>` to apply or clear one.
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
   Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.
@@ -124,9 +129,10 @@ edit, or a whole `apply` batch, is one undo step.
 - `pasteStyle { layers, from?, style? }` -> `{ ids }` gives layers the look of `from` (a layer on the artboard) or of
   `style` (props): fill, stroke, strokeWidth, dash, strokeAlign, cap, join, arrow (a closed path takes only "none",
   which clears one; a connector takes end, both or none, so a line's "none" takes a connector's arrowhead off and a
-  line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), opacity, blend, shadows, blur, radius, and
-  for text font, size, weight, italic, letterSpacing, lineHeight, underline, strike and caps (a text's color is its fill). From a layer,
-  letterSpacing, underline, strike and caps are always copied (off when it sets none) but lineHeight only when its text sets one, so text without
+  line's "start" leaves the connector's as it was; a connector's "end" gives a line an end arrow), brush (paths), opacity, blend, shadows, blur, radius, and
+  for text font, size, weight, italic, letterSpacing, lineHeight, underline, strike and caps (a text's color is its fill). Pasting
+  a plain path's style clears the target's brush and pressure. A resolved style can carry the brush definition as `brushDef`.
+  For text, letterSpacing, underline, strike and caps are always copied (off when it sets none) but lineHeight only when its text sets one, so text without
   one keeps its own. Each layer takes only what its type has, so a radius never reaches an ellipse, and layers that
   take none of it are left out ("None of these layers take that style." when none do). Give one of `from` or
   `style`
