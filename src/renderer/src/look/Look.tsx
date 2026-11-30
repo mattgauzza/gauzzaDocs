@@ -8,6 +8,7 @@ import type { FilePayload, Settings } from '../../../shared/types'
 import { slideHtml } from '../../../shared/slides/html'
 import { animationNotes, designNotes, lookTimes } from '../design/notes'
 import { rasterize } from '../design/raster'
+import type { VideoJob } from '../design/video'
 import { EDITORS } from '../editors'
 import { api } from '../lib'
 import { CONTENT_H, MARGIN } from '../doc/pagination'
@@ -192,7 +193,8 @@ export default function Look() {
     })
     // PNG export: a design drawn in raster mode, to PNG bytes at its pixel size
     const offRaster = window.gd.serve('design-raster', (req: { svg: string; width: number; height: number }) => rasterize(req.svg, req.width, req.height))
-    return () => (offPrepare(), offShot(), offRaster())
+    const offVideo = window.gd.serve('design-video', async (req: VideoJob) => (await import('../design/video')).renderVideo(req))
+    return () => (offPrepare(), offShot(), offRaster(), offVideo())
   }, [])
 
   if (!job) return <div className="look-host" />

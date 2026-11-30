@@ -785,9 +785,11 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
           'save each artboard (or the one --artboard names) as SVG, which works without the app, or PNG, which needs it, ' +
             'or all of them as one PDF with a page each, which needs it too. Fonts are not embedded in SVG; a PDF embeds ' +
             'them when their license allows. SVG text is outlines when the design says so (logos do; see design settings), ' +
-            'live text otherwise'
+            'live text otherwise. GIF and MP4 save each animated artboard and need the app'
         )
-        .option('--format <format>', 'svg, png or pdf', 'svg')
+        .option('--format <format>', 'svg, png, pdf, gif or mp4', 'svg')
+        .option('--fps <n>', 'gif: 1 to 50 frames per second (default 25); mp4 uses the timeline rate')
+        .option('--matte <#hex>', 'gif: blend partially transparent pixels over this color (default #ffffff)')
         .option('--scale <n>', 'png: 1 or 2, times the size')
         .option('--width <px>', 'width, keeping the shape (svg: the size it opens at; png: the pixels before --scale)')
         .option('--outlines', 'svg and pdf: draw text as outlines, so it looks the same without its fonts')
@@ -800,14 +802,17 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     )
   ).action(async (file: string, o) => {
     const format = String(o.format).toLowerCase()
-    if (format !== 'svg' && format !== 'png' && format !== 'pdf') throw new Error('--format must be svg, png or pdf')
+    if (format !== 'svg' && format !== 'png' && format !== 'pdf' && format !== 'gif' && format !== 'mp4')
+      throw new Error('--format must be svg, png, pdf, gif or mp4')
     if (o.outlines && o.liveText) throw new Error('Use --outlines or --live-text, not both.')
     const p = path.resolve(design(file))
     if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
     // an --out ending in a path separator is a folder (made if it isn't there): resolving would drop the separator
     const out = o.out === undefined || o.out === '-' ? o.out : path.resolve(o.out) + (/[\\/]$/.test(o.out) ? path.sep : '')
     const outlines = o.outlines ? true : o.liveText ? false : undefined
-    const opts: ExportOptions = { format, artboard: o.artboard, width: o.width, out, ...(outlines === undefined ? {} : { outlines }) }
+    const opts: ExportOptions = {
+      format, artboard: o.artboard, width: o.width, out, fps: o.fps, matte: o.matte, outlines
+    }
     let r: ExportResult
     if (format === 'svg') r = await exportDesign(p, opts, { run: op => ctx.run(p, op, o) })
     else {

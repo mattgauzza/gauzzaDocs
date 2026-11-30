@@ -337,7 +337,10 @@ fonts embedded when their license allows it and outlines otherwise, and blur, sh
 pictures; it needs the app running too, and \`--outlines\` draws all its text as shapes. A design made as a logo
 exports its SVG text as outlines, so it looks the same without its fonts: \`gdocs design settings post.gdesign
 --text-as-outlines on\` (or off) changes that for any design, and \`--live-text\` or \`--outlines\` on export overrides it
-once.
+once. Export animation with \`--format gif\` or \`--format mp4\`, one file per artboard with animation. Use
+\`--artboard <name>\` to select one and \`--width <px>\` to resize it. Both need the app running. GIF takes
+\`--fps\` (1 to 50, default 25) and \`--matte <#hex>\` for partially transparent pixels (default #ffffff). MP4
+uses the timeline's frame rate.
 
 ## Seeing the document
 

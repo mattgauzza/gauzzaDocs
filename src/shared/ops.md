@@ -45,7 +45,7 @@ edit, or a whole `apply` batch, is one undo step.
 - `read { format?: "text", allArtboards? }` -> `{ artboard, artboards, layers, styles, components }` with one line per
   layer (`id  name  type  x,y wxh  "text"  flags`, indented by depth), or `{ content }` as plain lines with format "text"
 - `info` -> `{ artboards, layers }`
-- `export { format?: "svg" | "png" | "pdf", width?, scale?, outlines?, title?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
+- `export { format?: "svg" | "png" | "pdf" | "gif" | "mp4", width?, scale?, outlines?, title?, plan? }` -> `{ svg, artboard, width, height, drawn, leftOut? }`:
   the artboard as an SVG file, fonts not embedded; `width` sizes the root and keeps the view box. `outlines: true` draws
   text as outlines and `false` keeps it live; left out, SVG follows the design's `textAsOutlines` (see `settings`).
   With "png" it's drawn
@@ -57,6 +57,9 @@ edit, or a whole `apply` batch, is one undo step.
   true`; the layers with a shadow or blur and painted layers are 300 dpi pictures the app draws first, and `notes` says
   what was drawn as shapes or pictures and why (`gdocs design export --format pdf` does all of that). With `plan: true` nothing is
   drawn: `{ artboards: [{ id, name, width, height }] }` gives every artboard (or the one named) at its export size.
+  The video formats use this plan to check for animation. `gdocs design export --format gif|mp4` draws and encodes an
+  animated artboard in the app. Use `--artboard` to pick one and `--width <px>` to resize while keeping its shape.
+  GIF takes `--fps` (1 to 50, default 25) and `--matte <#hex>` (default #ffffff). MP4 uses the artboard's fps.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,
   group, instance, connector. A polygon or star is a path made from a `shape` (it takes `shape` and no `d`): 3 sides

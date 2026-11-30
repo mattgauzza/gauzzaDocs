@@ -22,8 +22,8 @@ import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
-import { LOOK_MAX, closeLook, look, rasterize } from './look'
-import { designImage, exportDesign, exportTargets, replaceDetail } from '../core/design/export'
+import { LOOK_MAX, closeLook, look, rasterize, renderVideo } from './look'
+import { designImage, exportDesign, exportTargets, replaceDetail, type ExportOptions } from '../core/design/export'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
@@ -69,12 +69,12 @@ function askWeb(wc: WebContents, channel: string, payload: Record<string, unknow
     wc.send(channel, { id, ...payload })
   })
 }
-ipcMain.handle('agent:reply', (_e, id: number, reply: { result?: unknown; error?: string }) => {
+ipcMain.handle('agent:reply', (_e, id: number, reply: { result?: unknown; error?: string; code?: string }) => {
   const p = pending.get(id)
   if (!p) return
   pending.delete(id)
   clearTimeout(p.timer)
-  if (reply.error) p.reject(new Error(reply.error))
+  if (reply.error) p.reject(Object.assign(new Error(reply.error), reply.code === undefined ? {} : { code: reply.code }))
   else p.resolve(reply.result)
 })
 
@@ -226,18 +226,30 @@ async function rpc(method: string, params: Record<string, unknown>): Promise<unk
     case 'designExport': {
       if (!fs.existsSync(file)) throw new Error(`No such file: ${file}`)
       if (kindOf(file) !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
-      const opts = {
-        format: String(params.format ?? 'png') as 'svg' | 'png' | 'pdf',
+      const opts: ExportOptions = {
+        format: String(params.format ?? 'png') as ExportOptions['format'],
         artboard: params.artboard as string | undefined,
         scale: params.scale as string | undefined,
         width: params.width as string | undefined,
         out: params.out as string | undefined,
+        fps: params.fps as string | number | undefined,
+        matte: params.matte as string | undefined,
         outlines: typeof params.outlines === 'boolean' ? params.outlines : undefined
+      }
+      let content: Promise<{ payload: FilePayload }> | undefined
+      const designContent = async () => {
+        const snapshot = isOpen(file) ? ((await askWindow('snapshot', { path: file, agent }, 30_000)) as { payload: FilePayload } | null) : null
+        return snapshot ?? work<OpenFile>('loadFile', [file])
       }
       return exportDesign(file, opts, {
         run: async op => ((await rpc('op', { ...params, op })) as { result: unknown }).result,
         rasterize: drawDesign,
-        pdf: designPdf
+        pdf: designPdf,
+        video: async (_file, options) => {
+          const { payload } = await (content ??= designContent())
+          if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
+          return renderVideo({ ...options, file: payload.file }, askWeb, lookPreload, loadLook)
+        }
       })
     }
     case 'close':

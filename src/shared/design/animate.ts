@@ -173,6 +173,10 @@ export function layerAt(l: Layer, s: number, board: Artboard): Motion {
   return motion
 }
 
+export function noAnimation(board: Artboard): string {
+  return `${board.name} has no animation. Add some with gdocs design animate, or export a PNG.`
+}
+
 export function animationLength(board: Artboard): number {
   return board.animation?.duration ?? 0
 }

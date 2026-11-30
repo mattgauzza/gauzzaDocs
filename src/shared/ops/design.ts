@@ -14,6 +14,7 @@ import { keepFonts, textFlags } from '../design/keepFonts'
 import { cleanText, num as fmt } from '../design/text'
 import { type FontSource, embeddableFace } from '../design/fonts'
 import { ICONS } from '../design/icons'
+import { noAnimation } from '../design/animate'
 import type {
   Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
   TextRun
@@ -40,7 +41,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *   read { format: "text", allArtboards? }      -> { content }: the same as plain lines (every artboard's with allArtboards)
  *   info                                        -> { artboards, layers }: how many of each
  *   icons                                       -> { icons }: the names of the icons a diagram node can show (R9)
- *   export { format?: "svg"|"png", width?, scale?, plan? } -> { svg, artboard, width, height, drawn, leftOut? }: the
+ *   export { format?: "svg"|"png"|"pdf"|"gif"|"mp4", width?, scale?, plan? } -> { svg, artboard, width, height, drawn, leftOut? }: the
  *                                                 artboard as an SVG file (no fonts embedded); width sizes the root
  *                                                 and keeps the view box. png: drawn as the editor draws it, sized to
  *                                                 the PNG's pixels (width or the artboard's, times scale 1 or 2).
@@ -437,7 +438,8 @@ function exportSize(board: Artboard, format: 'svg' | 'png', op: AgentOp): { widt
  * and -) goes before every id the drawing writes, so two drawings inlined into one page don't share ids.
  */
 function exportOp(d: Draft, op: AgentOp): unknown {
-  const format = op.format === undefined ? 'svg' : oneOf('format', op.format, ['svg', 'png', 'pdf'] as const)
+  const video = op.plan === true && (op.format === 'gif' || op.format === 'mp4')
+  const format = op.format === undefined || video ? 'svg' : oneOf('format', op.format, ['svg', 'png', 'pdf'] as const)
   // text as outlines: what the op asks, else for SVG the design's own setting (on for designs made from the logo
   // preset). A PDF embeds its fonts whenever their license allows, so it outlines everything only when asked (R27)
   const asked = op.outlines === undefined || op.outlines === null ? undefined : bool('outlines', op.outlines)
@@ -446,6 +448,7 @@ function exportOp(d: Draft, op: AgentOp): unknown {
   if (op.plan === true) {
     return {
       artboards: boards().map(b => {
+        if (video && !b.animation) throw new OpError(noAnimation(b))
         const { width, height } = format === 'pdf' ? { width: fin(b.width, 0), height: fin(b.height, 0) } : exportSize(b, format, op)
         return { id: b.id, name: b.name, width, height }
       })

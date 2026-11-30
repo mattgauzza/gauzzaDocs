@@ -23,12 +23,20 @@ export const BLEND_NOTE = 'Blend modes may be flattened by tools other than brow
 export const FONTS_NOTE = "Fonts are not embedded, so text may show in another font where its font isn't installed."
 const PNG_TO_STDOUT = "A PNG can't be printed here. Give --out a file or a folder."
 const PDF_TO_STDOUT = "A PDF can't be printed here. Give --out a file or a folder."
+const VIDEO_TO_STDOUT = {
+  gif: "A GIF can't be printed here. Give --out a file or a folder.",
+  mp4: "An MP4 can't be printed here. Give --out a file or a folder."
+}
 const several = (n: number): string => `This design has ${n} artboards. Pick one with --artboard, or give --out a folder.`
-const FORMATS = ['svg', 'png', 'pdf']
+const FORMATS = ['svg', 'png', 'pdf', 'gif', 'mp4']
 
 export interface ExportOptions {
-  /** svg or png: a file per artboard; pdf: one file, a page per artboard */
-  format: 'svg' | 'png' | 'pdf'
+  /** One file per artboard except for PDF, which has a page per artboard. */
+  format: 'svg' | 'png' | 'pdf' | 'gif' | 'mp4'
+  /** GIF only. MP4 uses the artboard's timeline fps. */
+  fps?: number | string
+  /** GIF only. Background color for blending partially transparent pixels. */
+  matte?: string
   /** One artboard, by id or name. Left out, every artboard is exported, each to its own file. */
   artboard?: string
   /** png: 1 or 2 (svg ignores it). */
@@ -53,7 +61,19 @@ export interface ExportDeps {
   rasterize?(svg: string, width: number, height: number): Promise<Uint8Array>
   /** Prints a page (HTML) to PDF bytes, in the app's window, at its CSS page sizes. Without it, PDF export refuses with RENDER_NEEDS_APP. */
   pdf?(html: string): Promise<Uint8Array>
+  /** Draws and encodes an animated artboard in the app's look window. */
+  video?(file: string, options: VideoOptions): Promise<VideoResult>
 }
+
+export interface VideoOptions {
+  format: 'gif' | 'mp4'
+  artboard: string
+  fps?: number
+  matte?: string
+  width?: number
+}
+
+export interface VideoResult { bytes: Uint8Array; notes: string[] }
 
 /** A layer the drawing left out, and the artboard it was on. */
 export interface LeftOut extends Downgrade { artboard: string }
@@ -216,9 +236,18 @@ async function writeAll(files: { to: string; data: string | Uint8Array }[], fold
 async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
   const p = path.resolve(file)
   const format = o.format
-  if (!FORMATS.includes(format)) throw new Error('The format must be svg, png or pdf.')
-  if ((format === 'png' && !deps.rasterize) || (format === 'pdf' && !deps.pdf)) throw new Error(RENDER_NEEDS_APP)
-  if (format !== 'svg' && o.out === '-') throw new Error(format === 'png' ? PNG_TO_STDOUT : PDF_TO_STDOUT)
+  if (!FORMATS.includes(format)) throw new Error('The format must be svg, png, pdf, gif or mp4.')
+  const video = format === 'gif' || format === 'mp4'
+  if ((format === 'png' && !deps.rasterize) || (format === 'pdf' && !deps.pdf) || (video && !deps.video))
+    throw new Error(RENDER_NEEDS_APP)
+  if (format !== 'svg' && o.out === '-')
+    throw new Error(video ? VIDEO_TO_STDOUT[format] : format === 'png' ? PNG_TO_STDOUT : PDF_TO_STDOUT)
+  const fps = format === 'gif' ? Number(o.fps ?? 25) : undefined
+  if (fps !== undefined && (!Number.isFinite(fps) || fps < 1 || fps > 50))
+    throw new Error('GIF frame rate must be from 1 to 50.')
+  const matte = format === 'gif' ? o.matte : undefined
+  if (matte !== undefined && !/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(matte))
+    throw new Error('GIF matte must be a color like #ffffff.')
   if (o.outlines !== undefined && typeof o.outlines !== 'boolean') throw new Error('outlines must be true or false')
   const toFolder = o.out !== undefined && o.out !== '-' && (/[\\/]$/.test(o.out) || isFolder(o.out))
   const given = {
@@ -248,7 +277,7 @@ async function planExport(file: string, o: ExportOptions, deps: ExportDeps) {
   // names are made once each, in artboard order (nameOf keeps what it has used): so are the targets. A PDF is one file,
   // named for the design (or the one artboard asked for)
   const targets = new Map((format === 'pdf' ? boards.slice(0, 1) : boards).map(a => [a.id, target(a)]))
-  return { format, given, boards, toFolder, files: [...targets.values()], target: (a: { id: string }): string => targets.get(a.id)! }
+  return { format, given, boards, toFolder, fps, matte, files: [...targets.values()], target: (a: { id: string }): string => targets.get(a.id)! }
 }
 
 /**
@@ -283,7 +312,7 @@ export async function exportTargets(file: string, o: ExportOptions, deps: Export
  * out.
  */
 export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
-  const { format, given, boards, toFolder, files, target } = await planExport(file, o, deps)
+  const { format, given, boards, toFolder, files, target, fps, matte } = await planExport(file, o, deps)
   // refuse before anything is drawn or written, naming the first file that's in the way
   if (o.overwrite === false && o.out !== '-') {
     for (const to of files) if (fs.existsSync(to)) throw new Error(`${path.basename(to)} is already there.`)
@@ -301,6 +330,13 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
   const notes = new Set<string>()
   const made: { to: string; data: string | Uint8Array }[] = []
   for (const a of boards) {
+    if (format === 'gif' || format === 'mp4') {
+      const width = o.width === undefined ? undefined : Number(o.width)
+      const { bytes, notes: videoNotes } = await deps.video!(path.resolve(file), { format, artboard: a.id, width, fps, matte })
+      for (const note of videoNotes) notes.add(note)
+      made.push({ to: target(a), data: bytes })
+      continue
+    }
     const r = (await deps.run({ op: 'export', ...given, artboard: a.id })) as Drawn
     for (const l of r.leftOut ?? []) out.leftOut.push({ artboard: r.artboard.name, ...l })
     const data = await artboardBytes(r, format, deps, notes)

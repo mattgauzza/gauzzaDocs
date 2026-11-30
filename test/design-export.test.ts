@@ -679,3 +679,62 @@ test('validateDesign keeps textAsOutlines: true and reads "true" as true', () =>
   // a design without it reads without it
   assert.ok(!('textAsOutlines' in validateDesign(raw('instagram'))))
 })
+
+test('GIF exports the animated artboard atomically at 25 fps by default', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const out = folder()
+  const p = path.join(out, 'Post.gdesign')
+  const bytes = Uint8Array.of(71, 73, 70)
+  const deps = await inMemory(file, { video: async (source, options) => {
+    assert.equal(source, p)
+    assert.equal(options.artboard, file.design.artboards[0].id)
+    assert.equal(options.fps, 25)
+    assert.equal(options.format, 'gif')
+    assert.deepEqual(fs.readdirSync(out), [])
+    return { bytes, notes: [] }
+  } })
+  const result = await exportDesign(p, { format: 'gif' }, deps)
+  assert.deepEqual(result.files, [path.join(out, 'Post.gif')])
+  assert.deepEqual(new Uint8Array(fs.readFileSync(result.files[0])), bytes)
+  assert.deepEqual(fs.readdirSync(out), ['Post.gif'])
+})
+
+test('GIF rejects an invalid fps before drawing', async () => {
+  const file = { design: newDesign('96x64'), assets: {} }
+  const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+  await assert.rejects(exportDesign(path.join(folder(), 'Post.gdesign'), { format: 'gif', fps: '60' }, deps),
+    /^Error: GIF frame rate must be from 1 to 50\.$/)
+})
+
+test('video refuses a static artboard before drawing', async () => {
+  const file = { design: newDesign('96x64'), assets: {} }
+  const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+  await assert.rejects(exportDesign(path.join(folder(), 'Post.gdesign'), { format: 'gif' }, deps),
+    new Error(file.design.artboards[0].name + ' has no animation. Add some with gdocs design animate, or export a PNG.'))
+})
+
+test('video export requires the app and a file destination', async () => {
+  const file = { design: newDesign('96x64'), assets: {} }
+  const p = path.join(folder(), 'Post.gdesign')
+  await assert.rejects(exportDesign(p, { format: 'gif' }, await inMemory(file)), new Error(RENDER_NEEDS_APP))
+  const deps = await inMemory(file, { video: async () => assert.fail('should not draw') })
+  await assert.rejects(exportDesign(p, { format: 'mp4', out: '-' }, deps),
+    new Error("An MP4 can't be printed here. Give --out a file or a folder."))
+})
+
+test('MP4 uses the artboard fps and reports the renderer notes', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2, fps: 30 })
+  const p = path.join(folder(), 'Post.gdesign')
+  const bytes = Uint8Array.of(0, 0, 0, 24)
+  const note = 'MP4 is drawn over white where the artboard has no background.'
+  const deps = await inMemory(file, { video: async (_source, options) => {
+    assert.equal(options.format, 'mp4')
+    assert.equal(options.fps, undefined)
+    assert.equal(options.width, 64)
+    return { bytes, notes: [note] }
+  } })
+  const result = await exportDesign(p, { format: 'mp4', fps: '25', width: '64' }, deps)
+  assert.deepEqual(result.files, [path.join(path.dirname(p), 'Post.mp4')])
+  assert.deepEqual(result.downgrades, [note])
+  assert.deepEqual(new Uint8Array(fs.readFileSync(result.files[0])), bytes)
+})

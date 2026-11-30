@@ -6,6 +6,8 @@ import { docId } from '../shared/docId'
 import type { Kind } from '../shared/kinds'
 import { planLook, type LookShot } from '../shared/look'
 import type { FilePayload } from '../shared/types'
+import type { VideoJob } from '../renderer/src/design/video'
+import type { VideoResult } from '../core/design/export'
 
 /**
  * `gdocs look`: lets an agent see a file the way the app shows it. A hidden offscreen window runs the same editors
@@ -54,9 +56,9 @@ function remaining(deadline: number, max = Infinity): number {
   return Math.min(max, time)
 }
 
-function untilDeadline<T>(work: Promise<T>, deadline: number): Promise<T> {
+function untilDeadline<T>(work: Promise<T>, deadline: number, error = timeoutError): Promise<T> {
   let timer: NodeJS.Timeout | undefined
-  const expiry = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(timeoutError()), Math.max(0, deadline - Date.now()))))
+  const expiry = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(error()), Math.max(0, deadline - Date.now()))))
   return Promise.race([work, expiry]).finally(() => clearTimeout(timer))
 }
 
@@ -184,4 +186,26 @@ export function rasterize(
   })
   queue = run.catch(() => undefined)
   return run
+}
+
+/** Shares the look window with screenshots and PNG export. Tear it down if a job misses its deadline. */
+export function renderVideo(job: VideoJob, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<VideoResult> {
+  const deadline = Date.now() + 600_000
+  const timedOut = () => new Error('Video export took too long. Try a smaller size or a shorter animation.')
+  const run = queue.then(async () => {
+    if (Date.now() >= deadline) throw timedOut()
+    const draw = async () => {
+      const win = await windowFor(null, preload, load)
+      if (Date.now() >= deadline) throw timedOut()
+      return await ask(win.webContents, 'design-video', { ...job }, deadline - Date.now()) as VideoResult
+    }
+    try {
+      return await untilDeadline(draw(), deadline, timedOut)
+    } finally {
+      if (Date.now() >= deadline) closeLook()
+      else idle = setTimeout(closeLook, IDLE_MS)
+    }
+  })
+  queue = run.catch(() => undefined)
+  return untilDeadline(run, deadline, timedOut)
 }
