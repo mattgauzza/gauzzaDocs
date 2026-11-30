@@ -2,6 +2,19 @@
 
 For the agent picking this up. Read this, then the plan, then go.
 
+## Final review checkpoint
+
+All 48 planned tasks are implemented. All four hands-on passes passed in both themes. Task 47's Instagram workflow passed in both themes and ran again in dark on the final fix commit. The final code commit is 3d47251. All 1,308 serial tests, TypeScript, and the production build passed. The original nine review examples passed scoped re-review. The branch remains local.
+
+The scoped re-review found three important residuals and one minor brush mismatch. Hold the merge pending disposition.
+
+- When a valid kit with 10,000 links gains a dependency, automatic refresh can block offline read, detach, Look and video. Preserve saved copies and allow corrective edits.
+- An explicit kit color or component name can resolve to a legacy local item with the same prefixed name. Resolve the explicit source while keeping the original local artwork intact.
+- Replacing the project kit can prevent placement of a component already linked to its previous kit. Resolve the saved copy on a kit ID mismatch.
+- A source path with a missing brush definition should retain its plain-stroke appearance when placed, even if the destination has a matching brush ID.
+
+The isolated test reports and screenshots are in final-acceptance/report.md and task-47-e2e/report.md under the ignored plan workspace. The branch started at d947c36 (v0.3.0).
+
 ## Codex checkpoint after manual pass D
 
 The Library, style picker, File menu and project badge are at 2de8fc5. Open designs follow the kit at 92cc099. Open kit marking explicitly saves the current edits and permanent style IDs before publishing the project marker at d377eff. Failure to save leaves the project unmarked. Both Windows themes passed the autosave-off checks.
