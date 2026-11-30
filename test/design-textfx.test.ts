@@ -348,6 +348,17 @@ test('word swap advances from the layer start and holds the last word', () => {
   assert.equal(animate.swapWord(3, 1.25, 1, 0.25), 1)
 })
 
+test('word swap advances at exact decimal hold boundaries', () => {
+  for (const [seconds, start, hold, selected] of [
+    [1.2, 1, 0.2, 1],
+    [72 / 30, 0, 0.8, 3],
+    [599.91, 599.86, 0.05, 1]
+  ]) {
+    assert.equal(animate.swapWord(4, seconds, start, hold), selected, String(seconds))
+    assert.equal(animate.swapWord(4, seconds - 1e-9, start, hold), selected - 1, String(seconds - 1e-9))
+  }
+})
+
 function wordBounds(word: Element) {
   const d = Array.from(word.getElementsByTagName('path'), path => path.getAttribute('d')!).join('')
   const box = bounds(d)!

@@ -80,7 +80,13 @@ export function unitState(fx: TextEffect, i: number, s: number, start: number, e
 
 /** Index of the word on screen, or -1 before the first word. */
 export function swapWord(count: number, s: number, start: number, hold: number): number {
-  return s < start ? -1 : Math.min(count - 1, Math.floor((s - start) / hold))
+  if (s < start || count === 0) return -1
+  const index = Math.floor((s - start) / hold)
+  if (index >= count - 1) return count - 1
+  // A decimal frame time and its hold boundary can differ by a rounding step.
+  const next = start + (index + 1) * hold
+  const tolerance = Number.EPSILON * Math.max(Math.abs(s), Math.abs(next))
+  return next - s <= tolerance ? index + 1 : index
 }
 
 interface EffectState { dx: number; dy: number; scale: number; opacity: number }
