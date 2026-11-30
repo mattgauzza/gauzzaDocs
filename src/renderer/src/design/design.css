@@ -229,3 +229,16 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-node.on, .de-node.first { fill: #1a73e8; }
 .de-node-handle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; cursor: crosshair; }
 .de-node-arm { stroke: #1a73e8; stroke-width: 1; }
+
+.de-timeline { flex: none; padding: 6px 12px 8px; background: var(--surface); border-top: 1px solid var(--line-soft); font-size: 13px; }
+.de-timeline-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.de-timeline-controls label { display: inline-flex; align-items: center; gap: 5px; }
+.de-timeline-controls input[type="number"] { width: 62px; color: var(--text); background: var(--surface); border: 1px solid var(--line-soft); border-radius: 4px; padding: 3px 4px; }
+.de-timeline-time { min-width: 84px; font-variant-numeric: tabular-nums; }
+.de-timeline-ruler { position: relative; height: 30px; margin: 4px 1px 0; border-bottom: 1px solid var(--line); cursor: ew-resize; user-select: none; touch-action: none; }
+.de-timeline-tick, .de-timeline-playhead { position: absolute; bottom: 0; pointer-events: none; }
+.de-timeline-tick { height: 5px; border-left: 1px solid var(--muted); }
+.de-timeline-tick.major { height: 10px; }
+.de-timeline-tick > span { position: absolute; bottom: 12px; margin-left: 3px; color: var(--muted); font-size: 11px; }
+.de-timeline-tick .at-end { right: 3px; }
+.de-timeline-playhead { top: 0; border-left: 2px solid var(--accent); }

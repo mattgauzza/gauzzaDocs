@@ -46,6 +46,7 @@ interface Props {
   /** How this editor draws: its own id prefix and picture URLs (RenderOptions idPrefix and imageUrl). */
   draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl'>
   boards: Drawn[]
+  time: number | null
   zoom: number
   /** Hidden until the first fit, so nothing jumps. */
   ready: boolean
@@ -292,10 +293,22 @@ export function Canvas(p: Props) {
     for (const a of design.artboards) m.set(a.id, new Map(placeAll(a.layers, a).map(x => [x.layer.id, x])))
     return m
   }, [design])
-  const previewSvg = useMemo(
-    () => (shown && !shown.aidsOnly ? designToSvg(shown.design, shown.board, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster' }) : ''),
-    [shown]
-  )
+  const previewBoard = shown && !shown.aidsOnly ? shown.board : null
+  const timeBoard = p.time === null ? null : p.sel.board
+  const renderedPreviews = useMemo(() => {
+    if (!previewBoard && !timeBoard) return null
+    const render = (id: string, design: Design, time: number | null) => {
+      try {
+        return { svg: designToSvg(design, id, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster', seconds: time ?? undefined }) }
+      } catch (e) {
+        return { svg: '', error: (e as Error).message }
+      }
+    }
+    const boards = new Map<string, { svg: string; error?: string }>()
+    if (previewBoard && shown) boards.set(previewBoard, render(previewBoard, shown.design, timeBoard === previewBoard ? p.time : null))
+    if (timeBoard && timeBoard !== previewBoard) boards.set(timeBoard, render(timeBoard, p.file.design, p.time))
+    return boards
+  }, [previewBoard, shown, timeBoard, p.time, p.draw, p.fonts, p.file])
   const placedRef = useRef(placedBy)
   placedRef.current = placedBy
   /** The layer a text session edits, as drawn now (its preview's), and where the caret can stand in it. */
@@ -1812,7 +1825,9 @@ export function Canvas(p: Props) {
       }}
       onDoubleClick={onDoubleClick}
     >
-      {p.boards.map(({ a, svg, error }) => {
+      {p.boards.map(board => {
+        const { a } = board
+        const { svg, error } = renderedPreviews?.get(a.id) ?? board
         const w = a.width * z
         const h = a.height * z
         const placed = placedBy.get(a.id)
@@ -1860,7 +1875,7 @@ export function Canvas(p: Props) {
                   className={`de-board${a.background ? '' : ' clear'}`}
                   data-artboard={a.id}
                   // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
-                  dangerouslySetInnerHTML={{ __html: shown?.board === a.id && !shown.aidsOnly ? previewSvg : svg }}
+                  dangerouslySetInnerHTML={{ __html: svg }}
                 />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>

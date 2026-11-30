@@ -28,6 +28,8 @@ import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { rasterize, thumbnailSize } from './raster'
+import { Timeline } from './TimelinePanel'
+import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
@@ -99,7 +101,7 @@ let editors = 0
 /** View > Snap to layers: on until switched off, kept for the session and shared by every open design. */
 let snapOn = true
 /** View > Rulers (off until switched on), Guides and Layout grid (on until switched off): for the session, as snapping (R25). */
-const view = { rulers: false, guides: true, grid: true }
+const view = { rulers: false, guides: true, grid: true, timeline: false }
 
 const fontKey = (r: FontRef) => `${r.family.toLowerCase()}|${r.weight}|${r.style}|${r.postscript ?? ''}`
 
@@ -155,12 +157,50 @@ export default function DesignEditor(props: EditorProps) {
   const canvas = useRef<CanvasHandle>(null)
   const root = useRef<HTMLDivElement>(null)
   const [sel, setSelState] = useState<Sel>(() => ({ board: file.design.artboards[0]?.id ?? '', ids: [], scope: null }))
+  const board = file.design.artboards.find(a => a.id === sel.board) ?? file.design.artboards[0]
+  const animation = board?.animation
+  const [time, setTime] = useState<number | null>(null)
+  const [playback, setPlayback] = useState<{ start: number; clock: number } | null>(null)
+  const previewTime = time !== null && animation ? Math.min(time, animation.duration) : null
+  const scrubTime = (next: number | null) => {
+    setPlayback(null)
+    setTime(next)
+  }
+  const togglePlayback = () => {
+    if (!animation) return
+    if (playback) {
+      setPlayback(null)
+      return
+    }
+    const start = previewTime !== null && previewTime < animation.duration ? previewTime : 0
+    setTime(start)
+    setPlayback({ start, clock: performance.now() })
+  }
+  const duration = animation?.duration
+  const loop = animation?.loop
+  useLayoutEffect(() => {
+    if (!props.active || duration === undefined) setPlayback(null)
+    if (duration === undefined) setTime(null)
+  }, [props.active, duration])
+  useLayoutEffect(() => {
+    if (!props.active || !playback || duration === undefined) return
+    const tick = (now: number) => {
+      const frame = playheadAt(playback.start, playback.clock, now, duration, !!loop)
+      setTime(frame.s)
+      if (frame.done) setPlayback(null)
+      else request = requestAnimationFrame(tick)
+    }
+    let request = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(request)
+  }, [props.active, playback, duration, loop])
+
   const [context, setContext] = useState<{ at: { x: number; y: number }; target: Sel; file: DesignFile } | null>(null)
   const pendingContext = useRef(0)
   const [contextBusy, setContextBusy] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
   const selRef = useRef(sel)
   const select = (s: Sel) => {
+    if (s.board !== selRef.current.board) scrubTime(null)
     selRef.current = s
     setSelState(s)
   }
@@ -230,7 +270,7 @@ export default function DesignEditor(props: EditorProps) {
     snapOn = !snapOn
     remenu()
   }
-  /** View > Rulers, Guides or Layout grid on or off: no design changes, so nothing is ended or undone. */
+  /** View options don't end sessions or change the design. */
   const toggleView = (k: keyof typeof view, on = !view[k]) => {
     if (view[k] === on) return
     view[k] = on
@@ -1121,6 +1161,7 @@ export default function DesignEditor(props: EditorProps) {
         const s = selRef.current
         const step = e.shiftKey ? 10 : 1
         if (key === 'escape') run = toolRef.current !== 'select' ? () => L.setTool('select') : s.ids.length || s.scope ? L.escape : null
+        else if (!e.shiftKey && key === 'k' && !e.repeat) run = L.togglePlayback
         else if (!e.shiftKey && TOOL_KEYS[key]) run = () => L.setTool(TOOL_KEYS[key])
         else if (e.shiftKey && e.code === 'KeyR') run = () => L.toggleView('rulers')
         else if (!s.ids.length) run = null
@@ -1246,7 +1287,8 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Guides', checked: view.guides, run: () => live.current.toggleView('guides') },
         { label: 'Layout grid', shortcut: 'Ctrl+Shift+4', checked: view.grid, run: () => live.current.toggleView('grid') },
         { label: '', sep: true },
-        { label: 'Snap to layers', checked: snapOn, run: toggleSnap }
+        { label: 'Snap to layers', checked: snapOn, run: toggleSnap },
+        { label: 'Timeline', checked: view.timeline, run: () => live.current.toggleView('timeline') }
       ]
     }
     return { ...m, File: ending(m.File), Edit: ending(m.Edit), Insert: ending(m.Insert), Object: ending(m.Object), Select: ending(selectItems, true) }
@@ -1254,11 +1296,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback
   }
 
   useEffect(() => {
@@ -1339,7 +1381,6 @@ export default function DesignEditor(props: EditorProps) {
   const z = zoom ?? 1
   const canUndo = past.current.length > 0
   const canRedo = future.current.length > 0
-  const board = file.design.artboards.find(a => a.id === sel.board) ?? file.design.artboards[0]
   const picked = board ? (() => {
     const out: Layer[] = []
     walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
@@ -1487,6 +1528,7 @@ export default function DesignEditor(props: EditorProps) {
                   fonts={fonts}
                   draw={draw}
                   boards={drawn.boards}
+                  time={previewTime}
                   zoom={z}
                   ready={zoom !== null}
                   pad={PAD}
@@ -1596,6 +1638,17 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
+      {board && (animation || view.timeline) && (
+        <Timeline
+          key={board.id}
+          animation={animation}
+          time={previewTime}
+          playing={!!playback}
+          onPlay={togglePlayback}
+          onTime={scrubTime}
+          onSettings={patch => void userOps(board.id, [{ op: 'timeline', ...patch }])}
+        />
+      )}
       {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} preserveFocus onClose={() => setContext(null)} />}
       {msg && (
         <div className="toast" role="status">
