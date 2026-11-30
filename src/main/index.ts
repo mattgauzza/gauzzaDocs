@@ -322,8 +322,10 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       const on = params.on !== false
       const marked = await setProjectKit(file, on, async () => {
         const op: AgentOp = { op: 'style', ids: true }
-        if (isOpen(file)) await askWindow('agent', { path: file, op, agent })
-        else await work('runOffline', [file, op, { ...asAgent(agent), summary: 'Gave styles IDs' }])
+        if (isOpen(file)) {
+          await askWindow('agent', { path: file, op, agent })
+          await askWindow('agent', { path: file, op: { op: 'save' }, agent, requireSaved: true })
+        } else await work('runOffline', [file, op, { ...asAgent(agent), summary: 'Gave styles IDs' }])
       })
       if (on && !marked) throw new Error(`Cannot read the design id from ${path.basename(file)}.`)
       const project = await work<{ path: string } | null>('projectFor', [file])

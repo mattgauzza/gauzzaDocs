@@ -416,7 +416,7 @@ export default function App() {
   const inFlight = useRef(new Map<number, Promise<void>>())
 
   // ---------- saving ----------
-  const save = useCallback(async (id: number, opts: { explicit?: boolean } = {}) => {
+  const save = useCallback(async (id: number, opts: { explicit?: boolean; requireSaved?: boolean } = {}) => {
     if (isRestoring(id)) {
       // Writing now would put the old content over the restore. An autosave just stops: typing during a restore marks
       // the tab changed outside when it ends, and the banner lets the person choose. A save someone asked for waits
@@ -433,7 +433,11 @@ export default function App() {
     if (opts.explicit) await finish(handles.current.get(id))
     const t = tabsRef.current.find(x => x.id === id)
     const h = handles.current.get(id)
-    if (!t || !h || !t.payload || t.large) return
+    if (!t || !h || !t.payload || t.large) {
+      if (opts.requireSaved) throw new Error('That file is no longer open')
+      return
+    }
+    if (t.external && opts.requireSaved) throw new Error('Changed by someone else; reload to see it')
     window.clearTimeout(saveTimers.current.get(id))
     if (t.external && !opts.explicit) return // never overwrite someone else's change without being asked
     patch(id, { saving: true, error: undefined })
@@ -453,6 +457,7 @@ export default function App() {
       if (taken) giveBack(id, taken)
       patch(id, { saving: false, error: (e as Error).message })
       say(`Could not save ${baseName(t.path)}: ${(e as Error).message}`)
+      if (opts.requireSaved) throw e
     } finally {
       if (inFlight.current.get(id) === flight) inFlight.current.delete(id)
       done()
@@ -739,7 +744,7 @@ export default function App() {
       return { ok: await close(t.id) }
     })
     // own: the app reading a design for itself (Insert > Design), which no agent does, so no one shows as reading
-    const offAgent = window.gd.serve('agent', async (req: { path: string; op: AgentOp; agent: AgentInfo; own?: boolean }) => {
+    const offAgent = window.gd.serve('agent', async (req: { path: string; op: AgentOp; agent: AgentInfo; own?: boolean; requireSaved?: boolean }) => {
       const t = tabFor(req.path)
       if (!t) throw new Error('That file is no longer open')
       lastUsed.current.set(t.id, Date.now())
@@ -756,7 +761,7 @@ export default function App() {
         window.setTimeout(() => force(n => n + 1), 8100)
       }
       if (req.op.op === 'save') {
-        await save(t.id, { explicit: true })
+        await save(t.id, { explicit: true, requireSaved: req.requireSaved })
         return { ok: true, path: t.path }
       }
       const watched = listensTo(t.path).length > 0 && !reading
