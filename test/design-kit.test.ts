@@ -8,6 +8,7 @@ import { designIdOf, findKit, kitOf, setProjectKit } from '../src/core/design/ki
 import { designZipBytes } from '../src/core/formats/design'
 import { addProject, findProject, removeProject, renameProject, touchProject } from '../src/core/projects'
 import { newDesign } from '../src/shared/design/model'
+import { applyDesignOp } from '../src/shared/ops/design'
 
 async function fixture(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gd-kit-'))
@@ -116,4 +117,44 @@ test('design id lookup reads just design.json and rejects malformed or oversized
   zip.file('design.json', JSON.stringify({ id: 'oversized', padding: ' '.repeat(64 * 1024 * 1024) }))
   await fs.writeFile(kit, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
   assert.equal(await designIdOf(kit), null)
+})
+
+
+const font = { family: 'Inter', weight: 400, style: 'normal' as const }
+const idPattern = /^[A-Za-z0-9_-]{1,64}$/
+
+test('style creation assigns permanent ids to new color and text styles', async () => {
+  const file = { design: newDesign('instagram'), assets: {} }
+  const color = await applyDesignOp(file, { op: 'style', color: 'Brand=#1a73e8' })
+  assert.ok(color.file)
+  const brand = color.file.design.styles.colors[0]
+  assert.match(brand.id ?? '', idPattern)
+  const text = await applyDesignOp(color.file, { op: 'style', text: { name: 'Heading', run: { font, size: 42 } } })
+  assert.ok(text.file)
+  const heading = text.file.design.styles.text[0]
+  assert.match(heading.id ?? '', idPattern)
+  assert.notEqual(heading.id, brand.id)
+  const edit = await applyDesignOp(text.file, { op: 'style', color: 'Brand=#aabbcc', rename: { from: 'Heading', to: 'Title' } })
+  assert.equal(edit.file?.design.styles.colors[0].id, brand.id)
+  assert.equal(edit.file?.design.styles.text[0].id, heading.id)
+})
+
+test('style ids backfills legacy styles as one undo step and then makes no change', async () => {
+  const design = newDesign('instagram')
+  design.styles = {
+    colors: [{ id: 'stable', name: 'Brand', color: '#1a73e8' }, { name: 'Accent', color: '#aa3355' }],
+    text: [{ name: 'Body', run: { font, size: 18 } }]
+  }
+  const file = { design, assets: {} }
+  const filled = await applyDesignOp(file, { op: 'style', ids: true })
+  assert.ok(filled.file)
+  assert.equal(filled.summary, 'gave styles ids')
+  const { colors, text } = filled.file.design.styles
+  assert.equal(colors[0].id, 'stable')
+  assert.match(colors[1].id ?? '', idPattern)
+  assert.match(text[0].id ?? '', idPattern)
+  assert.equal(new Set([...colors, ...text].map(s => s.id)).size, 3)
+  assert.equal(file.design.styles.colors[1].id, undefined)
+  assert.equal(file.design.styles.text[0].id, undefined)
+  assert.equal((await applyDesignOp(filled.file, { op: 'style', ids: true })).file, undefined)
 })

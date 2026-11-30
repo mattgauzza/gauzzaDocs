@@ -274,7 +274,7 @@ test('validateDesign keeps what a later release wrote: it round-trips through re
   // know on a layer, a run, a paint, an override, the artboard and the design itself
   const d: any = JSON.parse(JSON.stringify(newDesign('instagram')))
   d.future = { x: 1 }
-  d.kit = { kitId: 'brand', items: [{ itemId: 'logo', name: 'Logo', copy: { layers: [1, 2] }, later: true }] }
+  d.kit = { kitId: 'brand', items: [{ itemId: 'logo', name: 'Logo', kind: 'component', local: 'comp', copy: { layers: [1, 2] }, later: true }] }
   d.thumbnailStale = true
   d.components = [{ id: 'comp', name: 'Card', future: 'c', root: { ...base, id: 'croot', name: 'Card', type: 'group', children: [{ ...base, id: 'ct', name: 'Label', type: 'text', mode: 'box', align: 'left', valign: 'top', runs: [{ text: 'x', font, size: 12 }] }] } }]
   const board = d.artboards[0]
@@ -858,7 +858,8 @@ const NEW_KEYS: [kind: string, key: string][] = [
   ['diagram', 'iconComponent'],
   ['group', 'maskMode'],
   ['group', 'maskInvert'],
-  ['timing', 'inLength'], ['timing', 'outLength'], ['timing', 'tracks'], ['timing', 'text']
+  ['timing', 'inLength'], ['timing', 'outLength'], ['timing', 'tracks'], ['timing', 'text'],
+  ['colorStyle', 'id'], ['textStyle', 'id'], ['kit', 'items']
 ]
 
 test('new keys are ones 0.2.0 keeps', () => {
@@ -1289,6 +1290,59 @@ test('animation timing round-trips through the current and 0.2.0 key lists', asy
   const notes: string[] = []
   assert.deepEqual(validateDesign(legacy, notes), design)
   assert.deepEqual(notes, [])
+})
+
+test('brand kit links and permanent style ids survive current and 0.2.0 readers', async () => {
+  const design: Design = newDesign('instagram')
+  design.components = [{ id: 'copy', name: 'kit/Card', root: { ...base, id: 'root', name: 'Card', type: 'group', children: [rect('localRect', 'Box')] } }]
+  design.styles = {
+    colors: [{ id: 'color1', name: 'kit/Brand', color: '#1a73e8' }],
+    text: [{ id: 'text1', name: 'Heading', run: { font, size: 42 } }]
+  }
+  design.kit = { kitId: 'brand', items: [
+    { kind: 'color', itemId: 'Brand Color', name: 'Brand' },
+    { kind: 'component', itemId: 'card1', name: 'Card', local: 'copy', ids: { rect: 'localRect' } }
+  ] }
+  const read = await readDesignZip(await designZipBytes({ design, assets: {} }))
+  assert.deepEqual(read.design, design)
+  assert.equal(read.notes, undefined)
+  const legacy = JSON.parse(JSON.stringify(legacyValidator()(read.design)))
+  const notes: string[] = []
+  assert.deepEqual(validateDesign(legacy, notes), design)
+  assert.deepEqual(notes, [])
+})
+
+test('reading drops malformed kit items and invalid or duplicate style ids with notes', () => {
+  const input = {
+    ...newDesign('instagram'),
+    styles: {
+      colors: [{ id: 'first', name: 'Brand', color: '#1a73e8' }, { id: 'bad id', name: 'Accent', color: '#aa3355' }],
+      text: [{ id: 'first', name: 'Body', run: { font, size: 18 } }]
+    },
+    kit: { kitId: 'brand', items: [
+      { kind: 'font', itemId: 'heading', name: 'Heading' },
+      { kind: 'color', itemId: 42, name: 'Accent' },
+      { kind: 'color', itemId: 'missing-name' },
+      { kind: 'component', itemId: 'card1', name: 'Card', local: 'missing' },
+      { kind: 'color', itemId: 'Brand', name: 'Brand', ids: { good: 'layer1', bad: 'not an id', number: 42 } }
+    ] }
+  }
+  const notes: string[] = []
+  const design = validateDesign(input, notes)
+  assert.deepEqual(design.kit?.items, [{ kind: 'color', itemId: 'Brand', name: 'Brand', ids: { good: 'layer1' } }])
+  assert.deepEqual(design.styles.colors.map(s => s.id), ['first', undefined])
+  assert.equal(design.styles.text[0].id, undefined)
+  assert.match(notes.join('\n'), /brand kit item.*dropped/)
+  assert.match(notes.join('\n'), /style id.*not valid.*dropped/)
+  assert.match(notes.join('\n'), /duplicate style id.*dropped/)
+})
+
+test('reading caps the brand kit at 10,000 items', () => {
+  const notes: string[] = []
+  const items = Array.from({ length: 10_001 }, (_, i) => ({ kind: 'color', itemId: `color${i}`, name: `Color ${i}` }))
+  const design = validateDesign({ ...newDesign('instagram'), kit: { kitId: 'brand', items } }, notes)
+  assert.deepEqual(design.kit?.items, items.slice(0, 10_000))
+  assert.match(notes.join('\n'), /10,000/)
 })
 
 test('reading repairs invalid animation timing and the set op refuses those values', async () => {

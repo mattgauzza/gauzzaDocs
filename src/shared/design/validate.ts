@@ -541,9 +541,10 @@ const KNOWN: Record<string, Set<string>> = {
   // a part's layer is checked only when it's text (a reference to follow); otherwise it's kept like an unknown field
   diagramPart: keys('layer'),
   styles: keys('colors text'),
-  colorStyle: keys('name color'),
-  textStyle: keys('name run'),
-  kit: keys('kitId')
+  colorStyle: keys('name color id'),
+  textStyle: keys('name run id'),
+  kit: keys('kitId items'),
+  kitItem: keys('itemId name kind local ids')
 }
 const NONE = new Set<string>()
 
@@ -1406,18 +1407,71 @@ function styles(v: unknown, r: Reader): Obj {
     return { colors: [], text: [] }
   }
   const out = kept(v, 'styles', r)
+  const seenIds = new Set<string>()
+  const checkId = (style: Obj): Obj => {
+    const id = style.id
+    if (id === undefined) return style
+    if (typeof id !== 'string' || !ID.test(id)) r.note('a style id that was not valid (dropped)')
+    else if (seenIds.has(id)) r.note('a duplicate style id (dropped)')
+    else {
+      seenIds.add(id)
+      return style
+    }
+    delete style.id
+    return style
+  }
   const colors: Obj[] = []
   for (const c of Array.isArray(v.colors) ? v.colors : []) {
-    if (isObj(c) && typeof c.name === 'string' && isColor(c.color)) colors.push({ ...kept(c, 'colorStyle', r), name: r.name(c.name, ''), color: c.color })
+    if (isObj(c) && typeof c.name === 'string' && isColor(c.color)) colors.push(checkId({ ...kept(c, 'colorStyle', r), name: r.name(c.name, ''), color: c.color }))
     else r.note('a color style that was not well formed (dropped)')
   }
   const text: Obj[] = []
   for (const t of Array.isArray(v.text) ? v.text : []) {
-    if (isObj(t) && typeof t.name === 'string' && isObj(t.run)) text.push({ ...kept(t, 'textStyle', r), name: r.name(t.name, ''), run: runStyle(t.run, r, 'styleRun') })
+    if (isObj(t) && typeof t.name === 'string' && isObj(t.run)) text.push(checkId({ ...kept(t, 'textStyle', r), name: r.name(t.name, ''), run: runStyle(t.run, r, 'styleRun') }))
     else r.note('a text style that was not well formed (dropped)')
   }
   out.colors = colors
   out.text = text
+  return out
+}
+
+function readKit(v: unknown, r: Reader): Obj | undefined {
+  if (!isObj(v) || typeof v.kitId !== 'string' || !Array.isArray(v.items)) {
+    r.note('a brand kit link that was not well formed (dropped)')
+    return undefined
+  }
+  const maxItems = 10_000
+  if (v.items.length > maxItems) r.note('brand kit items beyond 10,000 (dropped)')
+  const out = kept(v, 'kit', r)
+  const items: Obj[] = []
+  for (const item of v.items.slice(0, maxItems)) {
+    if (!isObj(item) || typeof item.itemId !== 'string' || typeof item.name !== 'string' ||
+        (item.kind !== 'color' && item.kind !== 'component')) {
+      r.note('a brand kit item that was not well formed (dropped)')
+      continue
+    }
+    const local = typeof item.local === 'string' ? follow(r.componentIds, item.local) : undefined
+    if (item.kind === 'component' && local === undefined) {
+      r.note('a brand kit item with no matching local component (dropped)')
+      continue
+    }
+    const link = kept(item, 'kitItem', r)
+    if (item.kind === 'component') link.local = local
+    else r.optText(link, 'local', MAX_ID)
+    if (isObj(item.ids)) {
+      const ids: [string, string][] = []
+      for (const [from, to] of Object.entries(item.ids)) {
+        if (from !== '__proto__' && typeof to === 'string' && ID.test(to)) ids.push([from, to])
+        else r.note('a brand kit layer id mapping that was not valid (dropped)')
+      }
+      link.ids = Object.fromEntries(ids)
+    } else if (item.ids !== undefined) {
+      r.note('brand kit layer id mappings that were not an object (dropped)')
+      delete link.ids
+    }
+    items.push(link)
+  }
+  out.items = items
   return out
 }
 
@@ -1759,16 +1813,9 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
   design.styles = styles(raw.styles, r)
   readBrushes(design, r)
   if (design.kit !== undefined) {
-    const k = design.kit
-    // its items are a later release's data, kept like any unknown field (so within the same bounds); a kit whose items
-    // can't be kept is dropped whole
-    const out = isObj(k) && typeof k.kitId === 'string' && Array.isArray(k.items) && k.items.every(isObj) ? kept(k, 'kit', r) : null
-    if (out && Array.isArray(out.items)) design.kit = out
-    else if (out) delete design.kit
-    else {
-      r.note('a brand kit link that was not well formed (dropped)')
-      delete design.kit
-    }
+    const kit = readKit(design.kit, r)
+    if (kit) design.kit = kit
+    else delete design.kit
   }
   if (design.thumbnailStale !== undefined) r.optBool(design, 'thumbnailStale')
   r.optBool(design, 'textAsOutlines')

@@ -288,6 +288,9 @@ function takenIds(design: Design): Set<string> {
     ids.add(c.id)
     if (c.root) walk([c.root], l => ids.add(l.id))
   }
+  for (const s of [...(design.styles?.colors ?? []), ...(design.styles?.text ?? [])]) {
+    if (s.id !== undefined) ids.add(s.id)
+  }
   return ids
 }
 
@@ -1489,8 +1492,8 @@ function styleOp(d: Draft, op: AgentOp): unknown {
   const styles = (d.design.styles ??= { colors: [], text: [] })
   styles.colors ??= []
   styles.text ??= []
-  if (op.color === undefined && op.text === undefined && op.remove === undefined && op.rename === undefined) {
-    throw new OpError('"style" needs color, text, remove or rename')
+  if (op.color === undefined && op.text === undefined && op.remove === undefined && op.rename === undefined && op.ids !== true) {
+    throw new OpError('"style" needs color, text, remove, rename or ids: true')
   }
   if (op.rename !== undefined) {
     const r = (op.rename ?? {}) as Record<string, unknown>
@@ -1523,7 +1526,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (!color) throw new OpError('A color style needs a color like #rrggbb')
     const had = styles.colors.find(c => c.name === name)
     if (had) had.color = color
-    else styles.colors.push({ name, color })
+    else styles.colors.push({ id: newId(d.taken), name, color })
     d.changes.push({ verb: `${had ? 'changed' : 'added'} style ${named(name)}`, names: [] })
   }
   if (op.text !== undefined) {
@@ -1540,7 +1543,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (r.lineHeight !== undefined) run.lineHeight = Math.min(MAX_SIZE, number('lineHeight', r.lineHeight, 0))
     const had = styles.text.find(s => s.name === name)
     if (had) had.run = run
-    else styles.text.push({ name, run })
+    else styles.text.push({ id: newId(d.taken), name, run })
     d.changes.push({ verb: `${had ? 'changed' : 'added'} style ${named(name)}`, names: [] })
   }
   if (op.remove !== undefined) {
@@ -1554,6 +1557,13 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     styles.colors = styles.colors.filter(c => c.name !== name)
     styles.text = styles.text.filter(s => s.name !== name)
     d.changes.push({ verb: `removed style ${named(name)}`, names: [] })
+  }
+  if (op.ids === true) {
+    const missing = [...styles.colors, ...styles.text].filter(s => s.id === undefined)
+    if (missing.length) {
+      for (const s of missing) s.id = newId(d.taken)
+      d.changes.push({ verb: 'gave styles ids', names: [] })
+    }
   }
   return { colors: styles.colors.map(c => c.name), text: styles.text.map(s => s.name) }
 }

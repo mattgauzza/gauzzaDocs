@@ -83,7 +83,17 @@ export interface End { layer: string; side?: 'auto' | 'top' | 'right' | 'bottom'
 /** What an instance changes on one of its component's layers. `d` is a path layer's data (a diagram node's icon, R9). */
 export interface Override { text?: string; fill?: Paint; stroke?: Paint; visible?: boolean; asset?: string; d?: string }
 export interface Component { id: string; name: string; root: Layer & { type: 'group' } }
-export interface Styles { colors: { name: string; color: string }[]; text: { name: string; run: Omit<TextRun, 'text'> }[] }
+export interface Styles {
+  colors: { id?: string; name: string; color: string }[]
+  text: { id?: string; name: string; run: Omit<TextRun, 'text'> }[]
+}
+export interface KitItem {
+  itemId: string
+  name: string
+  kind: 'color' | 'component'
+  local?: string
+  ids?: Record<string, string>
+}
 export interface Diagram {
   name: string; direction: 'right' | 'down' | 'left' | 'up'; spacing: number; nodeComponent: string
   /** the component its nodes with an icon draw (Ruling 29), while it has any: a key 0.2.0 keeps as unknown */
@@ -109,8 +119,9 @@ export interface Artboard {
 }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
+  kit?: { kitId: string; items: KitItem[] }
   brushes?: BrushDef[]
-  kit?: { kitId: string; items: { itemId: string; name: string; copy: unknown }[] }; thumbnailStale?: boolean
+  thumbnailStale?: boolean
   /**
    * SVG exports draw text as outlines unless asked for live text (inserts into documents always do, and a PDF embeds
    * its fonts either way): designs made from the logo preset start with it on, and op `settings` changes it. A key
