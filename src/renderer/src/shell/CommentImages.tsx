@@ -92,32 +92,48 @@ export function CommentDraftImages({ draft }: { draft: ReturnType<typeof useComm
 }
 
 function SavedImage({ path, id, index }: { path: string; id: string; index: number }) {
+  const slot = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useState('')
   const [missing, setMissing] = useState(false)
   useEffect(() => {
+    const element = slot.current
+    if (!element) return
     let current = true
+    let reading = false
     let objectUrl: string | undefined
-    api.commentImage(path, id).then(({ type, bytes }) => {
-      if (!current) return
-      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }))
-      setUrl(objectUrl)
-    }).catch(() => {
-      if (current) setMissing(true)
-    })
+    const observer = new IntersectionObserver(entries => {
+      if (!current || reading || !entries.some(entry => entry.isIntersecting)) return
+      reading = true
+      observer.disconnect()
+      api.commentImage(path, id).then(({ type, bytes }) => {
+        if (!current) return
+        objectUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }))
+        setUrl(objectUrl)
+      }).catch(() => {
+        if (current) setMissing(true)
+      })
+    }, { root: element.closest('.cm-list'), rootMargin: '160px 0px' })
+    observer.observe(element)
     return () => {
       current = false
+      observer.disconnect()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [path, id])
-  return missing ? <span className="small muted">Screenshot unavailable</span> :
-    url ? <img src={url} alt={`Screenshot ${index + 1}`} onError={() => setMissing(true)} /> : null
+  return (
+    <div ref={slot}>
+      {missing ? <span className="small muted">Screenshot unavailable</span> :
+        url ? <img src={url} alt={`Screenshot ${index + 1}`} onError={() => setMissing(true)} /> :
+          <div className="cm-image-placeholder" aria-hidden="true" />}
+    </div>
+  )
 }
 
 export function CommentImages({ path, images }: { path: string; images?: CommentImage[] }) {
   if (!images?.length) return null
   return (
     <div className="cm-images">
-      {images.map((image, index) => <SavedImage key={image.id} path={path} id={image.id} index={index} />)}
+      {images.map((image, index) => <SavedImage key={`${path}:${image.id}`} path={path} id={image.id} index={index} />)}
     </div>
   )
 }
