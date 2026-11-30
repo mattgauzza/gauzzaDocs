@@ -1,4 +1,4 @@
-import type { Artboard, Keyframe, Layer, Timing, TrackProp } from '../../../shared/design/types'
+import type { Artboard, Keyframe, Layer, LayerEffect, TextEffect, Timing, TrackProp } from '../../../shared/design/types'
 import { layerRows } from './layerRows'
 
 const MAJOR_TICK_PX = 60
@@ -64,6 +64,15 @@ export function barDrag(timing: Timing | undefined, part: BarPart, ds: number, d
 
 export const KEY_LABELS: Record<TrackProp, string> = {
   x: 'Move x', y: 'Move y', scale: 'Scale', rotation: 'Turn', opacity: 'Opacity', fill: 'Color'
+}
+
+export const EFFECT_LABELS: Record<LayerEffect, string> = {
+  fade: 'Fade', rise: 'Rise', drop: 'Drop', 'slide-left': 'Slide in from the left',
+  'slide-right': 'Slide in from the right', pop: 'Pop'
+}
+
+export const TEXT_EFFECT_LABELS: Record<TextEffect['effect'], string> = {
+  typewriter: 'Type in', fade: 'Fade', rise: 'Rise', pop: 'Pop', 'word-swap': 'Word swap'
 }
 
 export interface KeyMark { prop: TrackProp; at: number }

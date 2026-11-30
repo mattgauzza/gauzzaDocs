@@ -12,7 +12,7 @@ import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, ima
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
-import { applyAnimate } from '../../../shared/ops/designAnimate'
+import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
@@ -544,6 +544,18 @@ export default function DesignEditor(props: EditorProps) {
     const [, ops] = args
     if (typeof ops !== 'function' && !ops.length) return Promise.resolve(null)
     return enqueue(() => applyUserOps(...args))
+  }
+  const animateLayers = (ids: string[], build: (layer: Layer) => AnimatePatch | null) => {
+    if (!board) return
+    void userOps(board.id, current => {
+      const artboard = current.design.artboards.find(a => a.id === board.id)
+      if (!artboard) return []
+      return ids.flatMap(id => {
+        const { list, index } = locate(artboard, id)
+        const patch = build(list[index])
+        return patch ? [{ op: 'animate', layers: [id], ...patch }] : []
+      })
+    })
   }
 
   // ---------- the selection and what it can do ----------
@@ -1573,17 +1585,11 @@ export default function DesignEditor(props: EditorProps) {
           </div>
         </div>
         <Props
+          onAnimate={board ? animateLayers : undefined}
           keyframes={board && (animation || view.timeline) ? {
             time: previewTime ?? 0,
             duration: animation?.duration ?? 3,
-            fps: animation?.fps ?? 30,
-            onAnimate: (id, build) => void userOps(board.id, current => {
-              const artboard = current.design.artboards.find(a => a.id === board.id)
-              if (!artboard) return []
-              const { list, index } = locate(artboard, id)
-              const patch = build(list[index])
-              return patch ? [{ op: 'animate', layers: [id], ...patch }] : []
-            })
+            fps: animation?.fps ?? 30
           } : undefined}
           design={file.design}
           layers={picked}

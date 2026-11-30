@@ -270,3 +270,5 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-timeline-key[aria-pressed="true"] .de-keyframe-icon { background: currentColor; }
 .de-keyframe-add { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .de-keyframe-add .tb { display: grid; place-items: center; width: 26px; min-width: 26px; padding: 0; }
+.de-animation .de-num:has(> i) input { padding-right: 20px; }
+.de-animation-text { padding-top: 8px; border-top: 1px solid var(--line-soft); }

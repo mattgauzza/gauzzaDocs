@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { barDrag, keyHere, keyMarks, playheadAt, snapTime, timelineRows, timeScale } from '../src/renderer/src/design/timeline'
+import { barDrag, EFFECT_LABELS, keyHere, keyMarks, playheadAt, snapTime, TEXT_EFFECT_LABELS, timelineRows, timeScale } from '../src/renderer/src/design/timeline'
 import type { Artboard, Layer } from '../src/shared/design/types'
 
 const rect = (id: string): Layer => ({
@@ -81,4 +81,17 @@ test('the nearest keyframe on the requested track is found within half a frame a
   assert.equal(keyHere(layer, 'opacity', 1.012), second)
   assert.equal(keyHere(layer, 'opacity', 1.05), null)
   assert.equal(keyHere(layer, 'x', 1), null)
+})
+
+test('every layer and text animation effect has its picker label', () => {
+  assert.deepEqual(EFFECT_LABELS, {
+    fade: 'Fade', rise: 'Rise', drop: 'Drop', 'slide-left': 'Slide in from the left',
+    'slide-right': 'Slide in from the right', pop: 'Pop'
+  })
+  assert.deepEqual(TEXT_EFFECT_LABELS, {
+    typewriter: 'Type in', fade: 'Fade', rise: 'Rise', pop: 'Pop', 'word-swap': 'Word swap'
+  })
+  for (const label of [...Object.values(EFFECT_LABELS), ...Object.values(TEXT_EFFECT_LABELS)]) {
+    assert.doesNotMatch(label, /[—–]|(^| )-( |$)/)
+  }
 })

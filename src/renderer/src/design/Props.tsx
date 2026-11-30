@@ -5,20 +5,20 @@ import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
-import type { BrushDef, Design, Ease, Keyframe, Layer, Override, Paint, Shadow, TextRun, TrackProp } from '../../../shared/design/types'
+import type { BrushDef, Design, Ease, Keyframe, Layer, LayerEffect, Override, Paint, Shadow, TextEffect, TextRun, TrackProp } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
 import { isColor, MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
 import { TRACK_PROPS, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
-import type { BrushChoice } from './layerRows'
+import { sharedValue, type BrushChoice } from './layerRows'
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
 import { type Toggle, rangeState } from './textEdit'
 import { TEXT_STYLE_ATTR } from './textSession'
-import { keyHere, KEY_LABELS, secondsLabel, snapTime } from './timeline'
+import { EFFECT_LABELS, keyHere, KEY_LABELS, secondsLabel, snapTime, TEXT_EFFECT_LABELS } from './timeline'
 import { PENCIL_SMOOTHING, type PencilSettings } from './tools'
 
 /** "color-dodge" as "Color dodge". */
@@ -409,7 +409,8 @@ interface Props {
   onAlignTo?(to: 'selection' | 'artboard'): void
   /** Spaces three or more selected layers evenly across (x) or down (y). */
   onDistribute?(axis: 'x' | 'y'): void
-  keyframes?: { time: number; fps: number; duration: number; onAnimate(id: string, build: (layer: Layer) => AnimatePatch | null): void }
+  onAnimate?(ids: string[], build: (layer: Layer) => AnimatePatch | null): void
+  keyframes?: { time: number; fps: number; duration: number }
   /** Shown below the layer's properties (the library of styles and components). */
   children?: React.ReactNode
 }
@@ -418,11 +419,13 @@ const EASE_OPTIONS: [Ease, string][] = [
   ['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['in-out', 'Ease in and out'], ['step', 'Step']
 ]
 
-function Keyframes({ design, layer, controls }: { design: Design; layer: Layer; controls: NonNullable<Props['keyframes']> }) {
-  const { time, duration, fps, onAnimate } = controls
+function Keyframes({ design, layer, controls, onAnimate }: {
+  design: Design; layer: Layer; controls: NonNullable<Props['keyframes']>; onAnimate: NonNullable<Props['onAnimate']>
+}) {
+  const { time, duration, fps } = controls
   const at = Math.min(duration, snapTime(time, fps))
   const edit = (prop: TrackProp, at: number, change: Partial<Pick<Keyframe, 'value' | 'ease'>>) => {
-    onAnimate(layer.id, current => {
+    onAnimate([layer.id], current => {
       const key = current.timing?.tracks?.find(track => track.prop === prop)?.keys.find(key => key.at === at)
       return key ? { keys: [{ ...key, prop, ...change }] } : null
     })
@@ -434,7 +437,7 @@ function Keyframes({ design, layer, controls }: { design: Design; layer: Layer; 
       {props.map(prop => {
         const label = KEY_LABELS[prop]
         const key = keyHere(layer, prop, time, fps)
-        const add = () => onAnimate(layer.id, current => {
+        const add = () => onAnimate([layer.id], current => {
           if (keyHere(current, prop, time, fps)) return null
           const track = current.timing?.tracks?.find(track => track.prop === prop)
           const rest = prop === 'fill' ? colorOf(design, current.fill) ?? '#000000' : Number(prop === 'opacity' || prop === 'scale')
@@ -468,6 +471,99 @@ function Keyframes({ design, layer, controls }: { design: Design; layer: Layer; 
       })}
     </section>
   )
+}
+
+const EFFECTS = Object.entries(EFFECT_LABELS)
+const TEXT_EFFECTS = Object.entries(TEXT_EFFECT_LABELS)
+const TEXT_UNITS: [string, string][] = [['word', 'Word'], ['letter', 'Letter'], ['line', 'Line']]
+const TEXT_STAGGER = { word: 0.12, letter: 0.05, line: 0.25 }
+
+function effectOptions(mixed: boolean, options: [string, string][]): [string, string][] {
+  return [...(mixed ? [['mixed', 'Mixed'] as [string, string]] : []), ['none', 'None'], ...options]
+}
+
+function TimingBound({ label, value, onCommit }: { label: string; value: number | 'mixed' | null; onCommit(value: number | null): void }) {
+  return (
+    <label className="de-num">
+      <span>{label}</span>
+      <Field label={label} value={typeof value === 'number' ? fmt(value) : value === 'mixed' ? 'Mixed' : ''}
+        onCommit={input => {
+          const text = input.trim()
+          const next = text ? Number(text) : null
+          if (next === null || Number.isFinite(next)) onCommit(next)
+        }} />
+      <i>s</i>
+    </label>
+  )
+}
+
+function AnimationSettings({ layers, onAnimate }: { layers: Layer[]; onAnimate: NonNullable<Props['onAnimate']> }) {
+  const set = (patch: AnimatePatch) => onAnimate(layers.map(layer => layer.id), () => patch)
+  const effectChoices = layers.some(layer => layer.type === 'connector') ? EFFECTS.filter(([id]) => id === 'fade') : EFFECTS
+  const textIds = layers.filter(layer => layer.type === 'text').map(layer => layer.id)
+  const textEffect = sharedValue(layers, layer => layer.timing?.text?.effect ?? 'none') ?? 'none'
+  const by = sharedValue(layers, layer => layer.timing?.text?.by ?? 'word') ?? 'word'
+  const editText = (patch: Partial<TextEffect>) => onAnimate(textIds, layer => {
+    const text = layer.timing?.text
+    return text ? { text: { ...text, ...patch } } : null
+  })
+  const pickText = (effect: TextEffect['effect'] | 'none') => onAnimate(textIds, layer => ({
+    text: effect === 'none' ? 'none' : { by: 'word', ...layer.timing?.text, effect }
+  }))
+  return (
+    <section className="de-animation" aria-label="Animation">
+      <h4>Animation</h4>
+      <div className="de-grid">
+        <TimingBound label="Start" value={sharedValue(layers, layer => layer.timing?.start ?? null)} onCommit={start => set({ start })} />
+        <TimingBound label="End" value={sharedValue(layers, layer => layer.timing?.end ?? null)} onCommit={end => set({ end })} />
+      </div>
+      {(['in', 'out'] as const).map(side => {
+        const label = side === 'in' ? 'Entrance' : 'Exit'
+        const lengthKey = side === 'in' ? 'inLength' : 'outLength'
+        const current = sharedValue(layers, layer => {
+          const given = layer.timing?.[side]
+          return given && Object.hasOwn(EFFECT_LABELS, given) ? given : 'none'
+        }) ?? 'none'
+        const effect = current === 'none' || effectChoices.some(([id]) => id === current) ? current : 'mixed'
+        const length = sharedValue(layers, layer => layer.timing?.[lengthKey] ?? 0.5)
+        return (
+          <div className="de-grid" key={side} role="group" aria-label={label}>
+            <Choice label={label} title={label} value={effect} options={effectOptions(effect === 'mixed', effectChoices)}
+              onPick={value => { if (value !== 'mixed') set({ [side]: value as LayerEffect | 'none' }) }} />
+            <Num label="Length" name={`${label} length`} value={length === 'mixed' ? null : length} suffix="s" disabled={effect === 'none'}
+              onCommit={value => set({ [lengthKey]: value })} />
+          </div>
+        )
+      })}
+      {textIds.length === layers.length && (
+        <div className="de-grid de-animation-text">
+          <Choice label="Text effect" title="Text effect" value={textEffect} options={effectOptions(textEffect === 'mixed', TEXT_EFFECTS)}
+            onPick={value => { if (value !== 'mixed') pickText(value as TextEffect['effect'] | 'none') }} />
+          {textEffect !== 'none' && textEffect !== 'mixed' && (
+            <>
+              {textEffect !== 'word-swap' && (
+                <Choice label="By" title="Text effect unit" value={by}
+                  options={by === 'mixed' ? [['mixed', 'Mixed'], ...TEXT_UNITS] : TEXT_UNITS}
+                  onPick={value => { if (value !== 'mixed') editText({ by: value as TextEffect['by'] }) }} />
+              )}
+              <Num label="Stagger" value={sharedNumber(layers, layer => layer.timing?.text?.stagger ?? TEXT_STAGGER[layer.timing?.text?.by ?? 'word'])}
+                suffix="s" onCommit={stagger => editText({ stagger })} />
+              <Num label="Length" name="Text effect length" value={sharedNumber(layers, layer => layer.timing?.text?.length ?? 0.4)}
+                suffix="s" onCommit={length => editText({ length })} />
+              {textEffect === 'word-swap' && (
+                <Num label="Hold" value={sharedNumber(layers, layer => layer.timing?.text?.hold ?? 0.8)} suffix="s" onCommit={hold => editText({ hold })} />
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function sharedNumber(layers: Layer[], read: (layer: Layer) => number): number | null {
+  const value = sharedValue(layers, read)
+  return value === 'mixed' ? null : value
 }
 
 export type AlignEdge = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom'
@@ -568,7 +664,8 @@ export function Props(p: Props) {
           </section>
         )}
         {l && <LayerProps key={l.id} design={p.design} brushes={p.brushes} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
-        {l && p.keyframes && <Keyframes key={l.id} design={p.design} layer={l} controls={p.keyframes} />}
+        {p.layers.length > 0 && p.onAnimate && <AnimationSettings key={`animation:${JSON.stringify(p.layers.map(layer => layer.id))}`} layers={p.layers} onAnimate={p.onAnimate} />}
+        {l && p.keyframes && p.onAnimate && <Keyframes key={`keyframes:${l.id}`} design={p.design} layer={l} controls={p.keyframes} onAnimate={p.onAnimate} />}
         {l?.type === 'group' && l.clip && (
           <section>
             <h4>Mask</h4>
