@@ -15,6 +15,8 @@ import { CAPS, JOINS, MAX_DASH, MAX_SHAPE_COUNT, SHAPE_KINDS, MAX_NAME, MAX_POIN
 import type { AgentOp } from '../types'
 import { OpError, type OpServices } from './types'
 
+export { renameStyleRefs } from '../design/model'
+
 // The design ops' working parts: finding layers on an artboard, moving and resizing them (with what they hold), and
 // reading and writing their properties from what an agent or the editor sends.
 

@@ -7,9 +7,11 @@ import JSZip from 'jszip'
 import { designIdOf, findKit, kitOf, setProjectKit } from '../src/core/design/kitStore'
 import { designZipBytes } from '../src/core/formats/design'
 import { addProject, findProject, removeProject, renameProject, touchProject } from '../src/core/projects'
-import { linkColor, linkComponent, type KitSource } from '../src/shared/design/kit'
+import { fontsFor } from '../src/shared/design/fonts'
+import { detachKitItem, KIT_NOT_FOUND, linkColor, linkComponent, refreshKit, type KitSource } from '../src/shared/design/kit'
 import { newDesign } from '../src/shared/design/model'
-import type { Component, DesignFile, Layer } from '../src/shared/design/types'
+import { designToSvg } from '../src/shared/design/render'
+import type { Component, DesignFile, Layer, Paint } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
 
 async function fixture(t: TestContext) {
@@ -270,4 +272,145 @@ test('kit linking reports missing components and colors', () => {
   const kit = brandKit()
   assert.throws(() => linkColor(blank(), kit, 'Missing'), /The brand kit has no color named Missing\./)
   assert.throws(() => linkComponent(blank(), kit, 'Missing'), /The brand kit has no component named Missing\./)
+})
+
+const style = (ref: string): Paint => ({ type: 'style', ref })
+
+test('refreshing a kit color changes the rendered fill and then leaves the design unchanged', async () => {
+  const kit = brandKit()
+  const initial = linkColor(blank(), kit, 'Brand').file
+  const board = initial.design.artboards[0]
+  board.layers.push({ ...layer, type: 'rect', id: 'poster-box', name: 'Box', fill: style('kit/Brand') })
+  kit.design.styles.colors[0].color = '#ff0000'
+  const refreshed = refreshKit(initial, kit)
+  assert.ok(refreshed.changed)
+  assert.deepEqual(refreshed.notes, [])
+  const fallback = await fs.readFile('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf')
+  const fonts = await fontsFor(refreshed.file.design, {}, async () => fallback, fallback)
+  const svg = designToSvg(refreshed.file.design, board.id, { fonts, assets: refreshed.file.assets, mode: 'export' })
+  assert.match(svg, /fill="#ff0000"/)
+  assert.equal(initial.design.styles.colors[0].color, '#1a73e8')
+  assert.deepEqual(refreshKit(refreshed.file, kit), { file: refreshed.file, notes: [], changed: false })
+})
+
+test('a kit color rename follows references in layers, components, overrides, and style runs', async () => {
+  const kit = brandKit()
+  const { file, local } = linkComponent(blank(), kit, 'Card')
+  const board = file.design.artboards[0]
+  board.background = style('kit/Brand')
+  board.layers.push(
+    { ...layer, type: 'rect', id: 'poster-box', name: 'Box', stroke: style('kit/Brand') },
+    { ...layer, type: 'instance', id: 'poster-card', name: 'Card', component: local, overrides: { 'card-border': { fill: style('kit/Brand') } } }
+  )
+  file.design.styles.text.push({ name: 'Body', run: { font, size: 24, color: style('kit/Brand') } })
+  const rename = await applyDesignOp(kit, { op: 'style', rename: { from: 'Brand', to: 'Primary' } })
+  assert.ok(rename.file)
+  const { file: refreshed, changed } = refreshKit(file, rename.file)
+  assert.ok(changed)
+  assert.deepEqual(refreshed.design.styles.colors, [{ name: 'kit/Primary', color: '#1a73e8' }])
+  const next = style('kit/Primary')
+  const updated = refreshed.design.artboards[0]
+  assert.deepEqual(updated.background, next)
+  assert.deepEqual(updated.layers[0].stroke, next)
+  const instance = updated.layers[1]
+  assert.ok(instance.type === 'instance')
+  assert.deepEqual(instance.overrides['card-border'].fill, next)
+  assert.deepEqual(refreshed.design.styles.text[0].run.color, next)
+  assert.deepEqual(refreshed.design.components[0].root.children[0].fill, next)
+})
+
+test('refreshing two kit colors that exchange names preserves the identity of their references', () => {
+  const kit = brandKit()
+  kit.design.styles.colors.push({ id: 'c2', name: 'Accent', color: '#ff00ff' })
+  const initial = linkColor(linkColor(blank(), kit, 'Brand').file, kit, 'Accent').file
+  initial.design.artboards[0].layers.push({ ...layer, type: 'rect', id: 'poster-box', name: 'Box', fill: style('kit/Brand'), stroke: style('kit/Accent') })
+  kit.design.styles.colors[0].name = 'Accent'
+  kit.design.styles.colors[1].name = 'Brand'
+  const { file } = refreshKit(initial, kit)
+  const [box] = file.design.artboards[0].layers
+  assert.deepEqual(box.fill, style('kit/Accent'))
+  assert.deepEqual(box.stroke, style('kit/Brand'))
+  assert.deepEqual(file.design.styles.colors, [{ name: 'kit/Accent', color: '#1a73e8' }, { name: 'kit/Brand', color: '#ff00ff' }])
+})
+
+test('refreshing unavailable links keeps saved copies and explains the missing kit or item', () => {
+  const kit = brandKit()
+  const { file } = linkColor(blank(), kit, 'Brand')
+  for (const unavailable of [null, brandKit()]) {
+    assert.deepEqual(refreshKit(file, unavailable), { file, changed: false, notes: [KIT_NOT_FOUND] })
+  }
+  kit.design.styles.colors = []
+  assert.deepEqual(refreshKit(file, kit), { file, changed: false, notes: ["Brand isn't in the brand kit any more: using its saved copy."] })
+})
+
+test('a linked component keeps using its saved copy of a kit color that was removed', () => {
+  const kit = brandKit()
+  const { file } = linkComponent(blank(), kit, 'Card')
+  kit.design.styles.colors = []
+  const refreshed = refreshKit(file, kit)
+  assert.deepEqual(refreshed, { file, changed: false, notes: ["Brand isn't in the brand kit any more: using its saved copy."] })
+})
+
+test('refreshing a kit component preserves its local identity and existing overrides while linking new dependencies', () => {
+  const kit = brandKit()
+  const target = blank()
+  target.design.artboards[0].layers.push(
+    { ...layer, type: 'rect', id: 'card-border', name: 'Collision' },
+    { ...layer, type: 'rect', id: 'badge-new', name: 'Future collision' }
+  )
+  const { file, local } = linkComponent(target, kit, 'Card')
+  const oldPart = file.design.components[0].root.children[0].id
+  file.design.artboards[0].layers.push({
+    ...layer, type: 'instance', id: 'poster-card', name: 'Card', component: local, overrides: { [oldPart]: { fill: style('kit/Brand') } }
+  })
+  const original = kit.design.components[0]
+  original.name = 'Updated Card'
+  original.root.children[0].width = 250
+  kit.design.components.push(component('badge1', 'Badge', [{ ...layer, type: 'rect', id: 'badge-new', name: 'Badge' }]))
+  original.root.children.push({
+    ...layer, type: 'instance', id: 'card-badge', name: 'Badge', component: 'badge1', overrides: { 'badge-new': { visible: false } }
+  })
+  const refreshed = refreshKit(file, kit)
+  assert.ok(refreshed.changed)
+  const [card, badge] = refreshed.file.design.components
+  assert.equal(card.id, local)
+  assert.equal(card.name, 'kit/Updated Card')
+  assert.equal(card.root.children[0].id, oldPart)
+  assert.equal(card.root.children[0].width, 250)
+  const [outer, nested] = [refreshed.file.design.artboards[0].layers.at(-1), card.root.children.at(-1)]
+  assert.ok(outer?.type === 'instance' && nested?.type === 'instance')
+  assert.deepEqual(outer.overrides, { [oldPart]: { fill: style('kit/Brand') } })
+  assert.equal(nested.component, badge.id)
+  assert.notEqual(badge.root.children[0].id, 'badge-new')
+  assert.deepEqual(nested.overrides, { [badge.root.children[0].id]: { visible: false } })
+  assert.equal(refreshKit(refreshed.file, kit).changed, false)
+})
+
+test('detaching a kit color picks an available ordinary name and rewrites its references', () => {
+  const kit = brandKit()
+  const target = blank()
+  target.design.styles.colors.push({ id: 'own-id', name: 'Brand', color: '#ffffff' })
+  const { file } = linkColor(target, kit, 'Brand')
+  file.design.artboards[0].background = style('kit/Brand')
+  const detached = detachKitItem(file, 'Brand')
+  assert.deepEqual(detached.design.styles.colors, [
+    { id: 'own-id', name: 'Brand', color: '#ffffff' },
+    { name: 'Brand 2', color: '#1a73e8' }
+  ])
+  assert.deepEqual(detached.design.artboards[0].background, style('Brand 2'))
+  assert.equal(detached.design.kit, undefined)
+  assert.deepEqual(file.design.artboards[0].background, style('kit/Brand'))
+})
+
+test('detaching a kit component preserves the instance target and leaves the other links', () => {
+  const { file, local } = linkComponent(blank(), brandKit(), 'Card')
+  file.design.components.push(component('own-card', 'Card', []))
+  file.design.artboards[0].layers.push({
+    ...layer, type: 'instance', id: 'poster-card', name: 'Card', component: local, overrides: {}
+  })
+  const detached = detachKitItem(file, 'kit/Card')
+  assert.equal(detached.design.components[0].name, 'Card 2')
+  assert.equal(detached.design.components[0].id, local)
+  assert.deepEqual(detached.design.artboards[0].layers, file.design.artboards[0].layers)
+  assert.deepEqual(detached.design.kit?.items, [{ kind: 'color', itemId: 'c1', name: 'Brand' }])
 })

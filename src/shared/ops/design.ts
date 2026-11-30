@@ -3,7 +3,7 @@ import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex } from '../design/geometry'
-import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, findLayers, newId, walk } from '../design/model'
+import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, eachPaint, findLayers, newId, walk } from '../design/model'
 import { type Matrix, apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, type RasterPicture, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
@@ -28,7 +28,7 @@ import { animateOp, timelineOp } from './designAnimate'
 import {
   DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
-  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, writeProps
+  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { OpError, type OpHandler, type OpServices, str } from './types'
@@ -1505,10 +1505,7 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     if (from !== to) {
       if ([...styles.colors, ...styles.text].some(s => s.name === to)) throw new OpError(`There's already a style "${to}"`)
       for (const s of hit) s.name = to
-      // layers that paint with it follow, wherever they are
-      eachPaint(d.design, p => {
-        if (p.type === 'style' && p.ref === from) p.ref = to
-      })
+      renameStyleRefs(d.design, from, to)
       d.changes.push({ verb: `renamed style ${named(from)}`, names: [] })
     }
   }
@@ -1566,26 +1563,6 @@ function styleOp(d: Draft, op: AgentOp): unknown {
     }
   }
   return { colors: styles.colors.map(c => c.name), text: styles.text.map(s => s.name) }
-}
-
-/**
- * Calls `visit` with every paint in the design, and who holds it (a layer's id, an artboard's id for its background,
- * or `text style "<name>"`): fills and strokes, text run colors, instance overrides, component roots, artboard
- * backgrounds and text styles' colors. The paints themselves are passed, so a visitor can change them.
- */
-function eachPaint(design: Design, visit: (paint: Paint, owner: string) => void): void {
-  const see = (p: unknown, owner: string): void => {
-    if (p && typeof p === 'object') visit(p as Paint, owner)
-  }
-  const roots = [...design.artboards.flatMap(a => a.layers), ...(design.components ?? []).flatMap(c => (c.root ? [c.root] : []))]
-  walk(roots, l => {
-    see(l.fill, l.id)
-    see(l.stroke, l.id)
-    if (l.type === 'text') for (const r of l.runs ?? []) see(r?.color, l.id)
-    if (l.type === 'instance') for (const o of Object.values(l.overrides ?? {})) (see(o?.fill, l.id), see(o?.stroke, l.id))
-  })
-  for (const a of design.artboards) see(a.background, a.id)
-  for (const s of design.styles?.text ?? []) see(s.run?.color, `text style "${s.name}"`)
 }
 
 /** Who paints with the color style `name`: see eachPaint (each once). */
