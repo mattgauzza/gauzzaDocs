@@ -42,7 +42,7 @@ function freeName(design: Design, base: string): string {
  * Picks a color style for a paint. Choosing one paints with it; "No style" keeps the color it shows as a plain one.
  * Shows only when the design has color styles (or the paint already uses one).
  */
-export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; paint: Paint | null | undefined; label: string; onPick(paint: string): void }) {
+export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; paint: Paint | null | undefined; label: string; onPick(paint: Paint | string): void }) {
   const names = p.design.styles?.colors?.filter(c => !linkedKitItem(p.design, 'color', c.name)).map(c => c.name) ?? []
   const brand = p.kitColors ?? []
   const current = p.paint?.type === 'style' ? p.paint.ref : ''
@@ -56,7 +56,8 @@ export function StylePick(p: { design: Design; kitColors?: KitPanel['colors']; p
       onChange={e => {
         const v = e.target.value
         const hex = paintHex(p.design, p.paint)
-        if (v) p.onPick(`style:${v}`)
+        if (v) p.onPick(names.includes(v) || brand.some(c => c.linked && (c.ref ?? kitName(c.name)) === v)
+          ? { type: 'style', ref: v } : `style:${v}`)
         else if (hex) p.onPick(hex)
       }}
     >
@@ -216,8 +217,8 @@ export function Library(p: LibraryProps) {
   }, [design])
 
   const paintable = layers.filter(l => colorProp(l))
-  const apply = (name: string) =>
-    p.run(paintable.map(l => ({ op: 'set', layer: l.id, props: { [colorProp(l)!]: `style:${name}` } })))
+  const apply = (paint: Paint | string) =>
+    p.run(paintable.map(l => ({ op: 'set', layer: l.id, props: { [colorProp(l)!]: paint } })))
   const one = layers.length === 1 ? layers[0] : null
   const fillHex = one ? paintHex(design, paintOf(one)) : null
   const addColor = () => fillHex && p.run([{ op: 'style', color: { name: freeName(design, 'Color'), color: fillHex } }])
@@ -250,7 +251,7 @@ export function Library(p: LibraryProps) {
         {kitColors.map(c => (
           <div className="de-lib-row" key={c.ref ?? c.name}>
             <button type="button" className="de-lib-name" disabled={!paintable.length}
-              title={`Paint the selection with ${c.name}`} onClick={() => apply(c.ref ?? kitName(c.name))}>
+              title={`Paint the selection with ${c.name}`} onClick={() => apply(c.linked ? { type: 'style', ref: c.ref ?? kitName(c.name) } : `style:${c.ref ?? kitName(c.name)}`)}>
               <span className="de-swatch" style={{ backgroundColor: c.color }} />
               <span>{c.ref?.slice(KIT_PREFIX.length) ?? c.name}</span>
             </button>
@@ -267,13 +268,15 @@ export function Library(p: LibraryProps) {
             <span className="muted de-note">{`${fin(style.run.size, 0)} / ${style.run.font.weight}`}</span>
           </div>
         })}
-        {kitComponents.map(c => (
-          <div className="de-lib-row wrap" key={c.ref ?? c.name}>
+        {kitComponents.map(c => {
+          const ref = c.ref ?? kitName(c.name)
+          const saved = c.linked ? comps.find(comp => comp.name === ref) : undefined
+          return <div className="de-lib-row wrap" key={ref}>
             <span className="de-kit-component">{c.ref?.slice(KIT_PREFIX.length) ?? c.name}</span>
-            <button type="button" className="btn sm" aria-label={`Place ${c.name}`} onClick={() => p.onPlace(c.ref ?? kitName(c.name))}>Place</button>
-            {c.linked && <button type="button" className="btn sm" aria-label={`Detach component ${c.name}`} onClick={() => detach('component', c.ref ?? kitName(c.name))}>Detach</button>}
+            <button type="button" className="btn sm" aria-label={`Place ${c.name}`} onClick={() => p.onPlace(saved?.id ?? ref)}>Place</button>
+            {c.linked && <button type="button" className="btn sm" aria-label={`Detach component ${c.name}`} onClick={() => detach('component', ref)}>Detach</button>}
           </div>
-        ))}
+        })}
       </section>}
       <section className="de-lib">
         <h4>Brushes</h4>
@@ -324,7 +327,7 @@ export function Library(p: LibraryProps) {
               value={c.name}
               label="Style name"
               title={paintable.length ? `Paint the selection with ${c.name}` : 'Select a shape or text to paint it with this style'}
-              onClick={() => paintable.length && apply(c.name)}
+              onClick={() => paintable.length && apply({ type: 'style', ref: c.name })}
               onCommit={to => p.run([{ op: 'style', rename: { from: c.name, to } }])}
             />
             <button className="de-x" aria-label={`Delete style ${c.name}`} title="Delete this style" onClick={() => p.run([{ op: 'style', remove: c.name }])}>

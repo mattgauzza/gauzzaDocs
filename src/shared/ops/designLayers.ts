@@ -116,14 +116,20 @@ export function nextName(board: Artboard, base: string): string {
   return `${base} ${most + 1}`
 }
 
-export function componentOf(doc: DesignDoc, ref: unknown): Component {
+export function componentOf(doc: DesignDoc, ref: unknown, preferLocalName = false): Component {
   const comps = doc.design.components ?? []
-  const c = comps.find(x => x.id === ref) ?? comps.find(x => x.name === ref)
-  if (c) return c
+  const byId = comps.find(x => x.id === ref)
+  if (byId) return byId
   if (typeof ref === 'string') {
-    const local = kitReference(doc, 'component', ref)
-    const component = local && doc.design.components.find(c => c.id === local)
-    if (component) return component
+    const local = comps.find(x => x.name === ref)
+    if (local && (preferLocalName || !ref.startsWith(KIT_PREFIX))) return local
+    const resolved = kitReference(doc, 'component', ref)
+    if (resolved) {
+      const component = doc.design.components.find(c => c.id === resolved)
+      if (component) return component
+    }
+    if (local) return local
+    if (!resolved && ref.startsWith(KIT_PREFIX)) linkKitItem(doc, 'component', kitSourceName(ref))
   }
   throw new OpError(comps.length ? `No component "${String(ref)}". Components: ${comps.map(x => x.name).join(', ')}` : `No component "${String(ref)}"`)
 }
@@ -135,8 +141,8 @@ export function assertOwnKitName(design: Design, kind: 'component' | 'color', na
   if (ref && linkedKitItem(design, kind, ref)) throw new OpError(`${name} comes from the brand kit. Detach it to change it here.`)
 }
 
-/** Resolve a kit request only after the caller has checked the exact local style name or component ID. */
-function kitReference(doc: DesignDoc, kind: 'color' | 'component', ref: string): string | undefined {
+/** Resolve a current source or a saved kit copy, including its displayed alias. */
+export function kitReference(doc: DesignDoc, kind: 'color' | 'component', ref: string): string | undefined {
   const source = kitSourceName(ref)
   const kit = doc.services.kit
   if (kit && (!doc.design.kit || doc.design.kit.kitId === kit.design.id)) {
@@ -148,9 +154,8 @@ function kitReference(doc: DesignDoc, kind: 'color' | 'component', ref: string):
       if (alias) return linkKitItem(doc, kind, alias.name).ref
     }
   }
-  const saved = findKitItem(doc.design, ref, kind)
+  const saved = findKitItem(doc.design, ref, kind) ?? (source !== ref ? findKitItem(doc.design, source, kind) : undefined)
   if (saved) return kind === 'color' ? kitColorRef(saved) : saved.local
-  if (ref.startsWith(KIT_PREFIX)) return linkKitItem(doc, kind, source).ref
   return undefined
 }
 
@@ -365,13 +370,16 @@ export function hexColor(v: unknown): string | null {
   return '#' + (h.length === 3 ? h.replace(/./g, c => c + c) : h)
 }
 
-function styleRef(doc: DesignDoc, name: string, key: string): Paint {
+function styleRef(doc: DesignDoc, name: string, key: string, explicitKit = false): Paint {
   if (!name) throw new OpError(`${key} names a color style without a name`)
   if (name.length > MAX_NAME) throw new OpError(TOO_LONG.name)
   const colors = doc.design.styles?.colors ?? []
-  if (colors.some(c => c.name === name)) return { type: 'style', ref: name }
+  const local = colors.some(c => c.name === name)
+  const prefixed = name.startsWith(KIT_PREFIX)
+  if (local && (!explicitKit || !prefixed)) return { type: 'style', ref: name }
   const ref = kitReference(doc, 'color', name)
-  if (ref) return { type: 'style', ref }
+  if (ref || local) return { type: 'style', ref: ref ?? name }
+  if (prefixed) return { type: 'style', ref: linkKitItem(doc, 'color', kitSourceName(name)).ref }
   throw new OpError(
     colors.length ? `No color style "${name}". Color styles: ${colors.map(c => c.name).join(', ')}` : `No color style "${name}". Add one with the style op first.`
   )
@@ -383,7 +391,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
   if (v === null || v === 'none') return null
   if (typeof v === 'string') {
     const s = v.trim()
-    if (/^style:/i.test(s)) return styleRef(doc, s.slice(6).trim(), key)
+    if (/^style:/i.test(s)) return styleRef(doc, s.slice(6).trim(), key, true)
     const c = hexColor(s)
     if (c) return { type: 'color', color: c }
     // a paint written as JSON text, so --fill '{"type":"linear","stops":[...]}' works from a command line
@@ -685,13 +693,13 @@ export function styleTakes(l: Layer, key: string, value: unknown): boolean {
  * that may not have that style. Text's letter spacing, underline, strikethrough and all caps are always given (0 or
  * false when its first run sets none); its line height only when the run sets one.
  */
-export function styleProps(design: Design, l: Layer, opts: { resolve: boolean }): Record<string, unknown> {
+export function styleProps(design: Design, l: Layer, opts: { resolve: boolean; exactPaints?: boolean }): Record<string, unknown> {
   const paint = (p: Paint | null | undefined): unknown => {
     if (!p) return 'none'
     if (p.type === 'color') return p.color
     if (p.type === 'style') {
       const named = opts.resolve ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
-      return named ?? `style:${p.ref}`
+      return named ?? (opts.exactPaints ? { ...p } : `style:${p.ref}`)
     }
     return structuredClone(p)
   }

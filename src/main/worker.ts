@@ -5,7 +5,6 @@ import { importBrushFile, listLibraryBrushes, removeLibraryBrush, saveLibraryBru
 import { fallbackFontBytes } from '../core/design/fallbackFont'
 import { layoutDiagram } from '../core/design/layout'
 import { designIdOf, findKit, kitOf } from '../core/design/kitStore'
-import { refreshKit } from '../shared/design/kit'
 import { samePath } from '../core/paths'
 import { kindOf } from '../shared/kinds'
 import { isReadOp } from '../shared/ops/readOps'
@@ -47,12 +46,7 @@ const fns: Record<string, Fn> = {
   // An outside change (another program wrote the file) is kept as a version before the file is shown.
   loadFile: async ([file, refreshLinks]) => {
     await checkOutside(file)
-    const opened = await loadFile(file)
-    if (refreshLinks && opened.payload.kind === 'design' && opened.payload.file.design.kit) {
-      const kit = await kitOf(file)
-      opened.payload.file = refreshKit(opened.payload.file, kit?.file ?? null).file
-    }
-    return opened
+    return loadFile(file, { refreshLinks })
   },
   // ctx: who made the change ({ authors, summary }), for the version this save keeps.
   saveFile: ([file, payload, ctx]) => saveFile(file, payload, ctx),

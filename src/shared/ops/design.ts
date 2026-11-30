@@ -1213,7 +1213,7 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   let style: Record<string, unknown>
   if (given(op.from)) {
     source = layerOn(board, op.from)
-    style = styleProps(d.design, source, { resolve: false })
+    style = styleProps(d.design, source, { resolve: false, exactPaints: true })
   } else {
     const s = op.style
     if (!s || typeof s !== 'object' || Array.isArray(s)) throw new OpError('style must be an object of properties, like { "fill": "#ff0000" }')
@@ -1702,7 +1702,7 @@ function componentOp(d: Draft, op: AgentOp): unknown {
     case 'detach':
       return detachInstance(d, op)
     case 'rename': {
-      const c = componentOf(d, op.component)
+      const c = componentOf(d, op.component, true)
       const name = nameOf('name', op.name)
       assertOwnKitName(d.design, 'component', c.name)
       assertOwnKitName(d.design, 'component', name)
@@ -1712,7 +1712,7 @@ function componentOp(d: Draft, op: AgentOp): unknown {
       return { component: c.id }
     }
     case 'delete': {
-      const c = componentOf(d, op.component)
+      const c = componentOf(d, op.component, true)
       assertOwnKitName(d.design, 'component', c.name)
       const users: string[] = []
       const roots = [...d.design.artboards.flatMap(a => a.layers), ...(d.design.components ?? []).flatMap(x => (x.root ? [x.root] : []))]

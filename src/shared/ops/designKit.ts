@@ -1,7 +1,7 @@
 import { detachKitItem, findKitItem, kitColorRef } from '../design/kit'
 import type { AgentOp } from '../types'
 import type { Draft } from './design'
-import { kitSourceName, linkKitItem, nameOf } from './designLayers'
+import { kitReference, kitSourceName, linkKitItem, nameOf } from './designLayers'
 import { OpError } from './types'
 
 export function kitOp(draft: Draft, op: AgentOp, add: (d: Draft, op: AgentOp) => unknown): unknown {
@@ -23,10 +23,9 @@ export function kitOp(draft: Draft, op: AgentOp, add: (d: Draft, op: AgentOp) =>
       return { ref }
     }
     case 'place': {
-      const source = kitSourceName(nameOf('component', op.component))
-      const component = draft.services.kit?.design.components.some(c => c.name === source)
-        ? linkKitItem(draft, 'component', source).ref : findKitItem(draft.design, source, 'component')?.local
-      if (!component) throw new OpError(`No brand kit component "${source}".`)
+      const name = nameOf('component', op.component)
+      const component = kitReference(draft, 'component', name)
+      if (!component) throw new OpError(`No brand kit component "${kitSourceName(name)}".`)
       const { ids } = add(draft, { op: 'add', type: 'instance', artboard: op.artboard, props: { component, x: op.x ?? 0, y: op.y ?? 0 } }) as { ids: string[] }
       return { id: ids[0] }
     }

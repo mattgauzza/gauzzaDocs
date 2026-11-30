@@ -159,7 +159,8 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
       const size = img.getSize()
       images.push({ n: index + 1, file, width: size.width, height: size.height, ...(seconds !== undefined && { seconds }) })
     }
-    return { path: req.path, unit: prep.unit, total, images, notes: prep.notes || [] }
+    const fileNotes = req.payload.kind === 'design' ? req.payload.notes ?? [] : []
+    return { path: req.path, unit: prep.unit, total, images, notes: [...new Set([...fileNotes, ...(prep.notes ?? [])])] }
   } finally {
     if (Date.now() < deadline) idle = setTimeout(closeLook, IDLE_MS)
   }

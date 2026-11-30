@@ -25,8 +25,14 @@ function freeRef(base: string, occupied: ReadonlySet<string>, reserved?: Readonl
   }
 }
 
+class KitLinkLimitError extends Error {
+  constructor() {
+    super(TOO_LONG.kitItems)
+  }
+}
+
 function addKitItem(items: KitItem[], item: KitItem): void {
-  if (items.length >= MAX_KIT_ITEMS) throw new Error(TOO_LONG.kitItems)
+  if (items.length >= MAX_KIT_ITEMS) throw new KitLinkLimitError()
   items.push(item)
 }
 
@@ -88,6 +94,16 @@ export function kitPanel(design: Design, kit: KitSource | null): KitPanel {
     text: [],
     components: items.flatMap(i => i.kind === 'component' && i.local && componentNames.has(i.local) ? [{ name: i.name, linked: true, ...alias(i.name, componentNames.get(i.local)!) }] : []),
     note: KIT_NOT_FOUND
+  }
+}
+
+/** A background refresh may acquire new dependencies. Keep the whole saved snapshot if it cannot fit. */
+export function refreshKitForUse(target: DesignFile, kit: KitSource | null): ReturnType<typeof refreshKit> {
+  try {
+    return refreshKit(target, kit)
+  } catch (error) {
+    if (!(error instanceof KitLinkLimitError)) throw error
+    return { file: target, changed: false, notes: [`Brand kit refresh skipped. ${error.message} Still using saved copies.`] }
   }
 }
 
@@ -329,15 +345,16 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
   for (const color of kit.design.styles.colors) if (!colors.has(color.name)) colors.set(color.name, color)
   const reservedColors = new Set([...colors.keys()].map(kitName))
   const savedColors = new Map(items.filter(i => i.kind === 'color').map(i => [i.name, kitColorRef(i)]))
-  const sourceBrushes = new Map([...BUILTIN_BRUSHES, ...(kit.design.brushes ?? [])].map(b => [b.id, b]))
+  // Only saved definitions can produce brush outlines in the kit's renderer.
+  const sourceBrushes = new Map(kit.design.brushes?.map(b => [b.id, b]))
   const builtin = new Map(BUILTIN_BRUSHES.map(b => [b.id, b]))
   const savedBrushes = new Map(file.design.brushes?.map(b => [b.id, b]))
   const brushRefs = new Map<string, string>()
-  const copyBrush = (id: string): string => {
+  const copyBrush = (id: string): string | undefined => {
     const previous = brushRefs.get(id)
     if (previous) return previous
     const source = sourceBrushes.get(id)
-    if (!source) return id
+    if (!source) return undefined
     const brush = brushWithFreeId(source, key => savedBrushes.get(key) ?? builtin.get(key))
     if (!savedBrushes.has(brush.id)) {
       if (savedBrushes.size >= MAX_BRUSHES) throw new Error(TOO_LONG.brushes)
@@ -363,7 +380,11 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
   for (const original of originals) if (!refreshed.has(original.id)) prepare(original)
   for (const { copy, ids } of pending) {
     walk([copy.root], layer => {
-      if (layer.type === 'path' && layer.brush) layer.brush = copyBrush(layer.brush)
+      if (layer.type === 'path' && layer.brush) {
+        const brush = copyBrush(layer.brush)
+        if (brush) layer.brush = brush
+        else delete layer.brush
+      }
       paint(layer.fill)
       paint(layer.stroke)
       if (layer.type === 'text') {

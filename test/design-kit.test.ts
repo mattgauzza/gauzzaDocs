@@ -541,7 +541,7 @@ test('offline reads refresh kit copies in memory and the next editing op saves t
 test('component placement copies brush definitions in nested dependencies and refresh reuses them', async () => {
   const kit = brandKit()
   const marker = BUILTIN_BRUSHES.find(b => b.id === 'marker')!
-  kit.design.brushes = [{ ...marker, name: 'Brand pen', id: 'pen' }]
+  kit.design.brushes = [{ ...marker, name: 'Brand pen', id: 'pen' }, marker]
   kit.design.components.push(component('lines', 'Lines', ['pen', 'marker'].map(id => ({
     ...layer, id, name: id, type: 'path', d: 'M0 0L10 10', brush: id
   }))))

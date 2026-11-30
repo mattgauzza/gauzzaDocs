@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { Kind } from '../../shared/kinds'
 import { textOps } from '../../shared/ops/text'
 import { designOps } from '../../shared/ops/design'
-import { refreshKit } from '../../shared/design/kit'
+import { refreshKitForUse } from '../../shared/design/kit'
 import { isReadOp } from '../../shared/ops/readOps'
 import type { OpHandler, OpResult, OpServices } from '../../shared/ops/types'
 import { type FontSource, fontsFor, newFonts } from '../../shared/design/fonts'
@@ -138,7 +138,7 @@ async function runDesignOffline(file: string, op: AgentOp, ctx?: WriteContext): 
     const loaded = await readStamped(p)
     const payload = designPayload(await readDesignZip(loaded.bytes))
     const kit = (await kitOf(p))?.file ?? null
-    const refreshed = refreshKit(payload.file, kit)
+    const refreshed = refreshKitForUse(payload.file, kit)
     const r = await applyOffline({ ...payload, file: refreshed.file }, op, p, { kit, kitNotes: refreshed.notes })
     if (!r.payload || r.payload.kind !== 'design' || op.dryRun) return r.result
     await offlineHooks.beforeSave?.(p)

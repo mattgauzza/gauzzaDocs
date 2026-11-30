@@ -13,12 +13,14 @@ import { withDesignLock } from './design/lock'
 import { type WriteContext, guardedWrite, writeAtomic } from './history'
 import { newDeck } from '../shared/slides/model' // slides
 import { DEFAULT_DESIGN_PRESET, newDesign } from '../shared/design/model'
+import { refreshKitForUse } from '../shared/design/kit'
+import { kitOf } from './design/kitStore'
 import { LARGE_BYTES } from './large'
 import { HOME } from './paths'
 import { extOf } from '../shared/kinds'
 
 /** `full` forces loading everything (offline edits of huge files); the window never asks for that. */
-export async function loadFile(file: string, opts: { full?: boolean } = {}): Promise<OpenFile> {
+export async function loadFile(file: string, opts: { full?: boolean; refreshLinks?: boolean } = {}): Promise<OpenFile> {
   const p = path.resolve(file)
   const stat = fs.statSync(p)
   if (stat.isDirectory()) throw new Error(`${p} is a folder`)
@@ -29,6 +31,11 @@ export async function loadFile(file: string, opts: { full?: boolean } = {}): Pro
   const payload: FilePayload =
     kind === 'doc' ? await loadDoc(p) : kind === 'sheet' ? await loadSheet(p) : kind === 'pdf' ? loadPdf(p) : kind === 'slides' ? await loadSlides(p)
       : kind === 'design' ? await loadDesign(p) : loadText(p)
+  if (opts.refreshLinks && payload.kind === 'design' && payload.file.design.kit) {
+    const refreshed = refreshKitForUse(payload.file, (await kitOf(p))?.file ?? null)
+    payload.file = refreshed.file
+    if (refreshed.notes.length) payload.notes = [...(payload.notes ?? []), ...refreshed.notes]
+  }
   return { path: p, kind, payload, mtime: stat.mtimeMs }
 }
 

@@ -1,4 +1,4 @@
-import { kitColorRef } from '../../../shared/design/kit'
+import { KIT_PREFIX, kitColorRef, kitName } from '../../../shared/design/kit'
 import type { Design, Layer } from '../../../shared/design/types'
 import { styleProps } from '../../../shared/ops/designLayers'
 
@@ -38,8 +38,12 @@ export function styleToPaste(design: Design): Record<string, unknown> | null {
     const id = ref === null ? undefined : held.linked.get(ref)
     const linked = id !== undefined && design.kit?.kitId === held.kitId
       ? design.kit?.items.find(i => i.kind === 'color' && i.itemId === id) : undefined
-    if (linked && names.has(kitColorRef(linked))) out[k] = 'style:' + kitColorRef(linked)
-    else if (ref === null || (id === undefined && names.has(ref))) out[k] = structuredClone(v)
+    if (linked && names.has(kitColorRef(linked))) {
+      const saved = kitColorRef(linked)
+      out[k] = saved === kitName(linked.name) ? 'style:' + saved : { type: 'style', ref: saved }
+    } else if (ref !== null && id === undefined && names.has(ref)) {
+      out[k] = ref.startsWith(KIT_PREFIX) ? { type: 'style', ref } : v
+    } else if (ref === null) out[k] = structuredClone(v)
     else if (typeof held.resolved[k] === 'string' && !(held.resolved[k] as string).startsWith('style:')) out[k] = held.resolved[k]
   }
   if (held.resolved.brushDef) out.brush = structuredClone(held.resolved.brushDef)

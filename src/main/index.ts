@@ -8,7 +8,7 @@ import type { HistoryEventType, WriteContext } from '../core/history'
 import {
   HOME, PLUGINS_DIR, addRecent, freeName, getRecent, getSettings, removeRecent, renameRecent, samePath, setSettings
 } from '../core/paths'
-import type { BrushDef, DesignFile } from '../shared/design/types'
+import type { BrushDef } from '../shared/design/types'
 import { withPrintPolicy, wrapHtml } from '../shared/convert'
 import { describeOps, historyOp } from '../shared/history/describe'
 import { type Kind, OPEN_FILTERS, extOf, kindOf, stem } from '../shared/kinds'
@@ -23,7 +23,7 @@ import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { LOOK_MAX, closeLook, look, rasterize, withVideo } from './look'
-import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions } from '../core/design/export'
+import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions, type VideoSnapshot } from '../core/design/export'
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { setProjectKit } from '../core/design/kitStore'
 import { personName } from '../core/person'
@@ -140,16 +140,16 @@ async function readDesign(file: string, op: AgentOp): Promise<unknown> {
 }
 
 /** The editor supplies the whole design, including its unsaved assets. */
-async function videoSnapshot(file: string, agent?: AgentInfo, opened = false): Promise<DesignFile> {
+async function videoSnapshot(file: string, agent?: AgentInfo, opened = false): Promise<VideoSnapshot> {
   const snapshot = opened || isOpen(file)
     ? await askWindow('snapshot', { path: file, agent }, 30_000) as { payload: FilePayload } | null
     : null
   const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file, true])
   if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
-  return payload.file
+  return { ...payload.file, notes: payload.notes }
 }
 
-async function renderVideoExport(file: string, options: ExportOptions, snapshot: (signal: AbortSignal) => Promise<DesignFile>, request?: AbortSignal) {
+async function renderVideoExport(file: string, options: ExportOptions, snapshot: (signal: AbortSignal) => Promise<VideoSnapshot>, request?: AbortSignal) {
   const deadline = new AbortController()
   const timer = setTimeout(() => deadline.abort(videoTimeoutError()), VIDEO_EXPORT_TIMEOUT_MS)
   const signal = request ? AbortSignal.any([deadline.signal, request]) : deadline.signal

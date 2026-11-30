@@ -478,18 +478,22 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
   return out
 }
 
+export type VideoSnapshot = DesignFile & { notes?: string[] }
+
 /** Plan and render against the same captured document, even if the user keeps editing. */
 export async function exportVideoDesign(file: string, options: ExportOptions, deps: {
-  snapshot(): Promise<DesignFile>
+  snapshot(): Promise<VideoSnapshot>
   video(snapshot: DesignFile, options: VideoOptions): Promise<VideoResult>
   signal?: AbortSignal
   finishVideo?(): Promise<void>
 }): Promise<ExportResult> {
   const snapshot = await deps.snapshot()
-  return exportDesign(file, options, {
+  const result = await exportDesign(file, options, {
     signal: deps.signal,
     finishVideo: deps.finishVideo,
     run: async op => (await applyDesignOp(snapshot, op)).result,
     video: (_file, options) => deps.video(snapshot, options)
   })
+  if (snapshot.notes?.length) result.downgrades = [...new Set([...snapshot.notes, ...result.downgrades])]
+  return result
 }
