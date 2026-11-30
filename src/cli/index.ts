@@ -16,7 +16,7 @@ import { checkPlugin, scaffold } from '../../scripts/plugin-check.mjs'
 import { type Kind, kindOf, languageOf } from '../shared/kinds'
 import { lookContinuation } from '../shared/look'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, runOp } from './common'
+import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, lostConnection, runOp } from './common'
 import { registerCommentCommands } from './comments'
 import { registerSubscribeCommands } from './subscribe'
 import { registerProjectCommands } from './projects'
@@ -74,7 +74,8 @@ program
   .description('is the app running, and what does it have open')
   .action(async () => {
     const ping = await call('ping')
-    const open = ping ? ((await call('list')) as { path: string; kind: string; dirty: boolean }[]) : []
+    const open = ping ? ((await call('list')) as { path: string; kind: string; dirty: boolean }[] | null) : []
+    if (!open) throw lostConnection()
     out({ running: !!ping, ...(ping as object), open }, () =>
       ping
         ? `gauzzaDocs is running.\n${open.length ? open.map(t => `  ${t.dirty ? '*' : ' '} ${docId(t.path)}  ${t.path}`).join('\n') : '  (no files open)'}`

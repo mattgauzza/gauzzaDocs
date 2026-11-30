@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { Command } from 'commander'
 import * as store from '../core/comments'
 import { readServer } from '../core/paths'
-import { call } from './common'
+import { call, lostConnection } from './common'
 import type { Ctx } from './common'
 import { isForAgent } from '../core/subscriptions'
 
@@ -115,6 +115,15 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
       const settleMs = o.settle ? Math.max(0, Number(o.settle)) * 1000 : 0
       let batch: Record<string, unknown>[] = []
       let settleTimer: NodeJS.Timeout | undefined
+      const flushBatch = () => {
+        clearTimeout(settleTimer)
+        for (const b of batch) print(b)
+        batch = []
+        if (o.once) {
+          clearTimeout(timer)
+          process.exit(0)
+        }
+      }
       const deliver = (ev: Record<string, unknown>) => {
         if (isForAgent(ev as never, me)) ev.forYou = true
         if (!settleMs) {
@@ -124,25 +133,21 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
         }
         batch.push(ev)
         clearTimeout(settleTimer)
-        settleTimer = setTimeout(() => {
-          for (const b of batch) print(b)
-          batch = []
-          if (o.once) {
-            clearTimeout(timer)
-            process.exit(0)
-          }
-        }, settleMs)
+        settleTimer = setTimeout(flushBatch, settleMs)
       }
 
       if (o.catchUp !== false && target) {
         // Threads still waiting for this agent: the last word isn't its own, and it's the person's or addressed to it.
-        const pending = ((await call('comments', { path: target })) as store.Thread[]).filter(t => waitingFor(t, me))
+        const threads = (await call('comments', { path: target })) as store.Thread[] | null
+        if (!threads) throw lostConnection()
+        const pending = threads.filter(t => waitingFor(t, me))
         for (const t of pending) deliver({ type: 'comment', path: target, by: lastBy(t), author: lastAuthor(t), thread: t, waiting: true })
         if (pending.length && o.once && !settleMs) return
       }
 
       const q = new URLSearchParams({ agent: agentName(), ...(target ? { path: target } : {}) })
       const res = await fetch(`http://127.0.0.1:${s.port}/events?${q}`, { headers: { authorization: `Bearer ${s.token}` } })
+        .catch(error => { throw lostConnection(error) })
       if (!res.ok || !res.body) {
         const why = await res.json().then((j: { error?: string }) => j.error, () => '')
         throw new Error(why || `Could not listen (HTTP ${res.status})`)
@@ -152,7 +157,10 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
       const dec = new TextDecoder()
       let buf = ''
       for (;;) {
-        const { value, done } = await reader.read()
+        const { value, done } = await reader.read().catch(error => {
+          if (batch.length) flushBatch()
+          throw lostConnection(error)
+        })
         if (done) break
         buf += dec.decode(value, { stream: true })
         let i
@@ -172,6 +180,8 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
           deliver(ev)
         }
       }
+      if (batch.length) flushBatch()
+      throw lostConnection()
     })
 }
 

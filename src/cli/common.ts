@@ -9,6 +9,12 @@ import { kindOf } from '../shared/kinds'
 import { VIDEO_RPC_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 import type { AgentOp } from '../shared/types'
 
+export const lostConnection = (cause?: unknown) => new Error('Lost connection to gauzzaDocs.', { cause })
+
+/** A refused connection never delivered the HTTP request to the app. */
+export const connectionRefused = (error: unknown) =>
+  (error as { cause?: NodeJS.ErrnoException })?.cause?.code === 'ECONNREFUSED'
+
 /** Talks to the running app over the live-edit bridge. Returns null when the app is not running. */
 export async function call(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   const s = readServer()
@@ -20,11 +26,14 @@ export async function call(method: string, params: Record<string, unknown> = {})
       headers: { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ method, params })
     })
-  } catch {
-    return null // stale server.json: the app is not running
+  } catch (error) {
+    if (connectionRefused(error)) return null
+    // An interrupted request may already have run in the app. Its caller must not replay it on disk.
+    throw lostConnection(error)
   }
   if (res.status === 401) throw new Error('The app refused the request (token mismatch). Restart gauzzaDocs.')
-  const body = (await res.json()) as { result?: unknown; error?: string }
+  const text = await res.text().catch(error => { throw lostConnection(error) })
+  const body = JSON.parse(text) as { result?: unknown; error?: string }
   if (body.error) throw new Error(body.error)
   return body.result
 }
