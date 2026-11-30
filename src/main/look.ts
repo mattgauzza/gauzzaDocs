@@ -4,6 +4,7 @@ import path from 'node:path'
 import { BrowserWindow, type WebContents } from 'electron'
 import { docId } from '../shared/docId'
 import type { Kind } from '../shared/kinds'
+import { planLook, type LookShot } from '../shared/look'
 import type { FilePayload } from '../shared/types'
 
 /**
@@ -33,6 +34,7 @@ export interface LookResult { path: string; unit: 'slide' | 'screen' | 'artboard
 interface Rect { x: number; y: number; width: number; height: number }
 
 export const LOOK_MAX = 30
+const LOOK_DEADLINE_MS = 90_000
 /** The long side a design's artboard is shown at, at most (a smaller one is shown at its own size). */
 const ARTBOARD_SIDE = 1600
 const IDLE_MS = 90_000
@@ -44,12 +46,34 @@ let queue: Promise<unknown> = Promise.resolve()
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(n)))
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+const timeoutError = () => new Error('Looking took too long. Try again with fewer images.')
+
+function remaining(deadline: number, max = Infinity): number {
+  const time = deadline - Date.now()
+  if (time <= 0) throw timeoutError()
+  return Math.min(max, time)
+}
+
+function untilDeadline<T>(work: Promise<T>, deadline: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const expiry = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(timeoutError()), Math.max(0, deadline - Date.now()))))
+  return Promise.race([work, expiry]).finally(() => clearTimeout(timer))
+}
 
 /** One look at a time: they share the window. */
 export function look(req: LookRequest, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<LookResult> {
-  const run = queue.then(() => shoot(req, ask, preload, load))
+  const deadline = Date.now() + LOOK_DEADLINE_MS
+  const run = queue.then(async () => {
+    remaining(deadline)
+    try {
+      return await untilDeadline(shoot(req, ask, preload, load, deadline), deadline)
+    } catch (e) {
+      if (Date.now() >= deadline) closeLook()
+      throw e
+    }
+  })
   queue = run.catch(() => undefined)
-  return run
+  return untilDeadline(run, deadline)
 }
 
 export function closeLook() {
@@ -65,27 +89,28 @@ async function windowFor(size: { width: number; height: number } | null, preload
     if (size) w.setContentSize(size.width, size.height)
     return w
   }
-  w = new BrowserWindow({
+  const win = new BrowserWindow({
     show: false,
     width: size?.width ?? 1200,
     height: size?.height ?? 1400,
     useContentSize: true,
     webPreferences: { preload, sandbox: false, offscreen: true, spellcheck: false, backgroundThrottling: false }
   })
-  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  w.webContents.on('will-navigate', e => e.preventDefault())
-  w.on('closed', () => (w = null))
-  await load(w)
+  w = win
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', e => e.preventDefault())
+  win.on('closed', () => { if (w === win) w = null })
+  await load(win)
   // Wait for the page to start listening (React mounts after load).
-  for (let i = 0; i < 100; i++) {
-    if (await w.webContents.executeJavaScript('!!document.querySelector(".look-host")').catch(() => false)) break
+  for (let i = 0; i < 100 && !win.isDestroyed(); i++) {
+    if (await win.webContents.executeJavaScript('!!document.querySelector(".look-host")').catch(() => false)) break
     await sleep(100)
   }
   await sleep(50)
-  return w
+  return win
 }
 
-async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<LookResult> {
+async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>, deadline: number): Promise<LookResult> {
   const slides = req.kind === 'slides'
   // Slides are 13.333 x 7.5 in, which is 1280 x 720 at 96 dpi. A design shows each artboard at its own size up to
   // ARTBOARD_SIDE on its long side, so the window holds the largest. Other files get a tall, page-like window.
@@ -102,9 +127,9 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
     const prep = (await ask(
       wc, 'look-prepare', {
         path: req.path, kind: req.kind, payload: req.payload, theme: req.theme, side: ARTBOARD_SIDE,
-        from: designFrom, count, at: req.at, frames: req.frames
-      }, 45_000
-    )) as { unit: LookResult['unit']; total: number; notes?: string[]; times?: (number[] | null)[] }
+        from: designFrom, count, limit: LOOK_MAX, at: req.at, frames: req.frames
+      }, remaining(deadline, 45_000)
+    )) as { unit: LookResult['unit']; total: number; notes?: string[]; shots?: LookShot[] }
     const total = Math.max(1, prep.total)
     const from = designFrom ?? clamp(req.from ?? 1, 1, total)
     const dir = req.out ? path.resolve(req.out) : DIR
@@ -114,15 +139,9 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
     if (!req.out) for (const f of fs.readdirSync(dir)) if (f.startsWith(`${tag}-`)) fs.rmSync(path.join(dir, f), { force: true })
 
     const images: LookImage[] = []
-    const shots: { index: number; seconds?: number }[] = []
-    for (let i = from - 1; i < Math.min(total, from - 1 + count); i++) {
-      const times = prep.times?.[i - (from - 1)]
-      if (times) shots.push(...times.map(seconds => ({ index: i, seconds })))
-      else shots.push({ index: i })
-    }
-    for (const shot of shots) {
-      const { index, seconds } = shot
-      const rect = (await ask(wc, 'look-shot', shot, 20_000)) as Rect
+    const shots = prep.shots ?? planLook(from - 1, Math.min(count, total - from + 1), LOOK_MAX, () => null)
+    for (const { index, seconds, suffix } of shots) {
+      const rect = (await ask(wc, 'look-shot', { index, seconds }, remaining(deadline, 20_000))) as Rect
       let img = await wc.capturePage(rect)
       if (img.isEmpty()) {
         wc.invalidate()
@@ -130,7 +149,7 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
         img = await wc.capturePage(rect)
       }
       if (img.isEmpty()) throw new Error('Could not capture the page. Try again in a moment.')
-      const suffix = seconds === undefined ? '' : `-${seconds}s`
+      remaining(deadline)
       const file = path.join(dir, `${tag}-${prep.unit}-${index + 1}${suffix}.png`)
       await fs.promises.writeFile(file, img.toPNG())
       const size = img.getSize()
@@ -138,7 +157,7 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
     }
     return { path: req.path, unit: prep.unit, total, images, notes: prep.notes || [] }
   } finally {
-    idle = setTimeout(closeLook, IDLE_MS)
+    if (Date.now() < deadline) idle = setTimeout(closeLook, IDLE_MS)
   }
 }
 

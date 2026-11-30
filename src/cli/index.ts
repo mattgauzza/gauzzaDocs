@@ -14,6 +14,7 @@ import pkg from '../../package.json'
 import * as plugins from '../core/plugins'
 import { checkPlugin, scaffold } from '../../scripts/plugin-check.mjs'
 import { type Kind, kindOf, languageOf } from '../shared/kinds'
+import { lookContinuation } from '../shared/look'
 import type { AgentOp } from '../shared/types'
 import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, runOp } from './common'
 import { registerCommentCommands } from './comments'
@@ -159,7 +160,7 @@ program
     }
     out(r, () => {
       const last = r.images.at(-1)?.n || 0
-      const more = last < r.total ? `\n${r.total - last} more: gdocs look ${file} --from ${last + 1}` : ''
+      const more = last < r.total ? `\n${r.total - last} more: ${lookContinuation(file, last, o)}` : ''
       const notes = r.notes?.length ? `\n\nLayout notes:\n${r.notes.map(n => `- ${n}`).join('\n')}` : ''
       return `${r.images.map(i => `${r.unit} ${i.n} of ${r.total}${i.seconds === undefined ? '' : ` at ${i.seconds}s`}: ${i.file}`).join('\n')}${more}\nOpen each image with your image viewer tool to see it.${notes}`
     })

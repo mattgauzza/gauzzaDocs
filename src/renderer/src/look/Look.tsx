@@ -3,6 +3,7 @@ import { fontsFor, type FontSource } from '../../../shared/design/fonts'
 import { designToSvg } from '../../../shared/design/render'
 import type { Artboard, DesignFile } from '../../../shared/design/types'
 import type { Kind } from '../../../shared/kinds'
+import { planLook } from '../../../shared/look'
 import type { FilePayload, Settings } from '../../../shared/types'
 import { slideHtml } from '../../../shared/slides/html'
 import { animationNotes, designNotes, lookTimes } from '../design/notes'
@@ -110,7 +111,7 @@ export default function Look() {
 
   useEffect(() => {
     const offPrepare = window.gd.serve('look-prepare', async (req: Omit<Job, 'n' | 'settings' | 'board'> & {
-      theme?: string; side?: number; from?: number; count?: number; at?: string; frames?: number
+      theme?: string; side?: number; from?: number; count?: number; limit?: number; at?: string; frames?: number
     }) => {
       const settings = await api.settings()
       const theme = req.theme || settings.theme
@@ -125,9 +126,15 @@ export default function Look() {
         const artboards = f.design.artboards
         const start = (req.from ?? 1) - 1
         // Validate the options even when the selected artboards are static. Only animated artboards use the times.
-        lookTimes(req.at, req.frames, Infinity)
-        const times = artboards.slice(start, start + (req.count ?? 3)).map(a =>
-          a.animation ? lookTimes(req.at, req.frames, a.animation.duration, a.animation.fps) : null)
+        const requested = lookTimes(req.at, req.frames, Infinity)
+        const count = Math.min(req.count ?? 3, artboards.length - start)
+        const shots = planLook(start, count, req.limit ?? 30, (index, remaining) => {
+          const animation = artboards[index].animation
+          if (!animation || !requested) return null
+          if (requested.length > remaining) return []
+          return lookTimes(req.at, req.frames, animation.duration, animation.fps)
+        })
+        const end = (shots.at(-1)?.index ?? start - 1) + 1
         const fonts = await fontsFor(f.design, f.assets, ref => api.designFontBytes(ref).catch(() => null), await api.designFallbackFont())
         design.current = {
           job: { ...req, settings, n: Date.now() },
@@ -137,7 +144,8 @@ export default function Look() {
             return drawDesign(f, a, fonts, req.side ?? 1600, seconds)
           }
         }
-        return { unit: 'artboard', total: artboards.length, notes: [...designNotes(f.design, fonts), ...animationNotes(f.design, fonts)], times }
+        const animation = animationNotes(f.design, fonts, start, end)
+        return { unit: 'artboard', total: artboards.length, notes: [...designNotes(f.design, fonts), ...animation], shots }
       }
       const settled = new Promise<void>(r => (ready.current = r))
       setJob({ ...req, settings, n: Date.now() })

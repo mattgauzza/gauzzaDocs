@@ -11,6 +11,7 @@ import type { Artboard, Layer, Timing, Track } from '../src/shared/design/types'
 import { validateDesign } from '../src/shared/design/validate'
 import { describeOps } from '../src/shared/history/describe'
 import { applyDesignOp } from '../src/shared/ops/design'
+import { lookContinuation, planLook } from '../src/shared/look'
 import { animatedDesign } from './fixtures/animated'
 
 test('an animated design literal keeps its text effect and keyframe tracks', () => {
@@ -285,4 +286,46 @@ test('animation notes account for a staggered reveal ending at the layer end', a
   assert.deepEqual(animationNotes(design, fonts), [])
   title.timing.text!.stagger = 0.35
   assert.deepEqual(animationNotes(design, fonts), ['"big" in Title is on screen for under 0.3 seconds.'])
+})
+
+test('look gives repeated moments separate filenames and keeps an artboard together when paginating', () => {
+  const plan = planLook(1, 4, 4, index => index === 1 ? [0.5, 0.5, 1] : [0, 0])
+  assert.deepEqual(plan, [
+    { index: 1, seconds: 0.5, suffix: '-0.5s' },
+    { index: 1, seconds: 0.5, suffix: '-0.5s-2' },
+    { index: 1, seconds: 1, suffix: '-1s' }
+  ])
+  assert.equal(lookContinuation('A board.gdesign', 2, { at: '.5, .5', count: '1' }),
+    'gdocs look "A board.gdesign" --from 3 --count 1 --at ".5, .5"')
+  assert.equal(lookContinuation('A.gdesign', 2, { frames: '4', all: true }),
+    'gdocs look A.gdesign --from 3 --all --frames 4')
+  assert.deepEqual(planLook(0, 1, 30, () => lookTimes(undefined, 3, 0)).map(shot => shot.suffix), ['-0s', '-0s-2', '-0s-3'])
+})
+
+test('animation notes skip active mask artwork and words entirely outside a rectangular clip', async () => {
+  const design = animatedDesign()
+  const title = design.artboards[0].layers[0]
+  const text = { effect: 'word-swap', by: 'word', hold: 0.2 } as const
+  title.timing = { text }
+  const outside = { ...title, id: 'outside', name: 'Outside', x: 150 }
+  const base = rect()
+  design.artboards[0].layers = [
+    { ...base, id: 'text-mask-group', type: 'group', clip: true, children: [title, rect()] },
+    { ...base, id: 'rect-mask-group', type: 'group', clip: true, children: [rect(), outside] }
+  ]
+  const font = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
+  const fonts = await fontsFor(design, {}, async () => font, font)
+  assert.deepEqual(animationNotes(design, fonts), [])
+})
+
+test('animation notes follow the selected artboard range and identify boards in a shared preview', async () => {
+  const design = animatedDesign()
+  const animated = design.artboards[0]
+  animated.layers[0].timing = { text: { effect: 'word-swap', by: 'word', hold: 0.2 } }
+  design.artboards.unshift({ ...animated, id: 'static', name: 'Static', animation: undefined })
+  animated.name = 'Kinetic'
+  const font = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
+  const fonts = await fontsFor(design, {}, async () => font, font)
+  assert.deepEqual(animationNotes(design, fonts, 0, 1), [])
+  assert.deepEqual(animationNotes(design, fonts), ['Artboard 2 (Kinetic): "Hello" in Title is on screen for under 0.3 seconds.'])
 })
