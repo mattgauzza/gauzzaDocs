@@ -2,6 +2,12 @@
 
 For the agent picking this up. Read this, then the plan, then go.
 
+## Codex checkpoint after manual pass C
+
+Tasks 1 through 43, including 35a, passed review on the local design-editor-2 branch. Tasks 44 and 45 are in progress. The timeline panel is at 0fdcdfe, layer bars at e9f97f2, keyframes at da14bdf, and animation properties at b9b4230. Optional installed FFmpeg export is at 4410993 and 6b63de1. Brand kit linking and refresh are at b994829 and 93956bb.
+
+Manual pass C passed 20 of 20 scenarios in each Windows Electron theme after correcting sibling keys that prevented a second animation edit. Both runs verified six CLI preview frames, animated GIF playback, and landscape and portrait MP4 playback. Reports, screenshots and output logs are in the ignored plan workspace. Check its progress ledger for later work.
+
 ## Codex checkpoint after manual pass B
 
 Tasks 1 through 23 passed independent review through 8fb70e9. The Pencil tool, brush library, shape outlines,
