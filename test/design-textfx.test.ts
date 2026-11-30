@@ -193,7 +193,9 @@ test('raster word fades stagger and finish; export and at-rest SVG keep their ex
   assert.deepEqual(end.map(opacity), [1, 1, 1])
   assert.ok(end.every(g => g.getElementsByTagName('path').length === 1))
   layer.timing.text!.effect = 'word-swap'
-  assert.equal(at(0.1), atRest)
+  assert.equal(at(), atRest)
+  assert.equal(at(0.1, 'export', true), outlinedExport)
+  assert.equal(revealed(at(0.1)).length, 1)
 })
 
 test('typewriter reveals precisely the letters whose stagger has elapsed', async () => {
@@ -321,4 +323,80 @@ test('a missing font reveals its saved glyphs as one shape inside the timed grou
   assert.equal(paths[0].getAttribute('d'), glyphs)
   assert.deepEqual(parseTransform(finished.getAttribute('transform')!),
     parseTransform(restLayer.getElementsByTagName('path')[0].getAttribute('transform')!))
+
+  layer.timing.text!.effect = 'word-swap'
+  for (const seconds of [1.2, 4]) {
+    const [word, ...other] = revealed(at(seconds))
+    assert.ok(word)
+    assert.equal(other.length, 0)
+    assert.equal(word.getElementsByTagName('path').length, 1)
+    assert.equal(word.getElementsByTagName('path')[0].getAttribute('d'), glyphs)
+    const box = wordBounds(word)
+    assert.ok(Math.abs(box.w - layer.width) < 0.5)
+    assert.ok(Math.abs(box.x - layer.x) < 0.5)
+    assert.ok(Math.abs(box.y + box.h / 2 - layer.y - layer.height / 2) < 0.5)
+    assert.equal(word.parentNode?.parentNode, word.ownerDocument!.getElementById('l-saved-group'))
+  }
+  assert.equal(at(), atRest)
+})
+
+test('word swap advances from the layer start and holds the last word', () => {
+  assert.equal(animate.swapWord(3, 1.7, 0, 0.8), 2)
+  assert.equal(animate.swapWord(3, 9, 0, 0.8), 2)
+  assert.equal(animate.swapWord(3, -1, 0, 0.8), -1)
+  assert.equal(animate.swapWord(0, 1, 0, 0.8), -1)
+  assert.equal(animate.swapWord(3, 1.25, 1, 0.25), 1)
+})
+
+function wordBounds(word: Element) {
+  const d = Array.from(word.getElementsByTagName('path'), path => path.getAttribute('d')!).join('')
+  const box = bounds(d)!
+  const matrix = parseTransform(word.getAttribute('transform')!)!
+  assert.ok(matrix[0] > 0)
+  assert.equal(matrix[0], matrix[3])
+  assert.equal(matrix[1], 0)
+  assert.equal(matrix[2], 0)
+  const [x, y] = apply(matrix, box.x, box.y)
+  return { x, y, w: box.w * matrix[0], h: box.h * matrix[3] }
+}
+
+test('word swap fits the selected word uniformly in the layer box', async () => {
+  const { design, layer, fonts } = await fixture([run('Fast bold copy')], {
+    width: 400, height: 100, timing: { text: { by: 'letter', effect: 'word-swap' } }
+  })
+  const at = (seconds: number) => designToSvg(design, design.artboards[0].id, { fonts, assets: {}, mode: 'raster', seconds })
+  const [middle, ...other] = revealed(at(0.9))
+  assert.ok(middle)
+  assert.equal(other.length, 0)
+  const paths = middle.getElementsByTagName('path')
+  assert.equal(paths.length, 1)
+  const words = textUnits(layer, fonts, 'word')
+  assert.equal(paths[0].getAttribute('d'), words[1].d)
+  const box = words[1].box
+  const scale = Math.min(layer.width / box.w, layer.height / box.h)
+  const w = box.w * scale
+  const h = box.h * scale
+  assertBounds(wordBounds(middle), { x: layer.x + (layer.width - w) / 2, y: layer.y + (layer.height - h) / 2, w, h })
+  assert.equal(revealed(at(10))[0].getElementsByTagName('path')[0].getAttribute('d'), words[2].d)
+})
+
+test('word swap draws all paint runs of the same word under one transform', async () => {
+  const { design, layer, fonts } = await fixture([
+    run('A Hel'), { ...run('lo'), color: { type: 'color', color: '#ff0000' } }, run(' again')
+  ], {
+    width: 170, height: 180, timing: { start: 1, text: { by: 'line', effect: 'word-swap', hold: 0.25 } }
+  })
+  const at = (seconds: number) => designToSvg(design, design.artboards[0].id, { fonts, assets: {}, mode: 'raster', seconds })
+  assert.equal(readSvg(at(0.9)).getElementById('l-effect-text'), null)
+  const [middle, ...other] = revealed(at(1.25))
+  assert.ok(middle)
+  assert.equal(other.length, 0)
+  const paths = Array.from(middle.getElementsByTagName('path'))
+  assert.deepEqual(paths.map(path => path.getAttribute('fill')), ['#000000', '#ff0000'])
+  assert.deepEqual(paths.map(path => path.getAttribute('d')),
+    textUnits(layer, fonts, 'word').filter(unit => unit.index === 1).map(unit => unit.d))
+  const box = wordBounds(middle)
+  assert.ok(Math.abs(box.w - layer.width) < 0.5)
+  assert.ok(Math.abs(box.x - layer.x) < 0.5)
+  assert.ok(Math.abs(box.y + box.h / 2 - layer.y - layer.height / 2) < 0.5)
 })

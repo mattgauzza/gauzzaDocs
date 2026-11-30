@@ -1,4 +1,4 @@
-import { layerAt, unitState, type Motion } from './animate'
+import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
@@ -1009,7 +1009,7 @@ function cssFamily(f: string): string {
 
 function revealEffect(ctx: Ctx, l: TextLayer): TextEffect | undefined {
   const fx = l.timing?.text
-  if (ctx.opts.mode === 'raster' && typeof ctx.opts.seconds === 'number' && fx?.effect !== 'word-swap') return fx
+  if (ctx.opts.mode === 'raster' && typeof ctx.opts.seconds === 'number') return fx
 }
 
 function revealTextSvg(
@@ -1020,13 +1020,17 @@ function revealTextSvg(
   const own: Box = { x: 0, y: 0, w: b.w, h: b.h }
   const stroke = strokeAttr(ctx, l, key, own, l.stroke)
   const units = new Map<number, { box: Box; emSize: number; parts: Pick<TextUnit, 'd' | 'run'>[] }>()
+  const swap = fx.effect === 'word-swap'
+  let count = 0
   if (glyphs !== null) {
     // Saved outlines have no mapping back to the text or runs. Reveal their original geometry as one unit.
     const box = pathBounds(parsePath(glyphs)) ?? own
     units.set(0, { box, emSize: runSize(runs[0]), parts: [{ d: esc(glyphs), run: 0 }] })
+    count = 1
   } else {
     const budget = { left: ctx.room, costs: ctx.glyphCosts }
-    for (const part of textUnits(l, fonts, fx.by, overrideText, budget)) {
+    for (const part of textUnits(l, fonts, swap ? 'word' : fx.by, overrideText, budget)) {
+      count = Math.max(count, part.index + 1)
       if (!part.d) continue
       const emSize = runSize(runs[part.run])
       const unit = units.get(part.index)
@@ -1042,13 +1046,30 @@ function revealTextSvg(
   const strokeWidth = stroke ? Number(n(fin(l.strokeWidth, 1))) : 0
   const strokePad = strokeWidth * (!l.join || l.join === 'miter' ? 2 : 1)
   const start = l.timing?.start ?? 0
+  const seconds = ctx.opts.seconds!
+  const selected = swap ? swapWord(count, seconds, start, fx.hold ?? 0.8) : -1
   const svg: string[] = []
   for (const [index, { box, emSize, parts }] of units) {
-    const state = unitState(fx, index, ctx.opts.seconds!, start, emSize)
-    const x = n(b.x + (box.x + box.w / 2) * (1 - state.scale))
-    const y = n(b.y + (box.y + box.h / 2) * (1 - state.scale) + state.dy)
-    const scale = n(state.scale, 8)
-    const alpha = n(state.opacity, 3)
+    const cx = box.x + box.w / 2
+    const cy = box.y + box.h / 2
+    let x: string
+    let y: string
+    let scale: string
+    let alpha: string
+    if (swap) {
+      if (index !== selected) continue
+      const fit = Math.min(box.w > 0 ? b.w / box.w : Infinity, box.h > 0 ? b.h / box.h : Infinity)
+      scale = n(Number.isFinite(fit) ? fit : 1, 8)
+      x = n(b.x + b.w / 2 - cx * Number(scale))
+      y = n(b.y + b.h / 2 - cy * Number(scale))
+      alpha = '1'
+    } else {
+      const state = unitState(fx, index, seconds, start, emSize)
+      x = n(b.x + cx * (1 - state.scale))
+      y = n(b.y + cy * (1 - state.scale) + state.dy)
+      scale = n(state.scale, 8)
+      alpha = n(state.opacity, 3)
+    }
     svg.push(`<g transform="translate(${x} ${y}) scale(${scale})" opacity="${alpha}">`)
     for (const part of parts) {
       let paint = fills.get(part.run)

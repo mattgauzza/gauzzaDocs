@@ -78,6 +78,11 @@ export function unitState(fx: TextEffect, i: number, s: number, start: number, e
   return state
 }
 
+/** Index of the word on screen, or -1 before the first word. */
+export function swapWord(count: number, s: number, start: number, hold: number): number {
+  return s < start ? -1 : Math.min(count - 1, Math.floor((s - start) / hold))
+}
+
 interface EffectState { dx: number; dy: number; scale: number; opacity: number }
 
 export function effectState(effect: string | undefined, phase: number, entering: boolean, short: number): EffectState {
