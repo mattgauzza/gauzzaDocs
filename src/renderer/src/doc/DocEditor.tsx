@@ -29,32 +29,29 @@ mark { padding: 0; }
 `
 
 // ---------- find & replace bar ----------
-function FindBar({ editor, onClose, startReplace }: { editor: Editor; onClose: () => void; startReplace: boolean }) {
+function FindBar({ editor, input, onClose, showRep, onToggleReplace }: { editor: Editor; input: React.RefObject<HTMLInputElement | null>; onClose: () => void; showRep: boolean; onToggleReplace: () => void }) {
   const [q, setQ] = useState(() => {
     const { from, to } = editor.state.selection
     return from !== to ? editor.state.doc.textBetween(from, to).slice(0, 200) : ''
   })
   const [rep, setRep] = useState('')
-  const [showRep, setShowRep] = useState(startReplace)
   const [ci, setCi] = useState(true)
   const [cur, setCur] = useState(0)
-  const [, tick] = useState(0)
-  const input = useRef<HTMLInputElement>(null)
-  const ranges = searchDoc(editor.state.doc, q, { ignoreCase: ci })
+  const doc = editor.state.doc
+  const ranges = useMemo(() => searchDoc(doc, q, { ignoreCase: ci }), [doc, q, ci])
   const idx = ranges.length ? Math.min(cur, ranges.length - 1) : 0
 
-  useEffect(() => input.current?.select(), [])
   useEffect(() => {
-    const t = () => tick(n => n + 1)
-    editor.on('update', t)
-    return () => void editor.off('update', t)
-  }, [editor])
+    input.current?.focus()
+    input.current?.select()
+  }, [input, showRep])
+  // Decoration transactions re-render the editor. Only dispatch when the search result changes.
   useEffect(() => {
     editor.view.dispatch(editor.state.tr.setMeta(findKey, { ranges, current: idx }).setMeta('addToHistory', false))
-  })
+  }, [editor, ranges, idx])
   useEffect(() => () => {
     if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(findKey, { ranges: [], current: -1 }).setMeta('addToHistory', false))
-  }, [])
+  }, [editor])
 
   const go = (dir: 1 | -1) => {
     if (!ranges.length) return
@@ -84,7 +81,7 @@ function FindBar({ editor, onClose, startReplace }: { editor: Editor; onClose: (
         <button className="tb" title="Previous (Shift+Enter)" onClick={() => go(-1)}><Icon name="up" /></button>
         <button className="tb" title="Next (Enter)" onClick={() => go(1)}><Icon name="down" /></button>
         <button className={`tb text${ci ? '' : ' on'}`} title="Match case" onClick={() => setCi(v => !v)}>Aa</button>
-        <button className={`tb text${showRep ? ' on' : ''}`} title="Replace" onClick={() => setShowRep(v => !v)}>Replace</button>
+        <button className={`tb text${showRep ? ' on' : ''}`} title="Replace" onClick={onToggleReplace}>Replace</button>
         <button className="tb" title="Close (Esc)" onClick={onClose}><Icon name="close" /></button>
       </div>
       {showRep && (
@@ -168,6 +165,7 @@ export default function DocEditor(props: EditorProps) {
   pathRef.current = props.path
   const [zoom, setZoom] = useState(100)
   const [find, setFind] = useState<null | 'find' | 'replace'>(null)
+  const findInput = useRef<HTMLInputElement>(null)
   const [linkOpen, setLinkOpen] = useState(false)
   const [wc, setWc] = useState(false)
   const [designOpen, setDesignOpen] = useState(false)
@@ -342,8 +340,6 @@ export default function DocEditor(props: EditorProps) {
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
     if (mod && !e.shiftKey && !e.altKey && k === 'k') return e.preventDefault(), setLinkOpen(true)
-    if (mod && !e.altKey && k === 'f') return e.preventDefault(), setFind('find')
-    if (mod && !e.altKey && k === 'h') return e.preventDefault(), setFind('replace')
     if (mod && e.key === '\\') return e.preventDefault(), editor.chain().focus().unsetAllMarks().run()
     if (mod && e.shiftKey && k === 'c') return e.preventDefault(), setWc(true)
     if (mod && e.altKey && k === '0') return e.preventDefault(), applyStyle(editor, 'p')
@@ -396,11 +392,16 @@ export default function DocEditor(props: EditorProps) {
           const s = sourceRef.current
           return void (id === 'undo' ? s.undo() : id === 'redo' ? s.redo() : s.find())
         }
+        if (id === 'find' || id === 'replace') {
+          if (m === 'read') setMode('edit')
+          setFind(id)
+          findInput.current?.focus()
+          findInput.current?.select()
+          return
+        }
         const c = editor.chain().focus()
         if (id === 'undo') c.undo().run()
         else if (id === 'redo') c.redo().run()
-        else if (id === 'find') setFind('find')
-        else if (id === 'replace') setFind('replace')
         else if (id === 'selectAll') c.selectAll().run()
         else if (id === 'cut' || id === 'copy' || id === 'paste') document.execCommand(id)
         else if (id === 'bold') c.toggleBold().run()
@@ -513,11 +514,12 @@ export default function DocEditor(props: EditorProps) {
   useEffect(() => () => props.setHandle(null), [])
   useEffect(() => {
     // After mount (the view may not exist yet), and never on an editor React has already torn down.
-    if (!props.active || !editor || find) return
+    if (!props.active || !editor) return
     const r = requestAnimationFrame(() => {
+      if (findInput.current) return
       try {
         if (modeRef.current === 'source' || modeRef.current === 'split') sourceRef.current?.focus()
-        else if (modeRef.current === 'edit' && !editor.isDestroyed) editor.commands.focus()
+        else if (modeRef.current === 'edit' && !editor.isDestroyed) editor.view.focus()
       } catch { /* not mounted yet */ }
     })
     return () => cancelAnimationFrame(r)
@@ -597,7 +599,7 @@ export default function DocEditor(props: EditorProps) {
         <div className="doc-canvas" style={mode === 'edit' ? undefined : { display: 'none' }}>
           {(find || linkOpen) && (
             <div className="doc-floating">
-              {find && <FindBar key={find} editor={editor} startReplace={find === 'replace'} onClose={() => (setFind(null), editor.commands.focus())} />}
+              {find && <FindBar input={findInput} editor={editor} showRep={find === 'replace'} onToggleReplace={() => setFind(find === 'replace' ? 'find' : 'replace')} onClose={() => (setFind(null), editor.commands.focus())} />}
               {linkOpen && <LinkBar editor={editor} onClose={() => setLinkOpen(false)} />}
             </div>
           )}

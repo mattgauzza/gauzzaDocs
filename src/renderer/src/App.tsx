@@ -961,6 +961,23 @@ export default function App() {
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   })
+  // Route document search before the rich editor consumes editing shortcuts such as Ctrl+H.
+  useEffect(() => {
+    const search = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.isComposing) return
+      const key = e.key.toLowerCase()
+      if (key !== 'f' && key !== 'h') return
+      const tab = tabsRef.current.find(t => t.id === activeRef.current)
+      if (tab?.kind !== 'doc' || tab.large || document.querySelector('[role="dialog"], .doc-modal-back')) return
+      const editor = handles.current.get(tab.id)
+      if (!editor?.command) return
+      e.preventDefault()
+      e.stopPropagation()
+      editor.command(key === 'f' ? 'find' : 'replace')
+    }
+    window.addEventListener('keydown', search, true)
+    return () => window.removeEventListener('keydown', search, true)
+  }, [])
   // Ctrl+Alt+Shift+H, as in Google Docs. Caught before the editors see it (the sheet's Ctrl+H would open its find bar).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -1034,6 +1051,7 @@ export default function App() {
       { label: 'Paste', shortcut: 'Ctrl+V', run: cmd('paste') },
       ...(ed('Select').length ? [] : [{ label: 'Select all', shortcut: 'Ctrl+A', run: cmd('selectAll') }]),
       sep,
+      ...(cur.kind === 'doc' ? [{ label: 'Find', shortcut: 'Ctrl+F', run: cmd('find') }] : []),
       { label: 'Find and replace', shortcut: 'Ctrl+H', run: cmd('replace') },
       ...(ed('Edit').length ? [sep, ...ed('Edit')] : [])
     ]
