@@ -66,7 +66,9 @@ test('layer timing has an inclusive start and exclusive end', () => {
   assert.equal(layerAt(layer, 0.5, board).hidden, true)
   assert.equal(layerAt(layer, 1, board).hidden, false)
   assert.equal(layerAt(layer, 3, board).hidden, true)
-  assert.equal(layerAt(rect({}), 4, board).hidden, true)
+  assert.equal(layerAt(rect({ start: 1 }), 4, board).hidden, false)
+  assert.equal(layerAt(rect({ end: 4 }), 4, board).hidden, true)
+  assert.equal(layerAt(rect({ out: 'fade' }), 4, board).opacity, 0)
   assert.equal(layerAt(rect({}), 100, { ...board, animation: undefined }).hidden, false)
 })
 
@@ -109,9 +111,9 @@ test('pop starts at 60 percent and overshoots before settling', () => {
   assert.equal(effectState('pop', 1, true, 500).scale, 1)
 })
 
-test('effect lengths are individually clipped to the active layer span', () => {
+test('overlapping effects keep their configured lengths on short layers', () => {
   const layer = rect({ start: 1, end: 2, in: 'fade', inLength: 2, out: 'fade', outLength: 2, tracks: [fixed('opacity', 0.8)] })
-  assert.equal(layerAt(layer, 1.5, board).opacity, 0.2)
+  assert.equal(layerAt(layer, 1.5, board).opacity, 0.003125)
   assert.equal(layerAt(rect({ in: 'fade', inLength: 1 }), 0.5, board).opacity, 0.5)
   assert.equal(layerAt(rect({ out: 'fade' }), 3.75, board).opacity, 0.5)
 })

@@ -77,9 +77,10 @@ export function layerAt(l: Layer, s: number, board: Artboard): Motion {
   const { timing } = l
   const motion: Motion = { matrix: null, opacity: 1, hidden: false }
   if (!timing) return motion
-  const start = timing.start ?? 0
-  const end = timing.end ?? board.animation?.duration ?? Infinity
-  if (s < start || s >= end) return { ...motion, hidden: true }
+  const { start, end } = timing
+  if ((start !== undefined && s < start) || (end !== undefined && s >= end)) {
+    return { ...motion, hidden: true }
+  }
 
   const [cx, cy] = centerOf(boxOf(l))
   let x = 0
@@ -121,14 +122,16 @@ export function layerAt(l: Layer, s: number, board: Artboard): Motion {
     motion.opacity *= effect.opacity
   }
 
-  const span = end - start
-  const inLength = Math.min(timing.inLength ?? 0.5, span)
-  const outLength = Math.min(timing.outLength ?? 0.5, span)
-  if (timing.in && s - start < inLength) {
-    applyEffect(effectState(timing.in, (s - start) / inLength, true, short))
+  const inLength = timing.inLength ?? 0.5
+  const sinceStart = Math.max(0, s - (start ?? 0))
+  if (timing.in && sinceStart < inLength) {
+    applyEffect(effectState(timing.in, sinceStart / inLength, true, short))
   }
-  if (timing.out && end - s < outLength) {
-    applyEffect(effectState(timing.out, 1 - (end - s) / outLength, false, short))
+  const outLength = timing.outLength ?? 0.5
+  const exitEnd = end ?? board.animation?.duration
+  if (timing.out && exitEnd !== undefined && exitEnd - s < outLength) {
+    const untilEnd = Math.max(0, exitEnd - s)
+    applyEffect(effectState(timing.out, 1 - untilEnd / outLength, false, short))
   }
   if (motion.matrix?.every((v, i) => v === IDENTITY[i])) motion.matrix = null
   return motion
