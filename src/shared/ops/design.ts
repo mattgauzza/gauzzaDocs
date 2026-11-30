@@ -1,4 +1,4 @@
-import { BUILTIN_BRUSHES, checkBrush } from '../design/brushes'
+import { BUILTIN_BRUSHES, checkBrush, sameBrush } from '../design/brushes'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
@@ -1601,7 +1601,11 @@ function brushOp(d: Draft, op: AgentOp): unknown {
   const saved = d.design.brushes ?? []
   if (op.action === 'list') {
     const brushes = new Map(BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }]))
-    for (const { id, name, kind } of saved) brushes.set(id, { id, name, kind, builtIn: brushes.has(id) })
+    for (const def of saved) {
+      const { id, name, kind } = def
+      const stock = BUILTIN_BRUSHES.find(b => b.id === id)
+      brushes.set(id, { id, name, kind, builtIn: !!stock && sameBrush(stock, def) })
+    }
     return { brushes: [...brushes.values()] }
   }
   if (op.action === 'add') {
@@ -1620,6 +1624,8 @@ function brushOp(d: Draft, op: AgentOp): unknown {
     throw new OpError(`No brush "${id}".`)
   }
   if (op.action === 'rename') {
+    const stock = BUILTIN_BRUSHES.find(b => b.id === id)
+    if (stock && sameBrush(stock, brush)) throw new OpError('Built-in brushes keep their names.')
     const def = checkBrush({ ...brush, name: op.name })
     if (typeof def === 'string') throw new OpError(def)
     if (def.name !== brush.name) {

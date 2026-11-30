@@ -2243,3 +2243,43 @@ test('the clipboard retains a brush after its source definition is removed', asy
     clearStyle()
   }
 })
+
+test('custom brush IDs cannot shadow built-ins when imported, assigned inline or pasted', async () => {
+  const { file, services } = await fresh()
+  const custom = { id: 'calligraphy', name: 'Custom calligraphy', kind: 'taper', taper: { start: 0.1, end: 0.1, min: 0.4 } }
+  const added = await run(file, services, { op: 'brush', action: 'add', def: custom })
+  assert.notEqual(added.result.id, custom.id)
+  const list: AgentOp = { op: 'brush', action: 'list' }
+  const examples = await run(added.file, services,
+    { op: 'add', type: 'path', props: { name: 'Stock', d: 'M0 0L10 10', brush: custom.id } },
+    { op: 'add', type: 'path', props: { name: 'Custom', d: 'M0 0L10 10', brush: custom } },
+    list)
+  const builtIn = examples.result.brushes.find((b: { id: string }) => b.id === custom.id)
+  assert.deepEqual(builtIn, { id: custom.id, name: 'Calligraphy', kind: 'calligraphic', builtIn: true })
+  assert.deepEqual(examples.result.brushes.find((b: { id: string }) => b.id === added.result.id), {
+    id: added.result.id, name: custom.name, kind: custom.kind, builtIn: false
+  })
+  const stock = byName(examples.file, 'Stock')
+  const inline = byName(examples.file, 'Custom')
+  assert.equal(stock.type, 'path')
+  assert.equal(inline.type, 'path')
+  assert.equal(stock.brush, custom.id)
+  assert.notEqual(inline.brush, custom.id)
+  await assert.rejects(run(examples.file, services, { op: 'brush', action: 'rename', id: stock.brush, name: 'Changed' }), /built-in/i)
+
+  // A saved design from before the reservation can still contain a custom definition at the built-in ID.
+  const legacy = await fresh()
+  legacy.file.design.brushes = [structuredClone({ ...custom, kind: 'taper' as const })]
+  const source = await run(legacy.file, legacy.services, { op: 'add', type: 'path', props: { name: 'Legacy', d: 'M0 0L10 10', brush: custom.id } }, list)
+  assert.equal(source.result.brushes.find((b: { id: string }) => b.id === custom.id).builtIn, false)
+  copyStyle(source.file.design, byName(source.file, 'Legacy'))
+  try {
+    const pasted = await run(examples.file, services, { op: 'pasteStyle', layers: ['Stock'], style: styleToPaste(examples.file.design) })
+    const path = byName(pasted.file, 'Stock')
+    assert.equal(path.type, 'path')
+    assert.notEqual(path.brush, custom.id)
+    assert.deepEqual(pasted.file.design.brushes?.find(b => b.id === path.brush), { ...custom, id: path.brush })
+  } finally {
+    clearStyle()
+  }
+})

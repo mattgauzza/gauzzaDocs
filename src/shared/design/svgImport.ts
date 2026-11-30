@@ -41,6 +41,7 @@ export interface ImportResult {
 }
 
 interface Ctx extends Viewport {
+  inViewBox?: boolean
   /** Layers made and elements copied into svg layers, those layers' markup and what they paint, against the import limits. */
   budget: { elements: number; bytes: number; json: number; paints: number }
   /** How many elements each element draws with its <use> expanded, for what svg layers copy. */
@@ -663,7 +664,7 @@ function clipShape(clip: Element, target: Element, m: Matrix, ctx: Ctx): (Layer 
       for (const seg of positiveWinding(transformPath(raw, at))) segs.push(seg)
     }
     const b = pathBounds(segs)
-    return b ? bake(segs, b) : 'empty'
+    return b ? bake(segs, b, ctx.inViewBox) : 'empty'
   })
   if (outline === null || outline === 'empty') return outline
   return charge(ctx, pathLayer(ctx, 'Clip', outline, {}, { type: 'color', color: '#000000' }))
@@ -671,9 +672,10 @@ function clipShape(clip: Element, target: Element, m: Matrix, ctx: Ctx): (Layer 
 
 /** An outline in px as a path layer holds it: its box, and its data relative to that box. */
 interface Baked { box: Box; d: string }
-function bake(px: Seg[], bounds: Box): Baked {
-  const box = roundBox(bounds)
-  return { box, d: pathToString(transformPath(px, translate(-box.x, -box.y))) }
+function bake(px: Seg[], bounds: Box, inViewBox = false): Baked {
+  const box = inViewBox ? bounds : roundBox(bounds)
+  const local = transformPath(px, translate(-box.x, -box.y))
+  return { box, d: pathToString(local, inViewBox ? v => num(v, 12) : undefined) }
 }
 /**
  * Baked outlines per element and place (its matrix, and for a shape whether its even-odd fill was turned), so a shape
@@ -724,7 +726,7 @@ function shapeLayer(el: Element, m: Matrix, s: Style, ctx: Ctx, as?: string): La
     const userBox = pathBounds(raw)
     const px = transformPath(segs, m)
     const bounds = pathBounds(px)
-    return bounds && userBox ? { ...bake(px, bounds), userBox } : null
+    return bounds && userBox ? { ...bake(px, bounds, ctx.inViewBox), userBox } : null
   })
   if (!geo) return null
   const name = as ?? nameOf(el, 'Path', ctx)
@@ -919,7 +921,7 @@ export function importSvg(svg: string, name: string, opts: ImportOptions = {}): 
     vp: { vw: vb[2], vh: vb[3] },
     frame: { x: 0, y: 0, w: vb[2], h: vb[3] }
   } : rootFrame(root)
-  const ctx: Ctx = { ...vp, budget: { elements: 0, bytes: 0, json: 0, paints: 0 }, sizes: new Map(), ids: idMap(root), taken: opts.taken ?? new Set(), counts: {}, kept, assets: {}, frame, fonts: opts.fonts }
+  const ctx: Ctx = { ...vp, inViewBox: opts.inViewBox, budget: { elements: 0, bytes: 0, json: 0, paints: 0 }, sizes: new Map(), ids: idMap(root), taken: opts.taken ?? new Set(), counts: {}, kept, assets: {}, frame, fonts: opts.fonts }
   ctx.sizes = expandedSizes(root, ctx.ids)
   const s = styleOf(root, {})
   const children: Layer[] = []

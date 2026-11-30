@@ -1,4 +1,4 @@
-import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure } from '../design/brushes'
+import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { newId, walk } from '../design/model'
@@ -995,9 +995,10 @@ export function brushIdFor(design: Design, value: unknown): string {
   } else def = checkBrush(value)
   if (typeof def === 'string') throw new OpError(def)
   const existing = saved.find(brush => brush.id === def.id)
-  if (existing && JSON.stringify(checkBrush(existing)) === JSON.stringify(def)) return def.id
+  if (existing && sameBrush(existing, def)) return def.id
+  const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === def.id)
   if (saved.length >= MAX_BRUSHES) throw new OpError(TOO_LONG.brushes)
-  if (existing) def.id = newId(ids)
+  if (existing || (builtIn && !sameBrush(builtIn, def))) def.id = newId(ids)
   const list = design.brushes ??= []
   list.push(def)
   return def.id

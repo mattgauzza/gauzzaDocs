@@ -114,6 +114,8 @@ edit, or a whole `apply` batch, is one undo step.
   renames a saved brush. `brush { action: "remove", id }` removes an unused saved brush. A brush used by paths cannot
   be removed and the error lists up to 20 path ids. Use `gdocs design brush <file> --add <brush.svg|brushes.gbrush>`
   to import brushes and `gdocs design set <file> --layer <ref> --brush <id|none>` to apply or clear one.
+  SVG brushes use visible filled paths and shapes. Convert text and SVG artwork with unsupported effects to filled
+  paths to include them. Use the returned id if an imported definition needed a different id.
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
   Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.

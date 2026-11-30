@@ -1,5 +1,6 @@
 import { parsePath, pathToString, transformPath, translate, validDrawingPath, withoutArcs, type Seg } from './path'
-import type { BrushDef, Layer } from './types'
+import { num } from './text'
+import type { BrushDef, Layer, Paint } from './types'
 
 export const NO_BRUSH = 'none'
 export const MAX_BRUSHES = 1000
@@ -65,6 +66,17 @@ export function checkBrush(v: unknown): BrushDef | string {
   return brush
 }
 
+export function sameBrush(a: BrushDef, b: BrushDef): boolean {
+  return JSON.stringify(checkBrush(a)) === JSON.stringify(checkBrush(b))
+}
+
+function visibleFill(paint: Paint | null | undefined): boolean {
+  const visibleColor = (color: string) => color.length !== 9 || !color.endsWith('00')
+  if (!paint) return false
+  if (paint.type === 'color') return visibleColor(paint.color)
+  return paint.type === 'style' || paint.stops.some(s => visibleColor(s.color))
+}
+
 /** SVG fills close every subpath, including paths with no explicit closing command. */
 function filledOutline(layer: Layer & { type: 'path' }): string {
   const closed: Seg[] = []
@@ -76,7 +88,7 @@ function filledOutline(layer: Layer & { type: 'path' }): string {
     closed.push(seg)
   }
   close()
-  return pathToString(withoutArcs(closed))
+  return pathToString(withoutArcs(closed), v => num(v, 12))
 }
 
 type BrushFile = { brushes: BrushDef[]; notes: string[] }
@@ -106,11 +118,13 @@ export async function parseBrushFile(name: string, text: string, opts: { pattern
   // These modules depend on brush rendering, so load them only when reading an SVG brush.
   const [{ importSvg }, { booleanPaths }] = await Promise.all([import('./svgImport'), import('./boolean')])
   // Running the union for a lone operand gives disjoint contours consistent winding while preserving holes.
-  const unite = (paths: string[]) => booleanPaths('union', paths.length === 1 ? [paths[0], paths[0]] : paths)
+  const geometry = { minArea: 0, precision: 12 }
+  const unite = (paths: string[]) => booleanPaths('union', paths.length === 1 ? [paths[0], paths[0]] : paths, geometry)
   const label = file.slice(0, -ext.length).trim() || 'Brush'
   try {
     const { group, viewport, removed, kept } = importSvg(text, label, { inViewBox: true })
     let outlineSize = 0
+    let omitted = false
     function outline(layer: Layer & { type: 'path' }): string {
       if (layer.d.length > MAX_BRUSH_PATH - outlineSize) throw new Error(BRUSH_PATH_TOO_LONG)
       const d = filledOutline(layer)
@@ -120,11 +134,14 @@ export async function parseBrushFile(name: string, text: string, opts: { pattern
     }
     async function outlines(layer: Layer): Promise<string[]> {
       if (layer.visible === false || layer.opacity === 0) return []
-      if (layer.type === 'path' && layer.fill) {
+      if (layer.type === 'path' && visibleFill(layer.fill)) {
         const d = outline(layer)
         return d ? [d] : []
       }
-      if (layer.type !== 'group') return []
+      if (layer.type !== 'group') {
+        if (layer.type !== 'path') omitted = true
+        return []
+      }
       const [clip, ...content] = layer.clip ? layer.children : []
       const paths: string[] = []
       for (const child of layer.clip ? content : layer.children) {
@@ -134,12 +151,13 @@ export async function parseBrushFile(name: string, text: string, opts: { pattern
       const union = await unite(paths)
       if (!union) return []
       if (union.length > MAX_BRUSH_PATH) throw new Error(BRUSH_PATH_TOO_LONG)
-      const d = await booleanPaths('intersect', [union, outline(clip)])
+      const d = await booleanPaths('intersect', [union, outline(clip)], geometry)
       if (d.length > MAX_BRUSH_PATH) throw new Error(BRUSH_PATH_TOO_LONG)
       return d ? [d] : []
     }
     const d = await unite(await outlines(group))
     const notes = [...removed, ...kept]
+    if (omitted) notes.push('Some SVG content was skipped. Convert text and other artwork to filled paths to include it.')
     if (!d) return { brushes: [], notes: [...notes, 'The SVG has no filled shapes for a brush.'] }
     const stem = label.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64)
     const def = checkBrush({

@@ -6,7 +6,7 @@ import { boxOf, fin } from './geometry'
 import { IDENTITY, type Matrix, type Seg, mul, parsePath, pathToString, transformPath, translate, withoutArcs } from './path'
 import { ownMatrix, storedGlyphs } from './render'
 import { shapeSegs } from './shapes'
-import { textOutlines, textRuns } from './text'
+import { num, textOutlines, textRuns } from './text'
 import type { Artboard, Design, Layer } from './types'
 
 // Boolean operations on shapes (union, subtract, intersect, exclude), with paper.js. Paper is loaded the first time a
@@ -20,6 +20,7 @@ export const BOOLEAN_OPS: readonly BooleanOp[] = ['union', 'subtract', 'intersec
 /** The parts of paper this file uses. */
 interface PaperPath {
   pathData: string
+  getPathData(matrix: null, precision: number): string
   area: number
   isEmpty(): boolean
   unite(p: PaperPath, o: { insert: false }): PaperPath
@@ -77,7 +78,9 @@ const NOTHING = 0.01
  * intersect keeps what they all cover, exclude keeps what an odd number of them cover. Absolute path data in (nonzero),
  * absolute path data out with three decimals, or '' when nothing is left. Paper's items are never inserted anywhere.
  */
-export async function booleanPaths(op: BooleanOp, shapes: string[]): Promise<string> {
+export async function booleanPaths(
+  op: BooleanOp, shapes: string[], opts: { minArea?: number; precision?: number } = {}
+): Promise<string> {
   const scope = await paperScope()
   scope.activate()
   const paths = shapes.map(d => new scope.CompoundPath({ pathData: d, insert: false }))
@@ -85,8 +88,12 @@ export async function booleanPaths(op: BooleanOp, shapes: string[]): Promise<str
   const method = op === 'union' ? 'unite' : op
   let acc = paths[0]
   for (const p of paths.slice(1)) acc = acc[method](p, { insert: false })
-  if (acc.isEmpty() || Math.abs(acc.area) < NOTHING) return ''
-  return pathToString(parsePath(acc.pathData))
+  const area = Math.abs(acc.area)
+  if (acc.isEmpty() || area === 0 || area < (opts.minArea ?? NOTHING)) return ''
+  const precision = opts.precision
+  return precision === undefined
+    ? pathToString(parsePath(acc.pathData))
+    : pathToString(parsePath(acc.getPathData(null, precision)), v => num(v, precision))
 }
 
 // ---------- a layer's outline ----------

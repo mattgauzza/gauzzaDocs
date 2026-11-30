@@ -417,3 +417,32 @@ test('an SVG compound path keeps disjoint filled contours with opposite winding'
   assert.deepEqual(notes, [])
   assert.equal(parsePath(brushes[0].art!.d).filter(s => s.c === 'M').length, 2)
 })
+
+test('SVG brushes omit fills and groups with zero applied alpha', async () => {
+  const svg = '<svg viewBox="0 0 100 10"><defs><linearGradient id="fade"><stop stop-opacity="0"/><stop offset="1" stop-color="transparent"/></linearGradient><linearGradient id="live"><stop stop-opacity="0"/><stop offset="1" stop-color="red"/></linearGradient></defs>'
+    + '<rect x="0" width="8" height="8" fill="transparent"/><rect x="10" width="8" height="8" fill-opacity="0"/>'
+    + '<g opacity="0"><rect x="20" width="8" height="8"/></g><rect x="30" width="8" height="8" fill="url(#fade)"/>'
+    + '<rect x="40" width="8" height="8" fill="url(#live)"/><rect x="50" width="8" height="8"/></svg>'
+  const { brushes, notes } = await parseBrushFile('alpha.svg', svg, {})
+  assert.deepEqual(notes, [])
+  const segments = parsePath(brushes[0].art!.d)
+  assert.equal(segments.filter(s => s.c === 'M').length, 2)
+  assert.deepEqual(pathBounds(segments), { x: 40, y: 0, w: 18, h: 8 })
+})
+
+test('SVG brushes preserve tiny positive filled shapes and their view box', async () => {
+  const svg = '<svg viewBox="0 0 0.02 0.02"><rect width="0.00005" height="0.00006"/></svg>'
+  const { brushes, notes } = await parseBrushFile('tiny.svg', svg, {})
+  assert.deepEqual(notes, [])
+  const art = brushes[0].art!
+  assert.equal(art.width, 0.02)
+  assert.equal(art.height, 0.02)
+  assert.deepEqual(pathBounds(parsePath(art.d)), { x: 0, y: 0, w: 0.00005, h: 0.00006 })
+})
+
+test('SVG brush notes explain when content needs to become filled outlines', async () => {
+  const svg = '<svg viewBox="0 0 100 20"><rect width="10" height="10"/><text x="30" y="12">Leaf</text></svg>'
+  const { brushes, notes } = await parseBrushFile('with-text.svg', svg, {})
+  assert.equal(brushes.length, 1)
+  assert.ok(notes.some(note => note.includes('Convert') && note.includes('filled paths')), notes.join('\n'))
+})
