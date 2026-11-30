@@ -1,6 +1,6 @@
 import type { VideoOptions, VideoResult } from '../../../core/design/export'
 import { frameTimes, noAnimation } from '../../../shared/design/animate'
-import { fontsFor } from '../../../shared/design/fonts'
+import { fontsFor, type FontSource } from '../../../shared/design/fonts'
 import { designToSvg } from '../../../shared/design/render'
 import { parseColor } from '../../../shared/design/svgStyle'
 import type { DesignFile } from '../../../shared/design/types'
@@ -26,7 +26,13 @@ function paletteSample(rgba: Uint8ClampedArray, capacity: number): Uint8ClampedA
   return sample
 }
 
-export async function renderVideo(job: VideoJob): Promise<VideoResult> {
+export function videoFonts(file: DesignFile): Promise<FontSource> {
+  return api.designFallbackFont().then(fallback =>
+    fontsFor(file.design, file.assets, ref => api.designFontBytes(ref).catch(() => null), fallback)
+  )
+}
+
+export async function renderVideo(job: VideoJob, preparedFonts?: FontSource): Promise<VideoResult> {
   const { file } = job
   const board = file.design.artboards.find(a => a.id === job.artboard)
   if (!board) throw new Error(`There is no artboard ${job.artboard}.`)
@@ -44,29 +50,29 @@ export async function renderVideo(job: VideoJob): Promise<VideoResult> {
 
   const fps = gif ? job.fps ?? 25 : board.animation.fps
   const times = frameTimes(board.animation.duration, fps)
+  const fonts = preparedFonts ?? await videoFonts(file)
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const context = canvas.getContext('2d', gif ? { willReadFrequently: true } : undefined)
-  if (!context) throw new Error(`There isn't enough memory to draw a ${width} x ${height} px image. Try a smaller size.`)
-  const fonts = await fontsFor(file.design, file.assets, ref => api.designFontBytes(ref).catch(() => null), await api.designFallbackFont())
-  const draw = async (index: number) => {
-    const svg = designToSvg(file.design, board.id, {
-      fonts, assets: file.assets, mode: 'raster', size, seconds: times[index]
-    })
-    context.clearRect(0, 0, width, height)
-    await drawSvg(svg, context, width, height)
-    if (!gif) {
-      context.globalCompositeOperation = 'destination-over'
-      context.fillStyle = '#ffffff'
-      context.fillRect(0, 0, width, height)
-      context.globalCompositeOperation = 'source-over'
-    }
-    return canvas
-  }
-
-  const notes: string[] = []
   try {
+    const context = canvas.getContext('2d', gif ? { willReadFrequently: true } : undefined)
+    if (!context) throw new Error(`There isn't enough memory to draw a ${width} x ${height} px image. Try a smaller size.`)
+    const draw = async (index: number) => {
+      const svg = designToSvg(file.design, board.id, {
+        fonts, assets: file.assets, mode: 'raster', size, seconds: times[index]
+      })
+      context.clearRect(0, 0, width, height)
+      await drawSvg(svg, context, width, height)
+      if (!gif) {
+        context.globalCompositeOperation = 'destination-over'
+        context.fillStyle = '#ffffff'
+        context.fillRect(0, 0, width, height)
+        context.globalCompositeOperation = 'source-over'
+      }
+      return canvas
+    }
+
+    const notes: string[] = []
     if (mp4) {
       if (!board.background) notes.push('MP4 is drawn over white where the artboard has no background.')
       if (size.scaled) notes.push('The video was made smaller to fit 3840 px.')

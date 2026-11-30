@@ -13,7 +13,7 @@ import { clearServer, writeServer } from '../core/paths'
  *                                     counts as an agent listening to that file (shown in the window).
  * Event types: opened, closed, changed, saved, comment, reply, resolved, edit (a person's edit, with the change).
  */
-export type Rpc = (method: string, params: Record<string, unknown>) => Promise<unknown>
+export type Rpc = (method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 
 export interface Listener {
   id: number
@@ -86,14 +86,16 @@ export function startBridge(rpc: Rpc, onListeners: (l: Listener[]) => void, tap?
       body += chunk
       if (body.length > 64 * 1024 * 1024) return void res.writeHead(413).end()
     }
+    const request = new AbortController()
+    res.once('close', () => { if (!res.writableFinished) request.abort(new Error('Video export was cancelled.')) })
     let reply: unknown
     try {
       const { method, params } = JSON.parse(body)
-      reply = { result: await rpc(String(method), params || {}) }
+      reply = { result: await rpc(String(method), params || {}, request.signal) }
     } catch (e) {
       reply = { error: (e as Error).message || String(e) }
     }
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply))
+    if (!res.destroyed) res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply))
   })
 
   return new Promise((resolve, reject) => {

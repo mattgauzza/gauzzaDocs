@@ -51,3 +51,33 @@ test('bridge: the person can disconnect a listening agent, and it stays off that
     bridge.close()
   }
 })
+
+test('the video bridge distinguishes a delayed reply, a timeout and a missing app', { timeout: 3000 }, async () => {
+  const { startBridge } = await import('../src/main/server')
+  const { callVideoExport } = await import('../src/cli/common')
+  const client = new AbortController()
+  let cancelServer: (() => void) | undefined
+  const serverCancelled = new Promise<void>(resolve => { cancelServer = resolve })
+  const bridge = await startBridge(async (_method, params, signal) => {
+    if (params.cancel) {
+      await new Promise<void>(resolve => {
+        signal!.addEventListener('abort', () => {
+          resolve()
+          cancelServer!()
+        }, { once: true })
+        setTimeout(() => client.abort(), 25)
+      })
+      signal!.throwIfAborted()
+    }
+    await new Promise(resolve => setTimeout(resolve, 25))
+    return { files: ['Post.gif'] }
+  }, () => {})
+  try {
+    assert.deepEqual(await callVideoExport({ format: 'gif' }), { files: ['Post.gif'] })
+    await assert.rejects(callVideoExport({ format: 'gif', cancel: true }, client.signal), /Video export took too long/)
+    await serverCancelled
+  } finally {
+    bridge.close()
+  }
+  assert.equal(await callVideoExport({ format: 'gif' }), null)
+})

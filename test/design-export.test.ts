@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import {
-  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportTargets, replaceDetail, type ExportDeps
+  BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportVideoDesign, exportTargets, replaceDetail, type ExportDeps
 } from '../src/core/design/export'
 import { insertFormat, insertFormats } from '../src/shared/design/insert'
 import { designZipBytes } from '../src/core/formats/design'
@@ -737,4 +737,49 @@ test('MP4 uses the artboard fps and reports the renderer notes', async () => {
   assert.deepEqual(result.files, [path.join(path.dirname(p), 'Post.mp4')])
   assert.deepEqual(result.downgrades, [note])
   assert.deepEqual(new Uint8Array(fs.readFileSync(result.files[0])), bytes)
+})
+
+test('video plans and renders every board from one snapshot even if the live design changes', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', width: 96, height: 64 },
+    { op: 'timeline', artboard: 'Back', duration: 2 }
+  )
+  const out = folder()
+  const source = path.join(out, 'Post.gdesign')
+  let live = file
+  let reads = 0
+  const renders: [string, string][] = []
+  const result = await exportVideoDesign(source, { format: 'gif' }, {
+    snapshot: async () => { reads++; return live },
+    video: async (snapshot, options) => {
+      if (!renders.length) live = { ...file, design: { ...file.design, artboards: [] } }
+      const board = snapshot.design.artboards.find(a => a.id === options.artboard)!
+      renders.push([board.id, board.name])
+      return { bytes: Uint8Array.of(renders.length), notes: [] }
+    }
+  })
+  assert.equal(reads, 1)
+  assert.deepEqual(renders, file.design.artboards.map(a => [a.id, a.name]))
+  assert.deepEqual(result.files.map(f => path.basename(f)), file.design.artboards.map(a => 'Post ' + a.name + '.gif'))
+  assert.deepEqual(result.files.map(f => fs.readFileSync(f)[0]), [1, 2])
+})
+
+test('a cancelled video export leaves existing files intact after a delayed render finally returns', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const out = folder()
+  const destination = path.join(out, 'Post.gif')
+  fs.writeFileSync(destination, 'existing')
+  const abort = new AbortController()
+  const deps = await inMemory(file, {
+    signal: abort.signal,
+    video: async () => {
+      abort.abort(new Error('Video export took too long.'))
+      await new Promise(resolve => setTimeout(resolve, 25))
+      return { bytes: Uint8Array.of(1), notes: [] }
+    }
+  })
+  await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), { format: 'gif' }, deps), /Video export took too long/)
+  assert.equal(fs.readFileSync(destination, 'utf8'), 'existing')
+  assert.deepEqual(fs.readdirSync(out), ['Post.gif'])
 })

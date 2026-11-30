@@ -22,11 +22,12 @@ import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
-import { LOOK_MAX, closeLook, look, rasterize, renderVideo } from './look'
-import { designImage, exportDesign, exportTargets, replaceDetail, type ExportOptions } from '../core/design/export'
+import { LOOK_MAX, closeLook, look, rasterize, withVideo } from './look'
+import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions } from '../core/design/export'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
+import { VIDEO_EXPORT_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 
 app.setAppUserModelId('app.gauzzadocs.desktop')
 protocol.registerSchemesAsPrivileged([
@@ -61,12 +62,26 @@ function askWindow(channel: string, payload: Record<string, unknown>, timeoutMs 
 function askWeb(wc: WebContents, channel: string, payload: Record<string, unknown>, timeoutMs = 60_000): Promise<unknown> {
   const id = ++seq
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const cleanup = () => {
       pending.delete(id)
-      reject(new Error('The app did not answer in time'))
-    }, timeoutMs)
-    pending.set(id, { resolve, reject, timer })
-    wc.send(channel, { id, ...payload })
+      clearTimeout(timer)
+      wc.off('destroyed', closed)
+      wc.off('render-process-gone', closed)
+    }
+    const fail = (e: Error) => {
+      cleanup()
+      reject(e)
+    }
+    const closed = () => fail(new Error('The app window closed before answering.'))
+    const timer = setTimeout(() => fail(new Error('The app did not answer in time')), timeoutMs)
+    pending.set(id, { resolve: value => { cleanup(); resolve(value) }, reject: fail, timer })
+    wc.once('destroyed', closed)
+    wc.once('render-process-gone', closed)
+    try {
+      wc.send(channel, { id, ...payload })
+    } catch (error) {
+      fail(error as Error)
+    }
   })
 }
 ipcMain.handle('agent:reply', (_e, id: number, reply: { result?: unknown; error?: string; code?: string }) => {
@@ -122,7 +137,7 @@ async function readDesign(file: string, op: AgentOp): Promise<unknown> {
 }
 
 // ---------- the CLI bridge ----------
-async function rpc(method: string, params: Record<string, unknown>): Promise<unknown> {
+async function rpc(method: string, params: Record<string, unknown>, request?: AbortSignal): Promise<unknown> {
   const file = typeof params.path === 'string' ? path.resolve(params.path) : ''
   const agent: AgentInfo = (params.agent as AgentInfo) || { name: 'Agent' }
   switch (method) {
@@ -236,20 +251,34 @@ async function rpc(method: string, params: Record<string, unknown>): Promise<unk
         matte: params.matte as string | undefined,
         outlines: typeof params.outlines === 'boolean' ? params.outlines : undefined
       }
-      let content: Promise<{ payload: FilePayload }> | undefined
-      const designContent = async () => {
-        const snapshot = isOpen(file) ? ((await askWindow('snapshot', { path: file, agent }, 30_000)) as { payload: FilePayload } | null) : null
-        return snapshot ?? work<OpenFile>('loadFile', [file])
+      if (opts.format === 'gif' || opts.format === 'mp4') {
+        const deadline = new AbortController()
+        const timer = setTimeout(() => deadline.abort(videoTimeoutError()), VIDEO_EXPORT_TIMEOUT_MS)
+        const signal = request ? AbortSignal.any([deadline.signal, request]) : deadline.signal
+        try {
+          return await withVideo(session => exportVideoDesign(file, opts, {
+            signal,
+            snapshot: async () => {
+              const opened = params.live && await openInWindow(file, { focus: params.focus !== false })
+              signal.throwIfAborted()
+              const snapshot = opened || isOpen(file)
+                ? await askWindow('snapshot', { path: file, agent }, 30_000) as { payload: FilePayload } | null
+                : null
+              const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file])
+              if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
+              return payload.file
+            },
+            video: session.render,
+            finishVideo: session.finish
+          }), signal, askWeb, lookPreload, loadLook)
+        } finally {
+          clearTimeout(timer)
+        }
       }
       return exportDesign(file, opts, {
         run: async op => ((await rpc('op', { ...params, op })) as { result: unknown }).result,
         rasterize: drawDesign,
-        pdf: designPdf,
-        video: async (_file, options) => {
-          const { payload } = await (content ??= designContent())
-          if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
-          return renderVideo({ ...options, file: payload.file }, askWeb, lookPreload, loadLook)
-        }
+        pdf: designPdf
       })
     }
     case 'close':

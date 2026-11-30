@@ -7,10 +7,11 @@
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { DesignFile } from '../../shared/design/types'
 import type { DrawCounts, Downgrade } from '../../shared/design/render'
 import { INSERT_SCALE } from '../../shared/design/insert'
 import { cleanSvg, exportLimits } from '../../shared/design/svgClean'
-import { MAX_PNG_PIXELS, MAX_PNG_SIDE, type PdfExport } from '../../shared/ops/design'
+import { MAX_PNG_PIXELS, MAX_PNG_SIDE, applyDesignOp, type PdfExport } from '../../shared/ops/design'
 import { list, upTo } from '../../shared/ops/designLayers'
 import type { AgentOp } from '../../shared/types'
 
@@ -63,6 +64,9 @@ export interface ExportDeps {
   pdf?(html: string): Promise<Uint8Array>
   /** Draws and encodes an animated artboard in the app's look window. */
   video?(file: string, options: VideoOptions): Promise<VideoResult>
+  /** Video export may be cancelled before its output is published. */
+  signal?: AbortSignal
+  finishVideo?(): Promise<void>
 }
 
 export interface VideoOptions {
@@ -213,18 +217,30 @@ export async function designImage(o: { format: 'svg' | 'png'; artboard?: string 
  * them are written are they renamed into place, so a failure leaves no file behind and an export already there as it
  * was. `folder`, when given, is made first.
  */
-async function writeAll(files: { to: string; data: string | Uint8Array }[], folder: string | null): Promise<void> {
+async function writeAll(files: { to: string; data: string | Uint8Array }[], folder: string | null, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
   if (folder) await fs.promises.mkdir(folder, { recursive: true })
   const temps: string[] = []
   try {
     for (const f of files) {
+      signal?.throwIfAborted()
       const temp = path.join(path.dirname(f.to), `.${path.basename(f.to)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`)
       temps.push(temp)
       await fs.promises.writeFile(temp, f.data, { flag: 'wx' })
     }
-    for (const [i, f] of files.entries()) await fs.promises.rename(temps[i], f.to)
+    signal?.throwIfAborted()
+    // Once publishing begins, finish it without yielding to the cancellation timer.
+    if (signal) {
+      for (const [i, f] of files.entries()) fs.renameSync(temps[i], f.to)
+    } else {
+      for (const [i, f] of files.entries()) await fs.promises.rename(temps[i], f.to)
+    }
   } finally {
-    for (const t of temps) await fs.promises.rm(t, { force: true })
+    if (signal) {
+      for (const t of temps) fs.rmSync(t, { force: true })
+    } else {
+      for (const t of temps) await fs.promises.rm(t, { force: true })
+    }
   }
 }
 
@@ -312,6 +328,7 @@ export async function exportTargets(file: string, o: ExportOptions, deps: Export
  * out.
  */
 export async function exportDesign(file: string, o: ExportOptions, deps: ExportDeps): Promise<ExportResult> {
+  deps.signal?.throwIfAborted()
   const { format, given, boards, toFolder, files, target, fps, matte } = await planExport(file, o, deps)
   // refuse before anything is drawn or written, naming the first file that's in the way
   if (o.overwrite === false && o.out !== '-') {
@@ -331,6 +348,7 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
   const made: { to: string; data: string | Uint8Array }[] = []
   for (const a of boards) {
     if (format === 'gif' || format === 'mp4') {
+      deps.signal?.throwIfAborted()
       const width = o.width === undefined ? undefined : Number(o.width)
       const { bytes, notes: videoNotes } = await deps.video!(path.resolve(file), { format, artboard: a.id, width, fps, matte })
       for (const note of videoNotes) notes.add(note)
@@ -343,8 +361,25 @@ export async function exportDesign(file: string, o: ExportOptions, deps: ExportD
     if (o.out === '-') out.content = data as string
     else made.push({ to: target(r.artboard), data })
   }
-  await writeAll(made, toFolder ? path.resolve(o.out!) : null)
+  await deps.finishVideo?.()
+  await writeAll(made, toFolder ? path.resolve(o.out!) : null, deps.signal)
   out.files = made.map(m => m.to)
   out.downgrades = [...notes]
   return out
+}
+
+/** Plan and render against the same captured document, even if the user keeps editing. */
+export async function exportVideoDesign(file: string, options: ExportOptions, deps: {
+  snapshot(): Promise<DesignFile>
+  video(snapshot: DesignFile, options: VideoOptions): Promise<VideoResult>
+  signal?: AbortSignal
+  finishVideo?(): Promise<void>
+}): Promise<ExportResult> {
+  const snapshot = await deps.snapshot()
+  return exportDesign(file, options, {
+    signal: deps.signal,
+    finishVideo: deps.finishVideo,
+    run: async op => (await applyDesignOp(snapshot, op)).result,
+    video: (_file, options) => deps.video(snapshot, options)
+  })
 }

@@ -10,7 +10,7 @@ import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_
 import { TRACK_PROPS } from '../shared/ops/designAnimate'
 import { DEFAULT_FONT, list, number, oneOf, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, refuseOpenDesign } from './common'
+import { type Ctx, RENDER_NEEDS_APP, callVideoExport, call, liveOptions, refuseOpenDesign } from './common'
 
 // gdocs design ...: commands for designs (.gdesign). Each runs one design op (src/shared/ops/design.ts) through
 // ctx.run, so it lands in the open editor as one undo step when the app has the design open, and on disk otherwise.
@@ -820,7 +820,8 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       if (o.scale !== undefined && !['1', '2'].includes(String(o.scale))) throw new Error('--scale must be 1 or 2')
       if (o.offline) await refuseOpenDesign(p)
       const params = { path: p, ...opts, scale: o.scale, live: !!o.live, focus: o.focus !== false, agent: { name: ctx.agent() } }
-      const got = (await call('designExport', params)) as ExportResult | null
+      const got = (await (format === 'gif' || format === 'mp4'
+        ? callVideoExport(params) : call('designExport', params))) as ExportResult | null
       if (!got) throw new Error(RENDER_NEEDS_APP)
       r = got
     }

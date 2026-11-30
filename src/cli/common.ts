@@ -1,10 +1,12 @@
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { runOffline } from '../core/ops'
 import { readServer, samePath } from '../core/paths'
 import { describeOps } from '../shared/history/describe'
 import { kindOf } from '../shared/kinds'
+import { VIDEO_RPC_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 import type { AgentOp } from '../shared/types'
 
 /** Talks to the running app over the live-edit bridge. Returns null when the app is not running. */
@@ -25,6 +27,47 @@ export async function call(method: string, params: Record<string, unknown> = {})
   const body = (await res.json()) as { result?: unknown; error?: string }
   if (body.error) throw new Error(body.error)
   return body.result
+}
+
+/** Video keeps the connection open until the app has finished, including exports over fetch's header deadline. */
+export async function callVideoExport(
+  params: Record<string, unknown>, signal = AbortSignal.timeout(VIDEO_RPC_TIMEOUT_MS)
+): Promise<unknown> {
+  const server = readServer()
+  if (!server) return null
+  const body = JSON.stringify({ method: 'designExport', params })
+  try {
+    return await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: server.port, method: 'POST', path: '/rpc', signal,
+        headers: {
+          authorization: `Bearer ${server.token}`, 'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body)
+        }
+      }, res => {
+        res.setEncoding('utf8')
+        let data = ''
+        res.on('data', chunk => { data += chunk })
+        res.once('error', reject)
+        res.once('end', () => {
+          try {
+            if (res.statusCode === 401) throw new Error('The app refused the request (token mismatch). Restart gauzzaDocs.')
+            const reply = JSON.parse(data) as { result?: unknown; error?: string }
+            if (reply.error) throw new Error(reply.error)
+            resolve(reply.result)
+          } catch (error) {
+            reject(error)
+          }
+        })
+      })
+      req.once('error', reject)
+      req.end(body)
+    })
+  } catch (error) {
+    if (signal.aborted) throw videoTimeoutError()
+    if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED') return null
+    throw error
+  }
 }
 
 export const appRunning = async () => (await call('ping')) !== null

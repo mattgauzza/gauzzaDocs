@@ -6,8 +6,9 @@ import { docId } from '../shared/docId'
 import type { Kind } from '../shared/kinds'
 import { planLook, type LookShot } from '../shared/look'
 import type { FilePayload } from '../shared/types'
-import type { VideoJob } from '../renderer/src/design/video'
-import type { VideoResult } from '../core/design/export'
+import { VIDEO_EXPORT_TIMEOUT_MS } from '../shared/design/videoExport'
+import type { DesignFile } from '../shared/design/types'
+import type { VideoOptions, VideoResult } from '../core/design/export'
 
 /**
  * `gdocs look`: lets an agent see a file the way the app shows it. A hidden offscreen window runs the same editors
@@ -188,24 +189,58 @@ export function rasterize(
   return run
 }
 
-/** Shares the look window with screenshots and PNG export. Tear it down if a job misses its deadline. */
-export function renderVideo(job: VideoJob, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<VideoResult> {
-  const deadline = Date.now() + 600_000
-  const timedOut = () => new Error('Video export took too long. Try a smaller size or a shorter animation.')
+interface VideoSession {
+  render(file: DesignFile, options: VideoOptions): Promise<VideoResult>
+  finish(): Promise<void>
+}
+
+/** An export owns the shared look window until it has rendered all its artboards. */
+export function withVideo<T>(
+  task: (session: VideoSession) => Promise<T>, signal: AbortSignal, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+): Promise<T> {
   const run = queue.then(async () => {
-    if (Date.now() >= deadline) throw timedOut()
-    const draw = async () => {
-      const win = await windowFor(null, preload, load)
-      if (Date.now() >= deadline) throw timedOut()
-      return await ask(win.webContents, 'design-video', { ...job }, deadline - Date.now()) as VideoResult
+    signal.throwIfAborted()
+    let started = false
+    let wc: WebContents | undefined
+    const stop = () => { if (started) closeLook() }
+    signal.addEventListener('abort', stop, { once: true })
+    const finish = async () => {
+      if (!wc || wc.isDestroyed()) return
+      await ask(wc, 'design-video', { action: 'finish' })
+      wc = undefined
     }
     try {
-      return await untilDeadline(draw(), deadline, timedOut)
+      return await task({
+        render: async (file, options) => {
+          signal.throwIfAborted()
+          if (!wc) {
+            started = true
+            const win = await windowFor(null, preload, load)
+            signal.throwIfAborted()
+            wc = win.webContents
+            await ask(wc, 'design-video', { action: 'prepare', file })
+          }
+          signal.throwIfAborted()
+          return await ask(wc, 'design-video', { action: 'render', options }, VIDEO_EXPORT_TIMEOUT_MS) as VideoResult
+        },
+        finish
+      })
     } finally {
-      if (Date.now() >= deadline) closeLook()
-      else idle = setTimeout(closeLook, IDLE_MS)
+      try {
+        await finish()
+      } catch {
+        if (started) closeLook()
+      } finally {
+        signal.removeEventListener('abort', stop)
+        if (started && !signal.aborted) idle = setTimeout(closeLook, IDLE_MS)
+      }
     }
   })
   queue = run.catch(() => undefined)
-  return untilDeadline(run, deadline, timedOut)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    void run.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
 }
