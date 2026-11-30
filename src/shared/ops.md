@@ -60,6 +60,7 @@ edit, or a whole `apply` batch, is one undo step.
   The video formats use this plan to check for animation. `gdocs design export --format gif|mp4` draws and encodes an
   animated artboard in the app. Use `--artboard` to pick one and `--width <px>` to resize while keeping its shape.
   GIF takes `--fps` (1 to 50, default 25) and `--matte <#hex>` (default #ffffff). MP4 uses the artboard's fps.
+  MP4 needs this PC's H.264 encoder or an ffmpeg the user installed. Otherwise export a GIF.
   `gdocs design export --json` replies `{ files, downgrades, leftOut }` (and `content` with `--out -`)
 - `add { type, props?, parent?, index? }` -> `{ ids }`. Types: rect, ellipse, line, path, polygon, star, text, image,
   group, instance, connector. A polygon or star is a path made from a `shape` (it takes `shape` and no `d`): 3 sides

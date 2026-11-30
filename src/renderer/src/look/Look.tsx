@@ -193,25 +193,51 @@ export default function Look() {
     })
     // PNG export: a design drawn in raster mode, to PNG bytes at its pixel size
     const offRaster = window.gd.serve('design-raster', (req: { svg: string; width: number; height: number }) => rasterize(req.svg, req.width, req.height))
-    let video: ((options: VideoOptions) => Promise<unknown>) | undefined
+    let video: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderVideo>) | undefined
+    let startFrames: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderFrames>) | undefined
+    let pngs: AsyncGenerator<Uint8Array, void, unknown> | undefined
     const offVideo = window.gd.serve('design-video', async (req:
-      { action: 'prepare'; file: DesignFile } | { action: 'render'; options: VideoOptions } | { action: 'finish' }
+      { action: 'prepare'; file: DesignFile } | { action: 'render'; options: VideoOptions; noH264?: boolean } | { action: 'finish' }
     ) => {
       if (req.action === 'finish') {
+        await pngs?.return()
+        pngs = undefined
+        startFrames = undefined
         video = undefined
         return
       }
       if (req.action === 'prepare') {
         const file = req.file
-        const { renderVideo, videoFonts } = await import('../design/video')
+        const { renderVideo, renderFrames, videoFonts } = await import('../design/video')
         const fonts = await videoFonts(file)
         video = options => renderVideo({ ...options, file }, fonts)
+        startFrames = options => renderFrames({ ...options, file }, fonts)
         return
       }
       if (!video) throw new Error('The video renderer is not ready.')
+      if (req.noH264 && req.options.format === 'mp4') {
+        return { noH264: true }
+      }
       return video(req.options)
     })
-    return () => (offPrepare(), offShot(), offRaster(), offVideo())
+    const offFrames = window.gd.serve('design-frames', async (req:
+      { action: 'start'; options: VideoOptions } | { action: 'next' }
+    ) => {
+      if (req.action === 'start') {
+        if (!startFrames) throw new Error('The video renderer is not ready.')
+        const { frames, ...metadata } = await startFrames(req.options)
+        pngs = frames
+        return metadata
+      }
+      if (!pngs) throw new Error('The video frames are not ready.')
+      const next = await pngs.next()
+      if (next.done) {
+        pngs = undefined
+        return null
+      }
+      return next.value
+    })
+    return () => (offPrepare(), offShot(), offRaster(), offVideo(), offFrames())
   }, [])
 
   if (!job) return <div className="look-host" />

@@ -73,6 +73,7 @@ export const api = {
   projectFor: (file: string) => window.gd.call<Project | null>('projectFor', file),
   listFolder: (dir: string) => window.gd.call<Entry[]>('listFolder', dir),
   searchFolder: (root: string, q: string) => window.gd.call<{ results: Entry[]; truncated: boolean }>('searchFolder', root, q),
+  pickFfmpeg: (current?: string) => window.gd.call<string | null>('pickFfmpeg', current),
   pickFolder: () => window.gd.call<string | null>('pickFolder'),
   isFolder: (p: string) => window.gd.call<boolean>('isFolder', p),
   renameEntry: (p: string, name: string) => window.gd.call<string>('renameEntry', p, name),

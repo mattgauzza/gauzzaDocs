@@ -340,7 +340,7 @@ exports its SVG text as outlines, so it looks the same without its fonts: \`gdoc
 once. Export animation with \`--format gif\` or \`--format mp4\`, one file per artboard with animation. Use
 \`--artboard <name>\` to select one and \`--width <px>\` to resize it. Both need the app running. GIF takes
 \`--fps\` (1 to 50, default 25) and \`--matte <#hex>\` for partially transparent pixels (default #ffffff). MP4
-uses the timeline's frame rate.
+uses the timeline's frame rate. MP4 needs this PC's H.264 encoder or an ffmpeg the user installed. Otherwise export a GIF.
 
 ## Seeing the document
 

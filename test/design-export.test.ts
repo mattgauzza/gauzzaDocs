@@ -6,6 +6,8 @@ import { after, test } from 'node:test'
 import {
   BLEND_NOTE, FONTS_NOTE, MAX_PNG_PIXELS, MAX_PNG_SIDE, RENDER_NEEDS_APP, designImage, exportDesign, exportVideoDesign, exportTargets, replaceDetail, type ExportDeps
 } from '../src/core/design/export'
+import { withFfmpegFallback } from '../src/core/design/ffmpeg'
+import { FFMPEG_HELP_URL, NO_MP4 } from '../src/shared/design/mp4'
 import { insertFormat, insertFormats } from '../src/shared/design/insert'
 import { designZipBytes } from '../src/core/formats/design'
 import { runOffline } from '../src/core/ops'
@@ -978,4 +980,50 @@ test('guarded exports on filesystems without hard links use exclusive copies for
     assert.equal(fs.readFileSync(back, 'utf8'), 'old back')
     assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
   })
+})
+
+for (const format of ['mp4', 'gif'] as const) {
+  test(`a native ${format} export never looks for ffmpeg`, async () => {
+    const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+    const video = withFfmpegFallback(async () => ({ bytes: Uint8Array.of(1), notes: [] }), {
+      find: () => assert.fail('should not look for ffmpeg'),
+      renderFrames: async () => assert.fail('should not render PNG frames'),
+      run: async () => assert.fail('should not run ffmpeg')
+    })
+    const result = await exportVideoDesign(path.join(folder(), 'Post.gdesign'), { format }, { snapshot: async () => file, video })
+    assert.equal(fs.readFileSync(result.files[0])[0], 1)
+    assert.deepEqual(result.downgrades, [])
+  })
+}
+
+const missingEncoder = async () => { throw Object.assign(new Error('No H.264'), { code: 'NO_H264' }) }
+
+test('MP4 export without H.264 or ffmpeg gives the README instructions', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const video = withFfmpegFallback(missingEncoder, {
+    find: () => null,
+    renderFrames: async () => assert.fail('should not render PNG frames without ffmpeg'),
+    run: async () => assert.fail('should not run ffmpeg')
+  })
+  await assert.rejects(exportVideoDesign(path.join(folder(), 'Post.gdesign'), { format: 'mp4' }, { snapshot: async () => file, video }),
+    { message: `${NO_MP4} How to add ffmpeg: ${FFMPEG_HELP_URL}` })
+})
+
+test('MP4 export without H.264 renders PNG frames through ffmpeg and reports the fallback', async () => {
+  const file = await build({ design: newDesign('96x64'), assets: {} }, { op: 'timeline', duration: 2 })
+  const video = withFfmpegFallback(missingEncoder, {
+    find: () => 'ffmpeg',
+    renderFrames: async () => ({
+      size: { width: 96, height: 64 }, fps: 30, notes: ['Drawn over white.'],
+      frames: (async function* () { yield Uint8Array.of(1) })()
+    }),
+    run: async (_file, args) => {
+      fs.writeFileSync(args.at(-1)!, Uint8Array.of(7))
+      return { code: 0, stderr: '' }
+    }
+  })
+  const result = await exportVideoDesign(path.join(folder(), 'Post.gdesign'), { format: 'mp4' }, { snapshot: async () => file, video })
+  assert.equal(path.basename(result.files[0]), 'Post.mp4')
+  assert.equal(fs.readFileSync(result.files[0])[0], 7)
+  assert.deepEqual(result.downgrades, ['Drawn over white.', 'The MP4 was made with ffmpeg.'])
 })

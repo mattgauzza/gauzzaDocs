@@ -302,6 +302,17 @@ gdocs design svg mark.gdesign @logo.svg --name Logo --as-one   # one SVG layer i
 gdocs design icons
 ```
 
+### Optional ffmpeg for MP4
+
+My PC's video encoder makes MP4 when it can. When it can't, I can export a GIF or install ffmpeg myself so
+gauzzaDocs can make an MP4. gauzzaDocs doesn't ship ffmpeg.
+
+- On Windows I run `winget install Gyan.FFmpeg`.
+- On a Mac I run `brew install ffmpeg`.
+- On Debian or Ubuntu I run `sudo apt install ffmpeg`.
+
+Then I restart gauzzaDocs so it can find ffmpeg on my PATH, or I choose the ffmpeg executable in Settings.
+
 ## Tabs and saving
 
 Every open file is a tab, like in a code editor. Drag tabs to reorder them, middle click to close one and right click

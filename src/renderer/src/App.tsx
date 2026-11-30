@@ -1,8 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Kind, baseName, extOf, kindOf, lossy, stem } from '../../shared/kinds'
 import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVersion, Settings } from '../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
 import { type Listener, api, dirOf } from './lib'
+import { FFMPEG_HELP_URL, NO_MP4 } from '../../shared/design/videoExport'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
 import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
@@ -69,7 +70,7 @@ export default function App() {
   const [confirm, setConfirm] = useState<null | { title: string; text: string; buttons: { label: string; primary?: boolean; run(): void }[] }>(null)
   // close, quit and an editor's questions share the dialog: one that replaces another answers it no (confirmSlot)
   const slot = useRef(confirmSlot(setConfirm)).current
-  const [toast, setToast] = useState('')
+  const [toast, setToast] = useState<ReactNode>('')
   const [preview, setPreview] = useState<string | null>(null) // plugin preview id shown beside the editor
   const [homeKey, setHomeKey] = useState(0)
   const [, force] = useState(0) // re-render when a handle registers (menus depend on it)
@@ -87,10 +88,10 @@ export default function App() {
   const [tabMenu, setTabMenu] = useState<null | { id: number; x: number; y: number }>(null)
   const dragTab = useRef<number | null>(null)
 
-  const say = useCallback((msg: string) => {
+  const say = useCallback((msg: ReactNode, ms = 3500) => {
     setToast(msg)
     window.clearTimeout((say as any).t)
-    ;(say as any).t = window.setTimeout(() => setToast(''), 3500)
+    ;(say as any).t = window.setTimeout(() => setToast(''), ms)
   }, [])
   const patch = (id: number, p: Partial<Tab> | ((t: Tab) => Partial<Tab>)) =>
     setTabs(ts => ts.map(t => (t.id === id ? { ...t, ...(typeof p === 'function' ? p(t) : p) } : t)))
@@ -918,7 +919,13 @@ export default function App() {
       const saved = r.files.length === 1 ? `Saved ${baseName(r.files[0])}` : `Saved ${r.files.length} files`
       say(notes.length ? `${saved}; ${notes.join(' ')}` : saved)
     } catch (e) {
-      say((e as Error)?.message || String(e))
+      const message = (e as Error)?.message || String(e)
+      if (message.includes(NO_MP4) && message.endsWith(FFMPEG_HELP_URL)) {
+        say(<>{NO_MP4} How to add ffmpeg: <a href={FFMPEG_HELP_URL} onClick={event => {
+          event.preventDefault()
+          void api.openExternal(FFMPEG_HELP_URL)
+        }}>{FFMPEG_HELP_URL}</a></>, 15_000)
+      } else say(message)
     }
   }
 

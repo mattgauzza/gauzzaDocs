@@ -24,6 +24,7 @@ import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } f
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { LOOK_MAX, closeLook, look, rasterize, withVideo } from './look'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions } from '../core/design/export'
+import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
 import { isReadOp } from '../shared/ops/readOps'
@@ -158,7 +159,12 @@ async function renderVideoExport(file: string, options: ExportOptions, snapshot:
         signal.throwIfAborted()
         return snapshot(signal)
       },
-      video: session.render,
+      video: withFfmpegFallback(session.render, {
+        find: () => installedFfmpeg(getSettings().ffmpegPath),
+        renderFrames: session.renderFrames,
+        run: runFfmpeg(signal),
+        signal
+      }),
       finishVideo: session.finish
     }), signal, askWeb, lookPreload, loadLook)
   } finally {
@@ -696,6 +702,15 @@ const api: Record<string, (...a: any[]) => unknown> = {
   projectFor: (file: string) => work('projectFor', [file]),
   listFolder: (dir: string) => work('listFolder', [dir]),
   searchFolder: (root: string, q: string) => work('searchFolder', [root, q, { limit: 300 }]),
+  pickFfmpeg: async (current?: string) => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: 'Choose ffmpeg',
+      defaultPath: current || undefined,
+      properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'Application', extensions: ['exe'] }] : undefined
+    })
+    return r.canceled ? null : r.filePaths[0] ?? null
+  },
   pickFolder: async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] })
     return r.canceled ? null : r.filePaths[0]

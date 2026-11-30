@@ -171,6 +171,7 @@ pre.code { margin: 12px 0; padding: 14px 16px; border-radius: 8px; background: v
 .keys dt { flex: 0 0 130px; font: 600 12px/1 var(--mono); color: var(--accent); }
 .keys dd { margin: 0; }
 
+.toast a { color: inherit; text-decoration: underline; overflow-wrap: anywhere; }
 .toast { position: fixed; left: 24px; bottom: 24px; z-index: 300; max-width: 560px; padding: 14px 20px; border-radius: 6px; background: #323232; color: #f1f1f1; font-size: 14px; box-shadow: var(--shadow); }
 
 /* ---------- large-file viewer ---------- */

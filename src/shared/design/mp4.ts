@@ -5,8 +5,7 @@ type Size = { width: number; height: number }
 type ProbeConfig = Size & { codec: string; bitrate: number; framerate: number }
 
 export const CODECS = ['avc1.640033', 'avc1.4d0033', 'avc1.42e033'] as const
-export const NO_MP4 = "This PC can't make MP4 video. Export a GIF instead, or add ffmpeg to make MP4 here."
-export const FFMPEG_HELP_URL = 'https://github.com/mattgauzza/gauzzaDocs#optional-ffmpeg-for-mp4'
+export { FFMPEG_HELP_URL, NO_MP4 } from './videoExport'
 
 export function videoSize(width: number, height: number): Size & { scaled: boolean } {
   const longSide = Math.max(width, height)

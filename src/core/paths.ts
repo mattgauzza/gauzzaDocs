@@ -45,6 +45,7 @@ export const getSettings = (): Settings => ({ ...DEFAULT_SETTINGS, ...readJson<P
 /** Saves only what was set (the file plus this patch), so a setting nobody changed keeps following the app's default. */
 export function setSettings(patch: Partial<Settings>): Settings {
   const saved = { ...readJson<Partial<Settings>>(SETTINGS_FILE, {}), ...patch }
+  if (typeof saved.ffmpegPath === 'string' && !saved.ffmpegPath.trim()) delete saved.ffmpegPath
   writeJson(SETTINGS_FILE, saved)
   return { ...DEFAULT_SETTINGS, ...saved }
 }

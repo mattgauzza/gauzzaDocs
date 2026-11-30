@@ -6,8 +6,9 @@ import { docId } from '../shared/docId'
 import type { Kind } from '../shared/kinds'
 import { planLook, type LookShot } from '../shared/look'
 import type { FilePayload } from '../shared/types'
-import { VIDEO_EXPORT_TIMEOUT_MS } from '../shared/design/videoExport'
+import { NO_MP4, VIDEO_EXPORT_TIMEOUT_MS, type NoH264 } from '../shared/design/videoExport'
 import type { DesignFile } from '../shared/design/types'
+import type { FrameStream } from '../core/design/ffmpeg'
 import type { VideoOptions, VideoResult } from '../core/design/export'
 
 /**
@@ -191,6 +192,7 @@ export function rasterize(
 
 interface VideoSession {
   render(file: DesignFile, options: VideoOptions): Promise<VideoResult>
+  renderFrames(file: DesignFile, options: VideoOptions): Promise<FrameStream>
   finish(): Promise<void>
 }
 
@@ -209,19 +211,41 @@ export function withVideo<T>(
       await ask(wc, 'design-video', { action: 'finish' })
       wc = undefined
     }
+    const prepare = async (file: DesignFile) => {
+      signal.throwIfAborted()
+      if (!wc) {
+        started = true
+        const win = await windowFor(null, preload, load)
+        signal.throwIfAborted()
+        wc = win.webContents
+        await ask(wc, 'design-video', { action: 'prepare', file })
+      }
+      signal.throwIfAborted()
+      return wc
+    }
     try {
       return await task({
         render: async (file, options) => {
-          signal.throwIfAborted()
-          if (!wc) {
-            started = true
-            const win = await windowFor(null, preload, load)
-            signal.throwIfAborted()
-            wc = win.webContents
-            await ask(wc, 'design-video', { action: 'prepare', file })
+          const contents = await prepare(file)
+          const reply = await ask(contents, 'design-video', {
+            action: 'render', options, noH264: process.env.GAUZZADOCS_NO_H264 === '1'
+          }, VIDEO_EXPORT_TIMEOUT_MS) as VideoResult | NoH264
+          if ('noH264' in reply) throw Object.assign(new Error(NO_MP4), { code: 'NO_H264' })
+          return reply
+        },
+        renderFrames: async (file, options) => {
+          const contents = await prepare(file)
+          const metadata = await ask(contents, 'design-frames', { action: 'start', options }) as Omit<FrameStream, 'frames'>
+          async function* frames() {
+            // Each request goes out after main has written the previous PNG to disk.
+            while (true) {
+              signal.throwIfAborted()
+              const bytes = await ask(contents, 'design-frames', { action: 'next' }, VIDEO_EXPORT_TIMEOUT_MS) as Uint8Array | null
+              if (bytes === null) return
+              yield bytes
+            }
           }
-          signal.throwIfAborted()
-          return await ask(wc, 'design-video', { action: 'render', options }, VIDEO_EXPORT_TIMEOUT_MS) as VideoResult
+          return { ...metadata, frames: frames() }
         },
         finish
       })

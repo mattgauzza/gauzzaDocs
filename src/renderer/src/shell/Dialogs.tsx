@@ -191,6 +191,7 @@ export function SettingsDialog({ settings, onClose, onSave }: { settings: Settin
       const cap = Math.round(Number(s.historyCapMB))
       out.historyCapMB = cap > 0 ? cap : 1024
     }
+    if (s.ffmpegPath !== settings.ffmpegPath) out.ffmpegPath = s.ffmpegPath?.trim()
     onSave(out)
     onClose()
   }
@@ -222,6 +223,16 @@ export function SettingsDialog({ settings, onClose, onSave }: { settings: Settin
           <button type="button" className="btn sm" onClick={() => api.openDefaultApps()}>Make gauzzaDocs the default</button>
         </div>
         <label>Plugin library (marketplace.json URL or a local folder)<input value={s.registry} onChange={e => set('registry', e.target.value)} /></label>
+        <div className="row-setting">
+          <label className="grow">Path to ffmpeg (optional)
+            <input value={s.ffmpegPath ?? ''} onChange={e => set('ffmpegPath', e.target.value)} />
+          </label>
+          <button type="button" className="btn sm" onClick={async () => {
+            const chosen = await api.pickFfmpeg(s.ffmpegPath)
+            if (chosen) setS(current => ({ ...current, ffmpegPath: chosen }))
+          }}>Browse</button>
+        </div>
+        <p className="small muted">Only used to make MP4 video when this PC can't. Leave it empty if ffmpeg is on your PATH.</p>
       </div>
       <h3>Version history</h3>
       <div className="form hv-settings">
