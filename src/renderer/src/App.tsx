@@ -20,7 +20,7 @@ import { usePanelSize } from './shell/resize'
 import { Onboarding } from './shell/Onboarding'
 import { Explorer } from './shell/Explorer'
 import { TabBoundary } from './shell/TabBoundary'
-import { CommentsPanel } from './shell/Comments'
+import { CommentsForTab } from './shell/Comments'
 import { HistoryPanel } from './shell/History'
 import { errorText, saveContext } from './shell/historyView'
 import { diffLines } from './shell/diff'
@@ -142,9 +142,7 @@ export default function App() {
   listenersRef.current = listeners
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [commentCount, setCommentCount] = useState(0)
-  const [draftQuote, setDraftQuote] = useState('')
-  const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | undefined>()
-  const [focusDraft, setFocusDraft] = useState(0)
+  const [commentStart, setCommentStart] = useState<{ tabId: number; quote: string; anchor?: CommentAnchor; text?: string }>()
   // Threads where an agent @mentioned the person and is waiting on them, for every open tab.
   useNeedsYouVersion()
   const asking = useNeedsYou(cur?.path ?? '')
@@ -168,21 +166,19 @@ export default function App() {
     if (commentsOpen) setHistoryOpen(false)
   }, [commentsOpen])
   const listensTo = (file: string) => listenersRef.current.filter(l => !l.path || l.path.toLowerCase() === file.toLowerCase())
-  const addComment = () => {
+  const startComment = (text?: string) => {
     const t = tabsRef.current.find(x => x.id === activeRef.current)
-    const h = t ? handles.current.get(t.id) : undefined
+    if (!t) return
+    const h = handles.current.get(t.id)
     // a design comments on its selected layer (quoted by name); text editors quote the selected text
     const at = h?.commentAnchor?.() ?? null
     const sel = at ? at.quote : h?.getSelection?.() || ''
-    setDraftAnchor(at?.anchor)
-    setDraftQuote(sel.trim())
-    setDraftText('')
+    setCommentStart({ tabId: t.id, quote: sel.trim(), anchor: at?.anchor, text })
     setCommentsOpen(true)
-    setFocusDraft(n => n + 1)
   }
+  const addComment = () => startComment()
 
   // ---------- editing UX: right-click menu commands, "ask the agent", clicking a comment highlight ----------
-  const [draftText, setDraftText] = useState('')
   const [focusedThread, setFocusedThread] = useState<{ id: string; n: number } | undefined>()
   /** Puts a request to the agent on the selection, as a comment thread a listening agent picks up. */
   const askAgent = async (prompt: string) => {
@@ -212,8 +208,7 @@ export default function App() {
       if (c.id === 'comment') addComment()
       else if (c.id === 'ask' && c.prompt) askAgent(c.prompt)
       else if (c.id === 'ask-custom') {
-        addComment()
-        setDraftText('@agent: ')
+        startComment('@agent: ')
       } else if (c.id === 'toggle-spelling') {
         const on = settingsRef.current?.spellcheck !== false
         api.setSettings({ spellcheck: !on }).then(setSettingsState)
@@ -1270,11 +1265,12 @@ export default function App() {
             )
           })}
         </div>
-        {cur && commentsOpen && active !== HOME && (
-          <CommentsPanel key={cur.path} path={cur.path} listeners={listeners} draftQuote={draftQuote} draftAnchor={draftAnchor} draftText={draftText} focusDraft={focusDraft}
+        {tabs.map(tab => (
+          <CommentsForTab key={tab.id} path={tab.path} visible={commentsOpen && tab.id === active}
+            start={commentStart?.tabId === tab.id ? commentStart : undefined} listeners={listeners}
             focusThread={focusedThread} onClose={() => setCommentsOpen(false)} onCount={setCommentCount}
-            onPick={t => t.anchor && handles.current.get(cur.id)?.showAnchor?.(t.anchor)} />
-        )}
+            onPick={t => t.anchor && handles.current.get(tab.id)?.showAnchor?.(t.anchor)} />
+        ))}
         {cur && historyOpen && active !== HOME && (
           <HistoryPanel key={cur.path} path={cur.path} dirty={cur.dirty} refreshKey={cur.mtime} onClose={() => setHistoryOpen(false)}
             onRestore={(n, o) => restoreInTab(cur.id, n, o)} onOpen={open} say={say} />
