@@ -897,3 +897,85 @@ test('a failed replacement restores earlier approved originals and removes new o
   assert.equal(fs.readFileSync(back, 'utf8'), 'old back')
   assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
 })
+
+test('guarded exports on filesystems without hard links use exclusive copies for outputs and backups', async t => {
+  const file = await build({ design: newDesign('96x64'), assets: {} },
+    { op: 'timeline', duration: 2 },
+    { op: 'artboard', action: 'add', name: 'Back', size: '96x64' },
+    { op: 'timeline', artboard: 'Back', duration: 2 })
+  const deps = await inMemory(file, { video: async () => ({ bytes: Uint8Array.of(1), notes: [] }) })
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('Hard links are unsupported'), { code: process.platform === 'win32' ? 'EISDIR' : 'ENOTSUP' })
+  })
+
+  await t.test('publishes new copies and approved replacements', async () => {
+    const out = folder()
+    const front = path.join(out, 'Post 96x64.gif')
+    const back = path.join(out, 'Post Back.gif')
+    fs.writeFileSync(front, 'approved original')
+    const result = await exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set([front])
+    }, deps)
+    assert.deepEqual(result.files, [front, back])
+    assert.deepEqual(result.files.map(file => fs.readFileSync(file)[0]), [1, 1])
+    assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+  })
+
+  await t.test('preserves a late file and rolls back an earlier copied output', async t => {
+    const out = folder()
+    const back = path.join(out, 'Post Back.gif')
+    const copy = fs.copyFileSync
+    t.mock.method(fs, 'copyFileSync', (from: fs.PathLike, to: fs.PathLike, mode?: number) => {
+      assert.equal(mode, fs.constants.COPYFILE_EXCL)
+      if (to === back) fs.writeFileSync(back, 'concurrent original', { flag: 'wx' })
+      copy(from, to, mode)
+    })
+    await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set()
+    }, deps), { message: 'Post Back.gif is already there.' })
+    assert.equal(fs.readFileSync(back, 'utf8'), 'concurrent original')
+    assert.deepEqual(fs.readdirSync(out), ['Post Back.gif'])
+  })
+
+  await t.test('does not remove a copied destination that another writer replaced', async t => {
+    const out = folder()
+    const front = path.join(out, 'Post 96x64.gif')
+    const back = path.join(out, 'Post Back.gif')
+    const displaced = path.join(folder(), 'displaced.gif')
+    const copy = fs.copyFileSync
+    t.mock.method(fs, 'copyFileSync', (from: fs.PathLike, to: fs.PathLike, mode?: number) => {
+      if (to === back) {
+        fs.renameSync(front, displaced)
+        fs.writeFileSync(front, 'replacement at the first destination', { flag: 'wx' })
+        fs.writeFileSync(back, 'collision at the second destination', { flag: 'wx' })
+      }
+      copy(from, to, mode)
+    })
+    await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set()
+    }, deps), { message: 'Post Back.gif is already there.' })
+    assert.equal(fs.readFileSync(displaced)[0], 1)
+    assert.equal(fs.readFileSync(front, 'utf8'), 'replacement at the first destination')
+    assert.equal(fs.readFileSync(back, 'utf8'), 'collision at the second destination')
+    assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+  })
+
+  await t.test('restores a copied backup if a later approved replacement fails', async t => {
+    const out = folder()
+    const front = path.join(out, 'Post 96x64.gif')
+    const back = path.join(out, 'Post Back.gif')
+    fs.writeFileSync(front, 'old front')
+    fs.writeFileSync(back, 'old back')
+    const rename = fs.renameSync
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === back) throw new Error('Injected publication failure')
+      rename(from, to)
+    })
+    await assert.rejects(exportDesign(path.join(out, 'Post.gdesign'), {
+      format: 'gif', replacePaths: new Set([front, back])
+    }, deps), /Injected publication failure/)
+    assert.equal(fs.readFileSync(front, 'utf8'), 'old front')
+    assert.equal(fs.readFileSync(back, 'utf8'), 'old back')
+    assert.deepEqual(fs.readdirSync(out).sort(), ['Post 96x64.gif', 'Post Back.gif'])
+  })
+})

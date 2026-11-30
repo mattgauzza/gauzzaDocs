@@ -219,10 +219,44 @@ const alreadyThere = (file: string) => new Error(`${path.basename(file)} is alre
 const folderConflict = (file: string) => new Error(`${path.basename(file)} is a folder.`)
 const entryAt = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false, bigint: true })
 
+type FileIdentity = NonNullable<ReturnType<typeof entryAt>>
+
+function sameOutput(current: FileIdentity | undefined, published: FileIdentity): boolean {
+  if (!current || current.dev !== published.dev || current.ino !== published.ino) return false
+  // Some filesystems report no inode. Check the copied file's metadata before rolling it back.
+  return current.ino !== 0n || (
+    current.birthtimeNs === published.birthtimeNs && current.ctimeNs === published.ctimeNs &&
+    current.mtimeNs === published.mtimeNs && current.size === published.size && current.mode === published.mode
+  )
+}
+
+function publishedIdentity(to: string): FileIdentity {
+  const current = entryAt(to)
+  if (!current) throw new Error(`${path.basename(to)} changed during export.`)
+  return current
+}
+
+/** Prefer atomic publication. Volumes without hard links still get exclusive creation. */
+function publishExclusive(from: string, to: string): FileIdentity {
+  const source = publishedIdentity(from)
+  try {
+    fs.linkSync(from, to)
+    return source.ino === 0n ? publishedIdentity(to) : source
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // On Windows, libuv reports ERROR_INVALID_FUNCTION from CreateHardLink as EISDIR.
+    if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EXDEV', 'EMLINK'].includes(code ?? '') &&
+        !(process.platform === 'win32' && code === 'EISDIR')) throw error
+  }
+  if (source.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to)
+  else fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
+  return publishedIdentity(to)
+}
+
 /** Publish guarded downloads without granting a late arrival permission to be replaced. */
 function publishGuarded(files: StagedOutput[], replacePaths: ReadonlySet<string>): void {
   const replacements = new Set<StagedOutput>()
-  const published: { file: StagedOutput; identity: NonNullable<ReturnType<typeof entryAt>> }[] = []
+  const published: { file: StagedOutput; identity: FileIdentity }[] = []
   try {
     // Check the whole batch and keep each approved original available for rollback.
     for (const file of files) {
@@ -233,33 +267,31 @@ function publishGuarded(files: StagedOutput[], replacePaths: ReadonlySet<string>
       replacements.add(file)
       if (files.length > 1) {
         const backup = `${file.temp}.bak`
-        fs.linkSync(file.to, backup)
+        publishExclusive(file.to, backup)
         file.backup = backup
       }
     }
     for (const file of files) {
       if (replacements.has(file)) continue
-      const identity = entryAt(file.temp)!
       try {
-        // Unlike rename, a hard link never replaces a destination that appeared since the check.
-        fs.linkSync(file.temp, file.to)
+        const identity = publishExclusive(file.temp, file.to)
+        published.push({ file, identity })
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw alreadyThere(file.to)
         throw error
       }
-      published.push({ file, identity })
     }
     for (const file of replacements) {
-      const identity = entryAt(file.temp)!
+      const source = publishedIdentity(file.temp)
       fs.renameSync(file.temp, file.to)
-      published.push({ file, identity })
+      published.push({ file, identity: source.ino === 0n ? publishedIdentity(file.to) : source })
     }
   } catch (error) {
     const recoveryErrors: unknown[] = []
     for (const { file, identity } of published.reverse()) {
       try {
         const current = entryAt(file.to)
-        if (current?.dev === identity.dev && current.ino === identity.ino) {
+        if (sameOutput(current, identity)) {
           if (file.backup) fs.renameSync(file.backup, file.to)
           else fs.unlinkSync(file.to)
         } else if (file.backup) {
