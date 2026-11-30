@@ -212,7 +212,9 @@ async function rpc(method: string, params: Record<string, unknown>): Promise<unk
           width: params.width as number | undefined,
           height: params.height as number | undefined,
           theme: params.theme as string | undefined,
-          out: params.out as string | undefined
+          out: params.out as string | undefined,
+          at: params.at as string | undefined,
+          frames: params.frames as number | undefined
         },
         askWeb,
         lookPreload,

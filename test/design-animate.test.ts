@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { test } from 'node:test'
+import { animationNotes, lookTimes } from '../src/renderer/src/design/notes'
+import { fontsFor } from '../src/shared/design/fonts'
 import { animationLength, ease, effectState, frameTimes, layerAt, sample } from '../src/shared/design/animate'
 import { apply } from '../src/shared/design/path'
 import { designToSvg, layerToSvg } from '../src/shared/design/render'
@@ -235,4 +238,51 @@ test('a timed entrance measures travel on the artboard being drawn', () => {
   const motion = /transform="matrix\(1 0 0 1 0 16\)"/
   assert.match(designToSvg(d, other.id, opts), motion)
   assert.match(layerToSvg(d, layer, opts), motion)
+})
+
+test('look uses explicit seconds, or spreads frames through the last drawable moment', () => {
+  assert.deepEqual(lookTimes('0.5,1.2', undefined, 4), [0.5, 1.2])
+  assert.deepEqual(lookTimes(undefined, undefined, 4), null)
+  assert.deepEqual(lookTimes(undefined, 1, 4), [0])
+  const times = lookTimes(undefined, 3, 4)!
+  assert.equal(times.length, 3)
+  assert.equal(times[0], 0)
+  assert.ok(Math.abs(times[1] - 2) < 0.001)
+  assert.ok(Math.abs(times[2] - 3.9667) < 0.001)
+})
+
+test('look validates moments and bounds captures', () => {
+  for (const at of ['x', '1,,2', '-1', '4.01', Array(31).fill('0').join(',')]) {
+    assert.throws(() => lookTimes(at, undefined, 4), /--at takes seconds like 0.5,1.2/)
+  }
+  for (const frames of [0, 31, 2.5, Infinity]) {
+    assert.throws(() => lookTimes(undefined, frames, 4), /--frames takes a whole number from 1 to 30/)
+  }
+})
+
+test('animation notes name the first fast word once and the first frame past an edge', async () => {
+  const design = animatedDesign()
+  const title = design.artboards[0].layers[0]
+  title.timing = {
+    text: { effect: 'word-swap', by: 'word', hold: 0.2 },
+    tracks: [{ prop: 'x', keys: [{ at: 0, value: 0, ease: 'linear' }, { at: 4, value: 2000 }] }]
+  }
+  design.artboards[0] = { ...board, layers: [title] }
+  const font = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
+  const fonts = await fontsFor(design, {}, async () => font, font)
+  assert.deepEqual(animationNotes(design, fonts), [
+    '"Hello" in Title is on screen for under 0.3 seconds.',
+    'Title leaves the artboard at 1.833s.'
+  ])
+})
+
+test('animation notes account for a staggered reveal ending at the layer end', async () => {
+  const design = animatedDesign()
+  const title = design.artboards[0].layers[0]
+  title.timing = { end: 0.6, text: { effect: 'typewriter', by: 'word', stagger: 0.3 } }
+  const font = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
+  const fonts = await fontsFor(design, {}, async () => font, font)
+  assert.deepEqual(animationNotes(design, fonts), [])
+  title.timing.text!.stagger = 0.35
+  assert.deepEqual(animationNotes(design, fonts), ['"big" in Title is on screen for under 0.3 seconds.'])
 })

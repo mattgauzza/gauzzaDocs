@@ -24,8 +24,10 @@ export interface LookRequest {
   height?: number
   theme?: string
   out?: string
+  at?: string
+  frames?: number
 }
-export interface LookImage { n: number; file: string; width: number; height: number }
+export interface LookImage { n: number; file: string; width: number; height: number; seconds?: number }
 export interface LookResult { path: string; unit: 'slide' | 'screen' | 'artboard'; total: number; images: LookImage[]; notes: string[] }
 
 interface Rect { x: number; y: number; width: number; height: number }
@@ -93,12 +95,18 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
   const win = await windowFor({ width, height }, preload, load)
   const wc = win.webContents
   try {
-    const prep = (await ask(
-      wc, 'look-prepare', { path: req.path, kind: req.kind, payload: req.payload, theme: req.theme, side: ARTBOARD_SIDE }, 45_000
-    )) as { unit: LookResult['unit']; total: number; notes?: string[] }
-    const total = Math.max(1, prep.total)
-    const from = clamp(req.from ?? 1, 1, total)
     const count = clamp(req.count ?? 3, 1, LOOK_MAX)
+    const designFrom = req.payload.kind === 'design'
+      ? clamp(req.from ?? 1, 1, Math.max(1, req.payload.file.design.artboards.length))
+      : undefined
+    const prep = (await ask(
+      wc, 'look-prepare', {
+        path: req.path, kind: req.kind, payload: req.payload, theme: req.theme, side: ARTBOARD_SIDE,
+        from: designFrom, count, at: req.at, frames: req.frames
+      }, 45_000
+    )) as { unit: LookResult['unit']; total: number; notes?: string[]; times?: (number[] | null)[] }
+    const total = Math.max(1, prep.total)
+    const from = designFrom ?? clamp(req.from ?? 1, 1, total)
     const dir = req.out ? path.resolve(req.out) : DIR
     fs.mkdirSync(dir, { recursive: true })
     const tag = docId(req.path).slice(4)
@@ -106,8 +114,15 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
     if (!req.out) for (const f of fs.readdirSync(dir)) if (f.startsWith(`${tag}-`)) fs.rmSync(path.join(dir, f), { force: true })
 
     const images: LookImage[] = []
+    const shots: { index: number; seconds?: number }[] = []
     for (let i = from - 1; i < Math.min(total, from - 1 + count); i++) {
-      const rect = (await ask(wc, 'look-shot', { index: i }, 20_000)) as Rect
+      const times = prep.times?.[i - (from - 1)]
+      if (times) shots.push(...times.map(seconds => ({ index: i, seconds })))
+      else shots.push({ index: i })
+    }
+    for (const shot of shots) {
+      const { index, seconds } = shot
+      const rect = (await ask(wc, 'look-shot', shot, 20_000)) as Rect
       let img = await wc.capturePage(rect)
       if (img.isEmpty()) {
         wc.invalidate()
@@ -115,10 +130,11 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
         img = await wc.capturePage(rect)
       }
       if (img.isEmpty()) throw new Error('Could not capture the page. Try again in a moment.')
-      const file = path.join(dir, `${tag}-${prep.unit}-${i + 1}.png`)
+      const suffix = seconds === undefined ? '' : `-${seconds}s`
+      const file = path.join(dir, `${tag}-${prep.unit}-${index + 1}${suffix}.png`)
       await fs.promises.writeFile(file, img.toPNG())
       const size = img.getSize()
-      images.push({ n: i + 1, file, width: size.width, height: size.height })
+      images.push({ n: index + 1, file, width: size.width, height: size.height, ...(seconds !== undefined && { seconds }) })
     }
     return { path: req.path, unit: prep.unit, total, images, notes: prep.notes || [] }
   } finally {
