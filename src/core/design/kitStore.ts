@@ -22,7 +22,7 @@ async function realPath(file: string): Promise<string | null> {
 /** Reads the design's persisted id without inflating assets. */
 export async function designIdOf(file: string): Promise<string | null> {
   try {
-    return await readDesignZipId(await fs.readFile(file))
+    return await readDesignZipId(file)
   } catch {
     return null
   }

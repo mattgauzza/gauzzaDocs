@@ -1,5 +1,8 @@
 // Reading and writing .gdesign files: a zip holding only design.json, assets/<sha256>.<ext> and thumbnail.png.
 import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { inflateRaw } from 'node:zlib'
 import type { Design, DesignFile, Layer } from '../../shared/design/types'
 import {
   MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, assetRefs, checkTimingForSave, pastLimit, pastZipLimit, validateDesign
@@ -288,14 +291,130 @@ export async function readDesignZip(bytes: Uint8Array): Promise<DesignFile & { n
   return file
 }
 
-/** Reads the persisted id for project kit discovery. Only design.json is inflated. */
-export async function readDesignZipId(bytes: Uint8Array): Promise<string | null> {
-  const zip = await openChecked(bytes)
-  const entry = zip.files[DESIGN]
-  if (!entry || entry.dir) return null
-  const json = await readEntry(entry, DESIGN, MAX_DESIGN_JSON, { left: MAX_UNCOMPRESSED })
-  const raw: { id?: unknown } | null = JSON.parse(Buffer.from(json).toString('utf8'))
-  return typeof raw?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw.id) ? raw.id : null
+const inflateManifest = promisify(inflateRaw)
+const ZIP32_MAX = 0xffffffff
+const ZIP_RECORD_WINDOW = 22 + 0xffff
+// Allow overhead for raw DEFLATE even when its input cannot be compressed.
+const MAX_PACKED_MANIFEST = MAX_DESIGN_JSON + 1024 * 1024
+
+/** Reads only ZIP metadata and design.json from disk during project kit discovery. */
+export async function readDesignZipId(file: string): Promise<string | null> {
+  const handle = await fs.open(file, 'r')
+  try {
+    const stat = await handle.stat()
+    const length = stat.size
+    if (!stat.isFile() || length < 22 || !Number.isSafeInteger(length)) return null
+    const readExactly = async (buffer: Buffer, at: number): Promise<void> => {
+      for (let offset = 0; offset < buffer.length;) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, at + offset)
+        if (!bytesRead) throw new Error(NOT_A_ZIP)
+        offset += bytesRead
+      }
+    }
+    let tailAt = length - 22
+    let tail = Buffer.allocUnsafe(22)
+    await readExactly(tail, tailAt)
+    // gauzzaDocs writes no ZIP comment. Read the longer tail only when needed.
+    if (tail.readUInt32LE(0) !== EOCD || tail.readUInt16LE(20) !== 0) {
+      tailAt = Math.max(0, length - ZIP_RECORD_WINDOW)
+      tail = Buffer.allocUnsafe(length - tailAt)
+      await readExactly(tail, tailAt)
+    }
+    const read = async (at: number, size: number): Promise<Buffer> => {
+      if (!Number.isSafeInteger(at) || at < 0 || size > length - at) throw new Error(NOT_A_ZIP)
+      if (at >= tailAt) return tail.subarray(at - tailAt, at - tailAt + size)
+      const buffer = Buffer.allocUnsafe(size)
+      await readExactly(buffer, at)
+      return buffer
+    }
+
+    let eocd = tail.length - 22
+    while (eocd >= 0 && (tail.readUInt32LE(eocd) !== EOCD || tail.readUInt16LE(eocd + 20) !== tail.length - eocd - 22)) eocd--
+    if (eocd < 0 || tail.readUInt32LE(eocd + 4) !== 0) return null
+    let end = tailAt + eocd
+    let count = tail.readUInt16LE(eocd + 10)
+    let size = tail.readUInt32LE(eocd + 12)
+    let offset = tail.readUInt32LE(eocd + 16)
+    if (count === 0xffff || size === ZIP32_MAX || offset === ZIP32_MAX) {
+      const locator = await read(end - 20, 20)
+      if (locator.readUInt32LE(0) !== EOCD64_LOCATOR || locator.readUInt32LE(4) !== 0 || locator.readUInt32LE(16) !== 1) return null
+      const at = Number(locator.readBigUInt64LE(8))
+      if (at > end - 76) return null
+      const record = await read(at, 56)
+      if (record.readUInt32LE(0) !== EOCD64 || record.readBigUInt64LE(16) !== 0n) return null
+      end = at
+      count = Number(record.readBigUInt64LE(32))
+      size = Number(record.readBigUInt64LE(40))
+      offset = Number(record.readBigUInt64LE(48))
+    }
+    if (count > MAX_ENTRIES || size > end || offset > end - size) return null
+    const start = end - size
+    const shift = start - offset
+    // Typical archives have a small directory. Read it once, and walk larger directories header by header.
+    const directory = size <= 64 * 1024 ? await read(start, size) : undefined
+    const readDirectory = (at: number, length: number) =>
+      directory ? directory.subarray(at - start, at - start + length) : read(at, length)
+    let at = start
+    let total = 0
+    let manifest: { at: number; packed: number; unpacked: number; method: number } | undefined
+    for (let index = 0; index < count; index++) {
+      if (end - at < 46) return null
+      const header = await readDirectory(at, 46)
+      if (header.readUInt32LE(0) !== CENTRAL || header.readUInt16LE(34) !== 0) return null
+      const nameLength = header.readUInt16LE(28)
+      const extraLength = header.readUInt16LE(30)
+      const next = at + 46 + nameLength + extraLength + header.readUInt16LE(32)
+      if (next > end) return null
+      let packed = header.readUInt32LE(20)
+      let unpacked = header.readUInt32LE(24)
+      let local = header.readUInt32LE(42)
+      if (unpacked === ZIP32_MAX || packed === ZIP32_MAX || local === ZIP32_MAX) {
+        const extra = await readDirectory(at + 46 + nameLength, extraLength)
+        const zip64 = zip64Sizes(extra)
+        if (!zip64) return null
+        let cursor = 0
+        const take = () => {
+          const value = Number(zip64.readBigUInt64LE(cursor))
+          cursor += 8
+          return value
+        }
+        if (unpacked === ZIP32_MAX) unpacked = take()
+        if (packed === ZIP32_MAX) packed = take()
+        if (local === ZIP32_MAX) local = take()
+      }
+      total += unpacked
+      if (total > MAX_UNCOMPRESSED) return null
+      if (nameLength === DESIGN.length && (await readDirectory(at + 46, nameLength)).toString('latin1') === DESIGN) {
+        if (manifest || (header.readUInt16LE(8) & 1) || packed > MAX_PACKED_MANIFEST || unpacked > MAX_DESIGN_JSON) return null
+        manifest = { at: local + shift, packed, unpacked, method: header.readUInt16LE(10) }
+      }
+      at = next
+    }
+    if (!manifest || at !== end || manifest.at > start - 30 - DESIGN.length) return null
+    const local = await read(manifest.at, 30 + DESIGN.length)
+    if (local.readUInt32LE(0) !== 0x04034b50 || local.readUInt16LE(8) !== manifest.method || (local.readUInt16LE(6) & 1)) return null
+    const nameLength = local.readUInt16LE(26)
+    const dataAt = manifest.at + 30 + nameLength + local.readUInt16LE(28)
+    if (nameLength !== DESIGN.length || manifest.packed > start - dataAt ||
+        local.toString('latin1', 30) !== DESIGN) return null
+    if (manifest.method === 0 ? manifest.packed !== manifest.unpacked : manifest.method !== 8) return null
+    const data = await read(dataAt, manifest.packed)
+    const json = manifest.method === 0 ? data : await inflateManifest(data, { maxOutputLength: MAX_DESIGN_JSON })
+    if (json.length !== manifest.unpacked) return null
+    const raw: { id?: unknown } | null = JSON.parse(json.toString('utf8'))
+    return typeof raw?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw.id) ? raw.id : null
+  } finally {
+    await handle.close()
+  }
+}
+
+function zip64Sizes(extra: Buffer): Buffer | undefined {
+  for (let at = 0; at + 4 <= extra.length;) {
+    const end = at + 4 + extra.readUInt16LE(at + 2)
+    if (end > extra.length) return undefined
+    if (extra.readUInt16LE(at) === 1) return extra.subarray(at + 4, end)
+    at = end
+  }
 }
 
 /**
