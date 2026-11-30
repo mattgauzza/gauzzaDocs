@@ -1026,7 +1026,7 @@ export function Canvas(p: Props) {
     const rendered = group && renderedTransform([...group.ancestors, group.layer])
     const toParent = rendered ? invert(rendered) : null
     const parent = toParent ? group!.layer.id : null
-    const { size, smoothing } = P.pencil
+    const { size, smoothing, brush } = P.pencil
     const target = e.currentTarget
     const pointer = { id: e.pointerId, target }
     target.setPointerCapture(pointer.id)
@@ -1043,7 +1043,7 @@ export function Canvas(p: Props) {
         const distance = last ? Math.hypot(x - last.x, y - last.y) : 0
         if (last && distance === 0) continue
         length += distance
-        points.push({ x, y, p: sample.pointerType === 'pen' && (sample.buttons & 1) ? sample.pressure : undefined })
+        points.push({ x, y, p: brush?.pressure && sample.pointerType === 'pen' && (sample.buttons & 1) ? sample.pressure : undefined })
         while (points.length > MAX_POINTS) {
           points = simplifyPoints(points, gap)
           gap *= 2
@@ -1064,7 +1064,7 @@ export function Canvas(p: Props) {
       clear()
       if (points.length < 2 || length * P.zoom < 3) return
       const tolerance = Math.min(length, PENCIL_SMOOTHING[smoothing] / P.zoom)
-      const fitted = fitPencilPath(points, tolerance, toParent)
+      const fitted = fitPencilPath(points, tolerance, toParent, brush)
       if (!fitted) return
       const op: AgentOp = {
         op: 'add', type: 'path', ...(parent ? { parent } : {}),

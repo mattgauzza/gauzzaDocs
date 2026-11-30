@@ -8,7 +8,7 @@ import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
 import { type Downgrade, designToSvg } from '../../../shared/design/render'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
-import type { Artboard, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
+import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
 import { type DesignDoc, nextName, paintOf } from '../../../shared/ops/designLayers'
@@ -20,7 +20,7 @@ import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
-import { ARRANGE_KEYS, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
+import { ARRANGE_KEYS, brushChoices, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -239,7 +239,11 @@ export default function DesignEditor(props: EditorProps) {
   const [rulerHost, setRulerHost] = useState<HTMLDivElement | null>(null)
   const [tool, setToolState] = useState<Tool>('select')
   const toolRef = useRef<Tool>('select')
-  const [pencil] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
+  const [pencilSettings, setPencilSettings] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
+  const [libraryBrushes, setLibraryBrushes] = useState<BrushDef[]>([])
+  const choices = useMemo(() => brushChoices(file.design, libraryBrushes), [file.design.brushes, libraryBrushes])
+  const pencil = { ...pencilSettings, brush: choices.find(({ def }) => def.id === pencilSettings.brush?.id)?.def }
+  const brushRead = useRef(0)
   const pictureInput = useRef<HTMLInputElement>(null)
   const svgInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
@@ -248,6 +252,39 @@ export default function DesignEditor(props: EditorProps) {
     setMsg(m)
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
+  }
+  const refreshBrushes = async () => {
+    const read = ++brushRead.current
+    try {
+      const brushes = await api.brushes()
+      if (read === brushRead.current) setLibraryBrushes(brushes)
+    } catch (error) {
+      if (read === brushRead.current) say((error as Error)?.message || String(error))
+    }
+  }
+  useEffect(() => {
+    if (props.active) void refreshBrushes()
+    return () => { brushRead.current++ }
+  }, [props.active])
+  const importBrush = async (file: File, pattern: boolean) => {
+    try {
+      const path = window.gd.pathFor(file)
+      const { brushes, notes } = await api.importBrush(path, { pattern })
+      await refreshBrushes()
+      const added = brushes.length === 1 ? `Imported ${brushes[0].name}.`
+        : brushes.length ? `Imported ${brushes.length} brushes.` : ''
+      say([added, ...notes].filter(Boolean).join(' ') || 'No brushes imported.')
+    } catch (error) {
+      say((error as Error)?.message || String(error))
+    }
+  }
+  const deleteBrush = async (id: string) => {
+    try {
+      await api.removeBrush(id)
+      await refreshBrushes()
+    } catch (error) {
+      say((error as Error)?.message || String(error))
+    }
   }
   /** Text edited on the canvas: at most one session at a time, each ending in at most one op (textSession.ts). */
   const textsRef = useRef<TextSessions | null>(null)
@@ -462,6 +499,14 @@ export default function DesignEditor(props: EditorProps) {
     const placed = new Map(placeAll(b.layers, b).map(p => [p.layer.id, p]))
     const layers = s.ids.map(id => placed.get(id)).filter((p): p is Placed => !!p && !p.ancestors.some(a => s.ids.includes(a.id)))
     return { board: s.board, layers }
+  }
+  const chooseBrush = (brush: BrushDef) => {
+    setPencilSettings(settings => ({ ...settings, brush }))
+    const { board, layers } = tops()
+    const paths = layers.filter(({ layer, locked }) => layer.type === 'path' && !locked)
+    if (!paths.length) return
+    void texts.end()
+    void userOps(board, paths.map(({ layer }) => ({ op: 'set', layer: layer.id, props: { brush } })))
   }
   const idsIn = (r: unknown): string[] => touched(r).filter(id => id !== selRef.current.board)
   const nudge = (dx: number, dy: number) => {
@@ -1467,6 +1512,9 @@ export default function DesignEditor(props: EditorProps) {
         <Props
           design={file.design}
           layers={picked}
+          brushes={choices}
+          pencil={tool === 'pencil' ? pencil : undefined}
+          onPencil={setPencilSettings}
           textRange={textRange}
           onSet={(ids, p, liveChange) => {
             // a text session under way goes in first (Ruling 8): focus left it for the panel, but its end may not have run yet
@@ -1523,6 +1571,12 @@ export default function DesignEditor(props: EditorProps) {
           <Library
             design={file.design}
             layers={picked}
+            brushes={choices}
+            libraryBrushes={libraryBrushes}
+            pencilBrush={pencil.brush?.id}
+            onBrush={chooseBrush}
+            onImportBrush={(file, pattern) => void importBrush(file, pattern)}
+            onDeleteBrush={id => void deleteBrush(id)}
             run={ops => {
               void texts.end()
               if (board) void userOps(board.id, ops)

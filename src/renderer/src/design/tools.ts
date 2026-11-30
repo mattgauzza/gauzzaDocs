@@ -1,6 +1,7 @@
-import { fitStroke, type StrokePoint } from '../../../shared/design/fit'
+import { fitStroke, pressureAlong, type StrokePoint } from '../../../shared/design/fit'
 import { parsePath, transformPath } from '../../../shared/design/path'
 import type { Point } from '../../../shared/design/geometry'
+import type { BrushDef } from '../../../shared/design/types'
 import { preciseLayerPath } from './pen'
 import { type Matrix, type Placed, apply, invert } from './selection'
 
@@ -37,17 +38,19 @@ export const PENCIL_SMOOTHING = { low: 1, medium: 2.5, high: 5 } as const
 
 export interface PencilSettings {
   size: number
+  brush?: BrushDef
   smoothing: keyof typeof PENCIL_SMOOTHING
 }
 
 /** Fit at artboard precision before mapping the curves through the group's rendered transform. */
-export function fitPencilPath(points: StrokePoint[], tolerance: number, toParent: Matrix | null): { d: string; x: number; y: number } | null {
+export function fitPencilPath(points: StrokePoint[], tolerance: number, toParent: Matrix | null, brush?: BrushDef): { d: string; x: number; y: number; brush?: BrushDef; pressure?: number[] } | null {
   const fit = fitStroke(points, tolerance)
   if (!fit) return null
   const artboard = parsePath(fit.d)
   const local = toParent ? transformPath(artboard, toParent) : artboard
   const { d, x, y } = preciseLayerPath(local, !!toParent)
-  return { d, x, y }
+  const pressure = brush?.pressure ? pressureAlong(points, 64) : null
+  return { d, x, y, ...(brush && { brush }), ...(pressure && { pressure }) }
 }
 
 /**

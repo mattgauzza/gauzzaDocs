@@ -1,10 +1,24 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { BUILTIN_BRUSHES } from '../src/shared/design/brushes'
 import { newDesign } from '../src/shared/design/model'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Layer } from '../src/shared/design/types'
-import { ARRANGE_KEYS, canDropBelow, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
+import { ARRANGE_KEYS, brushChoices, canDropBelow, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, layerRows, moveRowOps, opacityEdit, rowDropZone, rowFlags, scopeAfterDuplicate, sharedValue } from '../src/renderer/src/design/layerRows'
 import { hitTest } from '../src/renderer/src/design/selection'
+
+test('brush choices put design definitions last and prefer them over stock and library copies', () => {
+  const stock = BUILTIN_BRUSHES.find(brush => brush.id === 'taper')!
+  const taper = { ...stock, name: 'My taper' }
+  const leaf = { ...stock, id: 'leaf', name: 'Leaf' }
+  const design = { ...newDesign('logo'), brushes: [taper] }
+
+  assert.deepEqual(brushChoices(design, [stock, leaf, leaf]), [
+    ...BUILTIN_BRUSHES.filter(brush => brush.id !== taper.id).map(def => ({ def, source: 'built-in' })),
+    { def: leaf, source: 'library' },
+    { def: taper, source: 'design' }
+  ])
+})
 
 const layer: Layer = {
   id: 'rect', name: 'Rectangle', type: 'rect', visible: true, locked: false, opacity: 0.5,

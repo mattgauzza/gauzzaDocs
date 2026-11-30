@@ -1,8 +1,24 @@
 import { arrangeRows, type ArrangeDirection } from '../../../shared/design/arrange'
+import { BUILTIN_BRUSHES } from '../../../shared/design/brushes'
 import { walk } from '../../../shared/design/model'
-import type { Artboard, Layer } from '../../../shared/design/types'
+import type { Artboard, BrushDef, Design, Layer } from '../../../shared/design/types'
 import { contains, locate } from '../../../shared/ops/designLayers'
 import type { AgentOp } from '../../../shared/types'
+
+export type BrushChoice = { def: BrushDef; source: 'built-in' | 'library' | 'design' }
+
+export function brushChoices(design: Design, library: BrushDef[]): BrushChoice[] {
+  const choices = new Map<string, BrushChoice>()
+  for (const def of BUILTIN_BRUSHES) choices.set(def.id, { def, source: 'built-in' })
+  for (const def of library) {
+    if (!choices.has(def.id)) choices.set(def.id, { def, source: 'library' })
+  }
+  for (const def of design.brushes ?? []) {
+    choices.delete(def.id)
+    choices.set(def.id, { def, source: 'design' })
+  }
+  return [...choices.values()]
+}
 
 export type LayerRow = {
   layer: Layer

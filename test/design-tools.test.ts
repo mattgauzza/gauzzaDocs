@@ -1,3 +1,4 @@
+import { BUILTIN_BRUSHES } from '../src/shared/design/brushes'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fitStroke } from '../src/shared/design/fit'
@@ -232,4 +233,21 @@ test('Pencil retains its artboard fit inside a rotated, heavily scaled group', (
     const b = rendered.at(at)
     assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 0.01)
   }
+})
+
+
+test('a pencil path carries its brush and only records pressure for a pressure brush with pen samples', () => {
+  const pressureBrush = BUILTIN_BRUSHES.find(brush => brush.id === 'pressure-taper')!
+  const taper = BUILTIN_BRUSHES.find(brush => brush.id === 'taper')!
+  const mouse = [{ x: 0, y: 0 }, { x: 100, y: 0 }]
+  const pen = [{ ...mouse[0], p: 0.2 }, { ...mouse[1], p: 0.8 }]
+  const plain = fitPencilPath(mouse, 2.5, null)!
+  assert.deepEqual(fitPencilPath(pen, 2.5, null), plain)
+  assert.deepEqual(fitPencilPath(pen, 2.5, null, taper), { ...plain, brush: taper })
+  assert.deepEqual(fitPencilPath(mouse, 2.5, null, pressureBrush), { ...plain, brush: pressureBrush })
+  const { pressure, ...brushed } = fitPencilPath(pen, 2.5, null, pressureBrush)!
+  assert.deepEqual(brushed, { ...plain, brush: pressureBrush })
+  assert.equal(pressure?.length, 64)
+  assert.equal(pressure?.[0], 0.2)
+  assert.equal(pressure?.at(-1), 0.8)
 })

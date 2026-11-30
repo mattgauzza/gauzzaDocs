@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { strokeOutline } from '../../../shared/design/brush'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
-import type { Design, Layer, Paint } from '../../../shared/design/types'
+import type { BrushDef, Design, Layer, Paint } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
+import type { BrushChoice } from './layerRows'
 
 /** A paint's color, with a style paint's own color; null for none or a gradient. */
 export function paintHex(design: Design, paint: Paint | null | undefined): string | null {
@@ -151,8 +153,23 @@ function Named(p: { value: string; label: string; onCommit(v: string): void; onC
   )
 }
 
+function BrushPreview({ def }: { def: BrushDef }) {
+  const d = useMemo(() => strokeOutline('M7 12C36 -1 83 25 113 12', def, 10), [def])
+  return (
+    <svg className="de-brush-preview" width="120" height="24" viewBox="0 0 120 24" aria-hidden="true">
+      <path d={d} fill="currentColor" fillRule="evenodd" />
+    </svg>
+  )
+}
+
 interface LibraryProps {
   design: Design
+  brushes: BrushChoice[]
+  libraryBrushes: BrushDef[]
+  pencilBrush?: string
+  onBrush(def: BrushDef): void
+  onImportBrush(file: File, pattern: boolean): void
+  onDeleteBrush(id: string): void
   /** the selected layers */
   layers: Layer[]
   /** Runs ops on the current artboard as one undo step (a refusal shows as a message). */
@@ -170,6 +187,9 @@ interface LibraryProps {
  */
 export function Library(p: LibraryProps) {
   const { design, layers } = p
+  const [pattern, setPattern] = useState(false)
+  const brushInput = useRef<HTMLInputElement>(null)
+  const libraryIds = new Set(p.libraryBrushes.map(brush => brush.id))
   const colors = design.styles?.colors ?? []
   const texts = design.styles?.text ?? []
   const comps = design.components ?? []
@@ -207,6 +227,45 @@ export function Library(p: LibraryProps) {
 
   return (
     <>
+      <section className="de-lib">
+        <h4>Brushes</h4>
+        {p.brushes.map(({ def }) => (
+          <div className="de-lib-row" key={def.id}>
+            <button
+              type="button"
+              className="de-lib-name de-brush-choice"
+              aria-pressed={def.id === p.pencilBrush}
+              title={def.name}
+              onClick={() => p.onBrush(def)}
+            >
+              <BrushPreview def={def} />
+              <span>{def.name}</span>
+            </button>
+            {libraryIds.has(def.id) && (
+              <button type="button" className="de-x" aria-label={`Delete ${def.name} from the brush library`} title="Delete from the brush library"
+                onClick={() => p.onDeleteBrush(def.id)}>
+                &times;
+              </button>
+            )}
+          </div>
+        ))}
+        <label className="de-check">
+          <input type="checkbox" checked={pattern} onChange={e => setPattern(e.currentTarget.checked)} />
+          Import SVG as a pattern
+        </label>
+        <button type="button" className="btn sm" onClick={() => brushInput.current?.click()}>Import brush...</button>
+        <input
+          ref={brushInput}
+          type="file"
+          accept=".svg,.gbrush"
+          hidden
+          onChange={e => {
+            const file = e.currentTarget.files?.[0]
+            e.currentTarget.value = ''
+            if (file) p.onImportBrush(file, pattern)
+          }}
+        />
+      </section>
       <section className="de-lib">
         <h4>Color styles</h4>
         {!colors.length && <p className="de-line muted">No color styles yet</p>}

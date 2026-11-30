@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
+import { NO_BRUSH } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import { walk } from '../../../shared/design/model'
 import { shadowsOf } from '../../../shared/design/effects'
-import type { Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
+import type { BrushDef, Design, Layer, Override, Paint, Shadow, TextRun } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
 import { MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/validate'
 import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
 import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
+import type { BrushChoice } from './layerRows'
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
 import { normalizeRotation } from './selection'
 import { type Toggle, rangeState } from './textEdit'
 import { TEXT_STYLE_ATTR } from './textSession'
+import { PENCIL_SMOOTHING, type PencilSettings } from './tools'
 
 /** "color-dodge" as "Color dodge". */
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/-/g, ' ')
@@ -371,6 +374,9 @@ function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void
 interface Props {
   design: Design
   layers: Layer[]
+  brushes: BrushChoice[]
+  pencil?: PencilSettings
+  onPencil?(settings: PencilSettings): void
   /** The text a canvas session has selected in the one selected layer, which the text styles go on; else null. */
   textRange?: TextRange | null
   /** Writes props onto layers as one undo step; `live` changes to the same thing within a second share one. */
@@ -472,7 +478,9 @@ export function Props(p: Props) {
         <b>{p.layers.length > 1 ? `${p.layers.length} layers selected` : 'Properties'}</b>
       </header>
       <div className="de-props-body">
-        {!p.layers.length && <p className="de-empty">Select a layer to see its properties</p>}
+        {!p.layers.length && (p.pencil && p.onPencil
+          ? <PencilProps settings={p.pencil} brushes={p.brushes} onChange={p.onPencil} />
+          : <p className="de-empty">Select a layer to see its properties</p>)}
         {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
         {p.layers.length > 1 && (
           <section>
@@ -499,7 +507,7 @@ export function Props(p: Props) {
             <button type="button" className="btn sm" onClick={() => p.onEditPoints?.(l.id)}>Edit points</button>
           </section>
         )}
-        {l && <LayerProps key={l.id} design={p.design} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
+        {l && <LayerProps key={l.id} design={p.design} brushes={p.brushes} layer={l} range={p.textRange ?? null} onSet={p.onSet} onPreview={p.onPreview} onPart={p.onPart} focusPart={p.focusPart} onFlip={p.onFlip} />}
         {l?.type === 'group' && l.clip && (
           <section>
             <h4>Mask</h4>
@@ -588,11 +596,11 @@ const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bev
 const ARROWS: [string, string][] = [['none', 'None'], ['start', 'Start'], ['end', 'End'], ['both', 'Both']]
 
 /** A labelled select of a few values, each shown by its own words. */
-function Choice(p: { label: string; title: string; value: string; options: [string, string][]; onPick(v: string): void }) {
+function Choice(p: { label: string; title: string; value: string; options: [string, string][]; disabled?: boolean; onPick(v: string): void }) {
   return (
     <label className="de-num" title={p.title}>
       <span>{p.label}</span>
-      <select aria-label={p.label} value={p.value} onChange={e => p.onPick(e.target.value)}>
+      <select aria-label={p.label} disabled={p.disabled} value={p.value} onChange={e => p.onPick(e.target.value)}>
         {p.options.map(([v, words]) => (
           <option key={v} value={v}>
             {words}
@@ -603,11 +611,40 @@ function Choice(p: { label: string; title: string; value: string; options: [stri
   )
 }
 
+function BrushPick(p: { brushes: BrushChoice[]; value?: string; missing?: boolean; onPick(def?: BrushDef): void }) {
+  const options: [string, string][] = [[NO_BRUSH, 'None']]
+  if (p.missing && p.value) options.push(['', `${p.value} (missing)`])
+  for (const { def } of p.brushes) options.push([def.id, def.name])
+  return <Choice label="Brush" title="Shape of the stroke" value={p.missing ? '' : p.value ?? NO_BRUSH}
+    options={options} onPick={id => {
+      if (id) p.onPick(p.brushes.find(({ def }) => def.id === id)?.def)
+    }} />
+}
+
+function PencilProps({ settings, brushes, onChange }: { settings: PencilSettings; brushes: BrushChoice[]; onChange(settings: PencilSettings): void }) {
+  return (
+    <section>
+      <h4>Pencil</h4>
+      <div className="de-grid">
+        <BrushPick brushes={brushes} value={settings.brush?.id} onPick={brush => onChange({ ...settings, brush })} />
+        <Num label="Size" name="Pencil size" title="Pencil size (1 to 200 px)" value={settings.size} suffix="px"
+          onCommit={size => onChange({ ...settings, size: Math.max(1, Math.min(200, size)) })} />
+        <Choice label="Smoothing" title="How closely the stroke follows what you draw" value={settings.smoothing}
+          options={Object.keys(PENCIL_SMOOTHING).map(v => [v, said(v)])}
+          onPick={smoothing => onChange({ ...settings, smoothing: smoothing as PencilSettings['smoothing'] })} />
+      </div>
+    </section>
+  )
+}
+
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
-function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
+function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; brushes: BrushChoice[]; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
+  const brush = l.type === 'path' ? l.brush : undefined
+  const brushed = !!brush && !!design.brushes?.some(def => def.id === brush)
+  const brushHint = 'Brushes draw their own shape'
   /** Previews one paint prop on this layer (null: stop). */
   const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })
   const radii: number[] = Array.isArray(l.radii) && l.radii.length === 4 ? l.radii : Array(4).fill(fin(l.radius, 0))
@@ -689,19 +726,21 @@ function LayerProps({ design, layer: l, range, onSet, onPreview, onPart, focusPa
           <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
-            <label className="de-num" title="Dash: the lengths of each dash and gap, like 4 2">
+            {l.type === 'path' && <BrushPick brushes={brushes} value={brush} missing={!!brush && !brushed}
+              onPick={def => set({ brush: def ?? NO_BRUSH })} />}
+            <label className="de-num" title={brushed ? brushHint : 'Dash: the lengths of each dash and gap, like 4 2'}>
               <span>Dash</span>
-              <Field label="Dash" value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
+              <Field label="Dash" disabled={brushed} value={Array.isArray(l.dash) ? l.dash.map(fmt).join(' ') : ''} onCommit={v => set({ dash: v.trim() ? v : null })} />
             </label>
-            {(l.type === 'rect' || l.type === 'ellipse' || (l.type === 'path' && closedPath(l.d))) && (
-              <Choice label="Align" title="Where the stroke sits on the outline" value={l.strokeAlign ?? 'center'} options={ALIGNS} onPick={v => set({ strokeAlign: v })} />
+            {(brushed || l.type === 'rect' || l.type === 'ellipse' || (l.type === 'path' && closedPath(l.d))) && (
+              <Choice label="Align" disabled={brushed} title={brushed ? brushHint : 'Where the stroke sits on the outline'} value={l.strokeAlign ?? 'center'} options={ALIGNS} onPick={v => set({ strokeAlign: v })} />
             )}
-            {(l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
-              <Choice label="Caps" title="How the ends of the stroke look" value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
+            {(brushed || l.type === 'line' || (l.type === 'path' && !closedPath(l.d))) && (
+              <Choice label="Caps" disabled={brushed} title={brushed ? brushHint : 'How the ends of the stroke look'} value={l.cap ?? 'butt'} options={CAPS} onPick={v => set({ cap: v })} />
             )}
-            {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" title="How the stroke turns its corners" value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
-            {(l.type === 'line' || (l.type === 'path' && (!closedPath(l.d) || (l.arrow ?? 'none') !== 'none'))) && (
-              <Choice label="Arrows" title="An arrowhead at the start, the end or both" value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
+            {(l.type === 'rect' || l.type === 'path') && <Choice label="Joins" disabled={brushed} title={brushed ? brushHint : 'How the stroke turns its corners'} value={l.join ?? 'miter'} options={JOINS} onPick={v => set({ join: v })} />}
+            {(l.type === 'line' || (l.type === 'path' && (brushed || !closedPath(l.d) || (l.arrow ?? 'none') !== 'none'))) && (
+              <Choice label="Arrows" disabled={brushed} title={brushed ? brushHint : 'An arrowhead at the start, the end or both'} value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
             )}
           </div>
           {l.type === 'rect' && (
