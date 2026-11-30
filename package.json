@@ -296,6 +296,7 @@
     "electron-updater": "^6.8.11",
     "elkjs": "^0.10.2",
     "exceljs": "^4.4.0",
+    "gifenc": "1.0.3",
     "jszip": "^3.10.1",
     "mammoth": "^1.13.0",
     "marked": "^18.3.0",
