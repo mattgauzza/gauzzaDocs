@@ -288,6 +288,16 @@ export async function readDesignZip(bytes: Uint8Array): Promise<DesignFile & { n
   return file
 }
 
+/** Reads the persisted id for project kit discovery. Only design.json is inflated. */
+export async function readDesignZipId(bytes: Uint8Array): Promise<string | null> {
+  const zip = await openChecked(bytes)
+  const entry = zip.files[DESIGN]
+  if (!entry || entry.dir) return null
+  const json = await readEntry(entry, DESIGN, MAX_DESIGN_JSON, { left: MAX_UNCOMPRESSED })
+  const raw: { id?: unknown } | null = JSON.parse(Buffer.from(json).toString('utf8'))
+  return typeof raw?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw.id) ? raw.id : null
+}
+
 /**
  * The thumbnail a design file holds, for its card on the Home screen. Null when it holds none, when its design.json
  * says the thumbnail is stale (saved without the app since it was drawn), or when the file can't be read. Only

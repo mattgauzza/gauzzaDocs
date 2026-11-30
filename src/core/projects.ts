@@ -14,6 +14,7 @@ export interface Project {
   added: number
   opened: number
   missing?: boolean
+  kit?: { id: string; path: string }
 }
 
 const FILE = path.join(HOME, 'projects.json')
@@ -94,6 +95,20 @@ export function touchProject(dir: string) {
   if (!p) return
   p.opened = Date.now()
   write(list)
+}
+
+/** Updates the saved kit against the latest project record. */
+export function updateProjectKit(dir: string, update: (kit: Project['kit']) => Project['kit']): Project | undefined {
+  const list = read()
+  const project = list.find(p => samePath(p.path, dir))
+  if (!project) return undefined
+  const kit = update(project.kit)
+  if (kit !== project.kit) {
+    if (kit) project.kit = kit
+    else delete project.kit
+    write(list)
+  }
+  return project
 }
 
 /** The project that contains a file (deepest match), if any. */
