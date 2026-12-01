@@ -1,13 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
+import { registerDesignStream } from './designStream'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
 import { setProjectKit } from '../core/design/kitStore'
 import { isArrangeDirection } from '../shared/design/arrange'
 import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
-import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
+import { readImageBytes } from '../core/design/imageFile'
 import { TRACK_PROPS } from '../shared/ops/designAnimate'
 import { DEFAULT_FONT, list, number, oneOf, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
@@ -57,44 +58,9 @@ const propOptions = (c: Command) =>
     .option('--props <json>', 'any other properties as a JSON object ("-" = stdin, "@file"), e.g. {"opacity":0.5}')
 
 /** How much of a picture file is read to learn its size. */
-const HEAD_BYTES = 1024 * 1024
-
-/**
- * A picture file as the data an image takes (base64 in a data URL; the op checks what it is and its size). The CLI
- * reads it, so a photo never has to fit on a command line. Too big a file (MAX_IMAGE_FILE) or a header that says too
- * many pixels is refused from the file's size and its first megabyte, before the whole of it is read.
- */
+/** The picture data ordinary image layer ops accept. */
 export function imageFile(file: string): string {
-  const p = path.resolve(file)
-  const cantRead = new Error(`Can't read the image file ${file}.`)
-  let size: number
-  try {
-    size = fs.statSync(p).size
-  } catch {
-    throw cantRead
-  }
-  if (size > MAX_IMAGE_FILE) throw new Error(IMAGE_FILE_TOO_LARGE)
-  let head: Buffer
-  try {
-    const fd = fs.openSync(p, 'r')
-    try {
-      const buf = Buffer.alloc(Math.min(size, HEAD_BYTES))
-      head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0))
-    } finally {
-      fs.closeSync(fd)
-    }
-  } catch {
-    throw cantRead
-  }
-  const info = imageInfo(head)
-  if (info && info.width * info.height > MAX_IMAGE_PIXELS) throw new Error(IMAGE_TOO_MANY_PIXELS)
-  let bytes: Buffer
-  try {
-    bytes = fs.readFileSync(p)
-  } catch {
-    throw cantRead
-  }
-  return `data:;base64,${bytes.toString('base64')}`
+  return `data:;base64,${readImageBytes(file).toString('base64')}`
 }
 
 /** Refuse an oversized brush file without reading it into memory. */
@@ -168,9 +134,11 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
     .description(
-      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, ' +
-        'animate, timeline, artboard, style, kit, component, apply, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
+      'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, reference, ' +
+        'animate, timeline, artboard, style, kit, component, apply, stream, sample, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
+
+  registerDesignStream(d, ctx)
 
   liveOptions(
     onArtboard(
@@ -408,6 +376,23 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   ).action(async (file: string, o) => {
     const r = (await ctx.run(design(file), { op: 'duplicate', layer: o.layer, dx: o.dx, dy: o.dy, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Made copy ${idsOf(r)}.`)
+  })
+
+  liveOptions(onArtboard(
+    d.command('reference <file>')
+      .description('set a locked editor-only reference image on an artboard')
+      .option('--image <path>', 'a PNG, JPEG, GIF or WebP reference')
+      .option('--placement <position>', 'beside the artboard (default) or beneath its layers: beside | beneath')
+      .option('--opacity <number>', 'reference opacity from 0 to 1')
+      .option('--remove', 'remove the reference image')
+  )).action(async (file: string, o) => {
+    if (!o.image && o.placement === undefined && o.opacity === undefined && !o.remove) throw new Error('Use --image, --placement, --opacity or --remove.')
+    if (o.remove && (o.image || o.placement !== undefined || o.opacity !== undefined)) throw new Error('Use --remove on its own.')
+    const op: AgentOp = { op: 'reference', artboard: o.artboard, placement: o.placement, opacity: o.opacity }
+    if (o.remove) op.remove = true
+    if (o.image) op.imagePath = path.resolve(o.image)
+    const r = await ctx.run(design(file), op, o)
+    ctx.out(r, () => o.remove ? 'Removed the reference image.' : 'Set the reference image.')
   })
 
   // ---------- guides and the layout grid (editor aids: they show on the canvas, never in an export) ----------
@@ -808,6 +793,22 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     .action(() => {
       const icons = Object.keys(ICONS)
       ctx.out({ icons }, () => icons.join('\n'))
+    })
+
+  onArtboard(d.command('sample <file>')
+    .description('read a composited artboard pixel (#RRGGBBAA), or row-major RGBA bytes for a region (base64); needs the running app')
+    .requiredOption('--x <px>', 'left pixel, measured from the artboard origin')
+    .requiredOption('--y <px>', 'top pixel, measured from the artboard origin')
+    .option('--width <px>', 'region width in pixels', '1')
+    .option('--height <px>', 'region height in pixels', '1')
+    .option('--references', 'include the beneath-artwork reference image'))
+    .action(async (file: string, o) => {
+      const r = await call('designSample', {
+        path: path.resolve(design(file)), artboard: o.artboard, x: o.x, y: o.y,
+        width: o.width, height: o.height, references: !!o.references, agent: { name: ctx.agent() }
+      }) as { hex?: string; data?: string } | null
+      if (!r) throw new Error(RENDER_NEEDS_APP)
+      ctx.out(r, () => r.hex ?? r.data!)
     })
 
   // ---------- export ----------

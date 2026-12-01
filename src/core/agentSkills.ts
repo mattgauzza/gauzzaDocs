@@ -149,6 +149,27 @@ docs folder; it prints the path). Sizes: instagram, portrait, story, linkedin, x
 (a page, for diagrams in documents) or <w>x<h>. Commands that change layers print their ids. Name a layer with
 --layer and its id, a Group/Child path or its name (when no other layer has it). --artboard picks another artboard.
 
+When someone wants to watch a drawing take shape, open the design and paint the first visible strokes as soon as
+you choose them. Run one \`gdocs design stream study.gdesign\` process. Send newline-delimited JSON on stdin. A line
+can be one design op or a short array of ops that the person can undo together. Group strokes by what they paint.
+Wait for the ready record, then the acknowledgement for each line before sending the next batch.
+
+\`\`\`
+{"op":"add","type":"group","props":{"name":"Back hair"}}
+{"op":"add","type":"path","parent":"Back hair","props":{"name":"Copper curl","points":[[24,20],[42,35],[36,58]],"brush":"bristle","stroke":"#b45031","strokeWidth":12,"fill":"none"}}
+{"op":"save"}
+\`\`\`
+
+A save acknowledgement confirms the edits reached disk. If a connection drops, resume the reported session with
+\`--session <id> --start <batch>\` and feed it input starting at that batch. If the session has expired, inspect the
+drawing before sending any more strokes.
+
+For a photo study, \`gdocs design reference study.gdesign --image sitter.png --placement beside\` pins the source
+beside the artboard. Use \`--placement beneath --opacity 0.45\` to trace it. References stay locked and out of exports.
+Read the current artwork color with \`gdocs design sample study.gdesign --x 24 --y 32 --json\`. Coordinates start
+at the artboard's top left. Add \`--width 32 --height 16\` for row-major RGBA bytes encoded as base64, or
+\`--references\` to include a reference beneath the artwork. Sampling needs the app running.
+
 Plan the Layers panel around what the person will select, move or edit together. For an architecture diagram, give
 the artboard a descriptive name such as "Build diagram". Make "Cloud account" a group and put the "Client A
 container" and "Client B container" card groups inside it. Put each card's background, heading, body and icon in
@@ -172,7 +193,7 @@ gdocs design read post.gdesign
 
 Draw a hand-made line by giving points, which gauzzaDocs smooths into curves:
 \`gdocs design add post.gdesign --type path --props '{"points":[[10,20],[25,35],[45,30]],"smoothing":2.5,"fill":"none","stroke":"#000000","strokeWidth":2}'\`.
-A path takes a saved brush id, a built-in id or an inline definition in \`brush\`. Built-in ids are \`taper\`, \`pressure-taper\`, \`calligraphy\`, \`marker\`, \`ribbon\` and \`dry-brush\`. Set \`pressure\` to up to 256 numbers evenly spaced along the path. Set \`brush\` to "none" to clear both properties.
+A path takes a saved brush id, a built-in id or an inline definition in \`brush\`. Built-in ids are \`taper\`, \`pressure-taper\`, \`calligraphy\`, \`marker\`, \`ribbon\`, \`dry-brush\`, \`bristle\` and \`soft-edge\`. Set \`pressure\` to up to 256 numbers evenly spaced along the path. Set \`brush\` to "none" to clear both properties.
 
 Choose a brush with \`gdocs design set post.gdesign --layer Line --brush calligraphy\`.
 Use \`gdocs design brush post.gdesign --list\` to find brush ids, --add leaf.svg to make an art brush from filled

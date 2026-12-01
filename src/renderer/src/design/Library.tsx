@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { strokeOutline } from '../../../shared/design/brush'
+import { brushTexture } from '../../../shared/design/brushTexture'
 import { fin } from '../../../shared/design/geometry'
 import { KIT_PREFIX, linkedKitItem, kitName, kitPanel, type KitPanel } from '../../../shared/design/kit'
 import { walk } from '../../../shared/design/model'
 import type { BrushDef, Design, Layer, Paint, Styles } from '../../../shared/design/types'
 import type { AgentOp } from '../../../shared/types'
 import type { brushLibraryRows } from './layerRows'
+import { BrushTexturePreview } from './BrushTexturePreview'
 
 /** A paint's color, with a style paint's own color; null for none or a gradient. */
 export function paintHex(design: Design, paint: Paint | null | undefined): string | null {
@@ -162,9 +164,12 @@ function Named(p: { value: string; label: string; onCommit(v: string): void; onC
 
 function BrushPreview({ def }: { def: BrushDef }) {
   const d = useMemo(() => strokeOutline('M7 12C36 -1 83 25 113 12', def, 10), [def])
+  const kind = brushTexture(def.kind)
   return (
     <svg className="de-brush-preview" width="120" height="24" viewBox="0 0 120 24" aria-hidden="true">
-      <path d={d} fill="currentColor" fillRule="evenodd" />
+      {kind ? <BrushTexturePreview kind={kind} size={10} ink={{ x: 1, y: 1, w: 118, h: 22 }}>
+        <path d={d} fill="currentColor" />
+      </BrushTexturePreview> : <path d={d} fill="currentColor" fillRule="evenodd" />}
     </svg>
   )
 }

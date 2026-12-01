@@ -171,7 +171,8 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
  * (renderer/src/design/raster.ts), for PNG export. It shares the window and its queue with looks.
  */
 export function rasterize(
-  svg: string, width: number, height: number, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+  svg: string, width: number, height: number, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>,
+  region?: import('../shared/design/sample').SampleRegion
 ): Promise<Uint8Array> {
   const run = queue.then(async () => {
     let win: BrowserWindow
@@ -181,7 +182,7 @@ export function rasterize(
       throw new Error(`gauzzaDocs couldn't open a window to draw in: ${(e as Error)?.message || e}`)
     }
     try {
-      const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height }, 120_000)) as Uint8Array
+      const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region }, 120_000)) as Uint8Array
       return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
     } finally {
       idle = setTimeout(closeLook, IDLE_MS)

@@ -11,6 +11,7 @@ import { isReadOp } from '../shared/ops/readOps'
 import type { AgentOp, FilePayload } from '../shared/types'
 import { findInFile, forgetIndex, indexFile, readLines } from '../core/large'
 import { runOffline } from '../core/ops'
+import { referenceFileOp } from '../core/design/imageFile'
 import * as plugins from '../core/plugins'
 import * as projects from '../core/projects'
 import { detectAgents, installSkills, refreshInstalledSkills, removeSkills } from '../core/agentSkills'
@@ -70,6 +71,7 @@ const fns: Record<string, Fn> = {
   // preset: a new design's size (a PRESETS name or <w>x<h>); other kinds ignore it
   createFile: ([file, ctx, preset]) => createFile(file, ctx, preset),
   setDocInstructions: ([file, text, ctx]) => setDocInstructions(file, text, ctx),
+  referenceFileOp: ([op]) => referenceFileOp(op),
   runOffline: ([file, op, ctx]) => runOffline(file, op, ctx),
   largeIndex: async ([file], progress) => {
     const i = await indexFile(file, f => progress(f))

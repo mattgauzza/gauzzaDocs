@@ -22,13 +22,13 @@ import type {
 } from '../design/types'
 import {
   LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, layerCount, limitsOf, pastLimit, pastZipLimit,
-  svgMarkupIn, svgMarkupOf
+  assetRefs, svgMarkupIn, svgMarkupOf
 } from '../design/validate'
 import type { AgentOp } from '../types'
 import { animateOp, timelineOp } from './designAnimate'
 import { kitOp } from './designKit'
 import {
-  DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
+  imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   assertOwnKitName, bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
   STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
@@ -90,6 +90,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 shape goes unless `keep` (R28)
  *   duplicate { layer, dx?, dy? }               -> { ids }
  *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
+ *   reference { data?, placement?: beside|beneath, opacity?, remove? } -> { reference }: editor-only painting aid
  *   guide { action: add, axis: x|y, at } -> { index }    { action: move, index, at }    { action: remove, index }
  *                                               { action: clear }: the artboard's ruler guides (R25), numbered from 0
  *                                                 in the order added; `at` is held like a coordinate, to 0.01
@@ -126,6 +127,8 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
 export async function applyDesignOp(
   file: DesignFile, op: AgentOp, services: OpServices = {}
 ): Promise<{ result: unknown; file?: DesignFile; summary: string }> {
+  // A painter can request a color after each stroke. Reading pixels does not need an editable copy or an ID index.
+  if (op.op === 'sampleDrawing') return { result: sampleDrawing(file, op, services), summary: '' }
   const draft: Draft = {
     design: structuredClone(file.design),
     assets: { ...file.assets },
@@ -177,7 +180,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style', 'kit',
-  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'settings', 'brush', 'animate', 'timeline', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'reference', 'settings', 'brush', 'animate', 'timeline', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -188,6 +191,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return infoOp(d)
     case 'icons':
       return { icons: Object.keys(ICONS) }
+    case 'sampleDrawing':
+      return sampleDrawing(d, op, d.services)
     case 'export':
       return exportOp(d, op)
     case 'add':
@@ -240,6 +245,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return guideOp(d, op)
     case 'grid':
       return gridOp(d, op)
+    case 'reference':
+      return referenceOp(d, op)
     case 'settings':
       return settingsOp(d, op)
     case 'brush':
@@ -302,7 +309,7 @@ function takenIds(design: Design): Set<string> {
  * The artboard an op names: by id, or by a name only one artboard has (as layers are named); the first by default. A
  * name several share fails and lists their ids, and one that matches nothing lists the artboards.
  */
-const boardOf = (d: Draft, op: AgentOp): Artboard => {
+const boardOf = (d: Pick<DesignFile, 'design'>, op: AgentOp): Artboard => {
   const ref = op.artboard
   if (ref === undefined || ref === null || ref === '') return artboardOf(d.design)
   const want = String(ref)
@@ -357,7 +364,14 @@ function insert(board: Artboard, layer: Layer, parentRef: unknown, index: unknow
 
 // ---------- the ops ----------
 
-function readOp(d: Draft, op: AgentOp): unknown {
+type DesignRead = Pick<Draft, 'design' | 'services'>
+
+/** The editor compares the two committed designs before another queued edit can change the listener's diff. */
+export function designReadText(design: Design): string {
+  return (readOp({ design, services: {} }, { op: 'read', format: 'text', allArtboards: true }) as { content: string }).content
+}
+
+function readOp(d: DesignRead, op: AgentOp): unknown {
   const board = boardOf(d, op)
   const linesOf = (b: Artboard): string[] => {
     const out: string[] = []
@@ -371,7 +385,7 @@ function readOp(d: Draft, op: AgentOp): unknown {
     d.services.kit?.design.id !== d.design.kit.kitId ? [KIT_NOT_FOUND] : [])
   const artboards = d.design.artboards.map(a => ({
     id: a.id, name: a.name, width: a.width, height: a.height, ...(a.guides?.length ? { guides: a.guides } : {}), ...(a.grid ? { grid: a.grid } : {}),
-    ...(a.animation ? { animation: a.animation } : {})
+    ...(a.animation ? { animation: a.animation } : {}), ...(a.reference ? { reference: a.reference } : {})
   }))
   if (str(op, 'format') !== 'text') {
     return { artboard: { id: board.id, name: board.name }, artboards, layers: linesOf(board), styles, components, ...(notes.length ? { notes } : {}) }
@@ -400,6 +414,25 @@ function infoOp(d: Draft): unknown {
 export const MAX_PNG_SIDE = 16384
 export const MAX_PNG_PIXELS = MAX_PNG_SIDE * MAX_PNG_SIDE
 
+const pixelSize = (width: number, height: number) => ({
+  width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height))
+})
+
+function sampleDrawing(file: Pick<DesignFile, 'design' | 'assets'>, op: AgentOp, services: OpServices) {
+  const board = boardOf(file, op)
+  if (!services.fonts) throw new OpError('Sampling needs fonts to render this artboard.')
+  const size = pixelSize(board.width, board.height)
+  const downgrades: Downgrade[] = []
+  const svg = designToSvg(file.design, board.id, {
+    fonts: services.fonts, assets: file.assets, mode: 'raster', size, editorReference: op.references === true, downgrades
+  })
+  if (downgrades.length) {
+    const first = downgrades[0]
+    throw new OpError(`Cannot sample the complete artboard. ${first.name}: ${first.reason}`)
+  }
+  return { svg, ...size }
+}
+
 /**
  * A PNG's size in whole pixels: `width` (else the artboard's), keeping the artboard's shape, times `scale`. Past
  * MAX_PNG_SIDE on a side or MAX_PNG_PIXELS in all it's refused, naming the limit and the size asked for.
@@ -407,7 +440,7 @@ export const MAX_PNG_PIXELS = MAX_PNG_SIDE * MAX_PNG_SIDE
 export function pngSize(boardWidth: number, boardHeight: number, width: number | undefined, scale: number): { width: number; height: number } {
   const w = (width ?? boardWidth) * scale
   const h = (width === undefined || !boardWidth ? boardHeight : (boardHeight * width) / boardWidth) * scale
-  const out = { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) }
+  const out = pixelSize(w, h)
   if (out.width > MAX_PNG_SIDE || out.height > MAX_PNG_SIDE || out.width * out.height > MAX_PNG_PIXELS) {
     const n = (v: number) => v.toLocaleString('en-US')
     throw new OpError(
@@ -586,7 +619,7 @@ async function pdfExport(d: Draft, boards: Artboard[], fonts: FontSource, outlin
  * `id  name  type  x,y wxh`, then where they apply the text in quotes, the component, the timing in seconds and flags
  * (along a path, missing font, overflow, hidden, locked).
  */
-function layerLine(d: Draft, l: Layer): string {
+function layerLine(d: DesignRead, l: Layer): string {
   const one = (s: string) => cleanText(String(s ?? '')).replace(/\s*[\r\n]+\s*/g, ' ')
   let line = `${l.id}  ${one(l.name)}  ${l.type}  ${fmt(fin(l.x, 0))},${fmt(fin(l.y, 0))} ${fmt(fin(l.width, 0))}x${fmt(fin(l.height, 0))}`
   const flags: string[] = []
@@ -646,6 +679,7 @@ function addOp(d: Draft, op: AgentOp): unknown {
   const grey: Paint = { type: 'color', color: '#d9d9d9' }
   const black: Paint = { type: 'color', color: '#000000' }
   let layer: Layer
+  let sampledPressure: number[] | null = null
   let name = TYPE_NAMES[type]
   switch (type as (typeof TYPES)[number]) {
     case 'rect':
@@ -658,7 +692,8 @@ function addOp(d: Draft, op: AgentOp): unknown {
     case 'path': {
       if ('points' in props) {
         if ('d' in props) throw new OpError('Give either d or points.')
-        const { d: stroke, x, y } = pathFromStroke(props.points, props.smoothing)
+        const { d: stroke, x, y, pressure } = pathFromStroke(props.points, props.smoothing, !!props.brush && props.pressure === undefined)
+        sampledPressure = pressure
         delete props.points
         props.d = stroke
         props.x ??= x
@@ -715,6 +750,9 @@ function addOp(d: Draft, op: AgentOp): unknown {
   layer!.name = nextName(board, name)
   // a polygon or star's data is made at the size it ends up, whether or not the props name a shape
   writeProps(d, board, layer!, shaped && props.shape === undefined ? { ...props, shape: {} } : props)
+  if (sampledPressure && layer!.type === 'path' && !layer.pressure && d.design.brushes?.find(b => b.id === layer.brush)?.pressure) {
+    layer.pressure = sampledPressure
+  }
   insert(board, layer!, op.parent, op.index)
   refit(board, new Set([layer!.id]))
   d.changes.push({ verb: 'added', names: [layer!.name] })
@@ -1373,12 +1411,36 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
   return { id: board.id }
 }
 
+/** Install or adjust the artboard's locked painting reference. It never enters the layer tree. */
+function referenceOp(d: Draft, op: AgentOp): unknown {
+  if (op.imagePath !== undefined) throw new OpError('Use the reference command with --image, or supply image data in an op.')
+  const board = boardOf(d, op)
+  const old = board.reference
+  if (op.remove === true) {
+    if (op.data !== undefined || op.placement !== undefined || op.opacity !== undefined) throw new OpError('Use remove on its own.')
+    if (!old) return {}
+    delete board.reference
+  } else {
+    if (op.remove !== undefined) throw new OpError('remove must be true to remove the reference.')
+    const asset = op.data === undefined ? old?.asset : imageAsset(d, op.data).asset
+    if (!asset) throw new OpError('A new reference needs image data.')
+    const placement = op.placement === undefined ? old?.placement ?? 'beside' : oneOf('placement', op.placement, ['beside', 'beneath'] as const)
+    const opacity = op.opacity === undefined ? old?.opacity ?? 1 : number('opacity', op.opacity, 0, 1)
+    if (old?.asset === asset && old.placement === placement && old.opacity === opacity) return { reference: old }
+    board.reference = { ...old, asset, placement, opacity }
+  }
+  if (old && old.asset !== board.reference?.asset && !assetRefs(d.design).has(old.asset)) delete d.assets[old.asset]
+  d.changes.push({ verb: board.reference ? 'set the reference image' : 'removed the reference image', names: [] })
+  return { reference: board.reference ?? null }
+}
+
 /** How many of something: "1 guide", "3 guides". */
 const counted = (n: number, one: string): string => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`
 
 /** What an artboard line says of its guides, layout grid and animation. */
 function aidsOf(a: Artboard): string {
   const parts: string[] = []
+  if (a.reference) parts.push(`reference ${a.reference.placement}`)
   if (a.guides?.length) parts.push(counted(a.guides.length, 'guide'))
   const g = a.grid
   if (g?.size !== undefined) parts.push(`${fmt(g.size)} px grid`)

@@ -50,7 +50,7 @@ export interface TextOnPath { d: string; offset?: number }
 /** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
 export type Arrow = 'none' | 'start' | 'end' | 'both'
 export interface BrushDef {
-  id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern'
+  id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern' | 'bristle' | 'soft-edge'
   taper?: { start: number; end: number; min: number }
   nib?: { angle: number; roundness: number }
   art?: { d: string; width: number; height: number }
@@ -119,6 +119,8 @@ export interface Artboard {
   /** ruler guides, at most 1,000 (R25): keys 0.2.0 keeps as unknown; only the canvas overlay draws them */
   guides?: RulerGuide[]
   grid?: LayoutGrid
+  /** A locked painting aid. Only the editor displays it. */
+  reference?: { asset: string; placement: 'beside' | 'beneath'; opacity: number }
 }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles

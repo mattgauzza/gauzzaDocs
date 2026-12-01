@@ -1,3 +1,5 @@
+import type { SampleRegion } from '../../../shared/design/sample'
+
 // Designs to pixels, in a window: PNG export and `gdocs look` draw in the hidden look window, thumbnails in the editor.
 // The SVG always comes from designToSvg in raster mode, so the pixels match what the editor shows.
 
@@ -29,14 +31,25 @@ export async function drawSvg(
   }
 }
 
-/** Converts a raster-mode SVG into PNG bytes at its output size. */
-export async function rasterize(svg: string, width: number, height: number): Promise<Uint8Array> {
+/** Converts a raster-mode SVG into PNG bytes, or straight-alpha RGBA bytes for a requested region. */
+export async function rasterize(svg: string, width: number, height: number, region?: SampleRegion): Promise<Uint8Array> {
   const canvas = document.createElement('canvas')
+  // Chromium antialiasing and filter tiles depend on the destination surface. Crop only after the full image renders.
   canvas.width = width
   canvas.height = height
-  const context = canvas.getContext('2d')
-  if (context) await drawSvg(svg, context, width, height)
-  const blob = context ? await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png')) : null
-  if (!blob) throw new Error(`There isn't enough memory to draw a ${width} x ${height} px image. Try a smaller size.`)
-  return new Uint8Array(await blob.arrayBuffer())
+  try {
+    const context = canvas.getContext('2d')
+    if (context) {
+      await drawSvg(svg, context, width, height)
+      if (region) {
+        const pixels = context.getImageData(region.x, region.y, region.width, region.height)
+        return new Uint8Array(pixels.data.buffer)
+      }
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+      if (blob) return new Uint8Array(await blob.arrayBuffer())
+    }
+    throw new Error(`There isn't enough memory to draw a ${width} x ${height} px image. Try a smaller size.`)
+  } finally {
+    canvas.width = canvas.height = 0
+  }
 }

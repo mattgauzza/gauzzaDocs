@@ -1,8 +1,10 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { brushTexture, type BrushTexture } from '../../../shared/design/brushTexture'
+import { BrushTexturePreview } from './BrushTexturePreview'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
-import { type Box, type Point, boundsOf, boxOf, fin, layerIndex } from '../../../shared/design/geometry'
+import { type Box, type Point, boundsOf, boxOf, fin, grow, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
 import { type RenderOptions, designToSvg } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
@@ -34,7 +36,7 @@ import { type PencilSettings, type Tool, PENCIL_SMOOTHING, fitPencilPath, handle
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
 /** An artboard as the renderer drew it. */
-export interface Drawn { a: Artboard; svg: string; error?: string }
+export interface Drawn { a: Artboard; svg: string; besideUrl?: string; error?: string }
 
 export interface CanvasHandle { editPoints(board: string, id: string, file?: DesignFile): void }
 /** A factory resolves against the file in the op queue, including when the op must be retried. */
@@ -46,7 +48,7 @@ interface Props {
   kit?: KitSource | null
   fonts: FontSource
   /** How this editor draws: its own id prefix and picture URLs (RenderOptions idPrefix and imageUrl). */
-  draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl'>
+  draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl' | 'editorReference'>
   boards: Drawn[]
   time: number | null
   zoom: number
@@ -259,7 +261,7 @@ export function Canvas(p: Props) {
   const [link, setLink] = useState<{ board: string; from: Point; to: Point; target: Placed | null } | null>(null)
   /** A Pencil stroke under way, with its latest preview drawn once per frame. */
   const pencilRef = useRef<{ finish(apply?: SessionHost['apply']): Promise<void> | undefined } | null>(null)
-  const [pencilView, setPencilView] = useState<{ board: string; points: StrokePoint[]; size: number } | null>(null)
+  const [pencilView, setPencilView] = useState<{ board: string; points: StrokePoint[]; size: number; texture?: BrushTexture } | null>(null)
   /** The pen path under way (kept in a ref for the handlers; the state draws it), and the path being edited by its points. */
   const penRef = useRef<Pen | null>(null)
   const [penView, setPenView] = useState<{ board: string; anchors: Anchor[]; hover: Point | null } | null>(null)
@@ -1071,7 +1073,7 @@ export function Canvas(p: Props) {
       }
       if (!previewFrame) previewFrame = requestAnimationFrame(() => {
         previewFrame = 0
-        setPencilView({ board, points: points.slice(), size })
+        setPencilView({ board, points: points.slice(), size, texture: brushTexture(brush?.kind) })
       })
     }
     const clear = () => {
@@ -1832,7 +1834,7 @@ export function Canvas(p: Props) {
       }}
       onDoubleClick={onDoubleClick}
     >
-      {p.boards.map(board => {
+      {p.boards.flatMap(board => {
         const { a } = board
         const { svg, error } = renderedPreviews?.get(a.id) ?? board
         const w = a.width * z
@@ -1852,7 +1854,7 @@ export function Canvas(p: Props) {
         const square = grid?.size && grid.size * z >= 4 ? squareLines(grid.size, a.width, a.height, z) : ''
         const shownGuides = p.guides ? aided.guides ?? [] : []
         const grab = !edit && !nodes && handlesFor(p.tool)
-        return (
+        return [
           <figure key={a.id} className={`de-board-wrap${p.sel.board === a.id ? ' current' : ''}`} style={{ width: w }}>
             <figcaption
               className="de-board-name"
@@ -1955,13 +1957,21 @@ export function Canvas(p: Props) {
                   ) : (
                     <polyline className="de-draft" points={pts(draft.pts, z)} />
                   ))}
-                {pencilView?.board === a.id && (
+                {pencilView?.board === a.id && (pencilView.texture ? (
+                  <g transform={`scale(${z})`} pointerEvents="none">
+                    <BrushTexturePreview kind={pencilView.texture} size={pencilView.size}
+                      ink={grow(boundsOf(pencilView.points.map(({ x, y }) => [x, y])), pencilView.size / 2)}>
+                      <polyline points={pencilView.points.map(({ x, y }) => `${x},${y}`).join(' ')} fill="none"
+                        stroke={PEN_PROPS.stroke} strokeWidth={pencilView.size} strokeLinecap="round" strokeLinejoin="round" />
+                    </BrushTexturePreview>
+                  </g>
+                ) : (
                   <polyline
                     className="de-pencil-line"
                     points={pencilView.points.map(({ x, y }) => `${x * z},${y * z}`).join(' ')}
                     fill="none" stroke={PEN_PROPS.stroke} strokeWidth={pencilView.size * z} pointerEvents="none"
                   />
-                )}
+                ))}
                 {penView?.board === a.id && penView.anchors.length > 0 && (
                   <>
                     {penView.hover && <path className="de-pen-rubber" d={penPath([penView.anchors[penView.anchors.length - 1], { x: penView.hover[0], y: penView.hover[1] }], false)} />}
@@ -2073,8 +2083,20 @@ export function Canvas(p: Props) {
                 />
               )}
             </div>
-          </figure>
-        )
+          </figure>,
+          a.reference?.placement === 'beside' && (
+            <figure key={`reference-${a.id}`} className="de-board-wrap de-reference-board" style={{ width: w }}
+              onPointerDown={e => { if (e.button === 0 && !spaceRef.current && p.tool !== 'hand') e.stopPropagation() }}
+              onDoubleClick={e => e.stopPropagation()}
+              onContextMenu={e => { e.stopPropagation(); e.preventDefault() }}
+            >
+              <figcaption className="de-board-name">Reference <span className="muted">{a.name}</span></figcaption>
+              {board.besideUrl
+                ? <img src={board.besideUrl} alt={`Reference for ${a.name}`} draggable={false} style={{ width: w, height: h, opacity: a.reference.opacity }} />
+                : <div className="de-board-error" style={{ width: w, height: h }}>Reference image unavailable</div>}
+            </figure>
+          )
+        ]
       })}
       {box && <div className="de-marquee" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
       {nodeSubs && p.scroller.current?.parentElement && createPortal(

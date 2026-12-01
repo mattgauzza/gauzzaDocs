@@ -1,5 +1,6 @@
 import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
+import { brushTexture, brushTextureFilter, textureExtent, type BrushTexture } from './brushTexture'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, intersectBoxes, layerIndex, midpoint, transformedBounds, union } from './geometry'
@@ -34,6 +35,8 @@ export interface RenderOptions {
   fonts: FontSource
   assets: Record<string, Uint8Array>
   mode: 'raster' | 'export'
+  /** Draw a beneath-placement reference on the editing canvas or in an explicit canvas sample. */
+  editorReference?: boolean
   outlines?: boolean
   seconds?: number
   /** Each layer the drawing leaves out is added here once, with why. */
@@ -124,11 +127,17 @@ function mappedBox(b: Box, m: Matrix): Box {
 }
 /** The layers a connector's ends are looked for in (the artboard's, or a component's root), indexed on first use. */
 interface Ends { layers: Layer[]; index?: Map<string, Layer> }
+interface BrushInk {
+  outline?: string
+  uniformWidth?: number
+  texture?: BrushTexture
+  bounds?: Box | null
+}
 interface Ctx {
   design: Design; board: Artboard; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
   paints: Map<string, { sig: string; id: string }>
-  lastBrush?: { layer: Layer; outline: string | undefined }
+  lastBrush?: { layer: Layer; ink?: BrushInk }
   /** keys of the gradients in the order they were added, so a layer left out can take its own back */
   paintLog: string[]
   /** svg layers inlined so far, which numbers each one's id prefix */
@@ -631,21 +640,41 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   return shapeExtent(ctx, l, b)
 }
 
-function brushOutline(ctx: Ctx, l: Layer): string | undefined {
+function brushInk(ctx: Ctx, l: Layer): BrushInk | undefined {
   if (l.type !== 'path' || !l.brush) return undefined
-  if (ctx.lastBrush?.layer === l) return ctx.lastBrush.outline
-  const outline = pathBrushOutline(ctx.design, l)
-  ctx.lastBrush = { layer: l, outline }
-  return outline
+  if (ctx.lastBrush?.layer === l) return ctx.lastBrush.ink
+  const def = ctx.design.brushes?.find(b => b.id === l.brush)
+  const texture = brushTexture(def?.kind)
+  const pressure = def?.pressure ? l.pressure : undefined
+  let ink: BrushInk | undefined
+  if (texture && (!pressure?.length || pressure.every(p => p === pressure[0]))) {
+    // A uniform footprint can use SVG's native round stroke. A long painting then
+    // costs one centerline per stroke instead of thousands of generated vertices.
+    const width = fin(l.strokeWidth, 1) * (pressure?.[0] ?? 1)
+    ink = l.stroke && width > 0 ? { texture, uniformWidth: width } : { outline: '' }
+  } else if (def) {
+    const outline = pathBrushOutline(ctx.design, l)
+    if (outline !== undefined) ink = { outline, texture }
+  }
+  ctx.lastBrush = { layer: l, ink }
+  return ink
+}
+
+function brushBounds(brush: BrushInk, l: Extract<Layer, { type: 'path' }>): Box | null {
+  if (brush.bounds !== undefined) return brush.bounds
+  const b = pathBounds(parsePath(brush.outline ?? l.d))
+  return brush.bounds = b && brush.uniformWidth ? grow(b, brush.uniformWidth / 2) : b
 }
 
 function shapeExtent(ctx: Ctx, l: Layer, box: Box): Box {
-  const outline = brushOutline(ctx, l)
-  if (outline === undefined) return grow(box, strokeReach(l))
-  if (!outline) return box
+  const brush = brushInk(ctx, l)
+  if (!brush || l.type !== 'path') return grow(box, strokeReach(l))
+  if (brush.outline === '') return box
   const padded = grow(box, fin(l.strokeWidth, 1) / 2)
-  const ink = pathBounds(parsePath(outline))
-  return ink ? union(padded, { ...ink, x: ink.x + Number(n(fin(l.x, 0))), y: ink.y + Number(n(fin(l.y, 0))) }) : padded
+  const ink = brushBounds(brush, l)
+  if (!ink) return padded
+  const area = brush.texture ? textureExtent(ink, brush.texture, fin(l.strokeWidth, 1)) : ink
+  return union(padded, { ...area, x: area.x + Number(n(fin(l.x, 0))), y: area.y + Number(n(fin(l.y, 0))) })
 }
 
 /** Ink bounds for a leaf in a soft mask, including outlines that can extend past the layer's box. */
@@ -658,7 +687,7 @@ function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pt
   const b = ink
     ? shapeExtent(ctx, l, { ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) })
     : extentOf(ctx, l, overrideText, pts)
-  if (brushOutline(ctx, l) !== undefined) return b
+  if (brushInk(ctx, l)) return b
   const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
   const outlined = l.type === 'path' || glyphs !== null
   if (!stroke || offCenter(l) || !(outlined || l.type === 'rect' || l.type === 'ellipse' || l.type === 'line')) return b
@@ -950,10 +979,22 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     }
     return ''
   }
-  const outline = paint ? brushOutline(ctx, l) : undefined
-  if (outline !== undefined) {
+  const brush = paint ? brushInk(ctx, l) : undefined
+  if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
-    return fill + (outline ? el(`${paintAttr(ctx, l.stroke, 'fill', key, pb)} fill-rule="nonzero"`, outline) : '')
+    if (brush.outline === '') return fill
+    let attrs = brush.uniformWidth !== undefined
+      ? ` fill="none"${paintAttr(ctx, l.stroke, 'stroke', key, pb)} stroke-width="${n(brush.uniformWidth)}" stroke-linecap="round" stroke-linejoin="round"`
+      : `${paintAttr(ctx, l.stroke, 'fill', key, pb)} fill-rule="nonzero"`
+    if (brush.texture) {
+      const ink = brushBounds(brush, l)
+      if (ink) {
+        const id = nextId(ctx, 'bt', key)
+        addDef(ctx, brushTextureFilter(brush.texture, fin(l.strokeWidth, 1), ink, l.id, id))
+        attrs += ` filter="url(#${id})"`
+      }
+    }
+    return fill + el(attrs, brush.outline)
   }
   // an inside or outside border: the fill on its own, then the stroke at twice its width through a clip, so half of it
   // shows on the side asked for (R18). Clip paths, never masks, so a PDF keeps it vector.
@@ -1437,6 +1478,16 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
     } else body = ''
   } else {
     bg = background(ctx, board, W, H)
+    const ref = board.reference
+    if (opts.mode === 'raster' && opts.editorReference && ref?.placement === 'beneath') {
+      const bytes = opts.assets[ref.asset]
+      // The editor supplies short blob URLs. An embedded reference in a sampled SVG must fit before encoding it.
+      const fits = opts.imageUrl || (bytes && 4 * Math.ceil(bytes.length / 3) < MAX_RENDER_OUTPUT - ctx.used)
+      const image = fits && imageEl(ctx, ref.asset, 'contain', { x: 0, y: 0, w: board.width, h: board.height })
+      const underlay = image && `<g opacity="${n(ref.opacity)}">${image}</g>`
+      if (underlay && spend(ctx, underlay.length)) bg += underlay
+      else opts.downgrades?.push({ layer: board.id, name: board.name, reason: 'The reference image could not be drawn.' })
+    }
     body = board.layers.map(l => renderLayer(ctx, l, scope)).join('')
   }
   if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })

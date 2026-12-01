@@ -28,6 +28,7 @@ import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/f
 import { setProjectKit } from '../core/design/kitStore'
 import { personName } from '../core/person'
 import { mentionsName } from '../shared/mentions'
+import { sampleRegion } from '../shared/design/sample'
 import { isReadOp } from '../shared/ops/readOps'
 import { applyDesignOp } from '../shared/ops/design'
 import { VIDEO_EXPORT_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
@@ -317,6 +318,20 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         loadLook
       )
     }
+    case 'designSample': {
+      const region = sampleRegion(params)
+      const drawing = await readDesign(file, {
+        op: 'sampleDrawing', artboard: params.artboard, references: params.references === true
+      }) as { svg: string; width: number; height: number }
+      if (region.x + region.width > drawing.width || region.y + region.height > drawing.height)
+        throw new Error('The sample extends outside the artboard.')
+      const bytes = await rasterize(drawing.svg, drawing.width, drawing.height, askWeb, lookPreload, loadLook, region)
+      if (bytes.length !== region.width * region.height * 4) throw new Error('Could not read the full pixel region.')
+      if (region.width === 1 && region.height === 1) {
+        return { ...region, rgba: Array.from(bytes), hex: '#' + Buffer.from(bytes).toString('hex') }
+      }
+      return { ...region, format: 'rgba8', encoding: 'base64', data: Buffer.from(bytes).toString('base64') }
+    }
     case 'designKit': {
       if (kindOf(file) !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
       const on = params.on !== false
@@ -374,8 +389,12 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       // Replacing text in a PDF needs the page drawn to match its text and background colors: only the app can.
       else if (kindOf(file) === 'pdf' && (op.op === 'replaceText' || op.op === 'replace') && !isOpen(file) && win)
         opened = !!(await openInWindow(file, { focus: false }))
-      if (opened || isOpen(file)) {
-        const result = await askWindow('agent', { path: file, op, agent })
+      // A stream opened its editor once. Address that editor directly even while its tab list is refreshing.
+      // Closing the tab must fail the batch instead of rerouting it to disk or reopening it.
+      if (params.liveOnly || opened || isOpen(file)) {
+        const liveOp = op.op === 'reference' && op.imagePath !== undefined && kindOf(file) === 'design'
+          ? await work<AgentOp>('referenceFileOp', [op]) : op
+        const result = await askWindow('agent', { path: file, op: liveOp, agent, requireSaved: !!params.liveOnly && op.op === 'save' })
         if (edits) logHistory(file, 'agent-op', agent.name, historyOp(op))
         return { result, live: true }
       }

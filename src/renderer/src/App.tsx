@@ -2,6 +2,7 @@ import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef
 import { type Kind, baseName, extOf, kindOf, lossy, stem } from '../../shared/kinds'
 import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVersion, Settings } from '../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
+import type { DesignChange } from './design/change'
 import { type Listener, api, dirOf } from './lib'
 import { FFMPEG_HELP_URL, NO_MP4 } from '../../shared/design/videoExport'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
@@ -381,8 +382,7 @@ export default function App() {
   // named in the version's summary. A save takes them all and starts afresh.
   const tabAuthors = useRef(new Map<number, { authors: Map<string, Author>; ops: string[] }>())
   const agentRunning = useRef(new Map<number, { name: string; op: string; changed?: boolean }[]>())
-  const noteChange = (id: number) => {
-    const run = agentRunning.current.get(id)?.at(-1)
+  const noteChange = (id: number, run?: { name: string; op: string; changed?: boolean }) => {
     const a: Author = run ? { name: run.name, by: 'agent' } : { name: personRef.current, by: 'person' }
     let e = tabAuthors.current.get(id)
     if (!e) tabAuthors.current.set(id, (e = { authors: new Map(), ops: [] }))
@@ -474,11 +474,6 @@ export default function App() {
         const r = (await hh.agent({ op: 'read', format: t.kind === 'sheet' ? 'csv' : 'md' }, { name: 'gauzzaDocs' })) as { content?: string }
         return typeof r?.content === 'string' ? r.content : null
       }
-      if (t.kind === 'design') {
-        // one line per layer on every artboard, the same text version history compares
-        const r = (await hh.agent({ op: 'read', format: 'text', allArtboards: true }, { name: 'gauzzaDocs' })) as { content?: string }
-        return typeof r?.content === 'string' ? r.content : null
-      }
     } catch { /* not ready */ }
     return null
   }
@@ -512,24 +507,26 @@ export default function App() {
   // Start snapshots when an agent starts listening to an open file; drop them when nobody listens.
   useEffect(() => {
     for (const t of tabsRef.current) {
-      if (t.payload && listensTo(t.path).length) {
+      if (t.kind !== 'design' && t.payload && listensTo(t.path).length) {
         if (!snapshots.current.has(t.id)) snapshotNow(t.id)
       } else snapshots.current.delete(t.id)
     }
   }, [listeners, tabs.length])
 
-  const onChange = useCallback((id: number) => {
+  const onChange = useCallback((id: number, change?: DesignChange) => {
     const t = tabsRef.current.find(x => x.id === id)
     if (!t) return
     changeSeq.current.set(id, (changeSeq.current.get(id) || 0) + 1)
-    noteChange(id)
+    noteChange(id, t.kind === 'design' ? change?.agent : agentRunning.current.get(id)?.at(-1))
     if (!t.dirty) {
       // at once in the ref too: a close deciding right after a flush must see it
       tabsRef.current = tabsRef.current.map(x => (x.id === id ? { ...x, dirty: true } : x))
       patch(id, { dirty: true })
     }
     window.gd.changed(t.path, { type: 'changed' })
-    if (!agentBusy.current.has(id)) userEdited(id)
+    if (t.kind === 'design') {
+      if (change && listensTo(t.path).length) window.gd.changed(t.path, change.event())
+    } else if (!agentBusy.current.has(id)) userEdited(id)
     if (settingsRef.current?.autosave && !isLossy(t)) {
       window.clearTimeout(saveTimers.current.get(id))
       saveTimers.current.set(id, window.setTimeout(() => save(id), 1200))
@@ -759,6 +756,8 @@ export default function App() {
         await save(t.id, { explicit: true, requireSaved: req.requireSaved })
         return { ok: true, path: t.path }
       }
+      // The design editor reports the source and exact diff as each queued mutation commits.
+      if (t.kind === 'design') return h.agent(req.op, req.agent)
       const watched = listensTo(t.path).length > 0 && !reading
       if (watched) {
         // The person's unsent typing is theirs: send it before the agent's change so nothing is misattributed.
@@ -850,9 +849,9 @@ export default function App() {
     if (!setHandleCache.current.has(key)) setHandleCache.current.set(key, setHandleFor(t.id))
     return setHandleCache.current.get(key)!
   }
-  const changeCache = useRef(new Map<number, () => void>())
+  const changeCache = useRef(new Map<number, EditorProps['onChange']>())
   const changeFor = (id: number) => {
-    if (!changeCache.current.has(id)) changeCache.current.set(id, () => onChange(id))
+    if (!changeCache.current.has(id)) changeCache.current.set(id, change => onChange(id, change))
     return changeCache.current.get(id)!
   }
 

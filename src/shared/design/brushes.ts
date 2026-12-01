@@ -21,7 +21,9 @@ export const BUILTIN_BRUSHES: BrushDef[] = [
   { id: 'ribbon', name: 'Ribbon', kind: 'art', art: { d: 'M0 50C30 -16.6666667 70 -16.6666667 100 50C70 116.6666667 30 116.6666667 0 50Z', width: 100, height: 100 } },
   { id: 'dry-brush', name: 'Dry brush', kind: 'pattern', art: {
     d: 'M0 3L54 0L60 2L12 6ZM4 10L60 7L53 12L0 13ZM0 18L48 14L60 17L22 20Z', width: 60, height: 20
-  } }
+  } },
+  { id: 'bristle', name: 'Bristle', kind: 'bristle', pressure: true },
+  { id: 'soft-edge', name: 'Soft edge', kind: 'soft-edge', pressure: true }
 ]
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -37,7 +39,9 @@ export function checkBrush(v: unknown): BrushDef | string {
   if (id === NO_BRUSH) return 'The brush id "none" is reserved for clearing a brush.'
   if (!isBrushId(id)) return 'A brush needs an id of up to 64 letters, digits, underscores or hyphens.'
   if (typeof name !== 'string' || !name.trim() || name.length > 1000) return 'A brush needs a name of up to 1,000 characters.'
-  if (kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern') return 'A brush kind must be taper, calligraphic, art or pattern.'
+  if (kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern' && kind !== 'bristle' && kind !== 'soft-edge') {
+    return 'A brush kind must be taper, calligraphic, art, pattern, bristle or soft-edge.'
+  }
   const brush: BrushDef = { id, name, kind }
   if (kind === 'taper' || taper !== undefined) {
     if (!object(taper) || !inRange(taper.start, 0, 0.5) || !inRange(taper.end, 0, 0.5) || !inRange(taper.min, 0, 1)) {

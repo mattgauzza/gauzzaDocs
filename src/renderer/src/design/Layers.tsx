@@ -54,6 +54,8 @@ interface Props {
   onSelect(sel: Sel): void
   onContextMenu(e: React.MouseEvent, target: Sel): void
   onBoard(id: string): void
+  onReferencePick(): void
+  onReferenceChange(patch: { placement?: 'beside' | 'beneath'; opacity?: number; remove?: true }): void
   onSet(ids: string[], props: Record<string, unknown>): void
   onSetMany(ids: string[], props: Record<string, unknown>): void
   onMove(id: string, target: LayerDropTarget | null, open: Set<string>): void
@@ -336,6 +338,25 @@ export function Layers(p: Props) {
       >
         {p.board.layers.length ? rows.map((row, index) => renderRow(row, rows[index + 1])) : <p className="de-empty">No layers yet</p>}
       </div>
+      <details className="de-reference-controls" key={p.board.id}>
+        <summary title="Locked painting reference, visible only in the editor">Reference image</summary>
+        {p.board.reference && (
+          <div className="de-layer-controls">
+            <OpacityField value={p.board.reference.opacity} onCommit={opacity => p.onReferenceChange({ opacity })} />
+            <label>
+              <span>Placement</span>
+              <select value={p.board.reference.placement} onChange={e => p.onReferenceChange({ placement: e.target.value === 'beneath' ? 'beneath' : 'beside' })}>
+                <option value="beside">Beside artboard</option>
+                <option value="beneath">Beneath painting</option>
+              </select>
+            </label>
+          </div>
+        )}
+        <div className="de-reference-actions">
+          <button type="button" className="btn sm" onClick={p.onReferencePick}>{p.board.reference ? 'Replace image…' : 'Add image…'}</button>
+          {p.board.reference && <button type="button" className="btn sm" onClick={() => p.onReferenceChange({ remove: true })}>Remove</button>}
+        </div>
+      </details>
       <div className="de-layer-toolbar" role="group" aria-label="Layer actions">
         {buttons.map(({ icon, title, run, disabled }) => (
           <button key={icon} type="button" className="tb" title={title} aria-label={title} disabled={disabled} onClick={run}>

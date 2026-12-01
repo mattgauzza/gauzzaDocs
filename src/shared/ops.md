@@ -114,6 +114,15 @@ edit, or a whole `apply` batch, is one undo step.
   connector joining them to a layer outside is refused. `{ action: "detach", layer }` -> `{ id }` turns an instance into
   a group of copies (new ids) with its overrides applied. `{ action: "rename", component, name }` and
   `{ action: "delete", component }` (refused while instances use it, naming up to 20 of them)
+- `reference { artboard?, data?, placement?, opacity?, remove? }` sets or updates a locked editor-only image.
+  Supply image data in the same format as an image layer, or let `gdocs design reference FILE --image` read the file.
+  Placement is `beside` or `beneath`, opacity is 0 through 1. Set `remove: true` to clear it.
+- `gdocs design stream FILE` accepts one op or atomic array per NDJSON line. Its JSON output contains the session
+  ID and a numbered acknowledgement for each line. If a result exceeds 64 KiB, the acknowledgement sets
+  `resultOmitted: true` and the edit remains applied. Send a separate `{"op":"save"}` for confirmation of a disk save.
+- `gdocs design sample FILE --x X --y Y --json` reads one composited RGBA pixel at native artboard resolution.
+  Add `--width W --height H` for tightly packed RGBA8 rows (base64), up to 1,048,576 pixels. Pass `--artboard`
+  to choose a board or `--references` to include its beneath-artwork reference.
 - `brush { action: "list" }` -> `{ brushes: [{ id, name, kind, builtIn }] }` lists the built-in and saved brushes.
   `brush { action: "add", def }` -> `{ id }` saves a checked brush definition. `brush { action: "rename", id, name }`
   renames a saved brush. `brush { action: "remove", id }` removes an unused saved brush. A brush used by paths cannot

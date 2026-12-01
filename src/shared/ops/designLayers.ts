@@ -1,5 +1,5 @@
 import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
-import { fitStroke, type StrokePoint } from '../design/fit'
+import { fitStroke, pressureAlong, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
 import { newId, walk } from '../design/model'
@@ -470,11 +470,12 @@ export function fontOf(v: unknown, fallback: FontRef = DEFAULT_FONT): FontRef {
 export function imageAsset(doc: DesignDoc, v: unknown): { asset: string; width: number; height: number } {
   const s = typeof v === 'string' ? v.trim() : ''
   const data = /^data:/i.test(s) ? dataUriBytes(s) : /^[A-Za-z0-9+/\s]+={0,2}$/.test(s) ? dataUriBytes(`data:;base64,${s}`) : null
-  const info = data && imageInfo(data.bytes)
-  if (!data || !info || !info.width || !info.height) throw new OpError('An image must be a PNG, JPEG, GIF or WebP, given as a data URL or base64.')
+  const bytes = v instanceof Uint8Array ? v : data?.bytes
+  const info = bytes && imageInfo(bytes)
+  if (!bytes || !info || !info.width || !info.height) throw new OpError('An image must be a PNG, JPEG, GIF or WebP, given as a data URL or base64.')
   if (info.width * info.height > MAX_IMAGE_PIXELS) throw new OpError(IMAGE_TOO_MANY_PIXELS)
-  const asset = sharedAssetName(data.bytes, info.type)
-  doc.assets[asset] = data.bytes
+  const asset = sharedAssetName(bytes, info.type)
+  doc.assets[asset] = bytes
   return { asset, width: info.width, height: info.height }
 }
 
@@ -1081,7 +1082,7 @@ export function brushIdFor(design: Design, value: unknown): string {
 }
 
 /** Fits the transient input for a path add and places the result in its own box. */
-export function pathFromStroke(input: unknown, smoothing: unknown): { d: string; x: number; y: number } {
+export function pathFromStroke(input: unknown, smoothing: unknown, samplePressure: boolean): { d: string; x: number; y: number; pressure: number[] | null } {
   if (!Array.isArray(input)) throw new OpError('Stroke points must be a list of [x, y, pressure?] samples.')
   if (input.length > MAX_POINTS) throw new OpError('A stroke can have at most 10,000 points.')
   const points = Array.from(input, (sample): StrokePoint => {
@@ -1096,7 +1097,10 @@ export function pathFromStroke(input: unknown, smoothing: unknown): { d: string;
   const segments = fit ? parsePath(fit.d) : []
   const box = pathBounds(segments)
   if (!box) throw new OpError('The stroke is too short to make a path.')
-  return { d: pathToString(transformPath(segments, [1, 0, 0, 1, -box.x, -box.y])), x: box.x, y: box.y }
+  return {
+    d: pathToString(transformPath(segments, [1, 0, 0, 1, -box.x, -box.y])), x: box.x, y: box.y,
+    pressure: samplePressure ? pressureAlong(points, 64) : null
+  }
 }
 
 const ON_PATH_POINT = "Text along a path is point text, so it can't be box text."

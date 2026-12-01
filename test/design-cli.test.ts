@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import type { AgentOp } from '../src/shared/types'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -43,6 +44,51 @@ const newDesign = (name: string, size = 'logo'): string => ok(['new', 'design', 
 /** The layer lines `design read --json` gives. */
 const layerLines = (file: string): string[] => (JSON.parse(ok(['design', 'read', file, '--json'])) as { layers: string[] }).layers
 const idOf = (line: string): string => line.trim().split('  ')[0]
+
+test('a large reference travels to the app by path and materializes as image bytes', async () => {
+  const { Command } = await import('commander')
+  const { registerDesignCommands } = await import('../src/cli/design')
+  const { referenceFileOp } = await import('../src/core/design/imageFile')
+  const file = path.join(work, 'large-reference.png')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  fs.writeFileSync(file, png)
+  fs.truncateSync(file, 49 * 1024 * 1024)
+  const program = new Command()
+  const sent: AgentOp[] = []
+  registerDesignCommands(program, {
+    json: () => true, out: () => {}, agent: () => 'Test', input: () => '',
+    run: async (_file, op) => { sent.push(op); return {} }
+  })
+  await program.parseAsync(['design', 'reference', 'study.gdesign', '--image', file, '--placement', 'beneath'], { from: 'user' })
+  assert.equal(sent.length, 1)
+  const [received] = sent
+  assert.equal(received.imagePath, file)
+  assert.ok(JSON.stringify(received).length < 1024)
+  const imported = referenceFileOp(received)
+  assert.equal(imported.imagePath, undefined)
+  assert.ok(imported.data instanceof Uint8Array)
+  assert.deepEqual(Buffer.from(imported.data.subarray(0, png.length)), png)
+  assert.equal(imported.data.length, fs.statSync(file).size)
+})
+
+test('design reference attaches a locked image, moves it beneath the art, and removes it', async () => {
+  const file = newDesign('Reference')
+  const image = path.join(work, 'reference.png')
+  fs.writeFileSync(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+  ok(['design', 'reference', file, '--image', image])
+  const read = () => JSON.parse(ok(['design', 'read', file, '--json']))
+  assert.deepEqual(read().layers, [])
+  assert.equal(read().artboards[0].reference.placement, 'beside')
+  ok(['design', 'reference', file, '--placement', 'beneath', '--opacity', '0.5'])
+  assert.equal(read().artboards[0].reference.opacity, 0.5)
+  const exported = path.join(work, 'reference-art.svg')
+  ok(['design', 'export', file, '--format', 'svg', '--out', exported])
+  assert.doesNotMatch(fs.readFileSync(exported, 'utf8'), /<image/)
+  ok(['design', 'reference', file, '--remove'])
+  const final = await readDesignZip(fs.readFileSync(file))
+  assert.equal(final.design.artboards[0].reference, undefined)
+  assert.deepEqual(final.assets, {})
+})
 
 test('design kit marks a project kit, lists its items, and unmarks it', async () => {
   const kit = newDesign('Brand kit')

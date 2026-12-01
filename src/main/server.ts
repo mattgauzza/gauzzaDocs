@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import http from 'node:http'
 import path from 'node:path'
 import { clearServer, writeServer } from '../core/paths'
+import { createDesignStreams } from './designStream'
 
 /**
  * The live-edit bridge: a JSON-RPC style server on 127.0.0.1 that the `gdocs` CLI talks to.
@@ -39,6 +40,7 @@ export interface Bridge {
 /** `tap` sees every event the bridge sends (the agent runner uses it to decide who to wake). */
 export function startBridge(rpc: Rpc, onListeners: (l: Listener[]) => void, tap?: (event: { type: string; path?: string; [k: string]: unknown }) => void): Promise<Bridge> {
   const token = crypto.randomBytes(24).toString('hex')
+  const designs = createDesignStreams(rpc)
   const streams = new Map<http.ServerResponse, Listener>()
   let seq = 0
   const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
@@ -81,17 +83,23 @@ export function startBridge(rpc: Rpc, onListeners: (l: Listener[]) => void, tap?
       res.writeHead(404).end()
       return
     }
-    let body = ''
-    for await (const chunk of req) {
-      body += chunk
-      if (body.length > 64 * 1024 * 1024) return void res.writeHead(413).end()
-    }
     const request = new AbortController()
     res.once('close', () => { if (!res.writableFinished) request.abort(new Error('Video export was cancelled.')) })
     let reply: unknown
     try {
+      // Decode once so a UTF-8 character spanning TCP chunks survives, including on a retry.
+      const chunks: Buffer[] = []
+      let bytes = 0
+      for await (const chunk of req) {
+        bytes += chunk.length
+        if (bytes > 64 * 1024 * 1024) return void res.writeHead(413).end()
+        chunks.push(chunk)
+      }
+      const body = Buffer.concat(chunks, bytes).toString('utf8')
       const { method, params } = JSON.parse(body)
-      reply = { result: await rpc(String(method), params || {}, request.signal) }
+      if (method === 'designStreamOpen') reply = { result: await designs.open(params || {}) }
+      else if (method === 'designStreamBatch') reply = { result: await designs.batch(params || {}) }
+      else reply = { result: await rpc(String(method), params || {}, request.signal) }
     } catch (e) {
       reply = { error: (e as Error).message || String(e) }
     }

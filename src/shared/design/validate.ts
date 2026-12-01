@@ -401,7 +401,11 @@ export function assetRefs(design: Design): Set<string> {
   const refs = new Set<string>()
   const stack: unknown[] = []
   for (const c of Array.isArray(design.components) ? design.components : []) if (isObj(c)) stack.push(c.root)
-  for (const a of Array.isArray(design.artboards) ? design.artboards : []) if (isObj(a) && Array.isArray(a.layers)) for (const l of a.layers) stack.push(l)
+  for (const a of Array.isArray(design.artboards) ? design.artboards : []) {
+    if (!isObj(a)) continue
+    if (isObj(a.reference) && typeof a.reference.asset === 'string') refs.add(a.reference.asset)
+    if (Array.isArray(a.layers)) for (const l of a.layers) stack.push(l)
+  }
   const fontAsset = (r: unknown): void => {
     if (isObj(r) && isObj(r.font) && typeof r.font.asset === 'string') refs.add(r.font.asset)
   }
@@ -502,7 +506,8 @@ const KNOWN: Record<string, Set<string>> = {
   brushNib: keys('angle roundness'),
   brushArt: keys('d width height'),
   // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
-  artboard: keys('id name width height background layers animation diagrams guides grid'),
+  artboard: keys('id name width height background layers animation diagrams guides grid reference'),
+  reference: keys('asset placement opacity'),
   guide: keys('axis at'),
   layoutGrid: keys('size columns rows color'),
   gridTrack: keys('count gutter margin'),
@@ -1693,6 +1698,18 @@ function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; sc
   if (out.diagrams !== undefined) pending.push({ board: out, raw: out.diagrams, scope })
   if (out.guides !== undefined) guides(out, r)
   if (out.grid !== undefined) layoutGrid(out, r)
+  if (out.reference !== undefined) {
+    const ref = out.reference
+    if (isObj(ref) && typeof ref.asset === 'string' && ref.asset) {
+      const checked = kept(ref, 'reference', r)
+      checked.placement = r.oneOf(ref.placement, ['beside', 'beneath'] as const, 'beside', 'reference placement')
+      checked.opacity = r.num(ref, 'opacity', 1, 0, 1)
+      out.reference = checked
+    } else {
+      r.note('a reference without an image asset (dropped)')
+      delete out.reference
+    }
+  }
   return out
 }
 

@@ -244,6 +244,11 @@ function eachLayer(design: Design, fn: (l: Layer) => void): void {
 }
 
 function checkDesignData(design: Design, saving = false): void {
+  for (const board of design.artboards) {
+    if (board.reference && !/^assets\/[0-9a-f]{64}\.(png|jpe?g|gif|webp)$/.test(board.reference.asset)) {
+      throw new Error(`Reference on ${board.name} needs a raster image in assets/.`)
+    }
+  }
   eachLayer(design, l => {
     for (const a of layerAssets(l)) {
       if (typeof a !== 'string' || !ASSET_RE.test(a)) throw new Error(`Layer ${l.id} points outside assets/`)

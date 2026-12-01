@@ -36,6 +36,7 @@ import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
 import { DesignSaves, DesignThumbs } from './saves'
+import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
 import { type Placed, crumbs, deltaIn, placeAll, sameStyle, selectableInScope } from './selection'
 import './design.css'
@@ -91,10 +92,11 @@ function layerTotal(design: Design): number {
 /** The fit zoom: every artboard side by side inside the canvas, never larger than 100%. */
 function fitZoom(design: Design, width: number, height: number): number {
   const boards = design.artboards
-  const sumW = boards.reduce((s, a) => s + a.width, 0)
+  const beside = boards.filter(a => a.reference?.placement === 'beside')
+  const sumW = [...boards, ...beside].reduce((s, a) => s + a.width, 0)
   const maxH = Math.max(1, ...boards.map(a => a.height))
   // a pixel to spare and rounded down, so a fraction of a pixel never makes the canvas scroll
-  const w = (width - 2 * PAD - GAP * (boards.length - 1) - 1) / Math.max(1, sumW)
+  const w = (width - 2 * PAD - GAP * (boards.length + beside.length - 1) - 1) / Math.max(1, sumW)
   const h = (height - 2 * PAD - LABEL - 1) / maxH
   return Math.max(0.02, Math.floor(Math.min(1, w, h) * 1000) / 1000)
 }
@@ -308,6 +310,7 @@ export default function DesignEditor(props: EditorProps) {
   }
   const brushRead = useRef(0)
   const pictureInput = useRef<HTMLInputElement>(null)
+  const referenceTarget = useRef<string | null>(null)
   const svgInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
   const msgTimer = useRef(0)
@@ -397,13 +400,14 @@ export default function DesignEditor(props: EditorProps) {
 
   // ---------- changes and history ----------
   const hasAnimation = (f: DesignFile) => f.design.artboards.some(board => !!board.animation)
-  const setFile = (next: DesignFile, dirty = true) => {
+  const setFile = (next: DesignFile, dirty = true, summary = 'Changed the design', agent?: DesignAgent) => {
+    const before = fileRef.current.design
     const flipped = (fileRef.current.design.textAsOutlines === true) !== (next.design.textAsOutlines === true)
     const animationChanged = hasAnimation(fileRef.current) !== hasAnimation(next)
     fileRef.current = next
     setContext(null)
     setFileState(next)
-    if (dirty) propsRef.current.onChange()
+    if (dirty) propsRef.current.onChange(designChange(before, next.design, summary, agent))
     if (flipped || animationChanged) remenu()
   }
   const failedKitRefresh = (snapshot: DesignFile, error: unknown): ReturnType<typeof kitRefresh> => ({
@@ -450,7 +454,7 @@ export default function DesignEditor(props: EditorProps) {
     if (projectChanged || previous !== next) remenu()
   }
   /** One undo step; `merge` joins it to the step before when that was the same kind of change a moment ago. */
-  const commit = (next: DesignFile, label: string, merge?: string) => {
+  const commit = (next: DesignFile, label: string, merge?: string, agent?: DesignAgent) => {
     const now = Date.now()
     const last = lastMerge.current
     const top = past.current.at(-1)
@@ -461,7 +465,7 @@ export default function DesignEditor(props: EditorProps) {
     }
     lastMerge.current = merge ? { key: merge, at: now } : null
     future.current = []
-    setFile(next)
+    setFile(next, true, label, agent)
   }
   /** Undo and redo end a text session first and go in the queue behind its commit, so they undo or redo whole steps. */
   const history = (run: () => void) => {
@@ -485,14 +489,14 @@ export default function DesignEditor(props: EditorProps) {
     if (!step) return
     lastMerge.current = null
     future.current.push({ file: fileRef.current, label: step.label })
-    setFile(refreshCopies(step.file).file)
+    setFile(refreshCopies(step.file).file, true, `Undo ${step.label}`)
   }
   const redoNow = () => {
     const step = future.current.pop()
     if (!step) return
     lastMerge.current = null
     past.current.push({ file: fileRef.current, label: step.label })
-    setFile(refreshCopies(step.file).file)
+    setFile(refreshCopies(step.file).file, true, `Redo ${step.label}`)
   }
   // Undo or redo can bring back a font the loaded ones don't cover: load it (the drawing uses the fallback meanwhile).
   useEffect(() => {
@@ -524,10 +528,11 @@ export default function DesignEditor(props: EditorProps) {
    * design's fonts are still loading (the panels show before the canvas) waits for them.
    */
   type AppliedOp = Awaited<ReturnType<typeof applyDesignOp>>
-  function applyOp(op: AgentOp, name: (summary: string) => string, merge?: string): Promise<AppliedOp>
+  type OpLabel = ((summary: string) => string) | DesignAgent
+  function applyOp(op: AgentOp, name: OpLabel, merge?: string): Promise<AppliedOp>
   function applyOp(op: (file: DesignFile) => AgentOp | null, name: (summary: string) => string, merge?: string, preserveMaskOrder?: boolean): Promise<AppliedOp | null>
   async function applyOp(
-    action: AgentOp | ((file: DesignFile) => AgentOp | null), name: (summary: string) => string,
+    action: AgentOp | ((file: DesignFile) => AgentOp | null), name: OpLabel,
     merge?: string, preserveMaskOrder = false
   ): Promise<AppliedOp | null> {
     await firstFonts.current
@@ -559,14 +564,17 @@ export default function DesignEditor(props: EditorProps) {
         if (tries < 3) continue
         throw new Error('The design kept changing while this ran. Try again.')
       }
-      if (r.file) commit(r.file, name(r.summary), merge)
+      if (r.file) {
+        if (typeof name === 'function') commit(r.file, name(r.summary), merge)
+        else commit(r.file, `${name.name}: ${r.summary}`, merge, name)
+      }
       return r
     }
   }
   const agentOp = (op: AgentOp, agent: AgentInfo): Promise<unknown> =>
     enqueue(async () => {
       const before = fileRef.current.design
-      const r = await applyOp(op, s => `${agent?.name || 'Agent'}: ${s}`)
+      const r = await applyOp(op, { name: agent?.name || 'Agent', op: op.op })
       if (r.file) {
         const ids = touched(r.result)
         if (ids.length) setFlash({ ids, n: Date.now() })
@@ -983,7 +991,10 @@ export default function DesignEditor(props: EditorProps) {
   /** Picks a tool. The picture tool opens the file picker instead. */
   const setTool = (t: Tool) => {
     if (t !== 'pencil' && toolRef.current === 'pencil') void texts.end()
-    if (t === 'image') return pictureInput.current?.click()
+    if (t === 'image') {
+      referenceTarget.current = null
+      return pictureInput.current?.click()
+    }
     if (!READY.includes(t)) return
     toolRef.current = t
     setToolState(t)
@@ -1016,11 +1027,16 @@ export default function DesignEditor(props: EditorProps) {
    * one showing most, else the selected one), as one layer: refused when the file is too big, before it's read; scaled
    * down to fit the artboard (never up) when it's larger. Its size comes from its header, else from decoding it.
    */
-  const placePicture = async (f: File) => {
+  const placePicture = async (f: File, reference: string | null) => {
     if (f.size > MAX_IMAGE_FILE) return say(IMAGE_FILE_TOO_LARGE)
-    const b = boardInSight()
+    const b = reference ? boardOf(reference) : boardInSight()
     if (!b) return
     try {
+      if (reference) {
+        const data = new Uint8Array(await f.arrayBuffer())
+        await userOps(b.id, [{ op: 'reference', data }])
+        return
+      }
       const data = await new Promise<string>((ok, no) => {
         const r = new FileReader()
         r.onload = () => ok(String(r.result))
@@ -1126,6 +1142,7 @@ export default function DesignEditor(props: EditorProps) {
   const draw = useMemo(
     () => ({
       idPrefix: `e${++editors}-`,
+      editorReference: true,
       imageUrl: (bytes: Uint8Array, mime: string): string => {
         let url = blobs.current.get(bytes)
         if (!url) blobs.current.set(bytes, (url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }))))
@@ -1154,13 +1171,31 @@ export default function DesignEditor(props: EditorProps) {
     const downgrades: Downgrade[] = []
     const boards: Drawn[] = file.design.artboards.map(a => {
       try {
-        return { a, svg: designToSvg(file.design, a.id, { ...draw, fonts, assets: file.assets, mode: 'raster', downgrades }) }
+        let besideUrl: string | undefined
+        if (a.reference?.placement === 'beside') {
+          const bytes = file.assets[a.reference.asset]
+          const info = bytes && imageInfo(bytes)
+          if (info) besideUrl = draw.imageUrl(bytes, `image/${info.type === 'jpg' ? 'jpeg' : info.type}`)
+        }
+        return { a, besideUrl, svg: designToSvg(file.design, a.id, { ...draw, fonts, assets: file.assets, mode: 'raster', downgrades }) }
       } catch (e) {
         return { a, svg: '', error: (e as Error).message }
       }
     })
     return { boards, downgrades }
   }, [file, fonts])
+  // Keep the painting and its newly placed side reference together in the viewport.
+  const besideCount = file.design.artboards.filter(a => a.reference?.placement === 'beside').length
+  const previousBesideCount = useRef(besideCount)
+  useLayoutEffect(() => {
+    const added = besideCount > previousBesideCount.current
+    previousBesideCount.current = besideCount
+    const el = scroller.current
+    if (added && el?.clientWidth && el.clientHeight) {
+      const z = fitZoom(file.design, el.clientWidth, el.clientHeight)
+      if (z < zoomRef.current) setZoom(z)
+    }
+  }, [besideCount])
   // The first fit, once there is something to fit and a canvas with a size to fit it in. A tab opened behind another
   // has none yet (it isn't shown): it fits when it first gets one.
   useLayoutEffect(() => {
@@ -1567,7 +1602,8 @@ export default function DesignEditor(props: EditorProps) {
           onChange={e => {
             const f = e.target.files?.[0]
             e.target.value = ''
-            if (f) void placePicture(f)
+            if (f) void placePicture(f, referenceTarget.current)
+            referenceTarget.current = null
           }}
         />
         <input
@@ -1617,6 +1653,11 @@ export default function DesignEditor(props: EditorProps) {
             onSelect={select}
             onContextMenu={openContext}
             onBoard={id => select({ board: id, ids: [], scope: null })}
+            onReferencePick={() => {
+              referenceTarget.current = board.id
+              pictureInput.current?.click()
+            }}
+            onReferenceChange={patch => void userOps(board.id, [{ op: 'reference', ...patch }])}
             onSet={(ids, p) => void userOps(board.id, ids.map(id => ({ op: 'set', layer: id, props: p })))}
             onSetMany={(ids, p) => void userOps(board.id, [{ op: 'apply', ops: [{ op: 'set', layerIds: ids, props: p }] }])}
             onMove={(id, target, open) => void userOps(board.id, file => {

@@ -12,6 +12,7 @@ import { kindOf } from '../../shared/kinds'
 import { designPayload, loadFile, saveFile } from '../files'
 import { readDesignZip } from '../formats/design'
 import { withDesignLock } from '../design/lock'
+import { referenceFileOp } from '../design/imageFile'
 import { layoutDiagram } from '../design/layout'
 import { fallbackFontBytes } from '../design/fallbackFont'
 import { kitOf } from '../design/kitStore'
@@ -36,7 +37,7 @@ export async function runOffline(file: string, op: AgentOp, ctx?: WriteContext):
     const lines = await readLines(file, a - 1, (b || a) - a + 1)
     return { content: lines.join('\n'), from: a, to: a + lines.length - 1, lines: idx.lines, note: op.lines ? undefined : 'large file: first 200 lines; pass lines: "from-to"' }
   }
-  if (kindOf(file) === 'design') return runDesignOffline(file, op, ctx)
+  if (kindOf(file) === 'design') return runDesignOffline(file, referenceFileOp(op), ctx)
   const f = await loadFile(file, { full: true })
   const r = await HANDLERS[f.kind](f.payload, op, { path: f.path })
   if (r.payload && !op.dryRun) await saveFile(f.path, r.payload, ctx)

@@ -1,4 +1,5 @@
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload, Settings } from '../../shared/types'
+import type { DesignChange } from './design/change'
 
 /**
  * Contract between the app shell (tabs, title bar, menus, autosave, agent routing, plugins) and the four editors
@@ -86,7 +87,7 @@ export interface EditorProps {
   settings: Settings
   active: boolean
   /** Call on every content change (user or agent). Marks the tab dirty and schedules autosave. */
-  onChange(): void
+  onChange(change?: DesignChange): void
   setHandle(h: EditorHandle | null): void
   /** Asks the person in the shell's own dialog: true when they pick `yes`, false on Cancel or closing it. */
   ask?(title: string, text: string, yes: string): Promise<boolean>

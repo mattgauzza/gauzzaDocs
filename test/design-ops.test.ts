@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
+import { designImage } from '../src/core/design/export'
 import { assetName, designZipBytes, readDesignZip } from '../src/core/formats/design'
 import { outlineOf } from '../src/shared/design/boolean'
 import { fontsFor, type FontSource } from '../src/shared/design/fonts'
@@ -92,6 +93,43 @@ function pngHeader(width: number, height: number): Uint8Array {
   return b
 }
 const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+test('a locked reference round trips separately from layers and draws only in the editor', async () => {
+  const { file, services } = await fresh()
+  const painting = (await run(file, services, { op: 'add', type: 'rect', props: { name: 'Painting' } })).file
+  const attached = (await run(painting, services, { op: 'reference', data: PNG_1x1, placement: 'beneath', opacity: 0.4 })).file
+  const saved = await readDesignZip(await designZipBytes(attached))
+  const board = saved.design.artboards[0]
+  const opts = { fonts: services.fonts, assets: saved.assets, mode: 'raster' as const }
+  const art = designToSvg(painting.design, board.id, opts)
+  assert.equal(designToSvg(saved.design, board.id, opts), art)
+  assert.equal(designToSvg(saved.design, board.id, { ...opts, seconds: 0.5 }), art)
+  assert.doesNotMatch(designToSvg(saved.design, board.id, { ...opts, mode: 'export' }), /<image/)
+  const opOnSaved = async (op: AgentOp) => (await applyDesignOp(saved, op, services)).result
+  const inserted = await designImage({ format: 'svg' }, { run: opOnSaved })
+  assert.equal(typeof inserted.data, 'string')
+  assert.doesNotMatch(String(inserted.data), /<image/)
+  const pdf = await opOnSaved({ op: 'export', format: 'pdf' }) as { html: string }
+  assert.doesNotMatch(pdf.html, /<image/)
+  const preview = designToSvg(saved.design, board.id, { ...opts, editorReference: true })
+  assert.match(preview, /<rect.*opacity="0.4".*<image.*data-name="Painting"/)
+  assert.deepEqual(saved.notes, undefined)
+  assert.deepEqual(Object.keys(saved.assets), [board.reference!.asset])
+  assert.equal(placeAll(board.layers, board).length, 1)
+  const beside = (await run(saved, services, { op: 'reference', placement: 'beside' })).file
+  assert.equal(designToSvg(beside.design, board.id, { ...opts, editorReference: true }), art)
+  const shared = (await run(beside, services,
+    { op: 'add', type: 'image', props: { asset: board.reference!.asset } },
+    { op: 'reference', remove: true })).file
+  assert.deepEqual(Object.keys((await readDesignZip(await designZipBytes(shared))).assets), [board.reference!.asset])
+  const removed = (await run(beside, services, { op: 'reference', remove: true })).file
+  const cleaned = await readDesignZip(await designZipBytes(removed))
+  assert.equal(cleaned.design.artboards[0].reference, undefined)
+  assert.deepEqual(cleaned.assets, {})
+  await assert.rejects(() => applyDesignOp(file, { op: 'reference', placement: 'beneath' }), /image/i)
+  await assert.rejects(() => applyDesignOp(saved, { op: 'reference', placement: 'top' }), /placement/i)
+  await assert.rejects(() => applyDesignOp(saved, { op: 'reference', remove: true, opacity: 0.1 }), /on its own/i)
+})
 
 test('add a rect and a text, then read lists both with their ids', async () => {
   const { file, services } = await fresh()
@@ -2104,6 +2142,28 @@ test('adding a sampled path rejects SVG data, oversized strokes and invalid samp
 })
 
 
+test('agent strokes with texture brushes reload as editable centerlines with reproducible ink', async () => {
+  const { file, services } = await fresh()
+  const added = await run(file, services, { op: 'add', type: 'path', props: {
+    name: 'Paint', points: [[40, 50, 0.3], [120, 55, 1], [280, 80, 0.7]], brush: 'bristle', stroke: '#7c433a', strokeWidth: 64
+  } })
+  const svg = (f: DesignFile) => designToSvg(f.design, f.design.artboards[0].id, { ...services, assets: {}, mode: 'raster' })
+  const original = byName(added.file, 'Paint')
+  assert.equal(original.type, 'path')
+  assert.equal(original.brush, 'bristle')
+  assert.ok(original.pressure?.length)
+  assert.match(svg(added.file), /feTurbulence/)
+  const reopened = await readDesignZip(await designZipBytes(added.file))
+  assert.deepEqual(reopened.notes, undefined)
+  assert.equal(svg(reopened), svg(added.file))
+  const changed = await run(reopened, services, { op: 'set', layer: 'Paint', props: { brush: 'soft-edge', strokeWidth: 32 } })
+  const layer = byName(changed.file, 'Paint')
+  assert.equal(layer.type, 'path')
+  assert.equal(layer.d, original.d)
+  assert.deepEqual(layer.pressure, original.pressure)
+  assert.match(svg(changed.file), /feGaussianBlur/)
+})
+
 test('assigning a built-in brush saves one definition, and clearing the brush also clears pressure', async () => {
   const { file, services } = await fresh()
   const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
@@ -2151,7 +2211,7 @@ test('brush and pressure ops reject inputs the reader would drop or trim', async
   const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
   const set = (props: Record<string, unknown>) => run(added.file, services, { op: 'set', layer: 'Stroke', props })
   await assert.rejects(set({ brush: 'missing' }), {
-    message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush'
+    message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush, bristle, soft-edge'
   })
   await assert.rejects(set({ brush: { id: 'none', name: 'Hidden', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } } }), {
     message: 'The brush id "none" is reserved for clearing a brush.'
@@ -2284,4 +2344,24 @@ test('custom brush IDs cannot shadow built-ins when imported, assigned inline or
   } finally {
     clearStyle()
   }
+})
+
+test('sampling a named fractional artboard uses its native PNG pixel dimensions', async () => {
+  const { file, services } = await fresh()
+  const board = { ...file.design.artboards[0], id: 'detail', name: 'Detail', width: 10.75, height: 8.4 }
+  file.design.artboards.push(board)
+  const read = await applyDesignOp(file, { op: 'sampleDrawing', artboard: 'Detail' }, services)
+  const result = read.result as { svg: string; width: number; height: number }
+  assert.equal(result.width, 11)
+  assert.equal(result.height, 8)
+  assert.match(result.svg, /viewBox="0 0 10.75 8.4"/)
+  assert.equal(read.file, undefined)
+  await assert.rejects(applyDesignOp(file, { op: 'sampleDrawing', artboard: 'Missing' }, services), /No artboard/)
+})
+
+test('sampling reports missing reference pixels when a beneath reference is requested', async () => {
+  const { file, services } = await fresh()
+  file.design.artboards[0].reference = { asset: 'assets/missing.png', placement: 'beneath', opacity: 1 }
+  await assert.rejects(applyDesignOp(file, { op: 'sampleDrawing', references: true }, services), /reference image could not be drawn/)
+  await applyDesignOp(file, { op: 'sampleDrawing' }, services)
 })

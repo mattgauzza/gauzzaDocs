@@ -274,6 +274,15 @@ I open View > Timeline to animate an artboard. I can drag a layer's bar to chang
 
 I can mark a design as the project's brand kit from its File menu. Other designs in the project can use its colors and place its components from the Library. Linked items follow the kit when I change it. Text styles apply as copies, and I can detach a linked item to edit it locally.
 
+For live painting, start `gdocs design stream study.gdesign` and send a design operation or a short array of operations
+per line on stdin. Each line appears in the open editor and has its own acknowledgement and undo step for edits.
+Use the Bristle brush for broken paint edges or Soft Edge for feathered strokes. In the Layers panel you can pin a
+reference image beside or beneath the artboard. The reference stays out of exported artwork. To read the composited
+color at an artboard coordinate, run `gdocs design sample study.gdesign --x 24 --y 32 --json`.
+To measure live painting on your machine, run `npm run build` and then `node scripts/bench-design-paint.mjs 5000 20`.
+The benchmark opens a temporary editor profile and measures drawing, editing, saving and reopening 5,000 paths.
+Pass `bristle` or `soft-edge` as a third argument to measure textured paths.
+
 `gdocs design export` saves each artboard as SVG or PNG, or all of them as one PDF with a page each. The SVG keeps the
 layers as named groups, so they're still there in Inkscape. The PDF embeds its fonts when their license allows it. A
 design made at the logo size saves its SVG text as outlines, so it looks the same on a PC that doesn't have the font.

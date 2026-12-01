@@ -83,6 +83,21 @@ const blurred = (): Layer => rect('blurry', { blur: 6 })
 
 // ---------- the brief's tests ----------
 
+test('a PDF takes the painted appearance of textured paths, including brushes inside instances', async () => {
+  const d = designOf([{ width: 300, height: 100, layers: [] }])
+  const brushPath = (id: string, brush: string): Layer => ({ ...base, id, name: id, type: 'path', x: 0, y: 0, width: 100, height: 1,
+    d: 'M0 0H100', brush, fill: null, stroke: { type: 'color', color: '#259b8a' }, strokeWidth: 28 })
+  d.brushes = BUILTIN_BRUSHES
+  d.components = [{ id: 'sample', name: 'Sample', root: { ...base, id: 'root', name: 'Root', type: 'group', x: 0, y: 0,
+    width: 100, height: 1, children: [brushPath('tip', 'soft-edge')] } }]
+  d.artboards[0].layers = [brushPath('paint', 'bristle'), brushPath('old', 'dry-brush'), {
+    ...base, type: 'instance', id: 'copy', name: 'Copy', x: 0, y: 50, width: 100, height: 1, component: 'sample', overrides: {}
+  }]
+  const plan = await planOf(d)
+  assert.deepEqual(plan.raster, ['paint', 'copy'])
+  assert.ok(plan.softRaster.has('copy'))
+})
+
 test('a brushed stroke stays a filled vector path in the PDF page HTML', async () => {
   const layer: Layer = {
     ...base, id: 'brush', name: 'Brush', type: 'path', x: 10, y: 20, width: 100, height: 1,

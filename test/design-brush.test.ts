@@ -8,8 +8,8 @@ import { designToSvg, rasterBox, type RenderOptions } from '../src/shared/design
 import { cleanSvg } from '../src/shared/design/svgClean'
 import type { BrushDef, Layer } from '../src/shared/design/types'
 
-test('all six built-in brushes pass definition validation', () => {
-  assert.deepEqual(BUILTIN_BRUSHES.map(b => b.id), ['taper', 'pressure-taper', 'calligraphy', 'marker', 'ribbon', 'dry-brush'])
+test('all built-in brushes pass definition validation', () => {
+  assert.deepEqual(BUILTIN_BRUSHES.map(b => b.id), ['taper', 'pressure-taper', 'calligraphy', 'marker', 'ribbon', 'dry-brush', 'bristle', 'soft-edge'])
   for (const b of BUILTIN_BRUSHES) assert.deepEqual(checkBrush(b), b)
 })
 
@@ -302,6 +302,36 @@ function brushDesign(props: Partial<Extract<Layer, { type: 'path' }>> = {}) {
   const svg = (mode: RenderOptions['mode'] = 'export') => designToSvg(design, board.id, { mode, assets: {}, fonts })
   return { design, board, layer, svg, fonts }
 }
+
+test('bristle and soft-edge strokes keep their centerlines and render the same filtered ink for the canvas and export', () => {
+  for (const id of ['bristle', 'soft-edge']) {
+    const { design, board, layer, svg, fonts } = brushDesign({ brush: id, strokeWidth: 80, pressure: [0.4, 1] })
+    design.brushes = BUILTIN_BRUSHES.filter(b => b.id === id)
+    const output = svg()
+    assert.equal(svg(), output)
+    for (const image of [output, svg('raster'), cleanSvg(output).svg]) {
+      assert.match(image, id === 'bristle' ? /<feTurbulence/ : /<feGaussianBlur/)
+      assert.match(image, /<path[^>]+fill="#000000"[^>]+filter="url\(#/)
+      assert.doesNotMatch(image.match(/<path[^>]+fill="#ff0000"[^>]*>/)?.[0] ?? '', /filter=/)
+    }
+    assert.equal(layer.d, 'M0 0H100')
+    assert.deepEqual(layer.pressure, [0.4, 1])
+    if (id === 'soft-edge') assert.ok(rasterBox(design, board, layer, fonts).h > 80)
+    layer.pressure = [0, 0]
+    assert.doesNotMatch(svg(), /<filter|fill="#000000"/)
+  }
+})
+
+test('a wide uniform texture uses one short centerline at its actual pressure width', () => {
+  const { design, svg, layer } = brushDesign({ brush: 'bristle', strokeWidth: 100, pressure: [0.8, 0.8], fill: null, d: 'M0 0C400 400 800 0 1200 400' })
+  design.brushes = BUILTIN_BRUSHES
+  const output = svg()
+  assert.ok(output.length < 2500, `uniform texture expanded to ${output.length} characters`)
+  assert.match(output, /stroke-width="80"/)
+  assert.match(output, /stroke-linecap="round"/)
+  layer.pressure = undefined
+  assert.match(svg(), /stroke-width="100"/)
+})
 
 test('a taper exports the fill and a separate nonzero outline painted in the stroke color', () => {
   const { svg, layer } = brushDesign()

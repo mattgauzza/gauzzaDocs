@@ -89,6 +89,7 @@ const BY_KIND: Record<string, Record<string, Phrase>> = {
     kitLink: 'Linked brand kit items',
     kitDetach: 'Detached a brand kit item',
     grid: 'Changed the layout grid',
+    reference: 'Changed the reference image',
     animate: 'Animated layers',
     timeline: 'Changed the timeline',
     settings: 'Changed text as outlines',

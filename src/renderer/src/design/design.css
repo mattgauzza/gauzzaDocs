@@ -18,6 +18,7 @@
 .de-row.panning-ready { cursor: grab; }
 .de-row.panning { cursor: grabbing; }
 .de-board-wrap { margin: 0; flex: none; }
+.de-reference-board img { display: block; object-fit: contain; }
 .de-board-name { height: 24px; font-size: 12px; line-height: 18px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .de-board-name .muted { margin-left: 4px; }
 .de-board-wrap.current .de-board-name { font-weight: 500; }
@@ -95,6 +96,10 @@
 /* the layer tree */
 .de-layer-list { flex: 1; overflow: auto; padding: 4px 0 24px; }
 .de-layer-list.drop-end { box-shadow: inset 0 -2px var(--accent); }
+.de-reference-controls { flex: none; border-top: 1px solid var(--line-soft); }
+.de-reference-controls summary { cursor: pointer; padding: 7px 14px; }
+.de-reference-controls .de-layer-controls { border: 0; padding-top: 0; }
+.de-reference-actions { display: flex; gap: 8px; padding: 0 14px 8px; }
 .de-layer-toolbar { display: flex; justify-content: space-between; flex: none; padding: 4px 8px; border-top: 1px solid var(--line-soft); }
 .de-layer-toolbar .tb { width: 26px; min-width: 26px; padding: 0; }
 .de-layer-toolbar .tb svg { width: 16px; height: 16px; }

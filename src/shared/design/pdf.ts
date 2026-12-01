@@ -1,4 +1,5 @@
 import { hasEffects } from './effects'
+import { brushTexture } from './brushTexture'
 import { type FontSource, canEmbedInPdf, faceKey } from './fonts'
 import { fin } from './geometry'
 import { artboardOf, instanceOverride } from './model'
@@ -38,7 +39,7 @@ export interface PdfPlan {
   outlined: Set<string>
   /** layers (by id) drawn as pictures */
   raster: string[]
-  /** Pictures containing a soft mask, which are fitted to the renderer's ink bounds. */
+  /** Pictures containing a soft mask or textured stroke, fitted to the renderer's ink bounds. */
   softRaster: Set<string>
   notes: string[]
 }
@@ -48,9 +49,6 @@ export const pdfFaceKey = (ref: FontRef): string => `${faceKey(ref)}|${typeof re
 
 const softMask = (l: Layer): boolean =>
   l.type === 'group' && l.clip === true && (l.maskMode === 'luminance' || l.maskMode === 'alpha')
-
-/** Whether the layer itself needs to be a picture in a PDF. */
-const picture = (l: Layer): boolean => hasEffects(l) || l.type === 'paint' || softMask(l)
 
 /**
  * What a PDF of these artboards needs: the faces to embed, the text to outline and the layers to draw as pictures, with
@@ -67,6 +65,9 @@ export function pdfPlan(
   const outlined = new Set<string>()
   const raster: string[] = []
   const softRaster = new Set<string>()
+  const textured = new Set(design.brushes?.filter(b => brushTexture(b.kind)).map(b => b.id))
+  const fitInk = (l: Layer): boolean => softMask(l) || (l.type === 'path' && !!l.brush && textured.has(l.brush))
+  const picture = (l: Layer): boolean => hasEffects(l) || l.type === 'paint' || fitInk(l)
   const notes = new Set<string>()
   const comps = new Map<string, Component>()
   for (const c of Array.isArray(design.components) ? design.components : []) if (c && !comps.has(c.id)) comps.set(c.id, c)
@@ -136,7 +137,7 @@ export function pdfPlan(
       // a picture is drawn whole: what it holds needs nothing more (nothing in an instance is drawn as a picture)
       if (!inside.length && (picture(l) || (l.type === 'instance' && hasLayer(l, picture)))) {
         raster.push(l.id)
-        if (hasLayer(l, softMask)) softRaster.add(l.id)
+        if (hasLayer(l, fitInk)) softRaster.add(l.id)
         continue
       }
       if (l.type === 'text') text(l)
