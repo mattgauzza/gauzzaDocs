@@ -1759,7 +1759,7 @@ export function Canvas(p: Props) {
       const [a, b] = caretLine(s)
       const [p0, p1] = [at(a[0], a[1]), at(b[0], b[1])]
       // keyed by where it is, so it starts each blink showing
-      return <line key={`c${c.s}:${s.line}`} className="de-caret" x1={p0[0] * z} y1={p0[1] * z} x2={p1[0] * z} y2={p1[1] * z} />
+      return <line key={`c${c.s}:${s.line}`} className="de-text-caret" x1={p0[0] * z} y1={p0[1] * z} x2={p1[0] * z} y2={p1[1] * z} />
     }
     const out: React.ReactNode[] = []
     if (stops.some(s => s.angle !== undefined)) {
