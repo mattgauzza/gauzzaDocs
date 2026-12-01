@@ -245,6 +245,10 @@ editing instead of a flat AI picture. A design is a `.gdesign` file with one or 
 layers like shapes, text, pictures, groups and connectors. Agents build it a layer at a time with `gdocs design` while
 I watch. I can move, resize and restyle the layers by hand too.
 
+[Watch Claude paint an owl and fix the feather covering its eye (25 seconds).](https://mattgauzza.github.io/gauzzaDocs/#owl-eye-fix)
+
+<a href="https://mattgauzza.github.io/gauzzaDocs/#owl-eye-fix"><img src="site/media/owl-eye-fix.jpg" width="260" alt="Play the clip of Claude editing the painted owl in gauzzaDocs"></a>
+
 Diagrams start from a list of steps. The agent writes one line per step (`node plan: Plan`) and one per arrow
 (`plan -> build`). The app does the layout. A step can show an icon next to its label (`node plan: Plan icon
 calendar`), and `gdocs design icons` lists the ones it knows.

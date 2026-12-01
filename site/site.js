@@ -186,18 +186,19 @@
     });
   });
 
-  var playButton = document.querySelector('#demo .play');
-  if (demo && playButton) {
-    playButton.hidden = !demo.paused;
+  each('.media .play', function (playButton) {
+    var video = playButton.parentElement.querySelector('video');
+    if (!video) return;
+    playButton.hidden = !video.paused;
     playButton.addEventListener('click', function () {
-      demo.play().catch(function () { demo.focus(); });
+      video.play().catch(function () { video.focus(); });
     });
-    demo.addEventListener('play', function () {
-      if (document.activeElement === playButton) demo.focus();
+    video.addEventListener('play', function () {
+      if (document.activeElement === playButton) video.focus();
       playButton.hidden = true;
     });
-    demo.addEventListener('ended', function () { playButton.hidden = false; });
-  }
+    video.addEventListener('ended', function () { playButton.hidden = false; });
+  });
 
   // ---------- outline ----------
 
