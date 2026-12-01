@@ -179,6 +179,7 @@ interface LibraryProps {
   brand?: KitPanel
   kitText?: Styles['text']
   brushes: ReturnType<typeof brushLibraryRows>
+  pencilActive: boolean
   pencilBrush?: BrushDef
   onBrush(def: BrushDef): void
   onImportBrush(file: File, pattern: boolean): void
@@ -283,45 +284,49 @@ export function Library(p: LibraryProps) {
           </div>
         })}
       </section>}
-      <section className="de-lib">
-        <h4>Brushes</h4>
-        {p.brushes.map(({ def, removable, shadowed }) => (
-          <div className="de-lib-row" key={`${def.id}:${shadowed}`}>
-            <button
-              type="button"
-              className="de-lib-name de-brush-choice"
-              aria-pressed={def === p.pencilBrush}
-              title={shadowed ? `${def.name} (library)` : def.name}
-              onClick={() => p.onBrush(def)}
-            >
-              <BrushPreview def={def} />
-              <span>{def.name}{shadowed ? ' (library)' : ''}</span>
-            </button>
-            {removable && (
-              <button type="button" className="de-x" aria-label={`Delete ${def.name} from the brush library`} title="Delete from the brush library"
-                onClick={() => p.onDeleteBrush(def.id)}>
-                &times;
-              </button>
-            )}
+      {(p.pencilActive || layers.some(layer => layer.type === 'path')) && (
+        <details className="de-brush-library">
+          <summary>Brush library</summary>
+          <div className="de-brush-library-body">
+            {p.brushes.map(({ def, removable, shadowed }) => (
+              <div className="de-lib-row" key={`${def.id}:${shadowed}`}>
+                <button
+                  type="button"
+                  className="de-lib-name de-brush-choice"
+                  aria-pressed={def === p.pencilBrush}
+                  title={shadowed ? `${def.name} (library)` : def.name}
+                  onClick={() => p.onBrush(def)}
+                >
+                  <BrushPreview def={def} />
+                  <span>{def.name}{shadowed ? ' (library)' : ''}</span>
+                </button>
+                {removable && (
+                  <button type="button" className="de-x" aria-label={`Delete ${def.name} from the brush library`} title="Delete from the brush library"
+                    onClick={() => p.onDeleteBrush(def.id)}>
+                    &times;
+                  </button>
+                )}
+              </div>
+            ))}
+            <label className="de-check">
+              <input type="checkbox" checked={pattern} onChange={e => setPattern(e.currentTarget.checked)} />
+              Import SVG as a pattern
+            </label>
+            <button type="button" className="btn sm" onClick={() => brushInput.current?.click()}>Import brush...</button>
+            <input
+              ref={brushInput}
+              type="file"
+              accept=".svg,.gbrush"
+              hidden
+              onChange={e => {
+                const file = e.currentTarget.files?.[0]
+                e.currentTarget.value = ''
+                if (file) p.onImportBrush(file, pattern)
+              }}
+            />
           </div>
-        ))}
-        <label className="de-check">
-          <input type="checkbox" checked={pattern} onChange={e => setPattern(e.currentTarget.checked)} />
-          Import SVG as a pattern
-        </label>
-        <button type="button" className="btn sm" onClick={() => brushInput.current?.click()}>Import brush...</button>
-        <input
-          ref={brushInput}
-          type="file"
-          accept=".svg,.gbrush"
-          hidden
-          onChange={e => {
-            const file = e.currentTarget.files?.[0]
-            e.currentTarget.value = ''
-            if (file) p.onImportBrush(file, pattern)
-          }}
-        />
-      </section>
+        </details>
+      )}
       <section className="de-lib">
         <h4>Color styles</h4>
         {!colors.length && <p className="de-line muted">No color styles yet</p>}

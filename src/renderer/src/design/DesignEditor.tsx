@@ -1806,6 +1806,7 @@ export default function DesignEditor(props: EditorProps) {
             brand={brand}
             kitText={kitSource?.design.styles.text}
             layers={picked}
+            pencilActive={tool === 'pencil'}
             brushes={brushRows}
             pencilBrush={pencil.brush}
             onBrush={chooseBrush}
