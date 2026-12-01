@@ -150,6 +150,23 @@
 
   loadRelease();
 
+  var quickImage = document.querySelector('#quick-demo img');
+  var motionButton = document.querySelector('#quick-demo .motion-toggle');
+  if (quickImage && motionButton) {
+    var still = quickImage.getAttribute('src');
+    var motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    var animating;
+    function setMotion(on) {
+      animating = on;
+      quickImage.src = on ? quickImage.dataset.animation : still;
+      motionButton.textContent = on ? 'Stop animation' : 'Play animation';
+    }
+    setMotion(!motionPreference.matches);
+    motionButton.hidden = false;
+    motionButton.addEventListener('click', function () { setMotion(!animating); });
+    motionPreference.addEventListener('change', function (event) { setMotion(!event.matches); });
+  }
+
   var demo = document.querySelector('#demo video');
   if (demo) {
     demo.addEventListener('playing', function () {
