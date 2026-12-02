@@ -1882,7 +1882,7 @@ export function Canvas(p: Props) {
               {error || !parts ? (
                 <div className="de-board de-board-error">{error}</div>
               ) : (
-                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} />
+                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} scroller={p.scroller} zoom={z} />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>
                 {grid && (
