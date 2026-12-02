@@ -310,3 +310,30 @@ test('a pack preview is read from the marketplace with its checksum, or is missi
   fs.appendFileSync(path.join(dir, 'brush-packs', 'studio', 'preview.svg'), ' ')
   assert.equal(await p.brushPackPreview('studio'), null)
 })
+
+test('previews are read for many packs from one read of the marketplace, and a bad preview path is refused', async () => {
+  const dir = makeMarket()
+  const file = path.join(dir, 'marketplace.json')
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  await useRegistry(dir)
+  const p = await packs()
+  assert.deepEqual(Object.keys(await p.brushPackPreviews(['studio', 'nope'])), ['studio'])
+  for (const bad of ['preview.png', '../preview.svg', 'a/../../x.svg']) {
+    const entry = { ...reg.brushPacks[0], preview: bad }
+    fs.writeFileSync(file, JSON.stringify({ ...reg, brushPacks: [entry] }))
+    assert.equal(await p.brushPackPreview('studio'), null, bad)
+  }
+})
+
+test('a pack installed from a folder is not shown as the marketplace pack being installed', async () => {
+  await useRegistry(makeMarket())
+  const folder = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-f-')), 'studio')
+  const p = await packs()
+  const made = await p.writeBrushPack(folder, { id: 'studio', name: 'Studio', version: '9.0.0', description: 'd', author: 'a', tags: [] }, [ink])
+  assert.deepEqual(made.errors, [])
+  await p.installPackFolder(folder)
+  const [entry] = (await p.brushPackLibrary()).packs
+  assert.equal(entry.installed, undefined)
+  assert.equal(entry.update, false)
+  assert.equal(entry.fromFolder, true)
+})

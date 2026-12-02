@@ -22,7 +22,7 @@ export interface MarketPlugin {
 /** Mirrors core/brushPacks.ts BrushPackEntry. */
 export interface BrushPack {
   id: string; name: string; version: string; description: string; author: string; tags: string[]; icon: string; minApp?: string
-  brushes: string; preview: string; path: string; size: number; installed?: string; update?: boolean; compatible: boolean
+  brushes: string; preview: string; path: string; size: number; installed?: string; update?: boolean; compatible: boolean; fromFolder?: boolean
 }
 /** Window events: a brush pack was installed or removed (open design editors read the library again), and a request to open the marketplace on its Brush packs view. */
 export const BRUSHES_CHANGED = 'gd-brushes-changed'
@@ -137,7 +137,7 @@ export const api = {
   brushPacksLibrary: () => window.gd.call<{ packs: BrushPack[]; offline: boolean }>('brushPacksLibrary'),
   brushPacksInstall: (id: string) => window.gd.call<BrushPackInstall>('brushPacksInstall', id),
   brushPacksRemove: (id: string) => window.gd.call<string[]>('brushPacksRemove', id),
-  brushPacksPreview: (id: string) => window.gd.call<string | null>('brushPacksPreview', id),
+  brushPacksPreviews: (ids: string[]) => window.gd.call<Record<string, string>>('brushPacksPreviews', ids),
   brushPacksInstalled: () => window.gd.call<BrushPackLabel[]>('brushPacksInstalled'),
   /** Asks for a pack folder and installs it; null when cancelled. */
   brushPacksInstallFolder: () => window.gd.call<(BrushPackInstall & { pack: string }) | null>('brushPacksInstallFolder'),

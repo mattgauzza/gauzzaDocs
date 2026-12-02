@@ -32,6 +32,8 @@ export type BrushPackEntry = PackJson & {
   installed?: string
   update?: boolean
   compatible: boolean
+  /** A pack with this id is installed from a folder, so the marketplace one is not offered. */
+  fromFolder?: boolean
 }
 
 export const MAX_PREVIEW_FILE = 512 * 1024
@@ -43,13 +45,18 @@ const isText = (v: unknown): v is string => typeof v === 'string' && v !== ''
 
 async function readPacks(fallbackDir?: string) {
   const { source, reg, offline } = await readMarketplace(fallbackDir)
-  const have = new Map((await installedPacks()).map(p => [p.id, p.version]))
+  const have = new Map((await installedPacks()).map(p => [p.id, p]))
   const packs = (Array.isArray(reg.brushPacks) ? (reg.brushPacks as BrushPackEntry[]) : [])
     // One bad entry must not hide the others.
     .filter(p => p && typeof p.id === 'string' && SAFE_ID.test(p.id) && isText(p.path) && SAFE_FILE(p.path) && isText(p.name) && isText(p.version) && isText(p.brushes) && isText(p.preview) && Array.isArray(p.files) && (p.minApp === undefined || isText(p.minApp)))
     .map(p => {
-      const installed = have.get(p.id)
-      return { ...p, installed, update: !!installed && compareVersions(installed, p.version) < 0, compatible: compatible(p.minApp) }
+      const label = have.get(p.id)
+      // Only a pack that came from the marketplace counts as this entry being installed.
+      const installed = label?.source === 'marketplace' ? label.version : undefined
+      return {
+        ...p, installed, update: !!installed && compareVersions(installed, p.version) < 0, compatible: compatible(p.minApp),
+        ...(label?.source === 'local' ? { fromFolder: true } : {})
+      }
     })
   return { source, packs, offline: offline !== undefined }
 }
@@ -68,19 +75,28 @@ async function download(base: string, entry: BrushPackEntry, file: string, max: 
 }
 
 /**
- * A listed pack's preview as a data: URL, from the same checked download an install uses, so the window never asks
- * for a remote picture. Null when it can't be fetched (offline) or fails its checksum: the pack shows without it.
+ * The previews of listed packs as data: URLs, from the same checked download an install uses, so the window never asks
+ * for a remote picture. The marketplace is read once for all of them. A pack whose preview can't be fetched (offline)
+ * or fails its checksum is left out: it shows without one.
  */
-export async function brushPackPreview(id: string, fallbackDir?: string): Promise<string | null> {
-  try {
-    const { source, packs } = await readPacks(fallbackDir)
-    const entry = packs.find(p => p.id === id)
-    if (!entry || !SAFE_FILE(entry.preview) || path.extname(entry.preview).toLowerCase() !== '.svg') return null
-    const base = isUrl(entry.path) ? entry.path : join(marketLocation(source).base, entry.path)
-    return 'data:image/svg+xml;base64,' + (await download(base, entry, entry.preview, MAX_PREVIEW_FILE)).toString('base64')
-  } catch {
-    return null
+export async function brushPackPreviews(ids: string[], fallbackDir?: string): Promise<Record<string, string>> {
+  const found: Record<string, string> = {}
+  let listing: Awaited<ReturnType<typeof readPacks>>
+  try { listing = await readPacks(fallbackDir) } catch { return found }
+  for (const id of ids) {
+    try {
+      const entry = listing.packs.find(p => p.id === id)
+      if (!entry || !SAFE_FILE(entry.preview) || path.extname(entry.preview).toLowerCase() !== '.svg') continue
+      const base = isUrl(entry.path) ? entry.path : join(marketLocation(listing.source).base, entry.path)
+      found[id] = 'data:image/svg+xml;base64,' + (await download(base, entry, entry.preview, MAX_PREVIEW_FILE)).toString('base64')
+    } catch { /* shown without a preview */ }
   }
+  return found
+}
+
+/** One pack's preview, or null. */
+export async function brushPackPreview(id: string, fallbackDir?: string): Promise<string | null> {
+  return (await brushPackPreviews([id], fallbackDir))[id] ?? null
 }
 
 /**

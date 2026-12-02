@@ -386,3 +386,25 @@ test('brush library rows name the pack of a pack brush and leave it without a De
     { def: mine, removable: true, shadowed: false }
   ])
 })
+
+test('a shadowed pack brush row keeps its pack label and is not removable', () => {
+  const taper = BUILTIN_BRUSHES.find(brush => brush.id === 'taper')!
+  const inked = { ...taper, id: 'ink-1', name: 'Ink' }
+  const designInk = { ...inked, name: 'Ink (design)' }
+  const design = { ...newDesign('logo'), brushes: [designInk] }
+  const rows = brushLibraryRows(brushChoices(design, [inked]), [inked], new Map([['ink-1', 'Studio']]))
+  assert.deepEqual(rows.filter(row => row.def.id === 'ink-1'), [
+    { def: designInk, removable: false, shadowed: false },
+    { def: inked, removable: false, shadowed: true, pack: 'Studio' }
+  ])
+})
+
+test('brush pack cards: delisted marketplace packs keep a card, folder packs show only in the folder list', async () => {
+  const { brushPackCards } = await import('../src/renderer/src/shell/brushPackCards')
+  const listed = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', fromFolder: true }] as never[]
+  const label = (id: string, source: 'marketplace' | 'local') => ({ id, name: id, version: '1.0.0', source })
+  const cards = brushPackCards(listed, [label('a', 'marketplace'), label('gone', 'marketplace'), label('b', 'local'), label('mine', 'local')])
+  assert.deepEqual(cards.market.map(p => p.id), ['a', 'b'])
+  assert.deepEqual(cards.delisted.map(p => p.id), ['gone'])
+  assert.deepEqual(cards.folder.map(p => p.id), ['b', 'mine'])
+})

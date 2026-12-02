@@ -936,8 +936,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
   brushPacksLibrary: () => work('brushPacksLibrary', [BUNDLED_PLUGINS]),
   brushPacksInstall: (id: string) => work('brushPacksInstall', [id, BUNDLED_PLUGINS]),
   brushPacksRemove: (id: string) => work('brushPacksRemove', [id]),
-  /** The pack's preview picture as a data: URL, downloaded and checked here (never a remote address), or null. */
-  brushPacksPreview: (id: string) => work<string | null>('brushPacksPreview', [id, BUNDLED_PLUGINS]),
+  /** The packs' preview pictures by id as data: URLs, downloaded and checked here (never a remote address); a pack with none is left out. */
+  brushPacksPreviews: (ids: string[]) => work<Record<string, string>>('brushPacksPreviews', [ids, BUNDLED_PLUGINS]),
   brushPacksInstalled: () => work('brushPacksInstalled'),
   /** Asks for a folder holding a pack someone shared and installs it; null when the person cancels. */
   brushPacksInstallFolder: async () => {

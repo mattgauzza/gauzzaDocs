@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BRUSHES_CHANGED, type BrushPack, type BrushPackInstall, type BrushPackLabel, api } from '../lib'
+import { brushPackCards } from './brushPackCards'
 import { Icon } from './icons'
 
 /** What an install changed, in a sentence, for the brushes that had to take a new id. */
@@ -13,6 +14,8 @@ export function BrushPacks() {
   const [installed, setInstalled] = useState<BrushPackLabel[]>([])
   // The preview of each marketplace pack, downloaded and checked by the app; a pack without one shows without a picture.
   const [previews, setPreviews] = useState<Record<string, string>>({})
+  const previewsRef = useRef(previews)
+  previewsRef.current = previews
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [note, setNote] = useState('')
@@ -23,8 +26,11 @@ export function BrushPacks() {
       setPacks(lib.packs)
       setOffline(lib.offline)
       setInstalled(have)
-      for (const p of lib.packs) {
-        void api.brushPacksPreview(p.id).then(url => url && setPreviews(prev => (prev[p.id] === url ? prev : { ...prev, [p.id]: url })), () => {})
+      // One call for the packs that have no preview yet; the worker reads the marketplace once for all of them.
+      const missing = lib.packs.map(p => p.id).filter(id => !(id in previewsRef.current))
+      if (missing.length) {
+        const found = await api.brushPacksPreviews(missing).catch(() => ({}) as Record<string, string>)
+        setPreviews(prev => ({ ...prev, ...found }))
       }
     } catch (e) {
       setErr((e as Error).message)
@@ -32,16 +38,15 @@ export function BrushPacks() {
   }
   useEffect(() => { void refresh() }, [])
 
-  /** Runs one change, shows what it did, then reads the lists again and tells open design editors to read the library. */
-  const act = async (id: string, fn: () => Promise<BrushPackInstall | null | unknown>) => {
+  /** Runs one change and shows `note` of its result, then reads the lists again and tells open design editors to read the library. A null result (a cancelled dialog) changes nothing. */
+  const act = async <T,>(id: string, fn: () => Promise<T | null>, note: (result: T) => string = () => '') => {
     setBusy(id)
     setErr('')
     setNote('')
     try {
       const result = await fn()
-      const installedNow = result && typeof result === 'object' && 'renamed' in result ? (result as BrushPackInstall & { pack?: string }) : null
-      if (installedNow) setNote(renamedNote(installedNow) || (installedNow.pack ? `Installed ${installedNow.pack}.` : ''))
       if (result !== null) {
+        setNote(note(result))
         await refresh()
         window.dispatchEvent(new Event(BRUSHES_CHANGED))
       }
@@ -52,22 +57,26 @@ export function BrushPacks() {
     }
   }
 
-  const listed = new Set((packs ?? []).map(p => p.id))
-  // Packs installed from a folder are not in the marketplace; they show here so they can be removed.
-  const local = installed.filter(p => p.source === 'local' || !listed.has(p.id))
+  const { market, delisted, folder } = brushPackCards(packs ?? [], installed)
+  // An update may bring a new preview, so the one kept is dropped and read again.
+  const install = (p: BrushPack) => act(p.id, async () => {
+    const done = await api.brushPacksInstall(p.id)
+    previewsRef.current = Object.fromEntries(Object.entries(previewsRef.current).filter(([id]) => id !== p.id))
+    return done
+  }, renamedNote)
 
   return (
     <>
       <div className="mk-top">
         <p className="muted small grow" style={{ margin: 0 }}>Brush packs add brushes to the brush library of every design.</p>
-        <button className="btn sm" disabled={!!busy} onClick={() => void act('*', () => api.brushPacksInstallFolder())}>Install from folder...</button>
+        <button className="btn sm" disabled={!!busy} onClick={() => void act('*', () => api.brushPacksInstallFolder(), r => [renamedNote(r), `Installed ${r.pack}.`].filter(Boolean).join(' '))}>Install from folder...</button>
       </div>
       {err && <p className="error small">{err}</p>}
       {note && <p className="muted small">{note}</p>}
       {offline && <p className="muted small">The online marketplace could not be reached; showing the copy bundled with the app.</p>}
       {!packs && !err && <p className="muted">Loading the marketplace…</p>}
       <div className="mk-grid">
-        {(packs ?? []).map(p => (
+        {market.map(p => (
           <div key={p.id} className={`mk-card${p.installed ? ' installed' : ''}`}>
             <div className="mk-head">
               <div className="mk-icon">{p.icon || <Icon name="puzzle" />}</div>
@@ -80,12 +89,14 @@ export function BrushPacks() {
             <p className="mk-desc">{p.description}</p>
             <div className="mk-tags">{(p.tags || []).slice(0, 4).map(t => <span key={t}>{t}</span>)}</div>
             <div className="mk-actions">
-              {!p.compatible ? (
+              {p.fromFolder ? (
+                <span className="muted small">Installed from a folder</span>
+              ) : !p.compatible ? (
                 <span className="muted small">Needs a newer gauzzaDocs</span>
               ) : !p.installed ? (
-                <button className="btn primary sm" disabled={!!busy} onClick={() => void act(p.id, () => api.brushPacksInstall(p.id))}>{busy === p.id ? 'Installing…' : 'Install'}</button>
+                <button className="btn primary sm" disabled={!!busy} onClick={() => void install(p)}>{busy === p.id ? 'Installing…' : 'Install'}</button>
               ) : p.update ? (
-                <button className="btn primary sm" disabled={!!busy} onClick={() => void act(p.id, () => api.brushPacksInstall(p.id))}>{busy === p.id ? 'Updating…' : `Update to ${p.version}`}</button>
+                <button className="btn primary sm" disabled={!!busy} onClick={() => void install(p)}>{busy === p.id ? 'Updating…' : `Update to ${p.version}`}</button>
               ) : (
                 <span className="muted small"><Icon name="check" size={14} /> Installed {p.installed}</span>
               )}
@@ -93,7 +104,21 @@ export function BrushPacks() {
             </div>
           </div>
         ))}
-        {local.map(p => (
+        {delisted.map(p => (
+          <div key={`delisted:${p.id}`} className="mk-card installed">
+            <div className="mk-head">
+              <div className="mk-icon"><Icon name="puzzle" /></div>
+              <div className="grow">
+                <b>{p.name}</b>
+                <div className="muted small">{p.version} · From the marketplace, no longer listed</div>
+              </div>
+            </div>
+            <div className="mk-actions">
+              <button className="btn sm" disabled={!!busy} onClick={() => void act(p.id, () => api.brushPacksRemove(p.id))}>Remove</button>
+            </div>
+          </div>
+        ))}
+        {folder.map(p => (
           <div key={`local:${p.id}`} className="mk-card installed">
             <div className="mk-head">
               <div className="mk-icon"><Icon name="puzzle" /></div>
@@ -107,7 +132,7 @@ export function BrushPacks() {
             </div>
           </div>
         ))}
-        {packs && !packs.length && !local.length && <p className="muted">No brush packs yet.</p>}
+        {packs && !market.length && !delisted.length && !folder.length && <p className="muted">No brush packs yet.</p>}
       </div>
       <p className="muted small mk-foot">From the marketplace. Every file is checked against the SHA-256 in the marketplace file. A pack from a folder is not checked that way, so install ones you trust.</p>
     </>
