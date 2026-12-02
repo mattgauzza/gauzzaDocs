@@ -7,12 +7,13 @@ import { extOf, stem } from '../../../shared/kinds'
 import { countWords } from '../../../shared/ops/doc'
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { AgentFlash, CommentMarks, FindMatches, commentKey, findKey } from './extensions'
+import { api } from '../lib'
 import { focusThread, useQuotedThreads } from '../shell/Comments'
 import { FrontMatter, schemaExtensions } from './schema'
 import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type SourceApi, loadMode, saveMode } from './MdViews'
 import { GAP, PAGE_H, type PageInfo, Pagination, pageAt, setPageless } from './pagination'
 import { Icon } from './icons'
-import { flash, outline, replaceRanges, runDocOp, searchDoc } from './live'
+import { findQuoteInDoc, flash, outline, replaceRanges, runDocOp, searchDoc } from './live'
 import { FONTS, Toolbar, ZOOMS, applyStyle, currentSize } from './Toolbar'
 import { stepZoom } from '../shell/zoom'
 import { marginPress } from './marginSelect'
@@ -236,7 +237,7 @@ export default function DocEditor(props: EditorProps) {
       Placeholder.configure({ placeholder: 'Type here, or ask an agent: gdocs append <file> --md "..."' }),
       AgentFlash,
       FindMatches,
-      CommentMarks.configure({ onOpen: id => focusThread(pathRef.current, id) }),
+      CommentMarks.configure({ onOpen: id => focusThread(pathRef.current, id), onResize: (id, q) => api.commentRequote(pathRef.current, id, q) }),
       Pagination.configure({ onPages: info => setPageInfo(info) })
     ],
     content: props.payload.kind === 'doc' ? props.payload.html : '',
@@ -264,6 +265,7 @@ export default function DocEditor(props: EditorProps) {
     editorProps: { attributes: { spellcheck: 'true', class: 'doc-prose' } }
   })
 
+  const shownQuotes = useRef(0)
   // Highlight the text open comment threads quote.
   const quoted = useQuotedThreads(props.path)
   useEffect(() => {
@@ -379,6 +381,17 @@ export default function DocEditor(props: EditorProps) {
       getSelection: () => {
         const { from, to } = editor.state.selection
         return editor.state.doc.textBetween(from, to, '\n')
+      },
+      showQuote: q => {
+        const { quote } = q
+        const m = modeRef.current
+        if (m === 'read') return readerRef.current?.showQuote(quote) ?? false
+        if (m === 'source' || m === 'split') return sourceRef.current?.showQuote(quote) ?? false
+        const { view } = editor
+        const found = !!findQuoteInDoc(view.state.doc, quote, q.before)
+        view.dispatch(view.state.tr.setMeta(commentKey, { active: found ? { ...q, n: ++shownQuotes.current } : null }).setMeta('addToHistory', false))
+        view.dom.querySelector('.comment-active')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        return found
       },
       replaceSelection: text => {
         const { from } = editor.state.selection

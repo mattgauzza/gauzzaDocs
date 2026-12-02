@@ -20,6 +20,7 @@ export interface Reply {
 }
 export interface Thread extends Reply {
   quote?: string // the text the comment is about, when something was selected
+  before?: string // the words just before the quote, telling it from the same words elsewhere in the file
   anchor?: CommentAnchor // where, when the editor knows (a design's artboard and layer, say)
   resolved?: boolean
   replies: Reply[]
@@ -112,12 +113,13 @@ export function list(file: string, opts: { all?: boolean } = {}): Thread[] {
   return (s[keyOf(s, file)] || []).filter(t => opts.all || !t.resolved)
 }
 
-export function add(file: string, c: { text: string; author: string; by: 'user' | 'agent'; quote?: string; anchor?: Thread['anchor']; images?: CommentImageInput[] }): Thread {
+export function add(file: string, c: { text: string; author: string; by: 'user' | 'agent'; quote?: string; before?: string; anchor?: Thread['anchor']; images?: CommentImageInput[] }): Thread {
   if (!c.text?.trim() && !c.images?.length) throw new Error('A comment needs text or a screenshot')
   const s = read()
   const k = keyOf(s, file)
   const t: Thread = { id: newId(), author: c.author, by: c.by, text: c.text.trim(), created: Date.now(), replies: [] }
   if (c.quote?.trim()) t.quote = c.quote.trim().slice(0, 2000)
+  if (t.quote && c.before) t.before = String(c.before).slice(-60)
   if (c.anchor) t.anchor = c.anchor
   s[k] = [...(s[k] || []), t]
   writeMessage(s, t, c.images)
@@ -139,6 +141,19 @@ export function reply(file: string, id: string, r: { text: string; author: strin
   t.resolved = false // a reply reopens a resolved thread, like Docs
   writeMessage(s, rep, r.images)
   return { thread: t, reply: rep }
+}
+
+/** Changes which text a thread is about (the person dragged its ends). Its replies and state stay. */
+export function requote(file: string, id: string, q: { quote: string; before?: string }): Thread {
+  const quote = String(q.quote || '').trim()
+  if (!quote) throw new Error('A comment has to cover some text')
+  if (quote.length > 10_000) throw new Error('A comment can cover up to 10,000 characters')
+  const s = read()
+  const t = find(s, file, id)
+  t.quote = quote
+  t.before = String(q.before || '').slice(-60) || undefined
+  write(s)
+  return t
 }
 
 export function resolve(file: string, id: string, resolved = true): Thread {

@@ -44,11 +44,12 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
   program
     .command('comment <file> <text>')
     .description('start a comment thread as the agent ("-" reads the text from stdin)')
-    .option('--quote <text>', 'the passage the comment is about')
+    .option('--quote <text>', 'the exact words the comment is about (they are highlighted in the app)')
+    .option('--before <text>', 'words just before the quote, when the quoted words appear more than once')
     .action(async (file: string, text: string, o) => {
       const body = ctx.input(text)
-      const t = await via('comment', { path: abs(file), text: body, quote: o.quote }, () =>
-        store.add(abs(file), { text: body, quote: o.quote, author: agentName(), by: 'agent' }))
+      const t = await via('comment', { path: abs(file), text: body, quote: o.quote, before: o.before }, () =>
+        store.add(abs(file), { text: body, quote: o.quote, before: o.before, author: agentName(), by: 'agent' }))
       ctx.out(t, () => `commented [${t.id}]`)
     })
 

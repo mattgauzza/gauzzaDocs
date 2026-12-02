@@ -10,13 +10,13 @@ import { markSeen, useNeedsYou } from './needsYou'
 
 /** Open threads that quote some text, for highlighting in the editor. Reloads whenever the file's threads change. */
 export function useQuotedThreads(path: string) {
-  const [threads, setThreads] = useState<{ id: string; quote: string; color?: string }[]>([])
+  const [threads, setThreads] = useState<{ id: string; quote: string; before?: string; color?: string }[]>([])
   const needs = useNeedsYou(path)
   useEffect(() => {
     let alive = true
     const load = () =>
       api.commentsList(path).then(
-        ts => alive && setThreads(ts.filter(t => !t.resolved && t.quote?.trim()).slice(0, 100).map(t => ({ id: t.id, quote: t.quote!.trim(), color: t.by === 'agent' ? agentColor(t.author) : undefined }))),
+        ts => alive && setThreads(ts.filter(t => !t.resolved && t.quote?.trim()).slice(0, 100).map(t => ({ id: t.id, quote: t.quote!.trim(), before: t.before, color: t.by === 'agent' ? agentColor(t.author) : undefined }))),
         () => {}
       )
     load()
@@ -42,7 +42,7 @@ interface PanelProps {
   listeners: Listener[]
   onClose(): void
   onCount(n: number): void
-  /** A thread was clicked: the editor shows what it points at (a design selects its layer). */
+  /** A thread was clicked: the editor shows what it points at (a design selects its layer, text scrolls into view). */
   onPick?(t: Thread): void
   focusThread?: { id: string; n: number } // bumped to scroll to and flash one thread
 }
@@ -138,8 +138,11 @@ function CommentsPanel(props: PanelProps & {
     props.clear()
     load()
   }
-  // Newest first, with the threads that need the person on top.
-  const shown = threads.filter(t => showResolved || !t.resolved).reverse().sort((a, b) => +needs.has(b.id) - +needs.has(a.id))
+  // Newest first, with the threads that need the person on top. A thread stays up there until the panel closes:
+  // clicking it clears "Needs you", and it mustn't then jump away from under the pointer.
+  const onTop = useRef(new Set<string>())
+  for (const id of needs) onTop.current.add(id)
+  const shown = threads.filter(t => showResolved || !t.resolved).reverse().sort((a, b) => +onTop.current.has(b.id) - +onTop.current.has(a.id))
 
   return (
     <aside className="comments" style={{ width }}>
@@ -233,7 +236,14 @@ function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread;
     return true
   }
   return (
-    <div data-thread={t.id} style={t.by === 'agent' ? { ['--agent' as string]: agentColor(t.author), borderLeft: `3px solid ${agentColor(t.author)}` } : undefined} className={`cm-thread${t.resolved ? ' resolved' : ''}${isFresh(t.id) ? ' fresh' : ''}${needsYou ? ' needs-you' : ''}`} onClick={() => (setOpen(true), markSeen(path, t), onPick?.(t))}>
+    <div data-thread={t.id} style={t.by === 'agent' ? { ['--agent' as string]: agentColor(t.author), borderLeft: `3px solid ${agentColor(t.author)}` } : undefined} className={`cm-thread${t.resolved ? ' resolved' : ''}${isFresh(t.id) ? ' fresh' : ''}${needsYou ? ' needs-you' : ''}`} onClick={e => {
+      setOpen(true)
+      markSeen(path, t)
+      // Dragging over a comment to copy its words is not a request to go anywhere.
+      const sel = window.getSelection()
+      if (sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode)) return
+      onPick?.(t)
+    }}>
       <div className="cm-head">
         <Avatar name={t.author} by={t.by} />
         <div className="grow">

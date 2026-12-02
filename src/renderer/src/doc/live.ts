@@ -3,7 +3,9 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { htmlToMarkdown, toHtml } from '../../../shared/convert'
 import { countWords } from '../../../shared/ops/doc'
 import type { AgentOp } from '../../../shared/types'
+import { type Fold, findExact, findFolded, foldText, quoteAt, quoteLine } from '../quote'
 import { flashKey } from './extensions'
+import { scrollHeld } from '../shell/scrollHold'
 
 /**
  * Text search over the live document. Inside a textblock every character and every inline leaf (image, hard break)
@@ -20,10 +22,7 @@ export function searchDoc(doc: PMNode, query: string, opts: { regex?: boolean; i
   const out: [number, number][] = []
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true
-    let text = ''
-    node.forEach(child => {
-      text += child.isText ? child.text! : '￼'.repeat(child.nodeSize)
-    })
+    const text = blockText(node)
     for (const m of text.matchAll(re)) {
       if (!m[0]) continue
       out.push([pos + 1 + m.index!, pos + 1 + m.index! + m[0].length])
@@ -31,6 +30,81 @@ export function searchDoc(doc: PMNode, query: string, opts: { regex?: boolean; i
     return false
   })
   return out
+}
+
+const blockText = (node: PMNode, br = '￼') => {
+  let text = ''
+  node.forEach(child => {
+    text += child.isText ? child.text! : child.type.name === 'hardBreak' ? br : '￼'.repeat(child.nodeSize)
+  })
+  return text
+}
+// Nodes never change, so an unchanged block keeps its folded text while the person types in another.
+const folds = new WeakMap<PMNode, Fold>()
+const foldOf = (node: PMNode) => {
+  let f = folds.get(node)
+  if (!f) folds.set(node, (f = foldText(blockText(node).replace(/\ufffc/g, ' '))))
+  return f
+}
+
+/** The document's text, a line per block, with the document position of every character. */
+const flats = new WeakMap<PMNode, { text: string; pos: number[] }>()
+function flatText(doc: PMNode) {
+  let flat = flats.get(doc)
+  if (flat) return flat
+  const parts: string[] = []
+  const pos: number[] = []
+  doc.descendants((node, p) => {
+    if (!node.isTextblock) return true
+    if (parts.length) {
+      parts.push('\n')
+      pos.push(p)
+    }
+    const text = blockText(node, '\n')
+    parts.push(text)
+    for (let i = 0; i < text.length; i++) pos.push(p + 1 + i)
+    return false
+  })
+  flats.set(doc, (flat = { text: parts.join(''), pos }))
+  return flat
+}
+
+/** What a comment on this stretch of the document quotes and where its words are; null when there are none. */
+export function quoteInDoc(doc: PMNode, from: number, to: number) {
+  const { text, pos } = flatText(doc)
+  const index = (p: number) => {
+    const i = pos.findIndex(x => x >= p)
+    return i < 0 ? text.length : i
+  }
+  const q = quoteAt(text, index(from), index(to))
+  return q && { ...q, from: pos[q.from], to: pos[q.to - 1] + 1 }
+}
+
+/**
+ * Where the text a comment quotes is in the document: its exact words, then loosely, then as words a whole block
+ * carries (an image's description, the properties at the top).
+ */
+export function findQuoteInDoc(doc: PMNode, quote: string, before?: string): { from: number; to: number; node?: boolean } | null {
+  const flat = flatText(doc)
+  const q = quoteLine(quote)
+  if (!q) return null
+  for (const words of [quote.trim(), q]) {
+    const at = findExact(flat.text, words, before)
+    if (at >= 0) return { from: flat.pos[at], to: flat.pos[at + words.length - 1] + 1 }
+  }
+  let text: { from: number; to: number } | null = null
+  let block: { from: number; to: number; node: boolean } | null = null
+  doc.descendants((node, pos) => {
+    if (text) return false
+    if (node.isTextblock) {
+      const m = findFolded(q, foldOf(node))
+      if (m) text = { from: pos + 1 + m[0], to: pos + 1 + m[1] }
+    }
+    const words = String((node.type.name === 'image' ? node.attrs.alt : node.type.name === 'frontMatter' ? node.attrs.yaml : '') || '')
+    if (!block && words && findFolded(q, foldText(words))) block = { from: pos, to: pos + node.nodeSize, node: true }
+    return true
+  })
+  return text ?? block
 }
 
 /** Replaces ranges back to front in one transaction; inserted text takes the marks at the match start. */
@@ -47,11 +121,11 @@ export function replaceRanges(editor: Editor, ranges: [number, number][], withTe
   editor.view.dispatch(tr)
 }
 
-/** Flashes the blocks in [from, to] and scrolls the first into view. */
+/** Flashes the blocks in [from, to] and scrolls the first into view, unless the person is looking elsewhere. */
 export function flash(editor: Editor, from: number, to: number) {
   const { view } = editor
   view.dispatch(view.state.tr.setMeta(flashKey, { from, to }).setMeta('addToHistory', false))
-  try {
+  if (!scrollHeld()) try {
     const dom = view.domAtPos(Math.min(from + 1, view.state.doc.content.size)).node as HTMLElement
     const el = dom.nodeType === 1 ? dom : dom.parentElement
     el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
