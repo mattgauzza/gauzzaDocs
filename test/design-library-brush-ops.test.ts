@@ -92,5 +92,6 @@ test('needsLibraryRefresh asks for a read only for an id nobody has loaded', asy
   const paste: AgentOp = { op: 'pasteStyle', layers: 'a', style: { brush: 'oil-filbert' } }
   assert.equal(needsLibraryRefresh(design, paste, []), true, 'a pasted style names a brush')
   assert.equal(needsLibraryRefresh(design, paste, ['oil-filbert']), false)
+  assert.equal(needsLibraryRefresh(design, { op: 'pasteStyle', layers: 'a', style: { brushDef: 'oil-filbert' } }, []), true, 'brushDef as an id')
   assert.deepEqual([...strokeBrushIds({ op: 'brush', action: 'add', def: { id: 'x', brush: 'y' } })], [], 'a brush op names no stroke brush')
 })
