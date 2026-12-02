@@ -61,7 +61,9 @@ export function BrushPacks() {
   // An update may bring a new preview, so the one kept is dropped and read again.
   const install = (p: BrushPack) => act(p.id, async () => {
     const done = await api.brushPacksInstall(p.id)
-    previewsRef.current = Object.fromEntries(Object.entries(previewsRef.current).filter(([id]) => id !== p.id))
+    const without = (all: Record<string, string>) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== p.id))
+    previewsRef.current = without(previewsRef.current)
+    setPreviews(without)
     return done
   }, renamedNote)
 

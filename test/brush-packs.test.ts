@@ -318,8 +318,12 @@ test('previews are read for many packs from one read of the marketplace, and a b
   await useRegistry(dir)
   const p = await packs()
   assert.deepEqual(Object.keys(await p.brushPackPreviews(['studio', 'nope'])), ['studio'])
-  for (const bad of ['preview.png', '../preview.svg', 'a/../../x.svg']) {
-    const entry = { ...reg.brushPacks[0], preview: bad }
+  // Each bad path is listed with a real checksum and a real file, so only the path check can refuse it.
+  const pack = path.join(dir, 'brush-packs', 'studio')
+  for (const [bad, where] of [['preview.png', path.join(pack, 'preview.png')], ['../x.svg', path.join(dir, 'brush-packs', 'x.svg')]] as const) {
+    const body = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+    fs.writeFileSync(where, body)
+    const entry = { ...reg.brushPacks[0], preview: bad, files: [...reg.brushPacks[0].files, { path: bad, sha256: sha(body), size: body.length }] }
     fs.writeFileSync(file, JSON.stringify({ ...reg, brushPacks: [entry] }))
     assert.equal(await p.brushPackPreview('studio'), null, bad)
   }
