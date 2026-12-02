@@ -300,6 +300,93 @@ git add scripts/bench-design-paint.mjs
 git commit -m "Benchmark design painting with art brushes and drag previews"
 ```
 
+### Task 5a: Make an edit cost what it changes
+
+Added after Task 5's profile (plain, 10k strokes in one group, last batch 320 ms). The costs were: `refit` →
+`boundsOfLayers` over every child on every add (47%), `structuredClone` + `takenIds` + `keepUnchanged` per batch (17%),
+`hits` and `nextName` whole-board walks per add (9%), and React commit work (`placeAll`, `trimUndo`/`designWeight`)
+per batch (8%).
+
+**Files:**
+- Modify: `src/shared/ops/designLayers.ts` (`refit` :200-206, `hits` :42-58, `nextName` :108), `src/shared/ops/design.ts`
+  (`applyDesignOp`, `addOp` :671, `insert` :358), `src/shared/ops/keepUnchanged.ts`, and the per-render O(N) work in
+  `src/renderer/src/design/DesignEditor.tsx` and `Canvas.tsx` (`placeAll` memo, `trimUndo`/`designWeight`).
+- Test: `test/design-edit-cost.test.ts`
+
+**Interfaces:**
+- No public op or file-format change. `applyDesignOp(file, op, services)` keeps its signature and results.
+- Unchanged objects still come back identical (Task 1's tests keep passing).
+
+**Requirements:**
+- Adding a layer to a group grows the group's box by the new child's bounds instead of re-measuring every child. Ops
+  that can shrink a group (delete, move out, set geometry) refit that group once per op or batch, not per child.
+- Parent lookup by id, name or path, and next-name generation, use indexes built at most once per `applyDesignOp`
+  call and updated as the op adds layers. No whole-board walk per added layer.
+- Replace the whole-design `structuredClone` + `takenIds` + `keepUnchanged` with copy-on-write: copy only the
+  artboards, groups and layers the op touches, so untouched objects are shared without being compared. The
+  implementer picks the mechanism (explicit clone-on-touch helpers, or a proxy draft). Limit checks (`pastLimit`,
+  `pastZipLimit`) and validation must stay exactly as strict, using incremental totals where they currently re-walk the
+  design.
+- Per-batch editor work (`placeAll`, undo trimming, design weight) is computed per changed artboard or layer, reusing
+  results for unchanged identities.
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+test('adding to a 10,000-child group does not re-measure its children', ...)  // instrument boundsOf calls (export a counter for tests): an add calls it O(1) times
+test('a 20-add apply batch on 10,000 layers is within 3x of the same batch on 100 layers', ...) // time applyDesignOp on both, median of 5
+test('a group box after add equals a full refit', ...)                       // compare with boundsOfLayers over all children
+test('delete, move out and set geometry still refit exactly', ...)
+test('next names and parent lookup match the old behavior', ...)              // names "Path 2", "Path 3"... and parent by name/path
+test('limit refusals are unchanged', ...)                                     // the existing over-limit fixtures still refuse with the same messages
+```
+
+- [ ] **Step 2: Run them to make sure they fail.** Run: `node scripts/test.mjs design-edit-cost`. Expected: FAIL on the
+  O(1) and 3x tests.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the whole suite, typecheck and build.** Run: `node scripts/test.mjs`, `npx tsc --noEmit`,
+  `npm run build`. Expected: all pass, including Task 1's identity tests.
+- [ ] **Step 5: Commit:** "Make a design edit cost what it changes"
+
+### Task 5b: Keep the board still while dragging, and keep saves cheap
+
+Added after Task 5's drag profile. Each preview frame re-rasterizes the whole SVG board (plain 27 fps, art 41 fps,
+bristle 0.4 fps at 10k). At 10k Bristle strokes an edit took 4.9 s and a save 38.7 s, both dominated by rasterizing
+per-stroke filters, mostly for the autosave thumbnail.
+
+**Files:**
+- Modify: `src/renderer/src/design/Canvas.tsx` (drag previews), `BoardSvg.tsx`, the thumbnail and save path
+  (`DesignEditor.tsx` around the `rasterize` call at :1310 and its autosave caller)
+- Test: `test/design-drag-layers.test.ts` (pure parts of the split), plus the benchmark
+
+**Requirements:**
+- During a drag or pen/pencil preview, the board shows a bitmap snapshot of every layer except the ones being moved,
+  taken once when the drag starts. The moving layers draw live in a separate SVG on top, in their stacking position
+  (layers above them are drawn into a second snapshot over the overlay, so stacking stays right). When the drag ends,
+  the patched board returns. On a design under 500 layers the old path may stay.
+- Snapshots are drawn at the screen's device pixel ratio, so nothing looks blurred while dragging.
+- The autosave thumbnail is drawn at its final small size, never at full artboard resolution, and does not block
+  input: it runs after the save is written or when idle, and a newer save cancels an older thumbnail.
+- An edit to one Bristle stroke on a 10k-Bristle design repaints only that stroke's area. If Chromium re-rasterizes
+  all filters anyway, mark the strokes so each one's filtered result is cached (for example, by giving each filtered
+  layer its own compositing layer with `will-change` or isolation) and measure.
+
+- [ ] **Step 1: Write the failing tests** for the pure part: `splitForDrag(parts: LayerPart[], moving: Set<string>):
+  { below: LayerPart[]; moving: LayerPart[]; above: LayerPart[] }`, keeping order at any depth, with moving layers
+  inside groups.
+- [ ] **Step 2: Run them to make sure they fail.**
+- [ ] **Step 3: Implement the split, snapshots, overlay and thumbnail changes.**
+- [ ] **Step 4: Run the suite, typecheck and build, then the benchmark** (`node scripts/bench-design-paint.mjs 10000 20
+  bristle`). Expected: drag preview at 55 fps or more in all three modes. A Bristle edit under 300 ms, and a save under
+  2 s at 10k.
+- [ ] **Step 5: Commit:** "Keep the board still while dragging and keep saves cheap"
+
+### Task 5c: Re-run the benchmark against the target
+
+- [ ] Run `node scripts/bench-design-paint.mjs 10000 20 plain`, then `bristle`, then `art`. Expected: PASS for batch
+  time in all three, drag at 55 fps or more, 1 rebuild, MATCH, and the zoom/scroll sweep PASS. Record the table in the
+  ledger. If anything fails, profile it (`BENCH_PROFILE`) and fix it within the owning task's scope.
+
 ### Task 6: Fallback reader for paints and brushes this version doesn't know
 
 **Files:**
