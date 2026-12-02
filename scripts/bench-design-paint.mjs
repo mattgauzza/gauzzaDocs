@@ -32,6 +32,7 @@ function filbert() {
   return { d: 'M' + pts.join('L') + 'Z', width: 100, height: 30 }
 }
 let profiling = false
+let streamTracing = false
 /** Prints a CPU profile's top functions by self time and by total time (each function counted once per sample). */
 function summarize(profile) {
   const byId = new Map(profile.nodes.map(node => [node.id, node]))
@@ -87,6 +88,7 @@ async function until(fn) {
   throw new Error('Benchmark editor did not become ready')
 }
 try {
+run: {
   const server = await until(() => {
     try { const s = JSON.parse(fs.readFileSync(path.join(dir, 'server.json'), 'utf8')); return s.pid === app.pid && s }
     catch { return null }
@@ -255,19 +257,43 @@ try {
       await cdp('Profiler.setSamplingInterval', { interval: 200 })
       await cdp('Profiler.start')
     }
+    // BENCH_TRACE=<file>: a trace of the last 25 batches too (<file>-stream.json), every process's threads
+    if (process.env.BENCH_TRACE && count - offset <= 25 * batchSize && !streamTracing) {
+      streamTracing = true
+      traceEvents.length = 0
+      await cdp('Tracing.start', { categories: 'cc,gpu,viz,toplevel,disabled-by-default-devtools.timeline,devtools.timeline,blink,v8,ipc,mojom', transferMode: 'ReportEvents' })
+    }
     const start = performance.now()
     await send(ops)
     times.push(performance.now() - start)
-    if (times.length % 50 === 0) console.log(`${end} paths: batch ${Math.round(times.at(-1))} ms, ${Math.round(performance.now() - first)} ms from stream launch`)
+    if (times.length % 50 === 0) console.log(`${end} paths: batch ${Math.round(times.at(-1))} ms, ${Math.round(performance.now() - first)} ms from stream launch` +
+      (process.env.BENCH_STREAM_ONLY ? '; ' + await evaluate(`(() => { const b = document.querySelector('.de-board'); const s = b?.querySelector(':scope > svg:not(.de-drag)')
+        return 'bitmap class ' + b?.classList.contains('de-bitmap') + ', svg display ' + (s && getComputedStyle(s).display) + ', tiles ' + (window.__gdBitmapBoards?.size ?? 0) +
+          ', canvases ' + b?.querySelectorAll('canvas').length + ', elements ' + document.getElementsByTagName('*').length + ' ' + (() => { const t = [...(window.__gdBitmapBoards ?? [])][0]; return t ? JSON.stringify({ cov: t.coverage(), view: t.view, pending: t.pending(), busy: t.busy, stats: t.stats, base: t.base && [...t.base.tiles.values()].map(x => x.key + ':' + x.drawn + ':' + x.dirty.length) }) : '' })() })()`) : ''))
     if (!offset || end === count) {
       await visibleAfterPaint(end - 1)
       console.log(`${end} paths visible; ${Math.round(performance.now() - first)} ms from stream launch`)
     }
   }
+  if (streamTracing) {
+    const done = new Promise(r => { traceDone = r })
+    await cdp('Tracing.end')
+    await done
+    fs.writeFileSync(process.env.BENCH_TRACE + '-stream.json', JSON.stringify(traceEvents))
+  }
   if (profiling) {
     const { profile } = await cdp('Profiler.stop', {}, 120000)
     fs.writeFileSync(process.env.BENCH_PROFILE, JSON.stringify(profile))
     summarize(profile)
+  }
+  // BENCH_STREAM_ONLY=1: only the stream's batch times (a quick look while profiling)
+  if (process.env.BENCH_STREAM_ONLY) {
+    const med = xs => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+    const part = k => times.slice(Math.floor(k * times.length / 10), Math.max(Math.floor((k + 1) * times.length / 10), 1))
+    console.log(`first batch ${times[0].toFixed(1)} ms, last batch ${times.at(-1).toFixed(1)} ms; medians of the first and last 5: ` +
+      `${med(times.slice(0, 5)).toFixed(1)}, ${med(times.slice(-5)).toFixed(1)} ms`)
+    console.log('median batch ms by tenth of the run: ' + Array.from({ length: 10 }, (_, k) => Math.round(med(part(k)))).join(' '))
+    break run
   }
   const streamSettle = await settle()
   console.log(`after the stream the board settled in ${streamSettle.ms} ms (raster in the last 500 ms: ${streamSettle.raster?.total.toFixed(0)} ms)`)
@@ -602,6 +628,7 @@ try {
   assert.deepEqual(Buffer.from(crop.data, 'base64'), Buffer.from(expected), 'sample matches exported ink')
   console.log(failed ? 'RESULT: FAIL' : 'RESULT: PASS')
   if (failed) process.exitCode = 1
+}
 } finally {
   socket?.close()
   if (stream && stream.exitCode === null) stream.kill()
