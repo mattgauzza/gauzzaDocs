@@ -51,7 +51,7 @@ function cullPart(p: LayerPart, view: Box, margin: number, prefix: string): Laye
  * first of them; those before it, a soft mask's layer, live apart and are never touched). null when they can't be found
  * in order or aren't last in their element.
  */
-function layerRun(p: LayerPart): { first: number; starts: number[]; ends: number[]; tail: number } | null {
+export function layerRun(p: LayerPart): { first: number; starts: number[]; ends: number[]; tail: number } | null {
   const kids = p.children!
   const starts: number[] = []
   const ends: number[] = []

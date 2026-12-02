@@ -7,7 +7,7 @@ import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, grow, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
-import { type BoardParts, type RenderOptions, designToParts } from '../../../shared/design/render'
+import { type BoardParts, type RenderOptions, designToParts, partKey } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
@@ -18,7 +18,7 @@ import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
-  placedOn, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
+  placedOn, placedVia, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
   type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, mapAnchors, nodeMatrix, nodePathProps,
@@ -201,6 +201,8 @@ interface Preview {
   board: string; design: Design; n: number
   /** only the editor aids changed (a guide dragged): the overlay draws it, and the artboard isn't drawn again */
   aidsOnly?: boolean
+  /** the keys of the layers the drag changes, one set for the whole drag (BoardSvg keeps the rest of the board still) */
+  moving?: ReadonlySet<string>
 }
 
 /**
@@ -249,7 +251,7 @@ export function Canvas(p: Props) {
   /** Ends the drag under way without applying it. */
   const stopDrag = useRef<(() => void) | null>(null)
   /** A preview waiting for the next frame: each one redraws a whole artboard, so a drag draws at most one a frame. */
-  const pending = useRef<{ n: number; board: string; build: () => Design | null; aidsOnly?: boolean } | null>(null)
+  const pending = useRef<{ n: number; board: string; build: () => Design | null; aidsOnly?: boolean; moving?: ReadonlySet<string> } | null>(null)
   const frame = useRef(0)
   const [box, setBox] = useState<Box | null>(null)
   /** The snap guides of the drag under way. */
@@ -297,17 +299,36 @@ export function Canvas(p: Props) {
   const design = shown?.design ?? p.file.design
   /**
    * Each artboard's layers by id, where they're drawn (following a drag): placed when first asked for, and kept per
-   * artboard object, so an edit doesn't place every layer of every artboard again.
+   * artboard object, so an edit doesn't place every layer of every artboard again. A preview's artboard (new each frame)
+   * places only the layers asked for, through where they sit in the committed one (placedVia).
    */
   const placedBy = useMemo(() => {
     const boards = new Map(design.artboards.map(a => [a.id, a]))
+    const committedBoards = new Map(p.file.design.artboards.map(a => [a.id, a]))
+    const getters = new Map<string, Pick<Map<string, Placed>, 'get'>>()
     return {
       get: (board: string): Pick<Map<string, Placed>, 'get'> | undefined => {
         const a = boards.get(board)
-        return a ? { get: (id: string) => placedOn(a).get(id) } : undefined
+        if (!a) return undefined
+        let g = getters.get(board)
+        if (!g) {
+          const was = committedBoards.get(board)
+          if (!was || was === a) g = { get: (id: string) => placedOn(a).get(id) }
+          else {
+            const seen = new Map<string, Placed | undefined>()
+            g = {
+              get: (id: string) => {
+                if (!seen.has(id)) seen.set(id, placedVia(a, id, placedOn(was).get(id)))
+                return seen.get(id)
+              }
+            }
+          }
+          getters.set(board, g)
+        }
+        return g
       }
     }
-  }, [design])
+  }, [design, p.file.design])
   const previewBoard = shown && !shown.aidsOnly ? shown.board : null
   const timeBoard = p.time === null ? null : p.sel.board
   const renderedPreviews = useMemo(() => {
@@ -373,14 +394,14 @@ export function Canvas(p: Props) {
     const job = pending.current
     pending.current = null
     const design = job?.build()
-    if (job && design) setPreview({ board: job.board, design, n: job.n, ...(job.aidsOnly ? { aidsOnly: true } : {}) })
+    if (job && design) setPreview({ board: job.board, design, n: job.n, ...(job.aidsOnly ? { aidsOnly: true } : {}), ...(job.moving ? { moving: job.moving } : {}) })
   }
   /**
    * Shows drag n's preview of `board` on the next frame (the newest asked for wins). `aidsOnly`: only guides change, so
-   * the artboard keeps its drawing and only the overlay follows.
+   * the artboard keeps its drawing and only the overlay follows. `moving`: the keys of the layers the drag changes.
    */
-  const showPreview = (n: number, board: string, build: () => Design | null, aidsOnly = false) => {
-    pending.current = { n, board, build, aidsOnly }
+  const showPreview = (n: number, board: string, build: () => Design | null, aidsOnly = false, moving?: ReadonlySet<string>) => {
+    pending.current = { n, board, build, aidsOnly, moving }
     if (!frame.current) frame.current = requestAnimationFrame(drawPending)
   }
   /** Drops drag n's preview, and only its own: a newer drag's stays. */
@@ -400,12 +421,21 @@ export function Canvas(p: Props) {
     let over = false
     let busy = false
     let queued: AgentOp | null = null
+    // the new layer: each preview makes it anew, with an id of its own
+    const moving = new Set<string>()
     const render = async (op: AgentOp): Promise<void> => {
       busy = true
       try {
         const r = await applyDesignOp(pr.current.file, { ...op, artboard: board }, { fonts: pr.current.fonts })
         const d = r.file?.design
-        if (d && !over) showPreview(n, board, () => d)
+        if (d && !over) {
+          const keys = idsOf(r.result).map(partKey)
+          showPreview(n, board, () => {
+            moving.clear()
+            for (const k of keys) moving.add(k)
+            return d
+          }, false, moving)
+        }
       } catch {
         // nothing to draw: the add says why when it's applied
       }
@@ -579,6 +609,7 @@ export function Canvas(p: Props) {
     let deltas: Point[] | null = null
     const travelled = (ev: PointerEvent) => Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 3
     const edits = (ds: Point[]) => new Map(movers.map((m, i) => [m.layer.id, moveProps(m.layer, ds[i])]))
+    const moving = new Set(movers.map(m => partKey(m.layer.id)))
     // what the moving layers catch on, and where they sit as a whole (as drawn) when the drag starts
     const b = boardOf(board)
     const targets = b ? targetsOf(b, new Set(movers.map(m => m.layer.id))) : null
@@ -606,7 +637,7 @@ export function Canvas(p: Props) {
         // spacing labels (R26): measured from where the layers are really drawn (after rounding), Ctrl or not
         const list = targets ? spacingGaps(movedBounds(movers.map((m, i) => ({ pts: heldPts[i], outer: m.outer, d: ds[i] }))), targets.boxes) : []
         setGaps(list.length ? { board, list } : null)
-        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)))
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)), false, moving)
       },
       ev => {
         if (segment) {
@@ -654,6 +685,7 @@ export function Canvas(p: Props) {
     const onY = k.includes('n') || k.includes('s')
     // only what changed (the undo step names it: "set width on Logo"); point text becomes box text at the new size
     let props: Record<string, unknown> = {}
+    const moving = new Set([partKey(l.id)])
     track(
       ev => {
         let now = toBoard(board, ev.clientX, ev.clientY)
@@ -674,7 +706,7 @@ export function Canvas(p: Props) {
         } else setGuides(null)
         const next = resizeProps(l, nb)
         props = next
-        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])))
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])), false, moving)
       },
       () => {
         drawPending()
@@ -693,11 +725,12 @@ export function Canvas(p: Props) {
     const n = ++drags.current
     const from = toBoard(board, e.clientX, e.clientY)
     let rotation: number | null = null
+    const moving = new Set([partKey(l.id)])
     track(
       ev => {
         const r = rotationFor(target, from, toBoard(board, ev.clientX, ev.clientY), ev.shiftKey)
         rotation = r
-        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, { rotation: r }]])))
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, { rotation: r }]])), false, moving)
       },
       () => {
         drawPending()
@@ -1889,7 +1922,8 @@ export function Canvas(p: Props) {
               {error || !parts ? (
                 <div className="de-board de-board-error">{error}</div>
               ) : (
-                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} scroller={p.scroller} zoom={z} />
+                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} scroller={p.scroller} zoom={z}
+                  moving={previewBoard === a.id && renderedPreviews?.get(a.id)?.parts === parts ? shown?.moving : undefined} />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>
                 {grid && (

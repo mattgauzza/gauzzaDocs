@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef } from 'react'
-import type { Box } from '../../../shared/design/geometry'
-import type { BoardParts } from '../../../shared/design/render'
+import { type Box, union } from '../../../shared/design/geometry'
+import type { BoardParts, LayerPart } from '../../../shared/design/render'
 import { type PatchStep, planPatch } from './boardPatch'
 import { cullParts } from './cull'
+import { splitForDrag } from './dragLayers'
 
 interface Props {
   parts: BoardParts
@@ -13,7 +14,50 @@ interface Props {
   /** the canvas's scroll container and the zoom: layers outside what it shows are drawn as empty placeholders */
   scroller?: React.RefObject<HTMLElement | null>
   zoom?: number
+  /**
+   * The keys of the layers a drag or a pen preview is changing (the same set for the whole drag; a pen's new layer may
+   * be put in it as it comes). While it's given, on an artboard of DRAG_SPLIT_MIN layers or more, the board keeps still
+   * and only those layers are drawn again (see BoardSvg).
+   */
+  moving?: ReadonlySet<string> | null
 }
+
+/** Below this many layers a drag patches the board as any edit does: it paints quickly enough. */
+export const DRAG_SPLIT_MIN = 500
+
+const countParts = (ps: LayerPart[]): number => ps.reduce((n, p) => n + 1 + (p.children ? countParts(p.children) : 0), 0)
+
+/** A drag under way on a large artboard: the layers taken off the board, and the SVGs drawn over it. */
+interface Drag {
+  keys: ReadonlySet<string>
+  zoom: number
+  /** each element taken off the board and where it was, in drawing order */
+  lifted: { el: Element; parent: Node; next: Node | null }[]
+  /** the moving layers, and what they show now */
+  over: Element
+  drawn: string
+  /** the layers drawn after the first moving one, over it (null when there are none) */
+  above: Element | null
+  /** a picture of what lies under the moving layers where they were, over them on the board (see startDrag) */
+  under: HTMLImageElement | null
+  url: string | null
+  /** whether the moving layers' ids are changed in their sheet: they're still on the board too, where they were */
+  rename: boolean
+}
+
+/** The moving layers' area on the artboard (where they draw, effects included); null when one's isn't known. */
+function movingArea(pieces: LayerPart[], keys: ReadonlySet<string>): Box | null {
+  let box: Box | null = null
+  const add = (p: LayerPart): boolean => {
+    // a piece of a group holding a moving layer: its layers; anything else moves whole
+    if (!keys.has(p.key) && p.children?.length) return p.children.every(add)
+    if (!p.box) return false
+    box = box ? union(box, p.box) : p.box
+    return true
+  }
+  return pieces.every(add) ? box : null
+}
+
 
 declare global {
   interface Window {
@@ -32,11 +76,12 @@ const marginOf = (v: Box): number => Math.max(v.w, v.h) / 2
  * images. With a scroller, layers outside the view are placeholders, re-planned once scrolling or zooming has moved the
  * view by a quarter of the margin.
  */
-export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, zoom = 1 }: Props) {
+export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, zoom = 1, moving }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const shown = useRef<BoardParts | null>(null)
   const latest = useRef(parts)
   const viewed = useRef<Box | null>(null)
+  const drag = useRef<Drag | null>(null)
   latest.current = parts
 
   /** What the scroller shows, in this artboard's coordinates; null when it can't be told (then nothing is culled). */
@@ -71,9 +116,125 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     window.__gdBoardRebuilds = (window.__gdBoardRebuilds ?? 0) + 1
   }
 
+  /**
+   * The drag starts: the moving layers, and every layer drawn after the first of them, are taken off the board (each
+   * element kept to go back), and the layers above are drawn in an SVG of their own over the moving ones. From then on
+   * the board's own SVG never changes, so the browser keeps its pixels (at the screen's resolution) and paints only the
+   * moving layers each frame. Nothing is taken off (the drag patches the board as before) on a small artboard, or when
+   * the board isn't as the last drawing left it.
+   */
+  const startDrag = (keys: ReadonlySet<string>): void => {
+    const el = host.current
+    const svg = el?.firstElementChild
+    const prev = shown.current
+    if (!el || !svg || !prev || countParts(prev.layers) < DRAG_SPLIT_MIN) return
+    const split = splitForDrag(prev.layers, keys)
+    const under = underPicture(prev, split.below, movingArea(split.moving, keys))
+    // with a picture of what's under them, the moving layers stay on the board, covered by it
+    const staying = new Set<string>()
+    if (under) for (const p of split.moving) walkWhole(p, keys, k => staying.add(k))
+    const lifted: Drag['lifted'] = []
+    try {
+      for (const key of split.lifted) {
+        if (staying.has(key)) continue
+        const l = find(svg, `${idPrefix}l-${key}`)
+        lifted.push({ el: l, parent: l.parentNode!, next: l.nextSibling })
+        l.remove()
+      }
+    } catch {
+      for (const l of lifted.reverse()) l.parent.insertBefore(l.el, l.next)
+      return
+    }
+    // the svg's own opening (its size and view), without the definitions the board holds
+    const tag = prev.open.slice(0, prev.open.indexOf('>') + 1)
+    const sheet = (html: string): Element => {
+      parser ??= document.createElement('template')
+      parser.innerHTML = tag + html + '</svg>'
+      const s = parser.content.firstElementChild!
+      s.classList.add('de-drag')
+      s.setAttribute('aria-hidden', 'true')
+      // before the board (drawn over it all the same): what's looked for by its name is found moving
+      svg.before(s)
+      return s
+    }
+    let img: HTMLImageElement | null = null
+    let url: string | null = null
+    if (under) {
+      // shown once it's drawn: until then the moving layers still show where they were too
+      img = document.createElement('img')
+      img.className = 'de-drag'
+      img.alt = ''
+      Object.assign(img.style, { left: `${under.x * zoom}px`, top: `${under.y * zoom}px`, width: `${under.w * zoom}px`, height: `${under.h * zoom}px` })
+      url = URL.createObjectURL(new Blob([under.svg], { type: 'image/svg+xml' }))
+      img.src = url
+      const shownImg = img
+    }
+    const over = sheet('')
+    if (img) {
+      const shownImg = img
+      shownImg.decode().then(() => {
+        if (drag.current?.under === shownImg) over.before(shownImg)
+      }, () => {})
+    }
+    const above = split.above.length ? sheet(split.above.map(p => p.html).join('')) : null
+    drag.current = { keys, zoom, lifted, over, drawn: '', above, under: img, url, rename: !!under }
+  }
+
+  /**
+   * What lies under the moving layers where they were, without them, as an SVG picture of just that area (the layers
+   * outside it left out), at the screen's resolution: so the board itself needn't change at all when a drag starts
+   * (painting even part of it again can take the browser long with many filtered strokes). Null when it can't stand in
+   * for the board: no area, a see-through artboard (the moving layers would show through), or pictures in the area
+   * (an SVG drawn as an image loads none).
+   */
+  const underPicture = (prev: BoardParts, below: LayerPart[], area: Box | null): (Box & { svg: string }) | null => {
+    if (!area || !prev.background || !(zoom > 0)) return null
+    // on whole device pixels, a pixel wider each way for the moving layers' edges
+    const k = zoom * (window.devicePixelRatio || 1)
+    const x = Math.floor(area.x * k - 1) / k
+    const y = Math.floor(area.y * k - 1) / k
+    const w = Math.ceil((area.x + area.w) * k + 1) / k - x
+    const h = Math.ceil((area.y + area.h) * k + 1) / k - y
+    if (!(w > 0 && h > 0) || w * h * k * k > 4096 * 4096) return null
+    const view = { x, y, w, h }
+    const body = prev.background + cullParts(below, view, 0, idPrefix).map(p => p.html).join('')
+    if (body.includes('<image')) return null
+    const at = prev.open.indexOf('>') + 1
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w * zoom}" height="${h * zoom}" ` +
+      `viewBox="${x} ${y} ${w} ${h}">${prev.open.slice(at)}${body}</svg>`
+    return { ...view, svg }
+  }
+
+  /** The moving layers as `raw` draws them, in their sheet. */
+  const drawMoving = (raw: BoardParts): void => {
+    const d = drag.current!
+    const html = splitForDrag(raw.layers, d.keys).moving.map(p => p.html).join('')
+    if (html === d.drawn) return
+    // ids (and what refers to them) of their own, so a definition looked up by id is the moving layer's, not the board's
+    d.over.innerHTML = d.rename && idPrefix ? html.replace(movedIds(idPrefix), `$1${idPrefix}d-`) : html
+    d.drawn = html
+  }
+
+  /** The drag ends: the sheets go and the board's elements go back where they were, as the last drawing left them. */
+  const endDrag = (): void => {
+    const d = drag.current
+    if (!d) return
+    drag.current = null
+    d.over.remove()
+    d.above?.remove()
+    d.under?.remove()
+    if (d.url) URL.revokeObjectURL(d.url)
+    for (const l of [...d.lifted].reverse()) l.parent.insertBefore(l.el, l.next)
+  }
+
   useLayoutEffect(() => {
-    draw(parts, measure())
-  }, [parts, idPrefix, zoom, scroller])
+    const d = drag.current
+    if (d && (d.keys !== moving || d.zoom !== zoom)) endDrag()
+    if (moving && !drag.current && moving !== d?.keys) startDrag(moving)
+    if (drag.current) drawMoving(parts)
+    else draw(parts, measure())
+  }, [parts, idPrefix, zoom, scroller, moving])
 
   useLayoutEffect(() => {
     const sc = scroller?.current
@@ -81,6 +242,8 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     let frame = 0
     const moved = (): void => {
       frame = 0
+      // a drag keeps the board as it was; the view is looked at again when it ends
+      if (drag.current) return
       const v = measure()
       const w = viewed.current
       if (!v || !w) return void (v !== w && draw(latest.current, v))
@@ -100,6 +263,15 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     }
   }, [scroller, zoom, idPrefix])
   return <div ref={host} className={className} data-artboard={artboard} />
+}
+
+/** An id with the drawing's prefix, where it's given or referred to (id="…", url(#…), href="#…"). */
+const movedIds = (prefix: string): RegExp => new RegExp(`(id="|#)${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g')
+
+/** The keys of the layers that move whole in a moving piece (inside the pieces of groups holding them). */
+function walkWhole(p: LayerPart, keys: ReadonlySet<string>, f: (key: string) => void): void {
+  if (!keys.has(p.key) && p.children?.length) for (const k of p.children) walkWhole(k, keys, f)
+  else f(p.key)
 }
 
 let parser: HTMLTemplateElement | null = null

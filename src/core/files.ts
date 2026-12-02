@@ -97,15 +97,15 @@ async function cachedThumbnail(p: string, st: { size: number; mtimeMs: number })
 /**
  * Keeps a thumbnail the editor drew for a design whose own was stale or missing, in the home folder beside the file's
  * size and modified time, so the Home card shows it until the file changes. `opened` is the size and time of the file
- * it was drawn from: if the file has changed since (an agent saved it meanwhile), nothing is kept. The old json goes
+ * it was drawn from (a save knows only the time): if the file has changed since (an agent saved it meanwhile), nothing is kept. The old json goes
  * first and the new one lands last, each by rename, so a crash never leaves a json matching a png half written. Never
  * touches the design file.
  */
-export async function designThumbCache(file: string, png: Uint8Array, opened?: { size: number; mtime: number }): Promise<void> {
+export async function designThumbCache(file: string, png: Uint8Array, opened?: { size?: number; mtime: number }): Promise<void> {
   const p = path.resolve(file)
   if (kindOf(p) !== 'design' || !opened) return
   const st = await fs.promises.stat(p).catch(() => null)
-  if (!st?.isFile() || st.size !== opened.size || st.mtimeMs !== opened.mtime) return
+  if (!st?.isFile() || (opened.size !== undefined && st.size !== opened.size) || st.mtimeMs !== opened.mtime) return
   const c = thumbCacheFiles(p)
   await fs.promises.mkdir(path.dirname(c.png), { recursive: true })
   const tmp = `.${crypto.randomBytes(6).toString('hex')}.tmp`

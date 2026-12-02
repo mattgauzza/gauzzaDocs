@@ -706,7 +706,13 @@ const api: Record<string, (...a: any[]) => unknown> = {
   /** A design's thumbnail as a PNG data URL for its Home card, or null (none, or stale) for the kind's icon. */
   designThumbnail: (file: string) => work('designThumbnail', [file]),
   /** A thumbnail drawn when a design opened, kept in the home folder for its Home card (the file itself isn't written). */
-  designThumbCache: (file: string, png: Uint8Array, opened?: { size: number; mtime: number }) => work('designThumbCache', [file, png, opened]),
+  designThumbCache: (file: string, png: Uint8Array, opened?: { size?: number; mtime: number }) => work('designThumbCache', [file, png, opened]),
+  /** A design's thumbnail (a raster-mode SVG) drawn in the hidden window, so the editor's own thread stays free. */
+  designRaster: (svg: string, width: number, height: number) => {
+    const side = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 4096
+    if (typeof svg !== 'string' || !side(width) || !side(height)) throw new Error('A thumbnail needs an SVG and a size.')
+    return rasterize(svg, width, height, askWeb, lookPreload, loadLook, undefined, true)
+  },
   // ---------- a design into a document (Insert > Design): read-only ops, live when the design is open ----------
   /** A design's artboards, [{ id, name, width, height }]. */
   designArtboards: async (file: string) => ((await readDesign(file, { op: 'read' })) as { artboards: unknown[] }).artboards,

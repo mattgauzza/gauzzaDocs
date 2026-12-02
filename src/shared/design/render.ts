@@ -232,6 +232,8 @@ export const esc = (s: unknown): string => {
   return out.join('')
 }
 const safeId = (s: string): string => s.replace(/[^A-Za-z0-9_.-]/g, '_')
+/** The key of a layer's part (LayerPart.key) on an artboard: its element is <idPrefix>l-<key>. */
+export const partKey = (id: string): string => safeId(id)
 const has = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
 const BLACK: Paint = { type: 'color', color: '#000000' }

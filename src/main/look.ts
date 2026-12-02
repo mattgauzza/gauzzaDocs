@@ -168,11 +168,12 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
 
 /**
  * Draws SVG (a design in raster mode) to PNG bytes at a size in the hidden window, over its 'design-raster' channel
- * (renderer/src/design/raster.ts), for PNG export. It shares the window and its queue with looks.
+ * (renderer/src/design/raster.ts), for PNG export. It shares the window and its queue with looks. `software`: drawn
+ * without the GPU (a thumbnail in the background, which then never holds up the editor's own frames).
  */
 export function rasterize(
   svg: string, width: number, height: number, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>,
-  region?: import('../shared/design/sample').SampleRegion
+  region?: import('../shared/design/sample').SampleRegion, software?: boolean
 ): Promise<Uint8Array> {
   const run = queue.then(async () => {
     let win: BrowserWindow
@@ -182,7 +183,7 @@ export function rasterize(
       throw new Error(`gauzzaDocs couldn't open a window to draw in: ${(e as Error)?.message || e}`)
     }
     try {
-      const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region }, 120_000)) as Uint8Array
+      const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region, ...(software ? { software } : {}) }, 120_000)) as Uint8Array
       return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
     } finally {
       idle = setTimeout(closeLook, IDLE_MS)

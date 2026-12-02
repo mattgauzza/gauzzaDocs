@@ -116,6 +116,35 @@ function placedBoard(board: Artboard): { byId: Map<string, Placed>; order: Map<s
  */
 export const placedOn = (board: Artboard): Map<string, Placed> => placedBoard(board).byId
 
+/**
+ * One layer of an artboard placed just as placeAll places it, found through the groups that held it in another version
+ * of the artboard (`was`, its placing there), without placing the rest: a drag's preview is a new artboard every
+ * frame, and the canvas asks it for a few layers. The whole artboard is placed (placedOn) when the groups aren't where
+ * `was` says, and for a connector (its box is its route, which reads other layers).
+ */
+export function placedVia(board: Artboard, id: string, was: Placed | undefined): Placed | undefined {
+  if (!was || was.layer.type === 'connector') return placedOn(board).get(id)
+  let list = board.layers
+  let outer = IDENTITY
+  let hidden = false
+  let locked = false
+  const ancestors: Layer[] = []
+  for (const g of was.ancestors) {
+    const l = list.find(x => x.id === g.id)
+    if (!l || l.type !== 'group' || !Array.isArray(l.children)) return placedOn(board).get(id)
+    outer = multiply(outer, ownMatrix(l))
+    hidden ||= !l.visible
+    locked ||= !!l.locked
+    ancestors.push(l)
+    list = l.children
+  }
+  const layer = list.find(x => x.id === id)
+  if (!layer || layer.type === 'connector') return placedOn(board).get(id)
+  return {
+    layer, ancestors, outer, matrix: multiply(outer, ownMatrix(layer)), box: boxOf(layer), hidden: hidden || !layer.visible, locked: locked || !!layer.locked
+  }
+}
+
 /** Some layers of an artboard, by id, in drawing order (as walk finds them); ids it doesn't hold are left out. */
 export function layersOn(board: Artboard, ids: readonly string[]): Layer[] {
   const { byId, order } = placedBoard(board)

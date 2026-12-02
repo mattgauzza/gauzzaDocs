@@ -275,6 +275,23 @@ try {
     const r = el.getBoundingClientRect()
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
   })()`))
+  // The board paints the new Handle first (the browser rasters the area again, filters and all): the drag is measured
+  // once frames come steadily (30 in a row under 25 ms), and how long that took is printed, as the edit's paint
+  const settleMs = await evaluate(`(async () => {
+    const start = performance.now()
+    let prev = start, steady = 0
+    await new Promise(done => {
+      const tick = now => {
+        steady = now - prev < 25 ? steady + 1 : 0
+        prev = now
+        if (steady >= 30 || now - start > 60000) done()
+        else requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+    return Math.round(performance.now() - start)
+  })()`, 90000)
+  console.log(`the board painted the added Handle in ${settleMs} ms (until 30 steady frames)`)
   const mouse = (type, x, y, extra = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, ...extra })
   await mouse('mouseMoved', at.x, at.y, { button: 'none', buttons: 0 })
   if (process.env.BENCH_PROFILE) {

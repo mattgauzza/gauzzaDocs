@@ -32,12 +32,12 @@ import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
-import { rasterize, thumbnailSize } from './raster'
+import { thumbnailSize } from './raster'
 import { Timeline, type TimingEdit } from './TimelinePanel'
 import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
-import { DesignSaves, DesignThumbs } from './saves'
+import { DesignSaves, DesignThumbs, LaterThumbs } from './saves'
 import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
 import { type Placed, crumbs, deltaIn, layersOn, placedOn, sameStyle, selectableInScope } from './selection'
@@ -162,8 +162,12 @@ export default function DesignEditor(props: EditorProps) {
   const [panelSlot] = useState(() => previewSlot<PanelEdit>(setPanelEdit))
   /** What the file on disk holds: a save sends only the other assets. */
   const saves = useRef(new DesignSaves(loaded?.file.assets ?? {}))
-  /** The thumbnail saves carry: drawn anew when the file's doesn't show the design saved. */
+  /** The thumbnail saves carry: drawn after a save when the file's doesn't show the design saved. */
   const thumbs = useRef(new DesignThumbs(loaded?.file))
+  /** The saves whose thumbnail is drawn once they're written (they went out marked stale), with what they saved. */
+  const staleSaves = useRef(new WeakMap<FilePayload, DesignFile>())
+  /** Thumbnails of saved designs, drawn when the editor is idle; a newer save cancels an older one's. */
+  const laterThumbs = useRef<LaterThumbs<DesignFile> | null>(null)
   /** Ops, undo and redo, one at a time in the order asked for (so an undo comes after a text session's commit). */
   const enqueue = useRef(serial()).current
   const scroller = useRef<HTMLDivElement>(null)
@@ -1309,7 +1313,12 @@ export default function DesignEditor(props: EditorProps) {
     const a = f.design.artboards[0]
     if (!fonts || !a) throw new Error('There is nothing to draw a thumbnail with yet.')
     const size = thumbnailSize(a.width, a.height)
-    return rasterize(designToSvg(f.design, a.id, { fonts, assets: f.assets, mode: 'raster', size }), size.width, size.height)
+    // from the canvas's own layer drawings (what changed since it drew is all that's drawn now), unless that holds
+    // pictures: the canvas names them by blob URLs, which the window that draws thumbnails can't load
+    let svg = designToSvg(f.design, a.id, { ...draw, fonts, assets: f.assets, mode: 'raster', size })
+    if (svg.includes('blob:')) svg = designToSvg(f.design, a.id, { fonts, assets: f.assets, mode: 'raster', size })
+    // drawn in the hidden window, so a design that takes long to draw never holds up this one
+    return api.designRaster(svg, size.width, size.height)
   }
   /**
    * Each artboard on its own page, drawn as the canvas draws it and scaled to fit (File > Print). It waits for the
@@ -1461,13 +1470,26 @@ export default function DesignEditor(props: EditorProps) {
       else void enqueue(() => fetchKit(true))
     })
     const L = () => live.current
+    const later = (): LaterThumbs<DesignFile> =>
+      (laterThumbs.current ??= new LaterThumbs<DesignFile>(
+        run => requestIdleCallback(run, { timeout: 2000 }),
+        f => drawThumbnail(f),
+        (f, png, mtime) => {
+          if (gone) return
+          thumbs.current.drawn(f.design, png)
+          if (mtime !== undefined) void api.designThumbCache(propsRef.current.path, png, { mtime }).catch(() => {})
+        }
+      ))
     const handle: EditorHandle = {
       language: 'design',
       // Only the assets the file on disk doesn't hold yet go along: the worker copies the rest from the file. The first
       // artboard is drawn as a new thumbnail when the file's is out of date.
       getPayload: async (): Promise<FilePayload> => {
-        const { file: f, shows } = await thumbs.current.prepare(fileRef.current, drawThumbnail)
-        return thumbs.current.handOut(saves.current.partial(f), shows)
+        const file = fileRef.current
+        const { file: f, shows, stale } = await thumbs.current.prepare(file, 'later')
+        const p = thumbs.current.handOut(saves.current.partial(f), shows)
+        if (stale) staleSaves.current.set(p, file)
+        return p
       },
       // Everything: for a copy somewhere else (save as, a version kept before a restore, gdocs look), and for a save
       // again when a partial one failed (the file was replaced from outside). It never draws a thumbnail.
@@ -1475,9 +1497,12 @@ export default function DesignEditor(props: EditorProps) {
         const { file: f, shows } = await thumbs.current.prepare(fileRef.current, null)
         return thumbs.current.handOut(saves.current.full(f), shows)
       },
-      saved: p => {
+      saved: (p, mtime) => {
         saves.current.saved(p)
         thumbs.current.saved(p)
+        // written without a thumbnail that shows it: one is drawn now, kept for the Home card and the next save
+        const file = staleSaves.current.get(p)
+        if (file) later().ask(file, mtime)
       },
       getPrintHtml: () => L().printHtml(),
       textAsOutlines: () => fileRef.current.design.textAsOutlines === true,
@@ -1529,12 +1554,17 @@ export default function DesignEditor(props: EditorProps) {
       // in the home folder. Opening never writes the design file or adds a version.
       const opened = loaded?.file
       if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
-      // kept only while the file is still the one it was drawn from (loaded.opened)
-      return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
+      // kept only while the file is still the one it was drawn from (loaded.opened); one drawn after its last save in
+      // the app (the save went out stale) is kept already
+      return api.designThumbnail(propsRef.current.path).then(kept => {
+        if (kept || gone) return
+        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
+      })
     }).catch(() => {})
     return () => {
       gone = true
       kitReady.current = false
+      laterThumbs.current?.stop()
       stopKit()
       props.setHandle(null)
     }

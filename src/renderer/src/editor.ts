@@ -27,9 +27,9 @@ export interface EditorHandle {
   peekPayload?(): FilePayload | Promise<FilePayload>
   /**
    * A payload getPayload returned is now on disk (called after the save succeeded). A design's save sends only the
-   * assets the file doesn't hold yet, so it needs to know which saves landed.
+   * assets the file doesn't hold yet, so it needs to know which saves landed. `mtime`: the file's modification time now.
    */
-  saved?(payload: FilePayload): void
+  saved?(payload: FilePayload, mtime?: number): void
   /**
    * An agent op on the live editor (routed here from the CLI when the file is open). Implement 'read', 'write',
    * 'info' and the kind's ops (src/shared/ops.md). Edits must go through the editor so they are undoable and visible,
