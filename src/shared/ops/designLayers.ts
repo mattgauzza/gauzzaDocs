@@ -396,8 +396,15 @@ function styleRef(doc: DesignDoc, name: string, key: string, explicitKit = false
   )
 }
 
-/** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. */
-export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
+export const ALONG_ONLY_STROKES = 'Along-stroke color works on the strokes of paths, lines, rectangles and ellipses.'
+
+/** Whether a layer's paint can be an along-stroke paint: only the stroke of a path, line, rectangle or ellipse. */
+export function isAlongTarget(layer: Layer, key: 'fill' | 'stroke'): boolean {
+  return key === 'stroke' && (layer.type === 'path' || layer.type === 'line' || layer.type === 'rect' || layer.type === 'ellipse')
+}
+
+/** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. `allowAlong` lets an along paint through. */
+export function paintOf(doc: DesignDoc, key: string, v: unknown, allowAlong = false): Paint | null {
   const bad = () => new OpError(`${key} must be a color like #rrggbb, style:<name>, none or a paint ({ type: "color", color })`)
   if (v === null || v === 'none') return null
   if (typeof v === 'string') {
@@ -413,7 +420,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
       } catch {
         throw new OpError(`${key}: that JSON doesn't parse.`)
       }
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed, allowAlong)
     }
     throw bad()
   }
@@ -425,7 +432,8 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
     return { type: 'color', color: c }
   }
   if (p.type === 'style') return styleRef(doc, typeof p.ref === 'string' ? p.ref : '', key)
-  if (p.type === 'linear' || p.type === 'radial') {
+  if (p.type === 'along' && !allowAlong) throw new OpError(ALONG_ONLY_STROKES)
+  if (p.type === 'linear' || p.type === 'radial' || p.type === 'along') {
     if (!Array.isArray(p.stops) || p.stops.length < 2) throw new OpError(`${key}: a gradient needs at least two stops`)
     if (p.stops.length > MAX_STOPS) throw new OpError(TOO_LONG.stops)
     const n = p.stops.length
@@ -435,6 +443,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
       if (!color) throw new OpError(`${key}: stop ${i + 1} needs a color like #rrggbb`)
       return { offset: number(`${key} stop ${i + 1} offset`, o.offset ?? i / (n - 1), 0, 1), color }
     })
+    if (p.type === 'along') return { type: 'along', stops }
     const out: Paint = { type: p.type, stops }
     if (p.angle !== undefined) out.angle = within(`${key} angle`, p.angle, MAX_COORD)
     return out
@@ -597,7 +606,7 @@ export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Ov
       out.d = v.trim()
     } else if (k === 'text') out.text = text('text', v)
     else if (k === 'fill' || k === 'stroke') {
-      const p = paintOf(doc, k, v)
+      const p = paintOf(doc, k, v, k === 'stroke' && !!part && isAlongTarget(part, 'stroke'))
       if (p) out[k] = p
       else delete out[k]
     } else if (k === 'visible') out.visible = bool('visible', v)
@@ -684,12 +693,18 @@ export function styleKeysFor(type: string): string[] {
   return STYLE_KEYS.filter(k => takes.has(k) && (PAINTED.has(type) || !PAINT_STYLE.has(k)))
 }
 
+/** Whether a pasted value is an along-stroke paint. */
+export function isAlongPaint(v: unknown): boolean {
+  return !!v && typeof v === 'object' && (v as { type?: unknown }).type === 'along'
+}
+
 /**
  * Whether a layer takes a pasted style's `value` for `key` (R21): an arrow is for lines and open paths, so a closed
  * path takes only none (which clears one it has), and a connector has no start. Every other key goes to any layer that
  * has it. Pasting decides this per layer, so the value rules live here and nowhere else.
  */
 export function styleTakes(l: Layer, key: string, value: unknown): boolean {
+  if ((key === 'fill' || key === 'stroke') && isAlongPaint(value) && !isAlongTarget(l, key)) return false
   // an open path has no inside or outside for a border to sit on
   if (key === 'strokeAlign') return !(l.type === 'path' && !closedPath(l.d) && value !== 'center')
   if (key !== 'arrow') return true
@@ -846,7 +861,7 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         break
       case 'fill':
       case 'stroke':
-        L[key] = paintOf(doc, key, v)
+        L[key] = paintOf(doc, key, v, isAlongTarget(l, key))
         // a run's own color draws over the layer's fill, so a new fill on text takes their place
         if (key === 'fill') runs(r => delete r.color)
         break

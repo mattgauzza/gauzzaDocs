@@ -6,6 +6,8 @@ export type Paint =
   // saving writes `unknown` in its place. Reading sets it; a new paint never has it.
   | { type: 'color'; color: string; unknown?: object }
   | { type: 'linear' | 'radial'; stops: { offset: number; color: string }[]; angle?: number }
+  // color that changes along a stroke, from its start (offset 0) to its end (offset 1); only strokes take it
+  | { type: 'along'; stops: { offset: number; color: string }[] }
   | { type: 'style'; ref: string } // a named color in styles, or kit/<name> (release 2)
 export type BlendMode =
   | 'normal' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn'

@@ -10,7 +10,7 @@ import { applyDesignOp } from '../src/shared/ops/design'
 const NOTE = "This design uses brushes or paints from a newer gauzzaDocs. They're drawn simply here and kept when you save."
 const fonts = {} as RenderOptions['fonts']
 
-const alongPaint = { type: 'along', stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#445566' }], spin: { turns: 3 } }
+const alongPaint = { type: 'swirl', stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#445566' }], spin: { turns: 3 } }
 const futureBrush = { id: 'future', name: 'Future', kind: 'hologram', depth: { layers: [1, 2, 3] } }
 
 function raw(stroke: unknown, extra: Record<string, unknown> = {}) {
@@ -153,7 +153,7 @@ test('an asset path in a newer paint with no asset in the file does not stop sav
 })
 
 test('a known color paint read with an unknown field does not keep it as a newer paint', async () => {
-  const input = raw({ type: 'color', color: '#123456', unknown: { type: 'along', stops: [] } })
+  const input = raw({ type: 'color', color: '#123456', unknown: { type: 'swirl', stops: [] } })
   const file = await readDesignZip(await zipOf(input))
   const stroke = (file.design.artboards[0].layers[0] as { stroke: Record<string, unknown> }).stroke
   assert.equal(stroke.unknown, undefined)

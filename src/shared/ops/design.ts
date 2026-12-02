@@ -31,7 +31,7 @@ import { kitOp } from './designKit'
 import {
   imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   assertOwnKitName, bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
-  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
+  STYLE_KEYS, isAlongTarget, isAlongPaint, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { keepAssets, keepUnchanged } from './keepUnchanged'
@@ -737,6 +737,12 @@ function layerLine(d: DesignRead, l: Layer): string {
     if (keys) flags.push(counted(keys, 'keyframe'))
     if (text) flags.push(`text ${text.effect}${text.effect === 'word-swap' ? '' : ` by ${text.by}`}`)
   }
+  const along = l.type !== 'text' && 'stroke' in l ? l.stroke : null
+  if (along && along.type === 'along') {
+    const first = along.stops[0]?.color
+    const last = along.stops[along.stops.length - 1]?.color
+    flags.push(`stroke ${first} to ${last} along it${along.stops.length > 2 ? `, ${along.stops.length} colors` : ''}`)
+  }
   if (!l.visible) flags.push('hidden')
   if (l.locked) flags.push('locked')
   return flags.length ? `${line}  ${flags.join(', ')}` : line
@@ -1374,7 +1380,10 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   const onto = writes.map(w => w.l)
   refit(board, new Set(onto.map(l => l.id)))
   d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
-  return { ids: onto.map(l => l.id) }
+  // a layer that can't take an along-stroke color keeps its own stroke, and says so
+  const left = isAlongPaint(style.stroke) ? others.filter(l => !isAlongTarget(l, 'stroke') && styleKeysFor(l.type).includes('stroke')) : []
+  const note = left.map(l => `${shortName(l.name) || l.id} can't take an along-stroke color, so its stroke was left as it was.`).join(' ')
+  return note ? { ids: onto.map(l => l.id), note } : { ids: onto.map(l => l.id) }
 }
 
 /**

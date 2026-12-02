@@ -1210,7 +1210,7 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     return out as unknown as Paint
   }
   if (v.type === 'style') return typeof v.ref === 'string' && v.ref.length <= MAX_NAME ? ({ ...kept(v, 'stylePaint', r), type: 'style', ref: v.ref } as Paint) : undefined
-  if (v.type !== 'linear' && v.type !== 'radial') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
+  if (v.type !== 'linear' && v.type !== 'radial' && v.type !== 'along') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
   const raw = Array.isArray(v.stops) ? v.stops : []
   const stops: Obj[] = []
   for (const s of raw) {
@@ -1230,7 +1230,7 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     return { type: 'color', color: (stops[0]?.color as string | undefined) ?? '#000000' }
   }
   const out: Obj = { ...kept(v, 'gradient', r), type: v.type, stops }
-  if (out.angle !== undefined) {
+  if (v.type !== 'along' && out.angle !== undefined) {
     const a = r.number(out.angle, 'a gradient angle')
     if (a === undefined || !Number.isFinite(a)) delete out.angle
     else out.angle = clamp(a, -MAX_COORD, MAX_COORD)

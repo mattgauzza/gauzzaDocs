@@ -505,7 +505,7 @@ function color(c: unknown): { hex: string; alpha: number } {
   return { hex: '#' + h.slice(0, 6), alpha: h.length === 8 ? parseInt(h.slice(6), 16) / 255 : 1 }
 }
 
-/** A paint as one color: a style through design.styles.colors (unknown is black), a gradient by its first stop. */
+/** A paint as one color: a style through design.styles.colors (unknown is black), a gradient or along-stroke paint by its first stop. */
 function solid(ctx: Ctx, p: Paint): { hex: string; alpha: number } {
   if (p.type === 'color') return color(p.color)
   if (p.type === 'style') return color((Array.isArray(ctx.design.styles?.colors) ? ctx.design.styles.colors : []).find(c => c?.name === p.ref)?.color)
@@ -520,7 +520,7 @@ function paintAttr(ctx: Ctx, p: Paint | null | undefined, attr: 'fill' | 'stroke
   return ` ${attr}="${c.hex}"` + (c.alpha < 1 ? ` ${attr}-opacity="${n(c.alpha, 3)}"` : '')
 }
 
-function gradient(ctx: Ctx, p: Extract<Paint, { stops: unknown }>, key: string, b: Box): string {
+function gradient(ctx: Ctx, p: Extract<Paint, { type: 'linear' | 'radial' }>, key: string, b: Box): string {
   // the stops as written: at most 256, each a color at an offset (anything else in the paint can't change the output)
   const stops = (Array.isArray(p.stops) ? p.stops.slice(0, MAX_STOPS) : [])
     .map(s => {
