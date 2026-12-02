@@ -30,6 +30,32 @@ export const BUILTIN_BRUSHES: BrushDef[] = [
   { id: 'soft-edge', name: 'Soft edge', kind: 'soft-edge', pressure: true }
 ]
 
+/**
+ * Fields only some kinds take, with what checkBrush says when another kind has one. Ops and brush imports refuse a
+ * misplaced one; a file's reader keeps it as an unknown field instead (a newer release may write it on that kind), and
+ * drawing ignores it. A later field of this sort is listed here too.
+ */
+export const KIND_FIELDS: Record<'bristle', { kinds: readonly BrushDef['kind'][]; refusal: string }> = {
+  bristle: { kinds: ['bristle-curve'], refusal: 'Bristle settings work only on a bristle-curve brush.' }
+}
+
+/** The fields of a brush that its kind doesn't take (KIND_FIELDS). */
+export function misplacedFields(v: unknown): string[] {
+  if (!object(v)) return []
+  return Object.entries(KIND_FIELDS)
+    .filter(([key, { kinds }]) => v[key] !== undefined && !(kinds as readonly unknown[]).includes(v.kind))
+    .map(([key]) => key)
+}
+
+/** A copy of a brush without the fields its kind doesn't take, or the brush itself when it has none. */
+export function withoutMisplaced<T>(v: T): T {
+  const misplaced = misplacedFields(v)
+  if (!misplaced.length) return v
+  const copy = { ...(v as Record<string, unknown>) }
+  for (const key of misplaced) delete copy[key]
+  return copy as T
+}
+
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const inRange = (v: unknown, min: number, max: number): v is number => finite(v) && v >= min && v <= max
@@ -100,7 +126,7 @@ export function checkBrush(v: unknown): BrushDef | string {
     brush.art ??= base
   }
   if (bristle !== undefined) {
-    if (kind !== 'bristle-curve') return 'Bristle settings work only on a bristle-curve brush.'
+    if (!KIND_FIELDS.bristle.kinds.includes(kind)) return KIND_FIELDS.bristle.refusal
     if (!object(bristle)) return 'Bristle settings must be an object of density, length, coverage and edge.'
     const settings: NonNullable<BrushDef['bristle']> = {}
     for (const [key, [min, max]] of Object.entries(BRISTLE_RANGES) as [keyof typeof BRISTLE_RANGES, [number, number]][]) {
@@ -119,7 +145,7 @@ export function checkBrush(v: unknown): BrushDef | string {
 }
 
 export function sameBrush(a: BrushDef, b: BrushDef): boolean {
-  return JSON.stringify(checkBrush(a)) === JSON.stringify(checkBrush(b))
+  return JSON.stringify(checkBrush(withoutMisplaced(a))) === JSON.stringify(checkBrush(withoutMisplaced(b)))
 }
 
 /** The wording for a brush note when the caller refuses the whole input: a skipped brush "has a problem". */

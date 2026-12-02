@@ -1,4 +1,4 @@
-import { BUILTIN_BRUSHES, checkBrush, sameBrush } from '../design/brushes'
+import { BUILTIN_BRUSHES, checkBrush, sameBrush, withoutMisplaced } from '../design/brushes'
 import { bristleSettings, type BristleSettings } from '../design/bristleMarks'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
@@ -1851,7 +1851,7 @@ function brushOp(d: Draft, op: AgentOp): unknown {
     if (brush.unknownKind) throw new OpError(`Brush "${id}" needs a newer gauzzaDocs.`)
     const stock = BUILTIN_BRUSHES.find(b => b.id === id)
     if (stock && sameBrush(stock, brush)) throw new OpError('Built-in brushes keep their names.')
-    const def = checkBrush({ ...brush, name: op.name })
+    const def = checkBrush({ ...withoutMisplaced(brush), name: op.name })
     if (typeof def === 'string') throw new OpError(def)
     if (def.name !== brush.name) {
       d.changes.push({ verb: `renamed brush ${named(brush.name)}`, names: [] })

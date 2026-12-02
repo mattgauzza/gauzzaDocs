@@ -196,11 +196,11 @@ test('bristle settings out of range or on another kind are refused, naming the f
 test('a 300 px stroke 24 px wide stays under 20 KB of SVG', () => {
   const d = 'M0 0C60 -40 120 40 180 0S250 -20 270 0'
   assert.ok(alongLength(d) > 285 && alongLength(d) < 315, String(alongLength(d)))
-  for (const bristle of [undefined, { density: 2 }, { length: 0, coverage: 0, edge: 1 }]) {
-    const svg = svgOf(designOf([pathLayer('s', d)], [{ ...curve, bristle }]))
-    assert.ok(svg.length < 20_000, `${JSON.stringify(bristle)}: ${svg.length} characters`)
-    assert.equal(marksOf(svg).length, 1)
-  }
+  // The 20 KB budget is for the default settings (the ruling on the brief). Extreme settings, such as density 2 with
+  // dry marks, are bounded by MAX_MARK_POINTS instead (see the budget tests below).
+  const svg = svgOf(designOf([pathLayer('s', d)]))
+  assert.ok(svg.length < 20_000, `${svg.length} characters`)
+  assert.equal(marksOf(svg).length, 1)
 })
 
 test('a huge stroke falls back to a plain stroke without hanging', () => {
@@ -314,4 +314,111 @@ test('an along bristle-curve stroke draws its marks once per piece', () => {
   const ys = [...slab.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map(m => Number(m[2]))
   assert.ok(Math.max(...ys.map(y => Math.abs(y - 20))) >= bristleReach(curve, 24, undefined) - 1e-6)
   assert.ok(bristleReach(curve, 24, undefined) >= 12 + 0.3 * 0.12 * 24)
+})
+
+// ---------- fix round 1 ----------
+
+/** Every point a bristle ink writes: the core's and the marks'. */
+const pointCount = (i: { core?: string; marks: { d: string }[] }): number =>
+  [i.core ?? '', ...i.marks.map(m => m.d)].reduce((n, d) => n + d.replace(/[MLZ]/g, ' ').trim().split(/\s+/).filter(Boolean).length / 2, 0)
+
+test('a stroke whose marks would pass MAX_MARK_POINTS falls back to the plain stroke', () => {
+  const dry = { density: 2, length: 0, coverage: 0 }
+  for (const [size, bristle] of [[24, dry], [0.5, { length: 0, coverage: 0 }]] as const) {
+    const brush = { ...curve, bristle }
+    const started = performance.now()
+    assert.equal(bristleMarks('M0 0H20000', brush, size, undefined, 'k'), null, `${size} px`)
+    const svg = svgOf(designOf([pathLayer('long', 'M0 0H20000', { strokeWidth: size })], [brush]))
+    assert.ok(performance.now() - started < 3000, `${size} px took ${performance.now() - started} ms`)
+    assert.ok(svg.length < 5_000, `${size} px: ${svg.length} characters`)
+    assert.match(svg, new RegExp(`<path d="M0 0H20000"[^>]*fill="none" stroke="#000000" stroke-width="${size}" stroke-linecap="round"`))
+  }
+  // a stroke that fits writes no more than the budget, counted exactly
+  const fits = ink('M0 0H3000', { ...curve, bristle: dry }, 24)
+  assert.ok(pointCount(fits) <= MAX_MARK_POINTS)
+})
+
+test('short runs on a long stroke are their own length, and no mark is written twice', () => {
+  const line = 'M0 0H2000'
+  const runs = polylines(ink(line, def({ length: 0, edge: 0, coverage: 1 })).marks[0].d).map(runLength)
+  // about half the 24 px width (as on a 600 px stroke), not a whole 5 px sample step or more
+  assert.ok(mean(runs) > 6 && mean(runs) < 18, `mean run ${mean(runs)}`)
+  assert.ok(Math.min(...runs) < 5, `shortest run ${Math.min(...runs)}`)
+  for (const bristle of [{ length: 0, edge: 0, coverage: 1 }, { length: 0, coverage: 0, density: 2 }, {}]) {
+    for (const d of [line, 'M0 0H8000', CIRCLE]) {
+      const marks = ink(d, def(bristle)).marks[0].d.split('M').filter(Boolean)
+      assert.equal(new Set(marks).size, marks.length, `${JSON.stringify(bristle)} on ${d.slice(0, 12)}`)
+    }
+  }
+})
+
+test('marks stay inside the body: every mark is within half the width of the centerline', () => {
+  /** each mark point's distance from the line y = 0 plus half a mark, against the half width there (pressure along x) */
+  const inside = (brush: BrushDef, size: number, length: number, pressure?: number[]) => {
+    const i = ink(`M0 0H${length}`, brush, size, pressure)
+    let checked = 0
+    for (const [x, y] of polylines(i.marks[0].d).flat()) {
+      let p = 1
+      if (pressure && brush.pressure) {
+        const at = (x / length) * (pressure.length - 1)
+        const k = Math.min(pressure.length - 2, Math.floor(at))
+        p = pressure[k] + (pressure[k + 1] - pressure[k]) * (at - k)
+      }
+      // (0.01 for the two decimals points are written with)
+      assert.ok(Math.abs(y) + i.markWidth / 2 <= (p * size) / 2 + 0.01, `${JSON.stringify(brush.bristle)} at ${x}: ${Math.abs(y) + i.markWidth / 2} past ${(p * size) / 2}`)
+      checked++
+    }
+    assert.ok(checked > 50)
+  }
+  inside(curve, 24, 400)
+  inside(def({ edge: 1 }), 400, 3000)
+  inside(def({ edge: 1, length: 1 }), 24, 400)
+  inside(def({ edge: 1 }, { pressure: true }), 24, 400, [1, 1, 0.3, 0.6])
+  inside(def({}, { pressure: true }), 40, 1000, [1, 0.5, 0.2, 1])
+})
+
+test('Review Focus 2: a 20,000 px stroke, a 400 px wide one and 256 pressure samples finish quickly within budget', () => {
+  const pressure = Array.from({ length: 256 }, (_, i) => 0.2 + 0.8 * Math.abs(Math.sin(i / 7)))
+  const wave = 'M0 0' + 'C100 -150 200 150 300 0'.repeat(4)
+  const cases: [string, BrushDef, number, number[] | undefined][] = [
+    ['20,000 px long', curve, 24, undefined],
+    ['20,000 px long, dry and dense', def({ density: 2, length: 0, coverage: 0 }), 24, undefined],
+    ['400 px wide', curve, 400, undefined],
+    ['400 px wide, edge 1', def({ edge: 1, length: 0 }), 400, undefined],
+    ['256 pressure samples', curve, 24, pressure],
+    ['256 pressure samples, 20,000 px', def({ density: 2, length: 0, coverage: 0 }, { pressure: true }), 24, pressure]
+  ]
+  for (const [name, brush, size, p] of cases) {
+    const d = name.includes('20,000') ? 'M0 0H20000' : wave
+    const started = performance.now()
+    const result = bristleMarks(d, brush, size, p, 'k')
+    const ms = performance.now() - started
+    assert.ok(ms < 1500, `${name}: ${ms} ms`)
+    if (result) assert.ok(pointCount(result) <= MAX_MARK_POINTS, `${name}: ${pointCount(result)} points`)
+    // the renderer draws either the marks or the plain stroke, never more than the budget's worth
+    const svg = svgOf(designOf([pathLayer('f', d, { strokeWidth: size, pressure: p, brush: brush.id })], [brush]))
+    assert.ok(svg.length < 2_000_000, `${name}: ${svg.length} characters`)
+  }
+})
+
+test('a brush of another kind carrying bristle settings in a file keeps them as an unknown field', async () => {
+  const taper = { id: 'ink', name: 'Ink', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 }, bristle: { density: 1, future: true } }
+  const raw = JSON.parse(JSON.stringify(designOf([pathLayer('t', 'M0 0C40 -40 80 40 120 0', { brush: 'ink' })], [])))
+  raw.brushes = [taper]
+  const notes: string[] = []
+  const read = validateDesign(raw, notes)
+  assert.deepEqual(read.brushes, [taper])
+  assert.deepEqual(notes, [])
+  // drawn as the taper it is, ignoring the settings
+  const { bristle: _, ...plain } = taper
+  assert.equal(svgOf(read), svgOf(validateDesign({ ...raw, brushes: [plain] })))
+  // and kept when saved and read again
+  assert.deepEqual(validateDesign(JSON.parse(JSON.stringify(read))).brushes, [taper])
+  // ops still work on it: it can be renamed, keeping the field
+  const file = { design: read, assets: {} }
+  const renamed = await applyDesignOp(file, { op: 'brush', action: 'rename', id: 'ink', name: 'Ink 2' }, {})
+  assert.deepEqual(renamed.file!.design.brushes, [{ ...taper, name: 'Ink 2' }])
+  // but an op can't put settings on the wrong kind
+  await assert.rejects(applyDesignOp(file, { op: 'brush', action: 'add', def: { ...taper, id: 'other' } }, {}), /Bristle settings work only on a bristle-curve brush/)
+  assert.equal(checkBrush(taper), 'Bristle settings work only on a bristle-curve brush.')
 })

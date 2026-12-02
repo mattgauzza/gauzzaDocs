@@ -1,4 +1,4 @@
-import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
+import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure, misplacedFields, withoutMisplaced } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
@@ -1787,7 +1787,9 @@ function readBrushes(design: Obj, r: Reader): void {
   const seen = new Set<string>()
   const brushes: Obj[] = []
   for (const raw of design.brushes.slice(0, MAX_BRUSHES)) {
-    const brush = checkBrush(raw)
+    // a field this brush's kind doesn't take is read as an unknown field, not a reason to drop the brush
+    const misplaced = misplacedFields(raw)
+    const brush = checkBrush(withoutMisplaced(raw))
     if (typeof brush === 'string' && newerBrush(raw)) {
       const id = raw.id as string
       if (seen.has(id)) {
@@ -1813,6 +1815,7 @@ function readBrushes(design: Obj, r: Reader): void {
     seen.add(brush.id)
     const out = kept(raw, 'brush', r)
     delete out.unknownKind // only reading sets it
+    for (const key of misplaced) if (!r.knownOnly && !r.keepUnknown(raw[key], key.length + 4)) delete out[key]
     for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt'], ['bristle', 'brushBristle']] as const) {
       if (brush[key]) out[key] = kept(raw[key], kind, r)
     }

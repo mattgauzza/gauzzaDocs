@@ -104,11 +104,22 @@ function simplify(xs: number[], ys: number[], tolerance: number): number[] {
   return out
 }
 
-/** A polyline as path data: M, then one L with every later point. */
-function polyline(xs: number[], ys: number[], closed = false): string {
+/**
+ * A polyline as path data: M, then one L with every later point, each point counted against the budget. Empty when
+ * every point is the same once written (it would draw a dot, or nothing).
+ */
+function polyline(xs: number[], ys: number[], budget: Budget, closed = false): string {
   const kept = simplify(xs, ys, TOLERANCE)
-  let d = 'M' + num(xs[kept[0]]) + ' ' + num(ys[kept[0]]) + 'L'
-  for (let k = 1; k < kept.length; k++) d += (k > 1 ? ' ' : '') + num(xs[kept[k]]) + ' ' + num(ys[kept[k]])
+  spend(budget, kept.length)
+  const first = num(xs[kept[0]]) + ' ' + num(ys[kept[0]])
+  let d = 'M' + first + 'L'
+  let moved = false
+  for (let k = 1; k < kept.length; k++) {
+    const at = num(xs[kept[k]]) + ' ' + num(ys[kept[k]])
+    if (at !== first) moved = true
+    d += (k > 1 ? ' ' : '') + at
+  }
+  if (!moved) return ''
   return closed ? d + 'Z' : d
 }
 
@@ -143,8 +154,8 @@ export function bristleMarks(d: string, def: BrushDef, size: number, pressure: n
       })
       if (measure) {
         measured.push({ measure, closed: subpath.some(s => s.c === 'Z') })
-        // every subpath takes at least two samples for each mark and each side of the core
-        if (measured.length * 2 * (count + 2) > MAX_MARK_POINTS) throw new TooBig()
+        // every subpath looks at two samples at least for each mark and each side of the core
+        if (measured.length * 2 * (count + 2) > MAX_MARK_WORK) throw new TooBig()
       }
     }
     for (const seg of parsePath(d)) {
@@ -164,8 +175,6 @@ export function bristleMarks(d: string, def: BrushDef, size: number, pressure: n
 
   // one shared sampling of the centerline
   const step = Math.max(MIN_STEP, total / MAX_SAMPLES)
-  const sampleCount = measured.reduce((sum, m) => sum + Math.max(1, Math.ceil(m.measure.length / step)) + 1, 0)
-  if (sampleCount * (count + 2) > MAX_MARK_POINTS) return null
   const pressureAt = (s: number): number => {
     if (!samples.length) return 1
     const at = Math.min(samples.length - 1, Math.max(0, (s / total) * (samples.length - 1)))
@@ -198,114 +207,153 @@ export function bristleMarks(d: string, def: BrushDef, size: number, pressure: n
   const half = size / 2
   /** how far a mark's center sits from the centerline at offset 1 */
   const across = Math.max(0, half - markWidth / 2)
+  // the points actually written, against MAX_MARK_POINTS, and the steps taken, so a stroke past it stops early
+  const budget: Budget = { points: 0, work: 0 }
 
-  // the core: under the marks, as wide as coverage says (90% of the width at 1), scaled by pressure
-  let core: string | undefined
-  if (settings.coverage > 0) {
-    const coreHalf = (settings.coverage * CORE * size) / 2
-    const parts: string[] = []
-    for (const r of runs) {
-      if (!r.p.some(p => p > 0)) continue
-      const lx: number[] = []
-      const ly: number[] = []
-      const rx: number[] = []
-      const ry: number[] = []
-      for (let k = 0; k < r.x.length; k++) {
-        const w = coreHalf * r.p[k]
-        lx.push(r.x[k] + r.nx[k] * w)
-        ly.push(r.y[k] + r.ny[k] * w)
-        rx.push(r.x[k] - r.nx[k] * w)
-        ry.push(r.y[k] - r.ny[k] * w)
+  try {
+    // the core: under the marks, as wide as coverage says (90% of the width at 1), scaled by pressure
+    let core: string | undefined
+    if (settings.coverage > 0) {
+      const coreHalf = (settings.coverage * CORE * size) / 2
+      const parts: string[] = []
+      for (const r of runs) {
+        if (!r.p.some(p => p > 0)) continue
+        const lx: number[] = []
+        const ly: number[] = []
+        const rx: number[] = []
+        const ry: number[] = []
+        for (let k = 0; k < r.x.length; k++) {
+          const w = coreHalf * r.p[k]
+          lx.push(r.x[k] + r.nx[k] * w)
+          ly.push(r.y[k] + r.ny[k] * w)
+          rx.push(r.x[k] - r.nx[k] * w)
+          ry.push(r.y[k] - r.ny[k] * w)
+        }
+        rx.reverse()
+        ry.reverse()
+        if (r.closed) {
+          // a ring: one side forward, the other back, so nonzero fill leaves the middle open
+          parts.push(polyline(lx, ly, budget, true), polyline(rx, ry, budget, true))
+        } else {
+          parts.push(polyline([...lx, ...rx], [...ly, ...ry], budget, true))
+        }
       }
-      rx.reverse()
-      ry.reverse()
-      if (r.closed) {
-        // a ring: one side forward, the other back, so nonzero fill leaves the middle open
-        parts.push(polyline(lx, ly, true), polyline(rx, ry, true))
-      } else {
-        parts.push(polyline([...lx, ...rx], [...ly, ...ry], true))
+      if (parts.some(Boolean)) core = parts.join('')
+    }
+
+    // the marks
+    const lengthWeight = settings.length
+    const breakScale = mix(0.5, 1, settings.coverage)
+    const gapScale = mix(0.8, 0.4, settings.coverage)
+    const written = new Set<string>()
+    let out = ''
+    for (let i = 0; i < count; i++) {
+      const spacing = 2 / (count - 1)
+      const offset = Math.max(-1, Math.min(1, -1 + i * spacing + (rand() - 0.5) * spacing * 0.5))
+      const outer = Math.max(0, (Math.abs(offset) - 0.4) / 0.6) ** 2 * settings.edge
+      const mark: Mark = {
+        offset, across, half, markWidth, wander: outer * WANDER * size,
+        wave1: Math.max(6, size * mix(1.5, 5, rand())), wave2: Math.max(6, size * mix(0.8, 2.5, rand())),
+        phase1: rand() * 2 * Math.PI, phase2: rand() * 2 * Math.PI
+      }
+      for (const r of runs) {
+        const T = r.length
+        // outer marks start late and end early (a closed subpath has no ends)
+        const reachEnd = r.closed ? 0 : Math.min(0.3 * T, 4 * size)
+        const from = outer * mix(0.3, 1, rand()) * reachEnd
+        const to = T - outer * mix(0.3, 1, rand()) * reachEnd
+        // runs and gaps: about half the width long at length 0, the whole stroke at 1
+        const base = Math.max(T, half)
+        const runMean = lengthWeight >= 1 ? Infinity : half * (base / half) ** lengthWeight * breakScale
+        let s = from
+        let first = true
+        while (s < to) {
+          spend(budget, 0, 1)
+          const runLength = runMean === Infinity ? Infinity : runMean * (first ? rand() + 0.25 : 0.5 + rand())
+          first = false
+          const end = Math.min(to, s + runLength)
+          for (const line of markLines(r, s, end, mark, budget)) {
+            // (two runs too short to tell apart once written are one mark)
+            if (written.has(line)) continue
+            written.add(line)
+            out += line
+          }
+          if (end >= to) break
+          s = end + size * (0.15 + 0.5 * rand()) * gapScale
+        }
       }
     }
-    if (parts.length) core = parts.join('')
+    const marks: BristleInk['marks'] = out ? [{ d: out, tone: 'body' }] : []
+    if (!core && !marks.length) return empty
+    return core ? { core, marks, markWidth } : { marks, markWidth }
+  } catch (error) {
+    if (error instanceof TooBig) return null
+    throw error
   }
+}
 
-  // the marks
-  const lengthWeight = settings.length
-  const breakScale = mix(0.5, 1, settings.coverage)
-  const gapScale = mix(0.8, 0.4, settings.coverage)
-  let out = ''
-  for (let i = 0; i < count; i++) {
-    const spacing = 2 / (count - 1)
-    const offset = Math.max(-1, Math.min(1, -1 + i * spacing + (rand() - 0.5) * spacing * 0.5))
-    const outer = Math.max(0, (Math.abs(offset) - 0.4) / 0.6) ** 2 * settings.edge
-    const wander = outer * WANDER * size
-    const wave1 = Math.max(6, size * mix(1.5, 5, rand()))
-    const wave2 = Math.max(6, size * mix(0.8, 2.5, rand()))
-    const phase1 = rand() * 2 * Math.PI
-    const phase2 = rand() * 2 * Math.PI
-    for (const r of runs) {
-      const T = r.length
-      // outer marks start late and end early (a closed subpath has no ends)
-      const reachEnd = r.closed ? 0 : Math.min(0.3 * T, 4 * size)
-      const from = outer * mix(0.3, 1, rand()) * reachEnd
-      const to = T - outer * mix(0.3, 1, rand()) * reachEnd
-      // runs and gaps: about half the width long at length 0, the whole stroke at 1
-      const base = Math.max(T, half)
-      const runMean = lengthWeight >= 1 ? Infinity : half * (base / half) ** lengthWeight * breakScale
-      let s = from
-      let first = true
-      while (s < to) {
-        const runLength = runMean === Infinity ? Infinity : runMean * (first ? rand() + 0.25 : 0.5 + rand())
-        first = false
-        const end = Math.min(to, s + runLength)
-        out += markPath(r, s, end, offset, across, wander, wave1, wave2, phase1, phase2)
-        if (end >= to) break
-        s = end + size * (0.15 + 0.5 * rand()) * gapScale
-      }
-    }
-  }
-  const marks: BristleInk['marks'] = out ? [{ d: out, tone: 'body' }] : []
-  if (!core && !marks.length) return empty
-  return core ? { core, marks, markWidth } : { marks, markWidth }
+/** Points written so far, and steps taken (a run, or a point looked at). */
+interface Budget { points: number; work: number }
+/** Most steps one stroke may take, written or not, before it's too big to draw as marks. */
+const MAX_MARK_WORK = 8 * MAX_MARK_POINTS
+
+function spend(budget: Budget, points: number, work = points): void {
+  budget.points += points
+  budget.work += work
+  if (budget.points > MAX_MARK_POINTS || budget.work > MAX_MARK_WORK) throw new TooBig()
+}
+
+/** One mark's place across the stroke, and how it wanders. */
+interface Mark {
+  offset: number; across: number; half: number; markWidth: number; wander: number
+  wave1: number; wave2: number; phase1: number; phase2: number
 }
 
 /**
- * One mark's run from `from` to `to` along a subpath, as polylines through the shared samples (at least two, so a run
- * shorter than a step still draws), broken wherever the pressure falls below the mark's offset.
+ * One mark's run from `from` to `to` along a subpath, as polylines: from its own start to its own end (each
+ * interpolated between the shared samples, with the samples between them), broken wherever the pressure falls below
+ * the mark's offset. Every point keeps the mark inside the body there: its center at most the pressure's half width
+ * less half a mark from the centerline.
  */
-function markPath(
-  r: Run, from: number, to: number, offset: number, across: number, wander: number,
-  wave1: number, wave2: number, phase1: number, phase2: number
-): string {
+function markLines(r: Run, from: number, to: number, m: Mark, budget: Budget): string[] {
+  const out: string[] = []
+  if (!(to - from > 1e-6)) return out
   const last = r.s.length - 1
   const ds = r.length / last
-  let a = Math.max(0, Math.ceil(from / ds - 1e-9))
-  let b = Math.min(last, Math.floor(to / ds + 1e-9))
-  if (b <= a) {
-    a = Math.min(Math.max(0, Math.round(from / ds)), last - 1)
-    b = a + 1
-  }
-  let d = ''
   let xs: number[] = []
   let ys: number[] = []
   const flush = () => {
-    if (xs.length >= 2) d += polyline(xs, ys)
+    if (xs.length >= 2) {
+      const line = polyline(xs, ys, budget)
+      if (line) out.push(line)
+    }
     xs = []
     ys = []
   }
-  const need = Math.abs(offset)
-  for (let k = a; k <= b; k++) {
-    const s = r.s[k]
-    const p = r.p[k]
-    if (!(p > 0) || p < need) {
+  const need = Math.abs(m.offset)
+  const point = (s: number) => {
+    spend(budget, 0, 1)
+    const k = Math.min(last - 1, Math.max(0, Math.floor(s / ds)))
+    const t = Math.min(1, Math.max(0, s / ds - k))
+    const p = mix(r.p[k], r.p[k + 1], t)
+    const limit = p * m.half - m.markWidth / 2
+    if (!(p > 0) || p < need || limit < 0) {
       flush()
-      continue
+      return
     }
-    const drift = wander ? wander * (0.6 * Math.sin((2 * Math.PI * s) / wave1 + phase1) + 0.4 * Math.sin((2 * Math.PI * s) / wave2 + phase2)) : 0
-    const lateral = (offset * across + drift) * p
-    xs.push(r.x[k] + r.nx[k] * lateral)
-    ys.push(r.y[k] + r.ny[k] * lateral)
+    let nx = mix(r.nx[k], r.nx[k + 1], t)
+    let ny = mix(r.ny[k], r.ny[k + 1], t)
+    const nl = Math.hypot(nx, ny) || 1
+    nx /= nl
+    ny /= nl
+    const drift = m.wander ? m.wander * (0.6 * Math.sin((2 * Math.PI * s) / m.wave1 + m.phase1) + 0.4 * Math.sin((2 * Math.PI * s) / m.wave2 + m.phase2)) : 0
+    const lateral = Math.max(-limit, Math.min(limit, (m.offset * m.across + drift) * p))
+    xs.push(mix(r.x[k], r.x[k + 1], t) + nx * lateral)
+    ys.push(mix(r.y[k], r.y[k + 1], t) + ny * lateral)
   }
+  point(from)
+  for (let k = Math.floor(from / ds) + 1; k <= last && r.s[k] < to - 1e-9; k++) if (r.s[k] > from + 1e-9) point(r.s[k])
+  point(to)
   flush()
-  return d
+  return out
 }
