@@ -373,7 +373,10 @@ try {
   const mouse = (type, x, y, extra = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, ...extra })
   const dragResults = {}
   // where each is pressed, in artboard units (a bitmap board's live SVG is hidden: its elements have no place on screen)
-  for (const [name, ax, ay] of [['Handle', 300, 300], ['Low', 300, 592]]) {
+  // Low twice: a small wobble around where it was pressed, then far (hundreds of px each way, under the strokes)
+  const near = k => [40 * Math.sin(k / 6), -30 + 30 * Math.cos(k / 9)]
+  const far = k => [280 * Math.sin(k / 25), -120 + 120 * Math.cos(k / 19)]
+  for (const [label, name, ax, ay, path] of [['Handle', 'Handle', 300, 300, near], ['Low', 'Low', 300, 592, near], ['Low far', 'Low', 300, 592, far]]) {
     const sel = JSON.stringify(`.de-board > svg:not(.de-drag) [data-name="${name}"]`)
     const at = await until(() => evaluate(`(async () => {
       ${FRAMES}
@@ -417,35 +420,49 @@ try {
       return { seconds: (prev - start) / 1000, frames, moved, worst }
     })()`, 60000).finally(() => { dragging = false })
     // moves as fast as the page takes them (a timer would cap them at Windows' 15.6 ms tick, below the frame rate)
-    for (let k = 1; dragging; k++) await mouse('mouseMoved', at.x + 40 * Math.sin(k / 6), at.y - 30 + 30 * Math.cos(k / 9))
+    for (let k = 1; dragging; k++) {
+      const [dx, dy] = path(k)
+      await mouse('mouseMoved', at.x + dx, at.y + dy)
+    }
     const drag = await counting
     if (process.env.BENCH_TRACE) {
       const done = new Promise(r => { traceDone = r })
       await cdp('Tracing.end')
       await done
-      fs.writeFileSync(process.env.BENCH_TRACE + `-${name}.json`, JSON.stringify(traceEvents))
+      fs.writeFileSync(process.env.BENCH_TRACE + `-${label}.json`, JSON.stringify(traceEvents))
       const long = traceEvents.filter(e => e.ph === 'X' && e.dur > 40000).sort((a, b) => b.dur - a.dur).slice(0, 25)
-      console.log(`long trace events in the drag of ${name}:\n` + long.map(e => `  ${(e.dur / 1000).toFixed(0)} ms ${e.name} pid ${e.pid} tid ${e.tid}`).join('\n'))
+      console.log(`long trace events in the drag of ${label}:\n` + long.map(e => `  ${(e.dur / 1000).toFixed(0)} ms ${e.name} pid ${e.pid} tid ${e.tid}`).join('\n'))
     }
-    // back where it was pressed before letting go, so the layer ends where it started
-    await mouse('mouseMoved', at.x, at.y)
-    await mouse('mouseReleased', at.x, at.y, { buttons: 0, clickCount: 1 })
+    // back where it was pressed before letting go, so the layer ends where it started; the far drag lets go far away
+    // (out under the strokes), so the tiles have both places to draw again before its pictures can go
+    const [ex, ey] = label === 'Low far' ? [at.x + 200, at.y - 200] : [at.x, at.y]
+    await mouse('mouseMoved', ex, ey)
+    await mouse('mouseReleased', ex, ey, { buttons: 0, clickCount: 1 })
     if (process.env.BENCH_PROFILE) {
       const { profile } = await cdp('Profiler.stop', {}, 120000)
-      fs.writeFileSync(process.env.BENCH_PROFILE.replace(/(\.cpuprofile)?$/, `-drag-${name}.cpuprofile`), JSON.stringify(profile))
-      console.log(`drag of ${name}:`)
+      fs.writeFileSync(process.env.BENCH_PROFILE.replace(/(\.cpuprofile)?$/, `-drag-${label}.cpuprofile`), JSON.stringify(profile))
+      console.log(`drag of ${label}:`)
       summarize(profile)
     }
     const fps = drag.frames / drag.seconds
     const previewFps = drag.moved / drag.seconds
-    dragResults[name] = { fps, previewFps }
-    // the layers above the moving one shown over it (around it first, then over the whole view)
-    const stack = await evaluate(`(async () => { ${BITS} const d = boards()[0]?.dragStats; return d && { near: d.stacked === null ? null : Math.round(d.stacked - d.started), full: d.full === null ? null : Math.round(d.full - d.started) } })()`)
-    if (stack) console.log(`drag of ${name}: stacking right around the layer after ${stack.near ?? 'never'} ms, over the whole view after ${stack.full ?? 'never'} ms`)
-    console.log(`drag preview of ${name}: ${fps.toFixed(1)} fps, the layer moved on ${previewFps.toFixed(1)} frames a second, worst frame ` +
+    dragResults[label] = { fps, previewFps }
+    console.log(`drag preview of ${label}: ${fps.toFixed(1)} fps, the layer moved on ${previewFps.toFixed(1)} frames a second, worst frame ` +
       `${Math.round(drag.worst)} ms: ` + verdict(fps >= TARGET_FPS && previewFps >= TARGET_FPS))
     const after = await bitmapIdle()
-    console.log(`after the drag of ${name} the tiles were drawn again in ${after} ms`)
+    console.log(`after the drag of ${label} the tiles were drawn again in ${after} ms`)
+    // the layers above the moving one shown over it: first right under it, then over the whole view; the longest it was
+    // drawn over them anywhere (the cells under it not shown yet, timed by the tiles at each move and each cell); and
+    // from letting go until the drag's pictures went (the tiles drawn again where it was and where it ended)
+    const stack = await evaluate(`(async () => { ${BITS} const d = boards()[0]?.dragStats; const ms = t => t === null ? null : Math.round(t); return d && {
+      near: ms(d.stacked === null ? null : d.stacked - d.started), full: ms(d.full === null ? null : d.full - d.started),
+      worst: ms(d.worstWrong), gone: ms(d.gone === null || d.released === null ? null : d.gone - d.released) } })()`)
+    if (stack) {
+      console.log(`drag of ${label}: stacking right under the layer after ${stack.near ?? 'never'} ms, over the whole view after ` +
+        `${stack.full ?? 'never'} ms; the longest the layer was drawn over a layer above it: ${stack.worst} ms` +
+        (name === 'Low' ? ': ' + verdict(stack.worst <= 100) : ''))
+      console.log(`drag of ${label}: its pictures went ${stack.gone ?? 'never'} ms after letting go` + ': ' + verdict(stack.gone !== null && stack.gone <= 500))
+    }
   }
 
   // after both drags (and their ends), the tiles still match a full redraw: a drag leaves no trace

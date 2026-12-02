@@ -174,15 +174,24 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
           drawn: () => {
             if (tiles.current === made && !el.classList.contains('de-bitmap') && made.coverage().shown) el.classList.add('de-bitmap')
           },
-          // the painter is gone or hung: the live SVG shows again (slow to paint, but never stale), for a while
+          // the painter is gone or hung: the live SVG shows again (slow to paint, but never stale), for a while. A drag
+          // over the tiles ends at once, its moving layers drawn on the board where they are now (the next drawing in
+          // the drag splits the live board for it, as on any board shown live)
           failed: () => {
             if (tiles.current !== made) return
             paintDown.current = Date.now()
             ending.current?.()
+            const d = drag.current
+            if (d?.bits) {
+              drag.current = null
+              d.over.remove()
+              for (const b of d.bits) b.remove()
+            }
             made.dispose()
             tiles.current = null
             el.classList.remove('de-bitmap')
             liveShown.current = true
+            if (d?.bits) draw(latest.current, measure())
           }
         })
         t = tiles.current = made
@@ -304,11 +313,13 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     return { ...view, svg }
   }
 
-  /** The moving layers as `raw` draws them, in their sheet. */
+  /** The moving layers as `raw` draws them, in their sheet (over a bitmap board, the tiles told where they are). */
   const drawMoving = (raw: BoardParts): void => {
     const d = drag.current!
-    const html = splitForDrag(raw.layers, d.keys).moving.map(p => p.html).join('')
+    const moving = splitForDrag(raw.layers, d.keys).moving
+    const html = moving.map(p => p.html).join('')
     if (html === d.drawn) return
+    if (d.bits) tiles.current?.dragAt(movingArea(moving, d.keys))
     // ids (and what refers to them) of their own, so a definition looked up by id is the moving layer's, not the board's
     d.over.innerHTML = d.rename && idPrefix ? html.replace(movedIds(idPrefix), `$1${idPrefix}d-`) : html
     d.drawn = html

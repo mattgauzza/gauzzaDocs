@@ -175,3 +175,120 @@ export function comparePixels(a: Uint8ClampedArray | Uint8Array, b: Uint8Clamped
   }
   return { differing, worst }
 }
+
+/**
+ * The boxes of the layers that draw in `area`, as layersIn would keep them there: each layer's own (a group's layers
+ * one by one, a group that filters them as its whole box). An unknown box counts as everywhere.
+ */
+export function boxesIn(parts: LayerPart[], area: Box): Box[] {
+  const out: Box[] = []
+  const every = { x: -Infinity, y: -Infinity, w: Infinity, h: Infinity }
+  const walk = (p: LayerPart): void => {
+    if (!p.box) return void out.push(every)
+    if (!touches(p.box, area)) return
+    const run = p.children?.length ? runOf(p) : null
+    if (!run || FILTERED.test(p.html.slice(0, run.starts[0]))) return void out.push(p.box)
+    for (const c of p.children!.slice(run.first)) walk(c)
+  }
+  for (const p of parts) walk(p)
+  return out
+}
+
+/** Whether a box touches an area (edges included). */
+export const boxTouches = (b: Box, a: Box): boolean => b.w === Infinity || touches(b, a)
+
+// ---------- a drag's patches ----------
+// Over a bitmap board a drag shows what lies above its moving layers (and what lies below them, in place of the tiles
+// there) as pictures at the view's scale, drawn where the layers are first and kept as they land. What's shown is kept
+// in CELL square cells: a picture covers a rectangle of cells and only its cells not shown yet are put into it, so no
+// two pictures ever show the same pixel (a translucent layer above is never drawn twice).
+
+/** A drag's cell side, in device pixels. */
+export const CELL = 32
+/** The most a drag's picture under the moving layers reaches each way, in device pixels. */
+export const BLOCK = 256
+/**
+ * The most any other of its pictures reaches each way (the rest of the view in aligned squares this size): small, as
+ * one under way holds up the cells the layers move to.
+ */
+export const VIEW_BLOCK = 128
+
+/** The cells (column, row) `r` touches, inside `whole` (the artboard's pixels). */
+export function cellsIn(r: Px | null, whole: Px): [number, number][] {
+  if (!r) return []
+  const x0 = Math.max(0, r.x)
+  const y0 = Math.max(0, r.y)
+  const x1 = Math.min(whole.w, r.x + r.w)
+  const y1 = Math.min(whole.h, r.y + r.h)
+  if (x1 <= x0 || y1 <= y0) return []
+  const out: [number, number][] = []
+  for (let j = Math.floor(y0 / CELL); j <= Math.floor((y1 - 1) / CELL); j++)
+    for (let i = Math.floor(x0 / CELL); i <= Math.floor((x1 - 1) / CELL); i++) out.push([i, j])
+  return out
+}
+
+/** A cell's pixels, cut where the artboard's end. */
+export function cellPixels(i: number, j: number, whole: Px): Px {
+  const x = i * CELL
+  const y = j * CELL
+  return { x, y, w: Math.max(0, Math.min(CELL, whole.w - x)), h: Math.max(0, Math.min(CELL, whole.h - y)) }
+}
+
+/** The pixels of a set of cells' bounding rectangle. */
+export function cellsBox(cells: [number, number][], whole: Px): Px {
+  return cells.map(([i, j]) => cellPixels(i, j, whole)).reduce(unionPx)
+}
+
+/**
+ * Where a drag wants its cells, in pixels: `now` under the moving layers where they are, `ahead` where they're
+ * heading, `near` all around them, `start` where they were (the tiles still show them there), `view` the rest of what's
+ * on screen.
+ */
+export interface DragAims { now: Px | null; ahead: Px | null; near: Px | null; start: Px | null; view: Px | null }
+
+/**
+ * The cells a drag draws next, in one picture: of those under the moving layers now, then where they're heading, then
+ * around them, then where they started, then the rest of the view, the one nearest the moving layers and the others of
+ * that kind around it, within BLOCK under the layers and VIEW_BLOCK elsewhere (for the view, in the aligned square). Cells in `done` (shown, under way, or
+ * with nothing to draw) are passed over. Null when none is left.
+ */
+export function nextCells(aims: DragAims, done: { has(key: string): boolean }, whole: Px): [number, number][] | null {
+  const at = aims.now ?? aims.start
+  const cx = at ? at.x + at.w / 2 : 0
+  const cy = at ? at.y + at.h / 2 : 0
+  const kinds = [aims.now, aims.ahead, aims.near, aims.start, aims.view]
+  for (let k = 0; k < kinds.length; k++) {
+    const free = cellsIn(kinds[k], whole).filter(([i, j]) => !done.has(`${i},${j}`))
+    if (!free.length) continue
+    let best = free[0]
+    let bd = Infinity
+    for (const c of free) {
+      const dx = (c[0] + 0.5) * CELL - cx
+      const dy = (c[1] + 0.5) * CELL - cy
+      const d = dx * dx + dy * dy
+      if (d < bd) { bd = d; best = c }
+    }
+    const view = k === kinds.length - 1
+    const n = (k === 0 ? BLOCK : VIEW_BLOCK) / CELL
+    const [i0, j0] = view
+      ? [Math.floor(best[0] / n) * n, Math.floor(best[1] / n) * n]
+      : [best[0] - Math.floor(n / 2), best[1] - Math.floor(n / 2)]
+    return free.filter(([i, j]) => i >= i0 && i < i0 + n && j >= j0 && j < j0 + n)
+  }
+  return null
+}
+
+/**
+ * Where moving layers are heading: their box now, and where it gets in `frames` more steps like the last one (from
+ * `last`), the step at most `most` units each way. Null without a last place.
+ */
+export function headingTo(last: Box | null, now: Box, frames: number, most: number): Box | null {
+  if (!last) return null
+  const clamp = (v: number): number => Math.max(-most, Math.min(most, v))
+  const dx = clamp((now.x - last.x) * frames)
+  const dy = clamp((now.y - last.y) * frames)
+  if (!dx && !dy) return null
+  const x = Math.min(now.x, now.x + dx)
+  const y = Math.min(now.y, now.y + dy)
+  return { x, y, w: now.w + Math.abs(dx), h: now.h + Math.abs(dy) }
+}

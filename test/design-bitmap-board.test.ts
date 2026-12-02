@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { BoardParts, LayerPart } from '../src/shared/design/render'
 import {
-  TILE, areaSvg, comparePixels, dirtyAreas, layersIn, pixelsOver, tilePixels, tilesOver
+  BLOCK, CELL, TILE, VIEW_BLOCK, areaSvg, boxTouches, boxesIn, cellPixels, cellsBox, cellsIn, comparePixels, dirtyAreas, headingTo, layersIn,
+  nextCells, pixelsOver, tilePixels, tilesOver
 } from '../src/renderer/src/design/bitmapBoard'
 
 // Task 5d: a large artboard shows as bitmap tiles drawn from its parts. Pure: which tiles an area touches, where a
@@ -131,4 +132,73 @@ test('two bitmaps compared: pixels past the tolerance on any channel, and the wo
   const b = new Uint8ClampedArray([0, 0, 1, 255, 10, 30, 10, 255, 200, 0, 0, 255])
   assert.deepEqual(comparePixels(a, b, 2), { differing: 1, worst: 20 })
   assert.deepEqual(comparePixels(a, a, 0), { differing: 0, worst: 0 })
+})
+
+// Task 5d fix round 2: a drag's pictures, drawn where the moving layers are first, kept in cells.
+
+test("a drag's cells: those a pixel rectangle touches, inside the artboard, each one's pixels cut at its edge, and their box", () => {
+  const whole = { x: 0, y: 0, w: 100, h: 50 }
+  assert.deepEqual(cellsIn({ x: 20, y: 10, w: 20, h: 30 }, whole), [[0, 0], [1, 0], [0, 1], [1, 1]])
+  assert.deepEqual(cellsIn({ x: -50, y: -50, w: 60, h: 60 }, whole), [[0, 0]])
+  assert.deepEqual(cellsIn({ x: 700, y: 0, w: 10, h: 10 }, whole), [])
+  assert.deepEqual(cellsIn(null, whole), [])
+  assert.deepEqual(cellPixels(3, 1, whole), { x: 3 * CELL, y: CELL, w: 100 - 3 * CELL, h: 50 - CELL })
+  assert.deepEqual(cellsBox([[0, 0], [3, 1]], whole), { x: 0, y: 0, w: 100, h: 50 })
+})
+
+test('the next cells: under the moving layers now, then ahead of them, around them, where they started, then the view, nearest them first', () => {
+  const n = BLOCK / CELL
+  const vn = VIEW_BLOCK / CELL
+  const whole = { x: 0, y: 0, w: 8 * BLOCK, h: 8 * BLOCK }
+  const at = (i: number, j: number, w = 1, h = 1) => ({ x: i * CELL + 1, y: j * CELL + 1, w: w * CELL - 2, h: h * CELL - 2 })
+  const aims = { now: at(40, 40, 2, 2), ahead: at(42, 40, 3), near: at(39, 39, 4, 4), start: at(10, 10), view: at(0, 0, 8 * n, 8 * n) }
+  const done = new Set<string>()
+  const take = () => {
+    const c = nextCells(aims, done, whole)
+    for (const [i, j] of c ?? []) done.add(`${i},${j}`)
+    return c
+  }
+  // in one picture: all the cells under the layers now
+  assert.deepEqual(take(), [[40, 40], [41, 40], [40, 41], [41, 41]])
+  // then ahead (at most VIEW_BLOCK around the nearest), then around them, then where they started
+  assert.deepEqual(take(), [[42, 40], [43, 40]])
+  assert.deepEqual(take(), [[44, 40]])
+  const before: number[][] = []
+  for (let c = take(); c && !c.some(([i, j]) => i === 10 && j === 10); c = take()) before.push(...c)
+  assert.equal(before.length, 16 - 4 - 1, 'the ring left of the 4 x 4 cells around them, before where they started')
+  assert.ok(before.every(([i, j]) => i >= 39 && i <= 42 && j >= 39 && j <= 42))
+  assert.ok(done.has('10,10'))
+  // then the view, an aligned BLOCK square at a time, the one holding the cell nearest the layers first
+  const v = take()!
+  const [bi, bj] = [Math.floor(v[0][0] / vn), Math.floor(v[0][1] / vn)]
+  assert.ok(v.every(([i, j]) => Math.floor(i / vn) === bi && Math.floor(j / vn) === bj))
+  assert.ok(v.some(([i, j]) => i >= 38 && i <= 43 && j >= 38 && j <= 43), 'next to the layers')
+  // the layers move on: where they are now comes before anything left of the view
+  aims.now = at(60, 60)
+  assert.deepEqual(nextCells(aims, done, whole), [[60, 60]])
+  // a wide moving layer: what's within BLOCK around its nearest cell first
+  aims.now = at(0, 30, 8 * n, 1)
+  const wide = nextCells(aims, done, whole)!
+  assert.ok(wide.length <= n && wide.length > 0)
+  // all done: none
+  assert.equal(nextCells({ now: at(0, 0), ahead: null, near: null, start: null, view: null }, new Set(['0,0']), whole), null)
+})
+
+test('where moving layers are heading: their box stretched by more steps like the last, at most so far', () => {
+  const now = { x: 100, y: 100, w: 10, h: 10 }
+  assert.equal(headingTo(null, now, 10, 300), null)
+  assert.equal(headingTo(now, now, 10, 300), null)
+  assert.deepEqual(headingTo({ x: 95, y: 102, w: 10, h: 10 }, now, 10, 300), { x: 100, y: 80, w: 60, h: 30 })
+  assert.deepEqual(headingTo({ x: 0, y: 100, w: 10, h: 10 }, now, 10, 300), { x: 100, y: 100, w: 310, h: 10 })
+})
+
+test("the boxes of the layers drawing in an area: a group's layers one by one, a filtered group whole, an unknown one everywhere", () => {
+  const g = group('g', [leaf('a', 0), leaf('b', 100)])
+  assert.deepEqual(boxesIn([g], { x: 40, y: 0, w: 10, h: 10 }), [])
+  assert.deepEqual(boxesIn([g], { x: 95, y: 0, w: 10, h: 10 }), [{ x: 100, y: 0, w: 10, h: 10 }])
+  const f = group('f', [leaf('a', 0), leaf('b', 100)], ' filter="url(#s)"')
+  assert.deepEqual(boxesIn([f], { x: 40, y: 0, w: 10, h: 10 }), [f.box])
+  const u = boxesIn([{ key: 'u', html: '<path/>', box: null }], { x: 0, y: 0, w: 1, h: 1 })
+  assert.equal(u.length, 1)
+  assert.ok(boxTouches(u[0], { x: 5000, y: 5000, w: 1, h: 1 }))
 })

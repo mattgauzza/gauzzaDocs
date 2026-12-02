@@ -1,6 +1,9 @@
 import type { Box } from '../../../shared/design/geometry'
 import type { BoardParts } from '../../../shared/design/render'
-import { type Px, TILE, areaSvg, comparePixels, dirtyAreas, layersIn, pixelsOver, tilePixels, tilesOver, unionPx } from './bitmapBoard'
+import {
+  type DragAims, type Px, TILE, areaSvg, boxTouches, boxesIn, cellPixels, cellsBox, cellsIn, comparePixels, dirtyAreas, headingTo,
+  layersIn, nextCells, pixelsOver, tilePixels, tilesOver, unionPx
+} from './bitmapBoard'
 import { marginOf } from './cull'
 import type { DragSplit } from './dragLayers'
 
@@ -17,13 +20,50 @@ const OVERDRAW = 48
 const MAX_SHEET = 4096
 /** Failed drawings in a row after which the bitmap is given up (BitmapTiles options.failed). */
 const MAX_FAILURES = 3
-/** How far around the moving layers (css px) a drag first shows what lies above them, before the whole view. */
-const NEAR = [16, 128]
+/** How far around the moving layers (css px) a drag's cells are drawn first (their edges, their effects). */
+const AROUND = 4
+/** The cells ahead of moving layers: as far as this many more steps like their last one go, at most LEAD_MOST css px. */
+const LEAD_STEPS = 10
+const LEAD_MOST = 300
+/** How far all around the moving layers (css px) cells are drawn next, before the rest of the view. */
+const NEAR = 48
 
 interface Tile { key: string; px: Px; canvas: HTMLCanvasElement; drawn: boolean; dirty: Px[] }
 interface Sheet { scale: number; el: HTMLDivElement; tiles: Map<string, Tile> }
 /** What a drag shows in bitmaps: under the moving layers (and over them) while they're dragged; see startDrag. */
-interface DragBits { below: HTMLDivElement; above: HTMLDivElement; jobs: (() => Promise<void>)[] }
+interface DragBits {
+  below: HTMLDivElement
+  above: HTMLDivElement
+  split: DragSplit
+  /** the drawing from before the drag, the scale its cells are drawn at, and the artboard's pixels at it */
+  parts: BoardParts
+  scale: number
+  whole: Px
+  /** whether layers lie above the moving ones (else only where they started is drawn, under them) */
+  over: boolean
+  /** where the moving layers started (pixels, with AROUND), are now and were a step ago (artboard units) */
+  start: Px | null
+  now: Box | null
+  last: Box | null
+  /** the cells shown, under way, or with nothing to draw (no layer above the moving ones there, not where they started) */
+  cells: Map<string, 'busy' | 'shown' | 'clear'>
+  /** let go: no more cells, and those under way aren't shown */
+  ending: boolean
+}
+
+/** For the benchmark: a drag's stacking (moving layers under those above them) and its end, performance.now() times. */
+export interface DragStats {
+  started: number
+  /** when the stacking was first right under the moving layers, and right over the whole view */
+  stacked: number | null
+  full: number | null
+  /** the longest the moving layers were drawn over a layer above them (the cells under them not shown yet), ms */
+  worstWrong: number
+  wrongSince: number | null
+  /** when the drag was let go, and when its pictures went */
+  released: number | null
+  gone: number | null
+}
 
 const area = (r: Px, scale: number, grow = 0): Box =>
   ({ x: r.x / scale - grow, y: r.y / scale - grow, w: r.w / scale + 2 * grow, h: r.h / scale + 2 * grow })
@@ -91,7 +131,7 @@ export class BitmapTiles {
   /** for the benchmark: drawings made and their pixels */
   readonly stats = { drawings: 0, pixels: 0, lastDrawnAt: 0 }
   /** for the benchmark: when the last drag started, and when its stacking first showed right around it and over the view */
-  dragStats: { started: number; stacked: number | null; full: number | null } | null = null
+  dragStats: DragStats | null = null
   private opts: { drawn: () => void; failed: () => void; retryMs: number }
 
   constructor(
@@ -187,18 +227,21 @@ export class BitmapTiles {
   pending(): number {
     let n = this.busy ? 1 : 0
     for (const s of this.sheets()) for (const t of s.tiles.values()) if (!t.drawn || t.dirty.length) n++
-    return n + (this.drag?.jobs.length ?? 0)
+    const d = this.drag
+    return n + (d && !d.ending && nextCells(this.aims(d), d.cells, d.whole) ? 1 : 0)
   }
 
   /**
    * A drag starts: the tiles keep still (the parts' changes are counted when it ends, and tiles drawn meanwhile draw the
-   * drawing from before it) and bitmaps are drawn for it at the view's scale, its jobs before any tile's:
+   * drawing from before it) and pictures are drawn for it at the view's scale, kept in CELL square cells (bitmapBoard
+   * nextCells), before any tile:
    * - nothing above the moving layers: what's under them where they were (all but them), so they don't show twice;
-   * - else pairs of pictures, what lies below them (with the background) and what lies above them (see-through), the
-   *   moving layers drawn live between them (BoardSvg): NEAR css px around them first (a few layers, so the stacking is
-   *   right there within a frame or two), then wider, then over the whole view. Each pair shows once both are drawn,
-   *   in place of the one before.
-   * Until the first lands the tiles show, the moving layers over them.
+   * - else a pair in each cell, what lies below the moving layers (with the background, over the tiles there) and what
+   *   lies above them (see-through), the moving layers drawn live between them (BoardSvg). The cells under the layers
+   *   where they are now come first (dragAt tells where), then those they're heading for, those around them, where
+   *   they started, and the rest of the view. A cell shows once both of its pictures are drawn, and stays: going back there costs nothing.
+   *   A cell no layer above them reaches needs neither (the tiles show it right), unless they started there. A picture
+   *   covers a rectangle of cells, and only those not shown yet are put into it: no pixel shows twice.
    */
   startDrag(split: DragSplit, moving: Box | null): { below: HTMLElement; above: HTMLElement } {
     this.endDragNow()
@@ -206,61 +249,53 @@ export class BitmapTiles {
     const below = document.createElement('div')
     const above = document.createElement('div')
     below.className = above.className = 'de-drag de-drag-bits'
-    const bits: DragBits = { below, above, jobs: [] }
-    this.drag = bits
-    const stats = (this.dragStats = { started: performance.now(), stacked: null as number | null, full: null as number | null })
     const scale = this.scale
-    const parts = this.from
     const whole = this.whole(scale)
-    const fits = (px: Px | null): px is Px => !!px && px.w <= MAX_SHEET - 2 * OVERDRAW && px.h <= MAX_SHEET - 2 * OVERDRAW
-    const draw = async (px: Px, body: string, background: boolean): Promise<HTMLCanvasElement> => {
-      const canvas = this.canvas(px, scale)
-      const bound = this.overdraw(px, scale)
-      const bytes = await this.paint(await inlineBlobs(areaSvg(parts, body, bound, scale, background)), bound.w, bound.h)
-      put(canvas, bytes, px, bound, [px])
-      return canvas
+    const started = performance.now()
+    const over = split.above.length > 0
+    this.drag = {
+      below, above, split, parts: this.from, scale, whole, over,
+      start: moving ? pixelsOver(growBox(moving, AROUND / this.zoom), scale, whole) : null,
+      now: moving, last: null, cells: new Map(), ending: false
     }
-    if (!split.above.length) {
-      const under = moving ? pixelsOver(moving, scale, whole) : null
-      if (fits(under)) {
-        bits.jobs.push(async () => {
-          const c = await draw(under, layersIn(split.below, area(under, scale, 1 / scale)), true)
-          if (this.drag === bits) below.replaceChildren(c)
-        })
-      }
-      stats.stacked = stats.full = stats.started
-    } else {
-      const pair = (px: Px, last: boolean) => async () => {
-        const a = area(px, scale, 1 / scale)
-        const low = await draw(px, layersIn(split.below, a), true)
-        if (this.drag !== bits) return
-        const high = await draw(px, layersIn(split.above, a), false)
-        if (this.drag !== bits) return
-        below.replaceChildren(low)
-        above.replaceChildren(high)
-        stats.stacked ??= performance.now()
-        if (last) stats.full = performance.now()
-      }
-      if (moving) {
-        for (const g of NEAR) {
-          const px = pixelsOver(growBox(moving, g / this.zoom), scale, whole)
-          if (fits(px)) bits.jobs.push(pair(px, false))
-        }
-      }
-      const view = pixelsOver(this.view, scale, whole)
-      if (fits(view)) bits.jobs.push(pair(view, true))
+    this.dragStats = {
+      started, stacked: over ? null : started, full: over ? null : started, worstWrong: 0, wrongSince: null, released: null, gone: null
     }
+    this.checkStacking()
     this.schedule()
     return { below, above }
   }
 
+  /** Where the moving layers are now (artboard units, their effects included; null when not known). */
+  dragAt(box: Box | null): void {
+    const d = this.drag
+    if (!d || d.ending) return
+    const n = d.now
+    if (box && n && box.x === n.x && box.y === n.y && box.w === n.w && box.h === n.h) return
+    d.last = n
+    d.now = box
+    this.checkStacking()
+    this.schedule()
+  }
+
   /**
-   * The drag ends: the tiles take the parts given since (old and new places of what moved are drawn again). Resolves
-   * once the tiles in view show them, when the drag's sheets can go.
+   * The drag ends: no more of its cells are drawn (one under way isn't shown), and the tiles take the parts given since
+   * (old and new places of what moved are drawn again) at once. Resolves once the tiles in view show them, when the
+   * drag's sheets can go (until then they show the same as the tiles will).
    */
   endDrag(): Promise<void> {
     this.frozen = false
-    if (this.drag) this.drag.jobs = []
+    const d = this.drag
+    const s = this.dragStats
+    if (d && !d.ending) {
+      d.ending = true
+      if (s) {
+        const t = performance.now()
+        if (s.wrongSince !== null) s.worstWrong = Math.max(s.worstWrong, t - s.wrongSince)
+        s.wrongSince = null
+        s.released = t
+      }
+    }
     this.setParts(this.parts)
     return this.whenClean()
   }
@@ -270,17 +305,99 @@ export class BitmapTiles {
     const d = this.drag
     if (!d) return
     this.drag = null
+    d.ending = true
     d.below.remove()
     d.above.remove()
+    if (this.dragStats?.released != null) this.dragStats.gone = performance.now()
     if (this.frozen) {
       this.frozen = false
       this.setParts(this.parts)
     }
   }
 
+  /** Where a drag wants its cells now (see nextCells). */
+  private aims(d: DragBits): DragAims {
+    const px = (b: Box | null, grow = AROUND): Px | null => (b ? pixelsOver(growBox(b, grow / this.zoom), d.scale, d.whole) : null)
+    if (!d.over) return { now: null, ahead: null, near: null, start: d.start, view: null }
+    const ahead = d.now ? headingTo(d.last, d.now, LEAD_STEPS, LEAD_MOST / this.zoom) : null
+    return { now: px(d.now), ahead: px(ahead), near: px(d.now, NEAR), start: d.start, view: pixelsOver(this.view, d.scale, d.whole) }
+  }
+
+  /** For the benchmark: whether the cells under the moving layers are all shown (or need nothing), timed. */
+  private checkStacking(): void {
+    const d = this.drag
+    const s = this.dragStats
+    if (!d || !s || d.ending || !d.over) return
+    const ok = ([i, j]: [number, number]): boolean => {
+      const c = d.cells.get(`${i},${j}`)
+      return c === 'shown' || c === 'clear'
+    }
+    const t = performance.now()
+    if (cellsIn(d.now ? pixelsOver(d.now, d.scale, d.whole) : null, d.whole).every(ok)) {
+      if (s.wrongSince !== null) s.worstWrong = Math.max(s.worstWrong, t - s.wrongSince)
+      s.wrongSince = null
+      s.stacked ??= t
+    } else s.wrongSince ??= t
+    if (s.full === null && cellsIn(pixelsOver(this.view, d.scale, d.whole), d.whole).every(ok)) s.full = t
+  }
+
+  /** The drawing of some cells of a drag, in one picture each side; null when they need none (marked so). */
+  private cellsJob(d: DragBits, cells: [number, number][]): (() => Promise<void>) | null {
+    const st = d.start
+    const meets = (a: Px, b: Px): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    const all = cellsBox(cells, d.whole)
+    const boxes = d.over ? boxesIn(d.split.above, area(all, d.scale, 1 / d.scale)) : []
+    const need: [number, number][] = []
+    let high = false
+    for (const [i, j] of cells) {
+      const px = cellPixels(i, j, d.whole)
+      const a = area(px, d.scale, 1 / d.scale)
+      const here = boxes.some(b => boxTouches(b, a))
+      if (px.w && px.h && (here || (!!st && meets(px, st)))) {
+        need.push([i, j])
+        high ||= here
+      } else d.cells.set(`${i},${j}`, 'clear')
+    }
+    if (!need.length) {
+      this.checkStacking()
+      return null
+    }
+    for (const [i, j] of need) d.cells.set(`${i},${j}`, 'busy')
+    const px = cellsBox(need, d.whole)
+    const rects = need.map(([i, j]) => cellPixels(i, j, d.whole))
+    const a = area(px, d.scale, 1 / d.scale)
+    const live = (): boolean => this.drag === d && !d.ending
+    return async () => {
+      try {
+        const low = await this.picture(d, px, rects, layersIn(d.split.below, a), true)
+        if (!live()) return
+        const top = high ? await this.picture(d, px, rects, layersIn(d.split.above, a), false) : null
+        if (!live()) return
+        d.below.append(low)
+        if (top) d.above.append(top)
+        for (const [i, j] of need) d.cells.set(`${i},${j}`, 'shown')
+        this.checkStacking()
+      } catch (e) {
+        for (const [i, j] of need) if (d.cells.get(`${i},${j}`) === 'busy') d.cells.delete(`${i},${j}`)
+        throw e
+      }
+    }
+  }
+
+  /** A picture of `body` over `px` at a drag's scale, from the drawing before it, in a canvas placed there: `rects` of it. */
+  private async picture(d: DragBits, px: Px, rects: Px[], body: string, background: boolean): Promise<HTMLCanvasElement> {
+    const bound = this.overdraw(px, d.scale)
+    const bytes = await this.paint(await inlineBlobs(areaSvg(d.parts, body, bound, d.scale, background)), bound.w, bound.h)
+    const canvas = this.canvas(px, d.scale)
+    put(canvas, bytes, px, bound, rects)
+    this.stats.drawings++
+    this.stats.pixels += bound.w * bound.h
+    return canvas
+  }
+
   /** Resolves when no tile in view waits to be drawn (at once when none does). */
   whenClean(): Promise<void> {
-    if (!this.viewWaits()) return Promise.resolve()
+    if (!this.viewWaits() || this.failures >= MAX_FAILURES) return Promise.resolve()
     return new Promise(done => this.clean.push(done))
   }
 
@@ -398,12 +515,15 @@ export class BitmapTiles {
     job()
       .then(() => { this.failures = 0 })
       .catch(e => {
-        // the painter failed (crashed, hung, or out of memory): try again after a pause, not in a loop. Whoever waits for
-        // clean tiles (a drag's end) stops waiting; after a few in a row the bitmap is given up.
+        // the painter failed (crashed, hung, or out of memory): try again after a pause, not in a loop. After a few in a
+        // row the bitmap is given up, and whoever waits for clean tiles (a drag's end) stops waiting: until then they
+        // wait for the drawing to land (the tiles show the drawing from before)
         if (Date.now() - this.failedAt > 5000) console.warn('A board tile could not be drawn:', e)
         this.failedAt = Date.now()
-        for (const f of this.clean.splice(0)) f()
-        if (++this.failures === MAX_FAILURES) this.opts.failed()
+        if (++this.failures === MAX_FAILURES) {
+          this.opts.failed()
+          for (const f of this.clean.splice(0)) f()
+        }
         return new Promise(r => setTimeout(r, this.opts.retryMs))
       })
       .finally(() => {
@@ -425,10 +545,16 @@ export class BitmapTiles {
     })
   }
 
-  /** The next drawing: a drag's first, then the view's tiles, the base's under the view, the margin, the rest. */
+  /** The next drawing: a drag's cells first, then the view's tiles, the base's under the view, the margin, the rest. */
   private next(): (() => Promise<void>) | null {
-    const d = this.drag?.jobs.shift()
-    if (d) return d
+    const d = this.drag
+    if (d && !d.ending) {
+      const aims = this.aims(d)
+      for (let c = nextCells(aims, d.cells, d.whole); c; c = nextCells(aims, d.cells, d.whole)) {
+        const job = this.cellsJob(d, c)
+        if (job) return job
+      }
+    }
     const waits = (t: Tile | undefined): t is Tile => !!t && (!t.drawn || t.dirty.length > 0)
     const cx = this.view.x + this.view.w / 2
     const cy = this.view.y + this.view.h / 2

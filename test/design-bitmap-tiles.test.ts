@@ -30,20 +30,32 @@ const { BitmapTiles } = await import('../src/renderer/src/design/bitmapTiles')
 
 const leaf = (key: string, x: number, y = 10, w = 10, h = 10, color = '#000'): LayerPart =>
   ({ key, html: `<rect id="l-${key}" x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}"/>`, box: { x, y, w, h } })
-const board = (layers: LayerPart[]): BoardParts =>
-  ({ open: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">', background: '<rect width="100" height="100" fill="#fff"/>', layers, close: '</svg>' })
+const board = (layers: LayerPart[], n = 100): BoardParts => ({
+  open: `<svg xmlns="http://www.w3.org/2000/svg" width="${n}" height="${n}" viewBox="0 0 ${n} ${n}">`,
+  background: `<rect width="${n}" height="${n}" fill="#fff"/>`, layers, close: '</svg>'
+})
 
 interface Call { svg: string; w: number; h: number; done: (fail?: boolean) => void }
 /** A painter that answers when told (or at once with `auto`), failing when asked to. */
 function painter(auto = true) {
   const calls: Call[] = []
   let failing = 0
-  const paint = (svg: string, w: number, h: number) => new Promise<Uint8Array>((ok, no) => {
-    const done = (fail = false) => fail ? no(new Error('painter gone')) : ok(new Uint8Array(w * h * 4))
-    calls.push({ svg, w, h, done })
-    if (failing > 0) { failing--; queueMicrotask(() => done(true)) } else if (auto) queueMicrotask(() => done())
-  })
-  return { paint, calls, failNext: (n: number) => { failing = n } }
+  const ctl = {
+    auto,
+    paint: (svg: string, w: number, h: number) => new Promise<Uint8Array>((ok, no) => {
+      const done = (fail = false) => fail ? no(new Error('painter gone')) : ok(new Uint8Array(w * h * 4))
+      calls.push({ svg, w, h, done })
+      if (failing > 0) { failing--; queueMicrotask(() => done(true)) } else if (ctl.auto) queueMicrotask(() => done())
+    }),
+    calls,
+    failNext: (n: number) => { failing = n }
+  }
+  return ctl
+}
+/** The middle of what a drawing covers (its viewBox, in artboard units). */
+const middle = (c: Call): [number, number] => {
+  const [x, y, w, h] = c.svg.match(/viewBox="([^"]+)"/)![1].split(' ').map(Number)
+  return [x + w / 2, y + h / 2]
 }
 const settle = async (ms = 0) => { for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, ms)) }
 
@@ -117,29 +129,135 @@ test('a painter that fails is tried again; one that keeps failing gives up the b
   tiles.dispose()
 })
 
-test("a drag over layers lying above the moving one shows them over it around it first, then over the whole view", async () => {
-  const low = leaf('low', 40, 40, 10, 10)
-  const above = Array.from({ length: 20 }, (_, i) => leaf(`s${i}`, (i * 17) % 90, (i * 29) % 90, 8, 8))
-  const parts = board([low, ...above])
+/** A 1000-unit board: `low` at the bottom of the stack, and a grid of small layers above it everywhere. */
+function stacked() {
+  const low = leaf('low', 20, 20, 10, 10)
+  const above: LayerPart[] = []
+  for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) above.push(leaf(`s${i}-${j}`, i * 100 + 20, j * 100 + 20, 8, 8))
+  return { low, above, parts: board([low, ...above], 1000) }
+}
+
+test('a drag over layers above the moving one draws its cells where the layer is now, before anything else', async () => {
+  const { low, above, parts } = stacked()
   const p = painter()
-  const tiles = new BitmapTiles({ width: 100, height: 100 }, parts, p.paint, { retryMs: 1 })
+  const tiles = new BitmapTiles({ width: 1000, height: 1000 }, parts, p.paint, { retryMs: 1 })
   tiles.setView(null, 1, 1)
   await settle()
+  assert.equal(tiles.pending(), 0)
+  p.auto = false
   const n = p.calls.length
   const bits = tiles.startDrag(splitForDrag(parts.layers, new Set(['low'])), low.box) as unknown as { below: El; above: El }
   await settle()
-  const drag = p.calls.slice(n)
-  // a pair (below, then above see-through) near the layer first, smaller than the view
-  assert.ok(drag[0].svg.includes('fill="#fff"') && !drag[1].svg.includes('fill="#fff"'))
-  // near it only the layers around it are drawn; over the view, all of them
-  const rects = (c: Call) => c.svg.split('<rect').length - 1
-  assert.ok(rects(drag[1]) < rects(drag.at(-1)!), `${rects(drag[1])} near, ${rects(drag.at(-1)!)} over the view`)
-  assert.equal(rects(drag.at(-1)!), above.length)
-  assert.ok(tiles.dragStats?.stacked !== null)
-  // in the end the whole view, one picture each side of the moving layer
+  // the cell under the layer: what lies below it (with the background), then what lies above it (see-through)
+  assert.equal(p.calls.length, n + 1)
+  const first = p.calls[n]
+  assert.ok(first.svg.includes('fill="#fff"') && !first.svg.includes('l-low') && !first.svg.includes('l-s'))
+  first.done()
+  await settle()
+  const second = p.calls[n + 1]
+  assert.ok(!second.svg.includes('fill="#fff"') && second.svg.includes('l-s0-0') && !second.svg.includes('l-s5-5'), 'only the layers above there')
+  // the layer moves far away while the next cell is under way
+  second.done()
+  await settle()
   assert.equal(bits.below.children.length, 1)
   assert.equal(bits.above.children.length, 1)
-  assert.equal(bits.above.children[0].width, 100)
+  assert.ok(tiles.dragStats!.stacked !== null && tiles.dragStats!.wrongSince === null, 'right under the layer')
+  const away = { x: 700, y: 700, w: 10, h: 10 }
+  tiles.dragAt(away)
+  assert.ok(tiles.dragStats!.wrongSince !== null, 'drawn over the layers above it there, for now')
+  // whatever was under way finishes; the next drawing is under the layer where it is now
+  for (let k = 0; k < 2; k++) {
+    p.calls.at(-1)!.done()
+    await settle()
+  }
+  const next = p.calls.filter(c => { const [x, y] = middle(c); return x > 512 && x < 768 && y > 512 && y < 768 })
+  assert.ok(next.length >= 1, 'the cell under the layer where it went')
+  while (tiles.dragStats!.wrongSince !== null) {
+    p.calls.at(-1)!.done()
+    await settle()
+  }
+  assert.ok(tiles.dragStats!.worstWrong >= 0)
+  // back where it started: shown already, nothing to draw
+  const before = p.calls.length
+  tiles.dragAt(low.box)
+  assert.equal(tiles.dragStats!.wrongSince, null)
+  await settle()
+  assert.ok(p.calls.length <= before + 1)
   tiles.endDragNow()
+  tiles.dispose()
+  void above
+})
+
+test('cells over a view wider than the largest picture are drawn all the same, a cell at a time', async () => {
+  const low = leaf('low', 40, 40, 10, 10)
+  const above = Array.from({ length: 30 }, (_, i) => leaf(`s${i}`, i * 200 + 50, 50 + (i % 3) * 300, 8, 8))
+  const parts = board([low, ...above], 6000)
+  const p = painter()
+  const tiles = new BitmapTiles({ width: 6000, height: 1000 }, parts, p.paint, { retryMs: 1 })
+  tiles.setView({ x: 0, y: 0, w: 6000, h: 1000 }, 1, 1)
+  await settle()
+  const bits = tiles.startDrag(splitForDrag(parts.layers, new Set(['low'])), low.box) as unknown as { below: El; above: El }
+  await settle()
+  for (let k = 0; k < 50 && tiles.dragStats!.full === null; k++) await settle()
+  assert.ok(tiles.dragStats!.full !== null, 'stacking right over the whole view')
+  for (const c of bits.above.children) assert.ok(c.width <= 256 && c.height <= 256)
+  // a cell with no layer above there (and not where it started) is drawn not at all
+  assert.ok(bits.above.children.length < Math.ceil(6000 / 256) * Math.ceil(1000 / 256))
+  tiles.endDragNow()
+  tiles.dispose()
+})
+
+test('let go: a cell under way is not shown, no more are drawn, and the tiles are drawn again at once', async () => {
+  const { low, parts } = stacked()
+  const p = painter()
+  const tiles = new BitmapTiles({ width: 1000, height: 1000 }, parts, p.paint, { retryMs: 1 })
+  tiles.setView(null, 1, 1)
+  await settle()
+  p.auto = false
+  const bits = tiles.startDrag(splitForDrag(parts.layers, new Set(['low'])), low.box) as unknown as { below: El; above: El }
+  await settle()
+  const moved = leaf('low', 300, 300, 10, 10)
+  const after = board([moved, ...parts.layers.slice(1)], 1000)
+  tiles.setParts(after)
+  tiles.dragAt(moved.box)
+  // let go while the first cell's drawing is under way
+  const end = tiles.endDrag()
+  let ended = false
+  void end.then(() => { ended = true })
+  p.calls.at(-1)!.done()
+  await settle()
+  assert.equal(bits.below.children.length, 0, 'not shown')
+  // next: the tiles, drawn from the drawing the drag left
+  const tile = p.calls.at(-1)!
+  assert.ok(tile.svg.includes('x="300"') || !tile.svg.includes('l-low'), 'a tile from the drawing after the drag')
+  assert.ok(!ended)
+  while (!ended) {
+    p.calls.at(-1)!.done()
+    await settle()
+  }
+  assert.equal(tiles.pending(), 0)
+  tiles.endDragNow()
+  const s = tiles.dragStats!
+  assert.ok(s.released !== null && s.gone !== null && s.gone >= s.released)
+  tiles.dispose()
+})
+
+test('a drawing that fails once does not end the wait for clean tiles: they wait for it to land', async () => {
+  const p = painter()
+  const tiles = new BitmapTiles({ width: 100, height: 100 }, board([leaf('a', 0)]), p.paint, { retryMs: 5 })
+  tiles.setView(null, 1, 1)
+  await settle()
+  p.auto = false
+  p.failNext(1)
+  tiles.setParts(board([leaf('a', 5)]))
+  let clean = false
+  void tiles.whenClean().then(() => { clean = true })
+  await settle()
+  assert.equal(clean, false, 'still waiting after the failure')
+  await settle(3)
+  assert.ok(p.calls.length >= 3)
+  p.calls.at(-1)!.done()
+  await settle()
+  assert.equal(clean, true)
   tiles.dispose()
 })
