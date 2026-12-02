@@ -295,8 +295,7 @@ test("let go while edits keep coming (an agent streaming): the drag's pictures g
   const m = leaf('m', 500, 500)
   const layers = (k: number, mm = m) => [mm, leaf('a', 10 + (k % 5), 10)]
   const p = painter()
-  // releaseMs far off: only the tiles being drawn can end the wait here
-  const tiles = new BitmapTiles({ width: 1000, height: 1000 }, board(layers(0), 1000), p.paint, { retryMs: 1, releaseMs: 60_000 })
+  const tiles = new BitmapTiles({ width: 1000, height: 1000 }, board(layers(0), 1000), p.paint, { retryMs: 1 })
   tiles.setView({ x: 0, y: 0, w: 1000, h: 1000 }, 1, 1)
   await settle()
   assert.equal(tiles.pending(), 0)
@@ -322,24 +321,45 @@ test("let go while edits keep coming (an agent streaming): the drag's pictures g
   tiles.dispose()
 })
 
-test("let go with a painter that's slow to answer: the drag's pictures go after releaseMs at most", async () => {
+test('drag pictures stay until the tiles dirty at release are drawn, however long that takes', async () => {
   const m = leaf('m', 50, 50)
   const p = painter()
-  const tiles = new BitmapTiles({ width: 100, height: 100 }, board([m]), p.paint, { retryMs: 1, releaseMs: 20 })
+  const tiles = new BitmapTiles({ width: 100, height: 100 }, board([m]), p.paint, { retryMs: 1 })
   tiles.setView(null, 1, 1)
   await settle()
   p.auto = false
   tiles.startDrag(splitForDrag([m], new Set(['m'])), m.box)
   tiles.setParts(board([leaf('m', 60, 60)]))
   let ended = false
-  const started = performance.now()
   void tiles.endDrag().then(() => { ended = true })
-  await settle()
-  assert.ok(!ended || performance.now() - started >= 20)
-  await settle(5)
-  assert.ok(ended, 'gone after releaseMs though the tiles still wait')
+  // a painter slow to answer: far past the old 1 s cap the pictures are still up
+  await new Promise(r => setTimeout(r, 1300))
+  assert.equal(ended, false, 'still up while the tile waits')
   assert.ok(tiles.pending() > 0)
   for (const c of p.calls) c.done()
+  await settle()
+  assert.equal(ended, true, 'gone after the answer')
+  tiles.dispose()
+})
+
+test('a painter failure keeps the tile waiting for its redraw', async () => {
+  const m = leaf('m', 50, 50)
+  const p = painter()
+  const tiles = new BitmapTiles({ width: 100, height: 100 }, board([m]), p.paint, { retryMs: 5 })
+  tiles.setView(null, 1, 1)
+  await settle()
+  p.auto = false
+  tiles.startDrag(splitForDrag([m], new Set(['m'])), m.box)
+  tiles.setParts(board([leaf('m', 60, 60)]))
+  p.failNext(1)
+  let ended = false
+  void tiles.endDrag().then(() => { ended = true })
+  await settle(3)
+  assert.ok(p.calls.length >= 2, 'the first paint failed and was tried again')
+  assert.equal(ended, false, 'sheets stay up until the retry lands')
+  p.calls.at(-1)!.done()
+  await settle()
+  assert.equal(ended, true)
   tiles.dispose()
 })
 
