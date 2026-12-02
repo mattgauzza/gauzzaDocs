@@ -42,7 +42,7 @@ async function readPacks(fallbackDir?: string) {
   const have = new Map((await installedPacks()).map(p => [p.id, p.version]))
   const packs = (Array.isArray(reg.brushPacks) ? (reg.brushPacks as BrushPackEntry[]) : [])
     // One bad entry must not hide the others.
-    .filter(p => p && SAFE_ID.test(p.id) && SAFE_FILE(p.path || p.id) && isText(p.name) && isText(p.version) && isText(p.brushes) && (p.minApp === undefined || isText(p.minApp)))
+    .filter(p => p && typeof p.id === 'string' && SAFE_ID.test(p.id) && isText(p.path) && SAFE_FILE(p.path) && isText(p.name) && isText(p.version) && isText(p.brushes) && isText(p.preview) && Array.isArray(p.files) && (p.minApp === undefined || isText(p.minApp)))
     .map(p => {
       const installed = have.get(p.id)
       return { ...p, installed, update: !!installed && compareVersions(installed, p.version) < 0, compatible: compatible(p.minApp) }
@@ -59,7 +59,7 @@ export async function brushPackLibrary(fallbackDir?: string): Promise<{ packs: B
 /** Downloads one listed file, checks its size and SHA-256, and returns it. */
 async function download(base: string, entry: BrushPackEntry, file: string, max: number): Promise<Buffer> {
   const want = Array.isArray(entry.files) ? entry.files.find(f => f.path === file) : undefined
-  if (!want || !/^[0-9a-f]{64}$/i.test(want.sha256 || '')) throw new Error(`The marketplace entry for ${entry.id} has no checksum for ${file}; not installed.`)
+  if (!want) throw new Error(`The marketplace entry for ${entry.id} has no checksum for ${file}; not installed.`)
   return fetchVerified(base, file, want, max, entry.id)
 }
 
@@ -82,6 +82,7 @@ export async function installBrushPack(id: string, fallbackDir?: string): Promis
 
   const parsed = await parseBrushFile(entry.brushes, brushes.toString('utf8'), {})
   // A skipped brush means a kind or field this app does not know; anything else means the file itself is broken.
+  // This regex matches the skipped-brush note written by parseBrushFile (src/shared/design/brushes.ts); a test pins the wording.
   if (parsed.notes.some(n => /^Brush .* was skipped[.]/.test(n))) throw new Error(needsNewer(entry.name))
   if (parsed.notes.length) throw new Error(unreadable(entry.name))
   return installPackBrushes({ id: entry.id, name: entry.name, version: entry.version, source: 'marketplace' }, parsed.brushes)

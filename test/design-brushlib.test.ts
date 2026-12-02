@@ -81,6 +81,7 @@ test('import saves every valid brush and returns parser notes', async () => {
   const result = await importBrushFile(input, {})
   assert.deepEqual(result.brushes, [other, brush])
   assert.match(result.notes[0], /Brush 2 was skipped/)
+  assert.match(result.notes[0], /^Brush .* was skipped[.]/) // brushPacks.ts tells skipped brushes from a broken file by this wording
   assert.deepEqual(await listLibraryBrushes(), [other, brush])
 })
 

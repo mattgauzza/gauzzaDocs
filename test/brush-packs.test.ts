@@ -243,6 +243,10 @@ test('one bad pack entry does not hide the other packs', async () => {
     { ...good, id: 'numeric-version', version: 2 },
     { ...good, id: 'no-brushes', brushes: undefined },
     { ...good, id: 'bad-min', minApp: 5 },
+    { ...good, id: 'no-id-ok', path: undefined },
+    { ...good, id: 'no-preview', preview: undefined },
+    { ...good, id: 'no-files', files: undefined },
+    { ...good, id: undefined },
     null,
     good
   ]
@@ -250,4 +254,18 @@ test('one bad pack entry does not hide the other packs', async () => {
   await useRegistry(dir)
   const { packs: listed } = await (await packs()).brushPackLibrary()
   assert.deepEqual(listed.map(p => p.id), ['studio'])
+})
+
+test('a checksum item with no SHA-256 gets the checksum error, for a pack and for a plugin', async () => {
+  const dir = makeMarket()
+  const file = path.join(dir, 'marketplace.json')
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete reg.brushPacks[0].files.find((f: { path: string }) => f.path === 'preview.svg').sha256
+  fs.writeFileSync(path.join(dir, 'tool', 'plugin.json'), JSON.stringify({ id: 'tool', main: 'index.js' }))
+  reg.plugins[0].files = [{ path: 'plugin.json', size: 2 }, { path: 'index.js', size: 0 }]
+  fs.writeFileSync(file, JSON.stringify(reg))
+  await useRegistry(dir)
+  await assert.rejects((await packs()).installBrushPack('studio'), /checksum/)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+  await assert.rejects((await import('../src/core/plugins')).install('tool'), /tool\/plugin\.json does not match the marketplace checksum/)
 })

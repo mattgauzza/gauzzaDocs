@@ -174,7 +174,7 @@ export const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).diges
  */
 export async function fetchVerified(base: string, file: string, want: MarketFile | undefined, max = MAX_FILE, owner = ''): Promise<Buffer> {
   const body = await fetchBytes(join(base, ...file.split(/[\\/]/)), max)
-  if (want && sha256(body) !== want.sha256.toLowerCase())
+  if (want && !(typeof want.sha256 === 'string' && sha256(body) === want.sha256.toLowerCase()))
     throw new Error(`${owner}/${file} does not match the marketplace checksum; not installed (the file may have been changed or is still uploading)`)
   return body
 }
