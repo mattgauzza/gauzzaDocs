@@ -3,13 +3,15 @@ import type { Design } from '../design/types'
 import type { AgentOp } from '../types'
 
 /**
- * The brush ids an op names for a stroke: `props.brush` (add and set, which is where the flags and the Pencil put it) and
- * a top-level `brush`, in the op and in each op of an `apply` batch. Only these fields, so a brush op's own `id` or `def`
+ * The brush ids an op names for a stroke: `props.brush` (add and set, which is where the flags and the Pencil put it),
+ * `style.brush` (pasteStyle) and a top-level `brush`, in the op and in each op of an `apply` batch. These are every way a
+ * brush id reaches brushIdFor: writeProps (add, set, pasteStyle) and the brush op's own `def`, which isn't an id. Only these fields, so a brush op's own `id` or `def`
  * and any other property called "brush" are not taken for a stroke's brush.
  */
 export function strokeBrushIds(op: AgentOp, found = new Set<string>()): Set<string> {
-  const { brush, props, ops } = op as { brush?: unknown; props?: { brush?: unknown } | null; ops?: unknown }
+  const { brush, props, style, ops } = op as { brush?: unknown; props?: { brush?: unknown } | null; style?: { brush?: unknown } | null; ops?: unknown }
   if (typeof brush === 'string') found.add(brush)
+  if (style && typeof style === 'object' && typeof style.brush === 'string') found.add(style.brush)
   if (props && typeof props === 'object' && typeof props.brush === 'string') found.add(props.brush)
   if (Array.isArray(ops)) for (const item of ops) if (item && typeof item === 'object') strokeBrushIds(item as AgentOp, found)
   return found

@@ -63,6 +63,14 @@ test('streamed strokes can use a pack brush by id', async () => {
   assert.equal(r.file!.design.artboards[0].layers.length, 2)
 })
 
+test('pasting a style with a library brush id copies the brush into the design', async () => {
+  const services = await servicesFrom()
+  const added = await applyDesignOp(fresh(), { op: 'add', type: 'path', props: { d: 'M0 0L100 0', stroke: '#000000', strokeWidth: 8 } })
+  const r = await applyDesignOp(added.file!, { op: 'pasteStyle', layers: 'Path 1', style: { brush: 'oil-filbert', strokeWidth: 4 } }, services)
+  assert.deepEqual(r.file!.design.brushes, [filbert])
+  assert.equal((r.file!.design.artboards[0].layers[0] as { brush?: string }).brush, 'oil-filbert')
+})
+
 test('an id that is nowhere still fails with the current message', async () => {
   const services = await servicesFrom()
   await assert.rejects(applyDesignOp(fresh(), stroke('nowhere'), services), /No brush "nowhere"\. Brushes: taper, /)
@@ -81,5 +89,8 @@ test('needsLibraryRefresh asks for a read only for an id nobody has loaded', asy
   assert.equal(needsLibraryRefresh(design, set('oil-filbert'), []), true, 'not loaded yet')
   assert.equal(needsLibraryRefresh(design, { op: 'add', type: 'rect' }, []), false, 'no brush named')
   assert.equal(needsLibraryRefresh(design, { op: 'apply', ops: [{ op: 'add', type: 'path', props: { brush: 'new-one' } }] }, []), true, 'inside a batch')
+  const paste: AgentOp = { op: 'pasteStyle', layers: 'a', style: { brush: 'oil-filbert' } }
+  assert.equal(needsLibraryRefresh(design, paste, []), true, 'a pasted style names a brush')
+  assert.equal(needsLibraryRefresh(design, paste, ['oil-filbert']), false)
   assert.deepEqual([...strokeBrushIds({ op: 'brush', action: 'add', def: { id: 'x', brush: 'y' } })], [], 'a brush op names no stroke brush')
 })

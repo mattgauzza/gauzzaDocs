@@ -622,6 +622,11 @@ test('design set with a library brush id copies it into the file; plain runs lea
   const design = (await readDesignZip(fs.readFileSync(file))).design
   assert.equal(design.brushes?.[0].id, 'oil-filbert')
   assert.deepEqual(design.brushes?.[0].art, oil.art)
+  // a pasted style can name a library brush too
+  const other = newDesign('Library paste')
+  ok(['design', 'add', other, '--type', 'path', '--name', 'Line', '--props', '{"d":"M0 0L10 10"}'])
+  ok(['design', 'apply', other, JSON.stringify([{ op: 'pasteStyle', layers: 'Line', style: { brush: 'oil-filbert' } }])])
+  assert.equal((await readDesignZip(fs.readFileSync(other))).design.brushes?.[0].id, 'oil-filbert')
   // the library is only read when an id isn't a stock or design brush: an unreadable folder doesn't stop a plain run
   const brushes = path.join(home, 'brushes')
   fs.rmSync(brushes, { recursive: true, force: true })

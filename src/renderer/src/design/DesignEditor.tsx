@@ -349,14 +349,21 @@ export default function DesignEditor(props: EditorProps) {
     brushLoad.current = load
     return load
   }
-  // read on mount (a design opened in the background, or a stream's first batch, may need a brush before the tab shows)
+  /** Waits for the newest read: one started while this waited (a tab shown, a brush imported) is the one that counts. */
+  const brushesSettled = async () => {
+    let load: Promise<void>
+    do await (load = brushLoad.current)
+    while (load !== brushLoad.current)
+  }
+  // read on mount even when not shown (a design opened in the background, or a stream's first batch, may need a brush
+  // before the tab shows), and again each time the tab is shown; mounting shown is one read
+  const brushesRead = useRef(false)
   useEffect(() => {
+    if (!props.active && brushesRead.current) return
+    brushesRead.current = true
     void refreshBrushes()
-    return () => { brushRead.current++ }
-  }, [])
-  useEffect(() => {
-    if (props.active) void refreshBrushes()
   }, [props.active])
+  useEffect(() => () => { brushRead.current++ }, [])
   const importBrush = async (file: File, pattern: boolean) => {
     try {
       const path = window.gd.pathFor(file)
@@ -562,16 +569,22 @@ export default function DesignEditor(props: EditorProps) {
     merge?: string, preserveMaskOrder = false
   ): Promise<AppliedOp | null> {
     await firstFonts.current
-    await brushLoad.current
+    await brushesSettled()
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
     if (!ready) throw new Error('The fonts for this design are still loading. Try again in a moment.')
+    // the library is read again at most once per op, however often the op is worked out again
+    let libraryChecked = false
     for (let tries = 0; ; tries++) {
       const before = fileRef.current
       const op = typeof action === 'function' ? action(before) : action
       if (!op) return null
       // a brush no list has (a pack installed since the library was read): read the library again, only for such an id
-      if (needsLibraryRefresh(before.design, op, libraryRef.current.map(def => def.id))) await refreshBrushes()
+      if (!libraryChecked && needsLibraryRefresh(before.design, op, libraryRef.current.map(def => def.id))) {
+        libraryChecked = true
+        void refreshBrushes()
+        await brushesSettled()
+      }
       // the fonts this op measures with, and the design they were loaded for
       let { source: fonts, built } = fontsRef.current ?? ready
       const load = async (f: DesignFile) => {
