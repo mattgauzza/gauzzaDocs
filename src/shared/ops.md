@@ -130,6 +130,9 @@ edit, or a whole `apply` batch, is one undo step.
   to import brushes and `gdocs design set <file> --layer <ref> --brush <id|none>` to apply or clear one.
   SVG brushes use visible filled paths and shapes. Convert text and SVG artwork with unsupported effects to filled
   paths to include them. Use the returned id if an imported definition needed a different id.
+  Brushes you keep for every design live in the library: `gdocs brushes list|add|get|pack` (for example `gdocs brushes get oil`
+  installs the Oil pack, and `echo '<brush JSON>' | gdocs brushes add -` saves your own). An art brush can have up to 8 `variants`
+  and one is picked per stroke.
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
   Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.
