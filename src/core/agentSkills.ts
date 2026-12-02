@@ -224,8 +224,9 @@ over it, for the larger strokes. Keep each plane one color, vary warm and cool b
 hard edges show. Thousands of small strokes that match a smooth source look computer generated, so spend fine strokes
 on the focal point and leave the rest broad.
 
-Detailed art brushes cost more to draw than plain strokes. Keep outlines simple, use one layer per small stroke and
-watch how long acknowledgements take. Each stroke is one flat paint and the built-in bristle has no grain settings.
+Acknowledgement time no longer grows with the number of strokes, so a long painting stays responsive with plain,
+Bristle and art brushes alike. Keep sending a few strokes at a time and pause briefly so the person can watch it
+come together. Each stroke is one flat paint and the built-in bristle has no grain settings.
 
 Create the parent first and use --parent as you add its children:
 \`\`\`
