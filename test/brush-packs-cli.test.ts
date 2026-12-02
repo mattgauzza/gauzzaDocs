@@ -233,3 +233,19 @@ test('get says updated when the pack was already installed', async () => {
   assert.match(ok(['brushes', 'get', 'studio']), /^studio installed\./)
   assert.match(ok(['brushes', 'get', 'studio']), /^studio updated\./)
 })
+
+test('add fails with an error when a brush could not be saved', () => {
+  // a folder where each brush's file would go (named the way the library names it), so every write fails
+  for (const id of ['ink-1', 'chalk-1']) fs.mkdirSync(path.join(brushDir, '~' + Buffer.from(id).toString('hex') + '.gbrush'), { recursive: true })
+  try {
+    const r = gdocs(['brushes', 'add', '-', '--json'], JSON.stringify({ format: 1, brushes: [ink, chalk] }))
+    assert.notEqual(r.code, 0)
+    assert.equal(r.stdout, '')
+    const { error } = JSON.parse(r.stderr)
+    assert.match(error, /Could not save brush "ink-1"/)
+    assert.match(error, /Could not save brush "chalk-1"/)
+    assert.match(error, /Saved 0 of 2 valid brushes/)
+  } finally {
+    fs.rmSync(brushDir, { recursive: true, force: true })
+  }
+})

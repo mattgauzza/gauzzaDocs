@@ -12,7 +12,7 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 function brushFileText(text: string): string {
   if (Buffer.byteLength(text) > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
   let value: unknown
-  try { value = JSON.parse(text.replace(/^﻿/, '')) } catch { throw new Error('The brush on standard input is not valid JSON.') }
+  try { value = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error('The brush on standard input is not valid JSON.') }
   if (object(value) && 'kind' in value) return JSON.stringify({ format: 1, brushes: [value] })
   if (object(value) && value.format === 1 && Array.isArray(value.brushes)) return JSON.stringify(value)
   throw new Error('Standard input needs one brush (an object with a kind) or a file: {"format":1,"brushes":[...]}.')

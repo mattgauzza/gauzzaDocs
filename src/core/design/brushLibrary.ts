@@ -308,7 +308,7 @@ export type BrushAdd = { brushes: BrushDef[]; notes: string[]; renamed: { from: 
 export type BrushRename = { id?: string; name?: string }
 
 /** Writes brushes to the library, giving a clashing id a free one (or reusing an identical copy). */
-async function saveBrushes(result: { brushes: BrushDef[]; notes: string[] }, opts: BrushImportOptions, nameVariant: boolean): Promise<BrushAdd> {
+async function saveBrushes(result: { brushes: BrushDef[]; notes: string[] }, opts: BrushImportOptions & { strict?: boolean }, nameVariant: boolean): Promise<BrushAdd> {
   const saved: BrushAdd = { brushes: [], notes: result.notes, renamed: [] }
   if (!result.brushes.length) return saved
   await mutate(async () => {
@@ -329,6 +329,8 @@ async function saveBrushes(result: { brushes: BrushDef[]; notes: string[] }, opt
   })
   if (saved.brushes.length !== result.brushes.length) {
     saved.notes.push(`Saved ${saved.brushes.length} of ${result.brushes.length} valid brushes.`)
+    // Strict callers (the CLI) need to know that something was not saved, and which brushes were.
+    if (opts.strict) throw new Error(saved.notes.filter(note => note.startsWith('Could not save') || note.startsWith('Saved ')).join('\n'))
   }
   return saved
 }
