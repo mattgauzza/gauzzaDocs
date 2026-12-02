@@ -114,7 +114,7 @@ test('a brush file with too many variants is skipped with a note', async () => {
   const file = await parseBrushFile('pack.gbrush', JSON.stringify({ format: 1, brushes: [varied, bad] }), {})
   assert.deepEqual(file.brushes, [varied])
   assert.equal(file.notes.length, 1)
-  assert.match(file.notes[0], /Brush 2 was skipped/)
+  assert.match(file.notes[0], /Brush bad was skipped.*at most 8 variants/)
 })
 
 test('sameBrush tells brushes apart by their variants', () => {

@@ -676,8 +676,10 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
 /** The key a drawn layer's element is made with (an instance's layer gets its prefix): what picks its art variant. */
 const drawnKey = (prefix: string, l: Layer): string => safeId(prefix + l.id)
 
-function brushInk(ctx: Ctx, l: Layer, key: string): BrushInk | undefined {
+/** `key` is the drawn key when the caller already has it; otherwise it's made from the instance `prefix`. */
+function brushInk(ctx: Ctx, l: Layer, prefix: string, drawn?: string): BrushInk | undefined {
   if (l.type !== 'path' || !l.brush) return undefined
+  const key = drawn ?? drawnKey(prefix, l)
   if (ctx.lastBrush?.layer === l && ctx.lastBrush.key === key) return ctx.lastBrush.ink
   const found = ctx.design.brushes?.find(b => b.id === l.brush)
   // a brush from a newer release draws as an ordinary stroke, as a missing one does
@@ -705,7 +707,7 @@ function brushBounds(brush: BrushInk, l: Extract<Layer, { type: 'path' }>): Box 
 }
 
 function shapeExtent(ctx: Ctx, l: Layer, box: Box, prefix: string): Box {
-  const brush = brushInk(ctx, l, drawnKey(prefix, l))
+  const brush = brushInk(ctx, l, prefix)
   if (!brush || l.type !== 'path') return grow(box, strokeReach(l))
   if (brush.outline === '') return box
   const padded = grow(box, fin(l.strokeWidth, 1) / 2)
@@ -725,7 +727,7 @@ function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pt
   const b = ink
     ? shapeExtent(ctx, l, { ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) }, prefix)
     : extentOf(ctx, l, overrideText, pts, prefix)
-  if (brushInk(ctx, l, drawnKey(prefix, l))) return b
+  if (brushInk(ctx, l, prefix)) return b
   const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
   const outlined = l.type === 'path' || glyphs !== null
   if (!stroke || offCenter(l) || !(outlined || l.type === 'rect' || l.type === 'ellipse' || l.type === 'line')) return b
@@ -1320,7 +1322,7 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     }
     return ''
   }
-  const brush = paint ? brushInk(ctx, l, key) : undefined
+  const brush = paint ? brushInk(ctx, l, '', key) : undefined
   if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     if (brush.outline === '') return fill

@@ -11,7 +11,7 @@ const MAX_BRUSH_ID = 64
 export const MAX_PRESSURE = 256
 export const MAX_BRUSH_PATH = 100_000
 export const MAX_ART_VARIANTS = 8
-export const BRUSH_VARIANTS_TOO_MANY = 'A brush can have at most 8 variants.'
+export const BRUSH_VARIANTS_TOO_MANY = `A brush can have at most ${MAX_ART_VARIANTS} variants.`
 export const BRUSH_PATH_TOO_LONG = 'Brush art needs valid SVG path data of at most 100,000 characters.'
 
 const TAPER = { start: 0.2, end: 0.2, min: 0.1 }
@@ -153,7 +153,10 @@ export async function parseBrushFile(name: string, text: string, opts: { pattern
     if (value.brushes.length > MAX_FILE_BRUSHES) result.notes.push('Only the first 100 brushes in the file were read.')
     for (const [i, valueOfBrush] of value.brushes.slice(0, MAX_FILE_BRUSHES).entries()) {
       const def = checkBrush(valueOfBrush)
-      if (typeof def === 'string') result.notes.push(`Brush ${i + 1} was skipped. ${def}`)
+      if (typeof def === 'string') {
+        const id = object(valueOfBrush) && typeof valueOfBrush.id === 'string' ? valueOfBrush.id : undefined
+        result.notes.push(`Brush ${id ?? i + 1} was skipped. ${def}`)
+      }
       else result.brushes.push(def)
     }
     return result
