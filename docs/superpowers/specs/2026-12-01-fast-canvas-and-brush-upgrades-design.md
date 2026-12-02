@@ -144,7 +144,7 @@ Matt chose to do all of them in order: A, which includes C, then B.
 
 ### Brush packs from the marketplace
 
-New brushes ship without an app release, free, through the plugin marketplace the app already reads
+After one release that adds pack support, new brushes ship without an app release, free, through the plugin marketplace the app already reads
 (`plugins/marketplace.json` on GitHub, every file checked by SHA-256).
 
 - A **brush pack** is a new marketplace item: a `.gbrush` file plus its listing (name, description, preview image,
@@ -158,7 +158,7 @@ New brushes ship without an app release, free, through the plugin marketplace th
 - An app too old for a pack's brush kinds lists it as needing an update and doesn't install it.
 - Nothing is sent to any server beyond the download itself.
 - **First pack: Oil.** It holds the brushes made for the face study (`Oil brushes.gbrush`: filbert bodies, bristle
-  ridges, dry drags, scumbles), tidied up. It works on the current app and needs no release. When the loaded and
+  ridges, dry drags, scumbles), tidied up. It ships with the release that adds pack support. When the loaded and
   curve-following kinds ship, a 2.0 of the pack adds loaded filberts and a flat using them. Variants are picked per
   layer by seed, so agents use one id, such as `oil-filbert`, and still get variety.
 
@@ -188,7 +188,7 @@ speed and file size while showing nothing.
 
 - Compact on the face study removes a large share of its strokes, the drawing compares pixel-identical, and the report
   shows smaller memory and file size.
-- The Oil pack installs from the marketplace on the current release, and its brushes work live from the CLI and the
+- The Oil pack installs from the marketplace on the release that adds packs, and its brushes work live from the CLI and the
   Pencil.
 - A 300-stroke oil study streamed with the Oil pack's loaded brushes, one layer per stroke, looks painted to Matt. The face
   study is the comparison.
@@ -210,8 +210,7 @@ speed and file size while showing nothing.
 
 ## Calls made in this draft (Matt to check)
 
-- Part 1 ships before part 2, because part 2's denser strokes depend on it. The Oil pack (1.0) can ship any time, since
-  it needs no release.
+- Part 1 ships before part 2, because part 2's denser strokes depend on it. The Oil pack (1.0) ships with pack support.
 - New brushes ship as marketplace packs rather than as built-in brushes, so adding brushes never needs a release.
 - The built-in `bristle` stays unchanged, and curve-following grain is a new built-in.
 - Along-stroke color works on path, line, rectangle and ellipse strokes, not text or connectors, and stays vector in PDF.
