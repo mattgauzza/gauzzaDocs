@@ -13,8 +13,12 @@ const BASE_SIDE = 2048
 const MAX_RECTS = 12
 /** Pixels drawn past an area's edge each way, so filters at its edge see what they draw from (see overdraw). */
 const OVERDRAW = 48
-/** The largest drag sheet, in device pixels each way. */
+/** The largest picture the painter draws, in device pixels each way (lib boardPaint refuses more). */
 const MAX_SHEET = 4096
+/** Failed drawings in a row after which the bitmap is given up (BitmapTiles options.failed). */
+const MAX_FAILURES = 3
+/** How far around the moving layers (css px) a drag first shows what lies above them, before the whole view. */
+const NEAR = [16, 128]
 
 interface Tile { key: string; px: Px; canvas: HTMLCanvasElement; drawn: boolean; dirty: Px[] }
 interface Sheet { scale: number; el: HTMLDivElement; tiles: Map<string, Tile> }
@@ -83,14 +87,22 @@ export class BitmapTiles {
   private drag: DragBits | null = null
   private clean: (() => void)[] = []
   private failedAt = 0
+  private failures = 0
   /** for the benchmark: drawings made and their pixels */
   readonly stats = { drawings: 0, pixels: 0, lastDrawnAt: 0 }
+  /** for the benchmark: when the last drag started, and when its stacking first showed right around it and over the view */
+  dragStats: { started: number; stacked: number | null; full: number | null } | null = null
+  private opts: { drawn: () => void; failed: () => void; retryMs: number }
 
   constructor(
     readonly board: { width: number; height: number }, parts: BoardParts, private paint: Paint,
-    /** told after each drawing lands */
-    private drawn: () => void = () => {}
+    /**
+     * drawn: told after each drawing lands; failed: told when MAX_FAILURES drawings in a row failed (the painter is gone or
+     * hung: the board should show its live SVG); retryMs: the pause after a failed drawing.
+     */
+    opts: { drawn?: () => void; failed?: () => void; retryMs?: number } = {}
   ) {
+    this.opts = { drawn: opts.drawn ?? (() => {}), failed: opts.failed ?? (() => {}), retryMs: opts.retryMs ?? 1000 }
     this.parts = this.from = parts
     this.view = { x: 0, y: 0, w: board.width, h: board.height }
     this.el.className = 'de-tiles'
@@ -179,11 +191,14 @@ export class BitmapTiles {
   }
 
   /**
-   * A drag starts: the tiles keep still (the parts' changes are counted when it ends) and two bitmaps are drawn for it
-   * at the view's scale: right away, what's under the moving layers where they were (all but them, so they don't show
-   * twice); then, when anything lies above them, what lies below them and what lies above them over the view, shown
-   * together over the tiles, the moving layers drawn live between them (BoardSvg). Until they land the tiles show, the
-   * moving layers over them.
+   * A drag starts: the tiles keep still (the parts' changes are counted when it ends, and tiles drawn meanwhile draw the
+   * drawing from before it) and bitmaps are drawn for it at the view's scale, its jobs before any tile's:
+   * - nothing above the moving layers: what's under them where they were (all but them), so they don't show twice;
+   * - else pairs of pictures, what lies below them (with the background) and what lies above them (see-through), the
+   *   moving layers drawn live between them (BoardSvg): NEAR css px around them first (a few layers, so the stacking is
+   *   right there within a frame or two), then wider, then over the whole view. Each pair shows once both are drawn,
+   *   in place of the one before.
+   * Until the first lands the tiles show, the moving layers over them.
    */
   startDrag(split: DragSplit, moving: Box | null): { below: HTMLElement; above: HTMLElement } {
     this.endDragNow()
@@ -193,39 +208,47 @@ export class BitmapTiles {
     below.className = above.className = 'de-drag de-drag-bits'
     const bits: DragBits = { below, above, jobs: [] }
     this.drag = bits
+    const stats = (this.dragStats = { started: performance.now(), stacked: null as number | null, full: null as number | null })
     const scale = this.scale
     const parts = this.from
-    const whole: Px = { x: 0, y: 0, w: Math.ceil(this.board.width * scale - 1e-6), h: Math.ceil(this.board.height * scale - 1e-6) }
-    const sheet = (px: Px, body: string, background: boolean, into: HTMLElement, show: boolean): () => Promise<void> => {
+    const whole = this.whole(scale)
+    const fits = (px: Px | null): px is Px => !!px && px.w <= MAX_SHEET - 2 * OVERDRAW && px.h <= MAX_SHEET - 2 * OVERDRAW
+    const draw = async (px: Px, body: string, background: boolean): Promise<HTMLCanvasElement> => {
       const canvas = this.canvas(px, scale)
       const bound = this.overdraw(px, scale)
-      const svg = areaSvg(parts, body, bound, scale, background)
-      return async () => {
-        const bytes = await this.paint(await inlineBlobs(svg), bound.w, bound.h)
-        if (this.drag !== bits) return
-        put(canvas, bytes, px, bound, [px])
-        if (!show) canvas.hidden = true
-        into.append(canvas)
+      const bytes = await this.paint(await inlineBlobs(areaSvg(parts, body, bound, scale, background)), bound.w, bound.h)
+      put(canvas, bytes, px, bound, [px])
+      return canvas
+    }
+    if (!split.above.length) {
+      const under = moving ? pixelsOver(moving, scale, whole) : null
+      if (fits(under)) {
+        bits.jobs.push(async () => {
+          const c = await draw(under, layersIn(split.below, area(under, scale, 1 / scale)), true)
+          if (this.drag === bits) below.replaceChildren(c)
+        })
       }
-    }
-    const under = moving ? pixelsOver(moving, scale, whole) : null
-    if (under && under.w <= MAX_SHEET && under.h <= MAX_SHEET) {
-      const a = area(under, scale, 1 / scale)
-      bits.jobs.push(sheet(under, layersIn(split.below, a) + layersIn(split.above, a), true, below, true))
-    }
-    const view = pixelsOver(this.view, scale, whole)
-    if (split.above.length && view && view.w <= MAX_SHEET && view.h <= MAX_SHEET) {
-      const a = area(view, scale, 1 / scale)
-      const low = sheet(view, layersIn(split.below, a), true, below, false)
-      const high = sheet(view, layersIn(split.above, a), false, above, false)
-      bits.jobs.push(low, async () => {
-        await high()
+      stats.stacked = stats.full = stats.started
+    } else {
+      const pair = (px: Px, last: boolean) => async () => {
+        const a = area(px, scale, 1 / scale)
+        const low = await draw(px, layersIn(split.below, a), true)
         if (this.drag !== bits) return
-        // both drawn: they stand for the board over the whole view, the picture under the moving layers' start goes
-        for (const c of [...below.children]) if ((c as HTMLCanvasElement).hidden) (c as HTMLCanvasElement).hidden = false
-        else c.remove()
-        for (const c of above.children) (c as HTMLCanvasElement).hidden = false
-      })
+        const high = await draw(px, layersIn(split.above, a), false)
+        if (this.drag !== bits) return
+        below.replaceChildren(low)
+        above.replaceChildren(high)
+        stats.stacked ??= performance.now()
+        if (last) stats.full = performance.now()
+      }
+      if (moving) {
+        for (const g of NEAR) {
+          const px = pixelsOver(growBox(moving, g / this.zoom), scale, whole)
+          if (fits(px)) bits.jobs.push(pair(px, false))
+        }
+      }
+      const view = pixelsOver(this.view, scale, whole)
+      if (fits(view)) bits.jobs.push(pair(view, true))
     }
     this.schedule()
     return { below, above }
@@ -273,7 +296,7 @@ export class BitmapTiles {
     const s = this.current ?? this.base
     if (!s) return null
     const scale = s.scale
-    const whole: Px = { x: 0, y: 0, w: Math.ceil(this.board.width * scale - 1e-6), h: Math.ceil(this.board.height * scale - 1e-6) }
+    const whole = this.whole(scale)
     const keys = tilesOver({ x: 0, y: 0, w: this.board.width, h: this.board.height }, scale, this.board)
     if (keys.some(([i, j]) => !s.tiles.get(`${i},${j}`)?.drawn) || this.pending()) return null
     const ours = new Uint8ClampedArray(whole.w * whole.h * 4)
@@ -305,11 +328,15 @@ export class BitmapTiles {
    * different there than in the whole artboard's drawing (a seam).
    */
   private overdraw(px: Px, scale: number): Px {
-    const W = Math.ceil(this.board.width * scale - 1e-6)
-    const H = Math.ceil(this.board.height * scale - 1e-6)
+    const { w: W, h: H } = this.whole(scale)
     const x = Math.max(0, px.x - OVERDRAW)
     const y = Math.max(0, px.y - OVERDRAW)
     return { x, y, w: Math.min(W, px.x + px.w + OVERDRAW) - x, h: Math.min(H, px.y + px.h + OVERDRAW) - y }
+  }
+
+  /** The artboard's pixels at a scale. */
+  private whole(scale: number): Px {
+    return { x: 0, y: 0, w: Math.ceil(this.board.width * scale - 1e-6), h: Math.ceil(this.board.height * scale - 1e-6) }
   }
 
   private *sheets(): Iterable<Sheet> {
@@ -369,17 +396,21 @@ export class BitmapTiles {
     }
     this.busy = true
     job()
+      .then(() => { this.failures = 0 })
       .catch(e => {
-        // the painter failed (closed, or out of memory): try again after a pause, not in a loop
+        // the painter failed (crashed, hung, or out of memory): try again after a pause, not in a loop. Whoever waits for
+        // clean tiles (a drag's end) stops waiting; after a few in a row the bitmap is given up.
         if (Date.now() - this.failedAt > 5000) console.warn('A board tile could not be drawn:', e)
         this.failedAt = Date.now()
-        return new Promise(r => setTimeout(r, 1000))
+        for (const f of this.clean.splice(0)) f()
+        if (++this.failures === MAX_FAILURES) this.opts.failed()
+        return new Promise(r => setTimeout(r, this.opts.retryMs))
       })
       .finally(() => {
         this.busy = false
         if (this.gone) return
         this.stats.lastDrawnAt = performance.now()
-        this.drawn()
+        this.opts.drawn()
         if (!this.viewWaits()) for (const f of this.clean.splice(0)) f()
         this.pump()
       })
@@ -435,7 +466,8 @@ export class BitmapTiles {
     t.drawn = true
     const scale = sheet.scale
     const bound = this.overdraw(rects.reduce(unionPx), scale)
-    const parts = this.parts
+    // what the tiles are counted from: during a drag, the drawing from before it (never a preview, which would stay)
+    const parts = this.from
     // a layer just outside a rectangle can still reach its edge pixels with its antialiasing
     const svg = areaSvg(parts, layersIn(parts.layers, rects.map(r => area(r, scale, 1 / scale))), bound, scale)
     return async () => {

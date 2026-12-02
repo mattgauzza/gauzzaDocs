@@ -228,6 +228,13 @@ try {
     brushId = (await send({ op: 'brush', action: 'add', def }))?.id ?? def.id
   }
   await send({ op: 'add', type: 'group', props: { name: 'Strokes' } })
+  // a group with a shadow across the bitmap tiles' first seam (512 device px is 411.6 units at DPR 1.25 fit to screen):
+  // each rect's shadow reaches the tile the other lies in, so a tile that drew only its own rect would miss a shadow
+  await send({ op: 'add', type: 'group', props: { name: 'Shadowed', shadow: { x: 0, y: 0, blur: 12, color: '#000000' } } })
+  await send([
+    { op: 'add', type: 'rect', parent: 'Shadowed', props: { name: 'Shadow left', x: 396, y: 100, w: 12, h: 30, fill: '#3366aa' } },
+    { op: 'add', type: 'rect', parent: 'Shadowed', props: { name: 'Shadow right', x: 416, y: 100, w: 12, h: 30, fill: '#3366aa' } }
+  ])
   const times = []
   const palette = ['#d17852', '#ab543b', '#355b63']
   for (let offset = 0; offset < count; offset += batchSize) {
@@ -289,7 +296,7 @@ try {
   await bitmapIdle()
   const firstPaintMs = Math.round(performance.now() - reopenStart)
   const { result } = await rpc('op', { path: target, op: { op: 'info' } })
-  assert.equal(result.layers, count + 1)
+  assert.equal(result.layers, count + 4)
   const stroke = await evaluate(`document.querySelector('.de-board [data-name="Stroke 0"]').outerHTML`)
   assert.ok(stroke.includes('#123456'), 'the edited stroke color survived reopening')
   const fresh = await boardMarkup()
@@ -337,17 +344,24 @@ try {
   // thin strokes differently by the size of the picture it draws into (the same layers drawn into a tile-sized picture
   // and an artboard-sized one differ there, with no tiles involved): a few dozen single pixels at 10,000 strokes. A seam
   // is a line of hundreds of pixels along a tile's edge, and a missed edit a patch: both fail.
+  // SEAMS_OK: of those pixels, at most 8 within 3 px of a tile's edge. The 3 px bands along the seams of a fit-to-screen
+  // artboard hold about 9,000 pixels; at the isolated-pixel rate seen (up to 39 in 558,009) fewer than one lands there
+  // by chance (2 at most in any run), while a seam puts hundreds there (220 of 384 before the overdraw fix).
   const TOLERANCE = 2
-  if (await bitmapCount()) {
+  const SEAMS_OK = 8
+  async function matchFull(when) {
+    if (!(await bitmapCount())) return
     await bitmapIdle()
     const cmp = await evaluate(`(async () => { ${BITS} return boards()[0].compareWithFull(${TOLERANCE}) })()`, 300000)
-    console.log(`bitmap tiles vs a full redraw at the same scale: ` + (cmp
-      ? `${cmp.differing} of ${cmp.pixels} pixels past ${TOLERANCE}, worst ${cmp.worst}, scale ${cmp.scale.toFixed(3)}: ` +
-        (cmp.differing <= cmp.pixels / 10000 ? 'MATCH' : 'MISMATCH') +
-        (cmp.differing ? ' ' + JSON.stringify({ nearTileEdges: cmp.seams, first: cmp.where }) : '')
+    const ok = !!cmp && cmp.differing <= cmp.pixels / 10000 && cmp.seams <= SEAMS_OK
+    console.log(`bitmap tiles vs a full redraw at the same scale, ${when}: ` + (cmp
+      ? `${cmp.differing} of ${cmp.pixels} pixels past ${TOLERANCE}, ${cmp.seams} near a tile's edge, worst ${cmp.worst}, ` +
+        `scale ${cmp.scale.toFixed(3)}: ` + (ok ? 'MATCH' : 'MISMATCH') + (cmp.differing ? ' ' + JSON.stringify({ first: cmp.where }) : '')
       : 'not comparable (tiles not all drawn): MISMATCH'))
-    if (!cmp || cmp.differing > cmp.pixels / 10000) failed = true
+    if (!ok) failed = true
   }
+  await matchFull('after the stream and reopening')
+
 
   // One-layer drag previews on the finished artboard, frames counted over requestAnimationFrame for 2 seconds: the
   // Handle on top of the stack, and Low at the very bottom (every stroke above it), pressed where nothing covers it
@@ -425,11 +439,17 @@ try {
     const fps = drag.frames / drag.seconds
     const previewFps = drag.moved / drag.seconds
     dragResults[name] = { fps, previewFps }
+    // the layers above the moving one shown over it (around it first, then over the whole view)
+    const stack = await evaluate(`(async () => { ${BITS} const d = boards()[0]?.dragStats; return d && { near: d.stacked === null ? null : Math.round(d.stacked - d.started), full: d.full === null ? null : Math.round(d.full - d.started) } })()`)
+    if (stack) console.log(`drag of ${name}: stacking right around the layer after ${stack.near ?? 'never'} ms, over the whole view after ${stack.full ?? 'never'} ms`)
     console.log(`drag preview of ${name}: ${fps.toFixed(1)} fps, the layer moved on ${previewFps.toFixed(1)} frames a second, worst frame ` +
       `${Math.round(drag.worst)} ms: ` + verdict(fps >= TARGET_FPS && previewFps >= TARGET_FPS))
     const after = await bitmapIdle()
     console.log(`after the drag of ${name} the tiles were drawn again in ${after} ms`)
   }
+
+  // after both drags (and their ends), the tiles still match a full redraw: a drag leaves no trace
+  await matchFull('after the drags')
 
   // Zoom to 400% on a corner and scroll across the artboard: no placeholder may be left inside the visible rectangle
   const sweep = await evaluate(`(async () => {

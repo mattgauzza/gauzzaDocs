@@ -34,6 +34,9 @@ interface Props {
  */
 export const DRAG_SPLIT_MIN = 500
 
+/** How long a board shows its live SVG after the painter failed, before bitmap tiles are tried again. */
+const PAINT_RETRY_MS = 60_000
+
 /** The artboard's size from the drawing's opening (its viewBox from 0 0), or null. */
 function boardSize(open: string): { width: number; height: number } | null {
   const m = /viewBox="0 0 ([0-9.eE+-]+) ([0-9.eE+-]+)"/.exec(open.slice(0, open.indexOf('>') + 1))
@@ -101,6 +104,8 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
   /** a bitmap board's tiles, and whether the live SVG was on screen before them */
   const tiles = useRef<BitmapTiles | null>(null)
   const liveShown = useRef(false)
+  /** when the painter last failed for good (the bitmap is given up for PAINT_RETRY_MS) */
+  const paintDown = useRef(0)
   /** a drag over a bitmap board that has ended, its sheets kept until the tiles show where it ended: their removal */
   const ending = useRef<(() => void) | null>(null)
   latest.current = parts
@@ -154,7 +159,8 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
   const bitmap = (raw: BoardParts, view: Box | null): void => {
     const el = host.current
     if (!el) return
-    const size = paint && countParts(raw.layers) >= DRAG_SPLIT_MIN ? boardSize(raw.open) : null
+    const down = Date.now() - paintDown.current < PAINT_RETRY_MS
+    const size = paint && !down && countParts(raw.layers) >= DRAG_SPLIT_MIN ? boardSize(raw.open) : null
     let t = tiles.current
     if (t && (!size || t.board.width !== size.width || t.board.height !== size.height)) {
       ending.current?.()
@@ -164,8 +170,20 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     }
     if (size && paint) {
       if (!t) {
-        const made: BitmapTiles = new BitmapTiles(size, raw, paint, () => {
-          if (tiles.current === made && !el.classList.contains('de-bitmap') && made.coverage().shown) el.classList.add('de-bitmap')
+        const made: BitmapTiles = new BitmapTiles(size, raw, paint, {
+          drawn: () => {
+            if (tiles.current === made && !el.classList.contains('de-bitmap') && made.coverage().shown) el.classList.add('de-bitmap')
+          },
+          // the painter is gone or hung: the live SVG shows again (slow to paint, but never stale), for a while
+          failed: () => {
+            if (tiles.current !== made) return
+            paintDown.current = Date.now()
+            ending.current?.()
+            made.dispose()
+            tiles.current = null
+            el.classList.remove('de-bitmap')
+            liveShown.current = true
+          }
         })
         t = tiles.current = made
         el.append(made.el)

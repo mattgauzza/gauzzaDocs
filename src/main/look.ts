@@ -204,6 +204,8 @@ let painterReady: Promise<BrowserWindow> | null = null
 let painterIdle: NodeJS.Timeout | undefined
 /** Kept a while between edits: opening it again takes about half a second. */
 const PAINTER_IDLE_MS = 10 * 60_000
+/** The longest one drawing may take (a whole 4096 px area of thousands of filtered strokes takes some seconds). */
+const PAINT_TIMEOUT_MS = 60_000
 
 function painterWindow(preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<BrowserWindow> {
   if (painter && !painter.isDestroyed() && painterReady) return painterReady
@@ -219,6 +221,9 @@ function painterWindow(preload: string, load: (w: BrowserWindow) => Promise<void
     painter = null
     painterReady = null
   })
+  // a crashed or hung painter is let go (askWeb fails what it was asked); the next drawing opens a new one
+  win.webContents.on('render-process-gone', () => { if (painter === win) closePainter() })
+  win.on('unresponsive', () => { if (painter === win) closePainter() })
   const ready = (async () => {
     await load(win)
     for (let i = 0; i < 100 && !win.isDestroyed(); i++) {
@@ -252,10 +257,15 @@ export async function paintBoard(
   clearTimeout(painterIdle)
   try {
     const region = { x: 0, y: 0, width, height }
-    const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region, software: true }, 120_000)) as Uint8Array
+    const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region, software: true }, PAINT_TIMEOUT_MS)) as Uint8Array
     return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
+  } catch (e) {
+    // no answer in time, or the window went: a new painter for the next drawing (a drawing it refused keeps it)
+    if (painter === win && (win.isDestroyed() || win.webContents.isCrashed() || !(e instanceof Error) || /in time|closed/.test(e.message))) closePainter()
+    throw e
   } finally {
-    painterIdle = setTimeout(closePainter, PAINTER_IDLE_MS)
+    clearTimeout(painterIdle)
+    if (painter) painterIdle = setTimeout(closePainter, PAINTER_IDLE_MS)
   }
 }
 

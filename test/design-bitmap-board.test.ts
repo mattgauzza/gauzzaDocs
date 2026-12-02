@@ -102,6 +102,15 @@ test('a tile draws only the layers in its area, every one of them whole', () => 
   assert.equal(layersIn([a, b, c], [{ x: 299, y: 0, w: 2, h: 2 }, { x: 0, y: 0, w: 1, h: 1 }, { x: 1, y: 1, w: 1, h: 1 }]), a.html + b.html)
 })
 
+test('a group that filters its layers is drawn whole in any area it touches: its shadow reaches past their boxes', () => {
+  const [x, y] = [leaf('x', 0), leaf('y', 300)]
+  // the group's box holds its shadow's reach; its layers' boxes don't
+  const g = { ...group('g', [x, y], ' filter="url(#s)"'), box: { x: -20, y: -20, w: 350, h: 50 } }
+  assert.equal(layersIn([g], { x: 290, y: 0, w: 5, h: 5 }), g.html)
+  assert.equal(layersIn([g], { x: 315, y: 0, w: 5, h: 5 }), g.html)
+  assert.equal(layersIn([g], { x: 1000, y: 0, w: 5, h: 5 }), '')
+})
+
 test("an area's picture: its pixels at the scale, the board's definitions and background, then the layers", () => {
   const parts: BoardParts = {
     open: '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="600" height="400" viewBox="0 0 600 400"><defs><g id="d"/></defs>',

@@ -120,7 +120,8 @@ const touches = (b: Box, a: Box): boolean => !(b.x > a.x + a.w || b.x + b.w < a.
 
 /**
  * The markup of the layers that draw in any of `areas`, each whole, in drawing order (a group straddling an area's edge
- * keeps only its layers that do; one whose layers can't be found in its markup stays whole). Unknown boxes stay.
+ * keeps only its layers that do; one whose layers can't be found in its markup, or that filters them, stays whole).
+ * Unknown boxes stay.
  */
 export function layersIn(parts: LayerPart[], areas: Box | Box[]): string {
   const list = Array.isArray(areas) ? areas : [areas]
@@ -129,7 +130,8 @@ export function layersIn(parts: LayerPart[], areas: Box | Box[]): string {
     if (!list.some(a => touches(p.box!, a))) return ''
     if (!p.children?.length) return p.html
     const run = runOf(p)
-    if (!run) return p.html
+    // a group that filters its layers (a shadow, a blur) draws them past their own boxes: it stays whole
+    if (!run || FILTERED.test(p.html.slice(0, run.starts[0]))) return p.html
     let html = p.html.slice(0, run.starts[0])
     for (let i = 0; i < run.starts.length; i++) {
       html += keep(p.children[run.first + i])
