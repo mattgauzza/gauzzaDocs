@@ -54,7 +54,7 @@ export interface TextOnPath { d: string; offset?: number }
 /** Where an arrowhead sits on a line or path: its start, its end, both or neither (R21). */
 export type Arrow = 'none' | 'start' | 'end' | 'both'
 export interface BrushDef {
-  id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern' | 'bristle' | 'soft-edge'
+  id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern' | 'bristle' | 'bristle-curve' | 'soft-edge'
   taper?: { start: number; end: number; min: number }
   nib?: { angle: number; roundness: number }
   /**
@@ -63,6 +63,12 @@ export interface BrushDef {
    */
   art?: { d: string; width: number; height: number; variants?: { d: string; width: number; height: number }[] }
   pressure?: boolean
+  /**
+   * A bristle-curve brush's settings, each left out at its default: `density` marks per px of width (0.1 to 2, 0.5),
+   * `length` how far marks run (0 to 1, 0.6), `coverage` how wide the solid core under them is (0 to 1, 0.6) and `edge`
+   * how much the outer marks wander and end early (0 to 1, 0.3). Only a bristle-curve brush has them.
+   */
+  bristle?: { density?: number; length?: number; coverage?: number; edge?: number }
   /**
    * A brush of a kind a newer release wrote (`kind` is then that kind, whatever it is), kept as written: drawn as an
    * ordinary stroke, and saved without this flag. Reading sets it.

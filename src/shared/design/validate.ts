@@ -852,7 +852,8 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
 const KNOWN: Record<string, Set<string>> = {
   // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
   design: keys('format id artboards components styles kit thumbnailStale textAsOutlines brushes'),
-  brush: keys('id name kind taper nib art pressure'),
+  brush: keys('id name kind taper nib art pressure bristle'),
+  brushBristle: keys('density length coverage edge'),
   brushTaper: keys('start end min'),
   brushNib: keys('angle roundness'),
   brushArt: keys('d width height'),
@@ -1767,7 +1768,7 @@ function readBrushStroke(out: Obj, r: Reader): void {
   delete out.pressure
 }
 
-const BRUSH_KINDS: readonly string[] = ['taper', 'calligraphic', 'art', 'pattern', 'bristle', 'soft-edge']
+const BRUSH_KINDS: readonly string[] = ['taper', 'calligraphic', 'art', 'pattern', 'bristle', 'bristle-curve', 'soft-edge']
 
 /** A brush with a valid id and name whose kind is one this release doesn't know: kept as written, drawn as a plain stroke. */
 function newerBrush(raw: unknown): raw is Obj & { id: string } {
@@ -1812,7 +1813,7 @@ function readBrushes(design: Obj, r: Reader): void {
     seen.add(brush.id)
     const out = kept(raw, 'brush', r)
     delete out.unknownKind // only reading sets it
-    for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt']] as const) {
+    for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt'], ['bristle', 'brushBristle']] as const) {
       if (brush[key]) out[key] = kept(raw[key], kind, r)
     }
     brushes.push(out)

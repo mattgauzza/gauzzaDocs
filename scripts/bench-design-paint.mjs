@@ -14,7 +14,7 @@ const batchSize = Number(process.argv[3] ?? 20)
 assert(Number.isSafeInteger(count) && count > 0 && count <= 10000)
 assert(Number.isSafeInteger(batchSize) && batchSize > 0 && batchSize <= 250)
 const brush = process.argv[4] ?? 'plain'
-assert(['plain', 'bristle', 'soft-edge', 'art'].includes(brush))
+assert(['plain', 'bristle', 'bristle-curve', 'soft-edge', 'art'].includes(brush))
 // The target: the last batch acknowledged no slower than 1.5 times the first, and under 150 ms; a drag at 55 fps or more.
 const TARGET_RATIO = 1.5
 const TARGET_LAST_MS = 150

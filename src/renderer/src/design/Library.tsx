@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { strokeOutline } from '../../../shared/design/brush'
+import { bristleMarks } from '../../../shared/design/bristleMarks'
 import { brushTexture } from '../../../shared/design/brushTexture'
 import { fin } from '../../../shared/design/geometry'
 import { KIT_PREFIX, linkedKitItem, kitName, kitPanel, type KitPanel } from '../../../shared/design/kit'
@@ -162,9 +163,22 @@ function Named(p: { value: string; label: string; onCommit(v: string): void; onC
   )
 }
 
+const PREVIEW_PATH = 'M7 12C36 -1 83 25 113 12'
+
 function BrushPreview({ def }: { def: BrushDef }) {
-  const d = useMemo(() => strokeOutline('M7 12C36 -1 83 25 113 12', def, 10), [def])
+  const d = useMemo(() => def.kind === 'bristle-curve' ? '' : strokeOutline(PREVIEW_PATH, def, 10), [def])
+  const marks = useMemo(() => def.kind === 'bristle-curve' ? bristleMarks(PREVIEW_PATH, def, 10, undefined, def.id) : null, [def])
   const kind = brushTexture(def.kind)
+  if (marks) {
+    return (
+      <svg className="de-brush-preview" width="120" height="24" viewBox="0 0 120 24" aria-hidden="true">
+        {marks.core && <path d={marks.core} fill="currentColor" />}
+        {marks.marks.map(m => (
+          <path key={m.tone} d={m.d} fill="none" stroke="currentColor" strokeWidth={marks.markWidth} strokeLinecap="round" strokeLinejoin="round" />
+        ))}
+      </svg>
+    )
+  }
   return (
     <svg className="de-brush-preview" width="120" height="24" viewBox="0 0 120 24" aria-hidden="true">
       {kind ? <BrushTexturePreview kind={kind} size={10} ink={{ x: 1, y: 1, w: 118, h: 22 }}>

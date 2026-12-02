@@ -1,6 +1,7 @@
 import { alongBrushReach, alongCenterline, alongColor, alongLength, alongPieces, alongSlab, isAlongTarget } from './along'
 import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
+import { bristleMarks, type BristleInk } from './bristleMarks'
 import { brushTexture, brushTextureFilter, textureExtent, textureMargin, type BrushTexture } from './brushTexture'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
@@ -146,6 +147,8 @@ interface BrushInk {
   outline?: string
   uniformWidth?: number
   texture?: BrushTexture
+  /** a bristle-curve stroke's core and marks */
+  bristle?: BristleInk
   bounds?: Box | null
 }
 interface Ctx {
@@ -702,6 +705,12 @@ function brushInk(ctx: Ctx, l: Layer, prefix: string, drawn?: string): BrushInk 
     // costs one centerline per stroke instead of thousands of generated vertices.
     const width = fin(l.strokeWidth, 1) * (pressure?.[0] ?? 1)
     ink = l.stroke && width > 0 ? { texture, uniformWidth: width } : { outline: '' }
+  } else if (def?.kind === 'bristle-curve') {
+    const width = fin(l.strokeWidth, 1)
+    const marks = l.stroke && width > 0 ? bristleMarks(l.d, def, width, pressure, key) : { marks: [], markWidth: 0 }
+    // too many marks to draw: a plain round stroke
+    if (!marks) ink = { uniformWidth: width }
+    else ink = marks.core || marks.marks.length ? { bristle: marks } : { outline: '' }
   } else if (def) {
     const outline = pathBrushOutline(ctx.design, l, undefined, key)
     if (outline !== undefined) ink = { outline, texture }
@@ -712,6 +721,15 @@ function brushInk(ctx: Ctx, l: Layer, prefix: string, drawn?: string): BrushInk 
 
 function brushBounds(brush: BrushInk, l: Extract<Layer, { type: 'path' }>): Box | null {
   if (brush.bounds !== undefined) return brush.bounds
+  if (brush.bristle) {
+    const { core, marks, markWidth } = brush.bristle
+    let b: Box | null = core ? pathBounds(parsePath(core)) : null
+    for (const m of marks) {
+      const mb = pathBounds(parsePath(m.d))
+      if (mb) b = b ? union(b, grow(mb, markWidth / 2)) : grow(mb, markWidth / 2)
+    }
+    return brush.bounds = b
+  }
   const b = pathBounds(parsePath(brush.outline ?? l.d))
   return brush.bounds = b && brush.uniformWidth ? grow(b, brush.uniformWidth / 2) : b
 }
@@ -1340,6 +1358,16 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
   if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     if (brush.outline === '') return fill
+    if (brush.bristle) {
+      const s = l.stroke
+      if (s && s.type !== 'linear' && s.type !== 'radial') {
+        // a see-through color is applied once to the whole ink, so marks over the core don't darken it
+        const c = solid(ctx, s)
+        const marks = bristleEls(brush.bristle, el, ` fill="${c.hex}"`, ` stroke="${c.hex}"`)
+        return fill + (c.alpha < 1 ? `<g opacity="${n(c.alpha, 3)}">${marks}</g>` : marks)
+      }
+      return fill + bristleEls(brush.bristle, el, paintAttr(ctx, s, 'fill', key, pb), paintAttr(ctx, s, 'stroke', key, pb))
+    }
     let attrs = brush.uniformWidth !== undefined
       ? ` fill="none"${paintAttr(ctx, l.stroke, 'stroke', key, pb)} stroke-width="${n(brush.uniformWidth)}" stroke-linecap="round" stroke-linejoin="round"`
       : `${paintAttr(ctx, l.stroke, 'fill', key, pb)} fill-rule="nonzero"`
@@ -1399,6 +1427,18 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
 }
 
 /**
+ * A bristle-curve stroke's ink: its core filled with `fill`, then one compound path of marks per tone, stroked with
+ * `stroke` at the marks' width with round caps and joins.
+ */
+function bristleEls(ink: BristleInk, el: (attrs: string, pathData?: string) => string, fill: string, stroke: string): string {
+  let out = ink.core ? el(`${fill} fill-rule="nonzero"`, ink.core) : ''
+  for (const m of ink.marks) {
+    out += el(` fill="none"${stroke} stroke-width="${n(ink.markWidth, 3)}" stroke-linecap="round" stroke-linejoin="round"`, m.d)
+  }
+  return out
+}
+
+/**
  * A shape whose stroke changes color along its length (an along paint): its fill on its own, then the stroke's ink (a
  * plain stroke, an aligned border or a brush outline) once in defs as ai-<key>-<n>, painted currentColor, placed once
  * per piece (alongPieces) in that piece's color, clipped to its slab (alongSlab, ac-<key>-<n>). Arrowheads are drawn by
@@ -1422,7 +1462,10 @@ function alongEl(
   let copy: ((markers: string) => string) | null = null
   let seated = { start: false, end: false }
   const align = offCenter(l)
-  if (brush && l.type === 'path') {
+  if (brush?.bristle && l.type === 'path') {
+    ink = bristleEls(brush.bristle, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
+    reach = alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+  } else if (brush && l.type === 'path') {
     if (brush.outline === '') return fill
     let attrs = brush.uniformWidth !== undefined
       ? ` fill="none" stroke="${CURRENT}" stroke-width="${n(brush.uniformWidth)}" stroke-linecap="round" stroke-linejoin="round"`

@@ -1,4 +1,5 @@
 import { BUILTIN_BRUSHES, checkBrush, sameBrush } from '../design/brushes'
+import { bristleSettings, type BristleSettings } from '../design/bristleMarks'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
@@ -17,7 +18,7 @@ import { ICONS } from '../design/icons'
 import { KIT_NOT_FOUND, linkedKitItem } from '../design/kit'
 import { noAnimation } from '../design/animate'
 import type {
-  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
+  Artboard, BlendMode, BrushDef, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
   TextRun
 } from '../design/types'
 import {
@@ -1817,13 +1818,17 @@ function svgOp(d: Draft, op: AgentOp): unknown {
 function brushOp(d: Draft, op: AgentOp): unknown {
   const saved = d.design.brushes ?? []
   if (op.action === 'list') {
-    const brushes = new Map<string, { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true }>(
-      BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }])
-    )
+    type Row = { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true; bristle?: BristleSettings }
+    // a bristle-curve brush lists its settings, the defaults filled in
+    const row = (def: BrushDef, builtIn: boolean): Row => {
+      const { id, name, kind } = def
+      return kind === 'bristle-curve' ? { id, name, kind, builtIn, bristle: bristleSettings(def) } : { id, name, kind, builtIn }
+    }
+    const brushes = new Map<string, Row>(BUILTIN_BRUSHES.map(def => [def.id, row(def, true)]))
     for (const def of saved) {
       const { id, name, kind } = def
       const stock = BUILTIN_BRUSHES.find(b => b.id === id)
-      brushes.set(id, def.unknownKind ? { id, name, kind, builtIn: false, unknownKind: true } : { id, name, kind, builtIn: !!stock && sameBrush(stock, def) })
+      brushes.set(id, def.unknownKind ? { id, name, kind, builtIn: false, unknownKind: true } : row(def, !!stock && sameBrush(stock, def)))
     }
     return { brushes: [...brushes.values()] }
   }

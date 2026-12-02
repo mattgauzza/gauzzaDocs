@@ -1,5 +1,6 @@
 import { parsePath, pathToString, transformPath, translate, validDrawingPath, withoutArcs, type Seg } from './path'
 import { num } from './text'
+import { BRISTLE_RANGES } from './bristleMarks'
 import type { BrushDef, Layer, Paint } from './types'
 
 export const NO_BRUSH = 'none'
@@ -25,6 +26,7 @@ export const BUILTIN_BRUSHES: BrushDef[] = [
     d: 'M0 3L54 0L60 2L12 6ZM4 10L60 7L53 12L0 13ZM0 18L48 14L60 17L22 20Z', width: 60, height: 20
   } },
   { id: 'bristle', name: 'Bristle', kind: 'bristle', pressure: true },
+  { id: 'bristle-curve', name: 'Bristle (follows the curve)', kind: 'bristle-curve', pressure: true },
   { id: 'soft-edge', name: 'Soft edge', kind: 'soft-edge', pressure: true }
 ]
 
@@ -47,12 +49,15 @@ export function brushLabel(value: unknown, index: number): string {
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
   if (!object(v)) return 'A brush must be an object.'
-  const { id, name, kind, taper, nib, art, pressure } = v
+  const { id, name, kind, taper, nib, art, pressure, bristle } = v
   if (id === NO_BRUSH) return 'The brush id "none" is reserved for clearing a brush.'
   if (!isBrushId(id)) return 'A brush needs an id of up to 64 letters, digits, underscores or hyphens.'
   if (typeof name !== 'string' || !name.trim() || name.length > 1000) return 'A brush needs a name of up to 1,000 characters.'
-  if (kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern' && kind !== 'bristle' && kind !== 'soft-edge') {
-    return 'A brush kind must be taper, calligraphic, art, pattern, bristle or soft-edge.'
+  if (
+    kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern' && kind !== 'bristle' &&
+    kind !== 'bristle-curve' && kind !== 'soft-edge'
+  ) {
+    return 'A brush kind must be taper, calligraphic, art, pattern, bristle, bristle-curve or soft-edge.'
   }
   const brush: BrushDef = { id, name, kind }
   if (kind === 'taper' || taper !== undefined) {
@@ -93,6 +98,18 @@ export function checkBrush(v: unknown): BrushDef | string {
       if (checked.length) brush.art = { ...base, variants: checked }
     }
     brush.art ??= base
+  }
+  if (bristle !== undefined) {
+    if (kind !== 'bristle-curve') return 'Bristle settings work only on a bristle-curve brush.'
+    if (!object(bristle)) return 'Bristle settings must be an object of density, length, coverage and edge.'
+    const settings: NonNullable<BrushDef['bristle']> = {}
+    for (const [key, [min, max]] of Object.entries(BRISTLE_RANGES) as [keyof typeof BRISTLE_RANGES, [number, number]][]) {
+      const value = bristle[key]
+      if (value === undefined) continue
+      if (!inRange(value, min, max)) return `Bristle ${key} must be a number from ${min} to ${max}.`
+      settings[key] = value
+    }
+    brush.bristle = settings
   }
   if (pressure !== undefined) {
     if (typeof pressure !== 'boolean') return 'A brush pressure setting must be true or false.'

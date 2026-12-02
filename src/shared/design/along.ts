@@ -1,3 +1,4 @@
+import { bristleReach } from './bristleMarks'
 import { boxOf, fin, type Point } from './geometry'
 import { measureSubpath, parsePath, pathBounds, pathToString, transformPath, translate, type PathMeasure, type Seg } from './path'
 import { textOutline } from './shapes'
@@ -276,9 +277,11 @@ export function alongSlab(d: string, from: number, to: number, reach: number): s
 
 /**
  * How far a brush's ink reaches from its centerline, at most: half its size (an art or pattern brush's art can sit past
- * its box), times the most pressure it's drawn with.
+ * its box), times the most pressure it's drawn with. A bristle-curve brush's marks reach past half its size by their
+ * edge's wander.
  */
 export function alongBrushReach(def: BrushDef | undefined, size: number, pressure: number[] | undefined): number {
+  if (def?.kind === 'bristle-curve') return bristleReach(def, size, pressure)
   let factor = 0.5
   if ((def?.kind === 'art' || def?.kind === 'pattern') && def.art) {
     for (const art of [def.art, ...(def.art.variants ?? [])]) {

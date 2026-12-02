@@ -7,6 +7,7 @@ import { listLibraryEntries, type PackLabel } from '../core/design/brushLibrary'
 import { setProjectKit } from '../core/design/kitStore'
 import { isArrangeDirection } from '../shared/design/arrange'
 import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
+import { bristleSettings, type BristleSettings } from '../shared/design/bristleMarks'
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
 import { readImageBytes } from '../core/design/imageFile'
@@ -133,8 +134,12 @@ function diagramText(r: DiagramResult): string {
 /** gdocs design ...: commands for designs (.gdesign). */
 type ListedBrush = {
   id: string; name: string; kind: string; builtIn: boolean; unknownKind?: boolean
-  source: 'builtin' | 'design' | 'library'; pack?: PackLabel
+  source: 'builtin' | 'design' | 'library'; pack?: PackLabel; bristle?: BristleSettings
 }
+/** A bristle-curve brush's settings for the brush list, after two spaces; nothing for other kinds. */
+const bristleText = (b: ListedBrush): string => b.bristle
+  ? `  density ${b.bristle.density}, length ${b.bristle.length}, coverage ${b.bristle.coverage}, edge ${b.bristle.edge}`
+  : ''
 
 export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
@@ -655,13 +660,16 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       const brushes: ListedBrush[] = r.brushes.map(b => ({ ...b, source: b.builtIn ? 'builtin' : 'design' }))
       for (const { def, pack } of await listLibraryEntries()) {
         if (taken.has(def.id)) continue
-        brushes.push({ id: def.id, name: def.name, kind: def.kind, builtIn: false, source: 'library', ...(pack ? { pack } : {}) })
+        brushes.push({
+          id: def.id, name: def.name, kind: def.kind, builtIn: false, source: 'library', ...(pack ? { pack } : {}),
+          ...(def.kind === 'bristle-curve' ? { bristle: bristleSettings(def) } : {})
+        })
       }
       ctx.out({ ...r, brushes }, () => ['Brushes:', ...brushes.map(b => b.unknownKind
         ? `  ${b.id}  ${b.name}  needs a newer gauzzaDocs`
         : b.source === 'library'
-          ? `  ${b.id}  ${b.name} (library${b.pack ? `, ${b.pack.name} ${b.pack.version}` : ''})`
-          : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
+          ? `  ${b.id}  ${b.name} (library${b.pack ? `, ${b.pack.name} ${b.pack.version}` : ''})${bristleText(b)}`
+          : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}${bristleText(b)}`)].join('\n'))
     } else if (typeof o.add === 'string') {
       const { brushes, notes } = await parseBrushFile(o.add, readBrushFile(o.add), { pattern: o.pattern === true })
       if (!brushes.length) throw new Error(notes.join('\n') || 'The file has no brushes.')
