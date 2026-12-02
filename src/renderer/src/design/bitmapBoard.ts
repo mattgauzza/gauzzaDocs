@@ -1,7 +1,7 @@
 import type { Box } from '../../../shared/design/geometry'
 import type { BoardParts, LayerPart } from '../../../shared/design/render'
-import { increasingRun } from './boardPatch'
-import { layerRun } from './cull'
+import { staying } from './boardPatch'
+import { closeOf, headOf, layerRun, runBounds } from './cull'
 
 // A large artboard is shown as bitmap tiles drawn from its parts (BitmapTiles), so the browser never rasters its
 // thousands of filtered layers itself: a tile is drawn once, in software, in a hidden window, and an edit draws again
@@ -63,13 +63,8 @@ export const unionPx = (a: Px, b: Px): Px => {
 /** A filter on a group's own element: what it draws spreads past its layers' boxes (a blur, a shadow). */
 const FILTERED = /\sfilter="/
 
-/** layerRun of each group part, kept: a part never changes, and finding its layers reads all of its markup. */
-const RUNS = new WeakMap<LayerPart, ReturnType<typeof layerRun>>()
-function runOf(p: LayerPart): ReturnType<typeof layerRun> {
-  let r = RUNS.get(p)
-  if (r === undefined) RUNS.set(p, (r = layerRun(p)))
-  return r
-}
+/** Where a group part's layers are in its markup (searched for once per part, or measured from the noted run). */
+const runOf = layerRun
 
 /**
  * Where an edit changes the drawing, from the parts drawn before and now: the old and new boxes of each layer that
@@ -88,12 +83,13 @@ export function dirtyAreas(prev: LayerPart[], next: LayerPart[]): Box[] | null {
   const same = (was: LayerPart, now: LayerPart): boolean => {
     if (was === now) return true
     if (was.children?.length && now.children?.length) {
-      const ra = runOf(was)
-      const rb = runOf(now)
+      const ra = runBounds(was)
+      const rb = runBounds(now)
       if (ra && rb && ra.first === rb.first) {
-        const head = was.html.slice(0, ra.starts[0])
-        if (!FILTERED.test(head) && head === now.html.slice(0, rb.starts[0]) && was.html.slice(ra.tail) === now.html.slice(rb.tail)) {
-          return diff(was.children.slice(ra.first), now.children.slice(rb.first))
+        const head = headOf(ra)
+        if (!FILTERED.test(head) && head === headOf(rb) && closeOf(ra) === closeOf(rb)) {
+          const k = ra.first
+          return diff(k ? was.children.slice(k) : was.children, k ? now.children.slice(k) : now.children)
         }
       }
     } else if (was.html === now.html) return true
@@ -102,15 +98,13 @@ export function dirtyAreas(prev: LayerPart[], next: LayerPart[]): Box[] | null {
   const diff = (a: LayerPart[], b: LayerPart[]): boolean => {
     // the common case: the same layers in the same places
     if (a.length === b.length && a.every((p, i) => p.key === b[i].key)) return a.every((p, i) => same(p, b[i]))
-    const at = new Map<string, number>()
-    a.forEach((p, i) => at.set(p.key, i))
-    const from = b.map(p => at.get(p.key) ?? -1)
-    const staying = new Set<number>()
-    for (const i of increasingRun(from)) staying.add(i)
-    const kept = new Set<number>()
-    for (const i of staying) kept.add(from[i])
-    for (let i = 0; i < a.length; i++) if (!kept.has(i) && !add(a[i])) return false
-    for (let i = 0; i < b.length; i++) if (!(staying.has(i) ? same(a[from[i]], b[i]) : add(b[i]))) return false
+    // the longest run of layers that keep their order, as BoardSvg's patch finds it (the same objects at both ends
+    // without a lookup); those that stay and are the same object cost a comparison
+    const from = staying(a, b)
+    const kept = new Uint8Array(a.length)
+    for (const i of from) if (i >= 0) kept[i] = 1
+    for (let i = 0; i < a.length; i++) if (!kept[i] && !add(a[i])) return false
+    for (let i = 0; i < b.length; i++) if (!(from[i] >= 0 ? same(a[from[i]], b[i]) : add(b[i]))) return false
     return true
   }
   return diff(prev, next) ? out : null
@@ -186,9 +180,9 @@ export function boxesIn(parts: LayerPart[], area: Box): Box[] {
   const walk = (p: LayerPart): void => {
     if (!p.box) return void out.push(every)
     if (!touches(p.box, area)) return
-    const run = p.children?.length ? runOf(p) : null
-    if (!run || FILTERED.test(p.html.slice(0, run.starts[0]))) return void out.push(p.box)
-    for (const c of p.children!.slice(run.first)) walk(c)
+    const run = p.children?.length ? runBounds(p) : null
+    if (!run || FILTERED.test(headOf(run))) return void out.push(p.box)
+    for (let i = run.first; i < p.children!.length; i++) walk(p.children![i])
   }
   for (const p of parts) walk(p)
   return out

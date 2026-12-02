@@ -28,7 +28,8 @@ const LEAD_MOST = 300
 /** How far all around the moving layers (css px) cells are drawn next, before the rest of the view. */
 const NEAR = 48
 
-interface Tile { key: string; px: Px; canvas: HTMLCanvasElement; drawn: boolean; dirty: Px[] }
+/** since: when its pixels first went dirty after its last drawing (an edit count; the oldest is drawn first) */
+interface Tile { key: string; px: Px; canvas: HTMLCanvasElement; drawn: boolean; dirty: Px[]; since: number }
 interface Sheet { scale: number; el: HTMLDivElement; tiles: Map<string, Tile> }
 /** What a drag shows in bitmaps: under the moving layers (and over them) while they're dragged; see startDrag. */
 interface DragBits {
@@ -168,7 +169,7 @@ export class BitmapTiles {
     const areas = prev.open === parts.open && prev.background === parts.background ? dirtyAreas(prev.layers, parts.layers) : null
     for (const sheet of this.sheets()) {
       if (!areas) {
-        for (const t of sheet.tiles.values()) if (t.drawn) t.dirty = [t.px]
+        for (const t of sheet.tiles.values()) if (t.drawn) setDirty(t, [t.px])
         continue
       }
       for (const a of areas) {
@@ -485,7 +486,7 @@ export class BitmapTiles {
   private tile(sheet: Sheet, i: number, j: number): void {
     const px = tilePixels(i, j, sheet.scale, this.board)
     if (!px.w || !px.h) return
-    const t: Tile = { key: `${i},${j}`, px, canvas: this.canvas(px, sheet.scale), drawn: false, dirty: [] }
+    const t: Tile = { key: `${i},${j}`, px, canvas: this.canvas(px, sheet.scale), drawn: false, dirty: [], since: 0 }
     sheet.tiles.set(t.key, t)
     sheet.el.append(t.canvas)
   }
@@ -558,6 +559,8 @@ export class BitmapTiles {
     const waits = (t: Tile | undefined): t is Tile => !!t && (!t.drawn || t.dirty.length > 0)
     const cx = this.view.x + this.view.w / 2
     const cy = this.view.y + this.view.h / 2
+    // a tile not drawn yet first (nearest the view's middle), else the one dirty the longest: edits that keep
+    // dirtying one tile (a stream of strokes) never hold up the others, so the view comes to show as tiles
     const nearest = (s: Sheet, ts: Tile[]): Tile | undefined => {
       let best: Tile | undefined
       let bd = Infinity
@@ -565,7 +568,8 @@ export class BitmapTiles {
         const dx = (t.px.x + t.px.w / 2) / s.scale - cx
         const dy = (t.px.y + t.px.h / 2) / s.scale - cy
         const dd = dx * dx + dy * dy
-        if (dd < bd) { bd = dd; best = t }
+        const first = !best || (best.drawn ? !t.drawn || t.since < best.since || (t.since === best.since && dd < bd) : !t.drawn && dd < bd)
+        if (first) { bd = dd; best = t }
       }
       return best
     }
@@ -588,7 +592,7 @@ export class BitmapTiles {
   private tileJob(sheet: Sheet, t: Tile): () => Promise<void> {
     const rects = t.drawn ? t.dirty : [t.px]
     const wasDrawn = t.drawn
-    t.dirty = []
+    setDirty(t, [])
     t.drawn = true
     const scale = sheet.scale
     const bound = this.overdraw(rects.reduce(unionPx), scale)
@@ -636,6 +640,13 @@ function addDirty(t: Tile, r: Px): void {
     rest = keep
   }
   rest.push(rect)
-  t.dirty = rest.length > MAX_RECTS ? [rest.reduce(unionPx)] : rest
+  setDirty(t, rest.length > MAX_RECTS ? [rest.reduce(unionPx)] : rest)
+}
+
+/** Edits counted, for when a tile went dirty (Tile.since). */
+let edits = 0
+function setDirty(t: Tile, rects: Px[]): void {
+  if (rects.length && !t.dirty.length) t.since = ++edits
+  t.dirty = rects
 }
 

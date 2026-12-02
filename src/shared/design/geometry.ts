@@ -28,8 +28,16 @@ export function boundsOf(pts: Point[]): Box {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }
 }
 
-export const union = (a: Box, b: Box): Box =>
-  boundsOf([[a.x, a.y], [a.x + a.w, a.y + a.h], [b.x, b.y], [b.x + b.w, b.y + b.h]])
+/** boundsOf the two boxes' corners, without the arrays (the same values to Math.min and Math.max, in the same order). */
+export const union = (a: Box, b: Box): Box => {
+  const ax = a.x + a.w
+  const ay = a.y + a.h
+  const bx = b.x + b.w
+  const by = b.y + b.h
+  const x = Math.min(a.x, ax, b.x, bx)
+  const y = Math.min(a.y, ay, b.y, by)
+  return { x, y, w: Math.max(a.x, ax, b.x, bx) - x, h: Math.max(a.y, ay, b.y, by) - y }
+}
 
 export function intersectBoxes(a: Box | undefined, b: Box | undefined): Box | undefined {
   if (!a || !b) return undefined

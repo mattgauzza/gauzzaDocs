@@ -261,3 +261,32 @@ test('a drawing that fails once does not end the wait for clean tiles: they wait
   assert.equal(clean, true)
   tiles.dispose()
 })
+
+test('edits that keep dirtying one tile never hold up the tiles not drawn yet, nor the other dirty ones (Task 5c)', async () => {
+  // a stream of edits all near the view's middle: before this, the tile nearest the middle was drawn again after
+  // every edit and the others never once, so the board never showed as tiles (the live SVG stayed on screen)
+  const layers = (k: number) => [leaf('a', 10 + (k % 5), 10), leaf('far', 900, 900)]
+  const p = painter(false)
+  const tiles = new BitmapTiles({ width: 1000, height: 1000 }, board(layers(0), 1000), p.paint, { retryMs: 1 })
+  tiles.setView({ x: 0, y: 0, w: 1000, h: 1000 }, 1, 1)
+  await settle()
+  for (let k = 1; k <= 6; k++) {
+    tiles.setParts(board(layers(k), 1000))
+    p.calls.at(-1)!.done()
+    await settle()
+  }
+  assert.ok(tiles.coverage().shown, 'every tile in view drawn once while the edits went on')
+  // now both corners are dirtied by each edit: the far one is drawn too, not only the one nearest the middle
+  const both = (k: number) => [leaf('a', 10 + (k % 5), 10), leaf('far', 900 + (k % 5), 900)]
+  const n = p.calls.length
+  for (let k = 1; k <= 6; k++) {
+    tiles.setParts(board(both(k), 1000))
+    p.calls.at(-1)!.done()
+    await settle()
+  }
+  const drew = p.calls.slice(n).map(middle)
+  assert.ok(drew.some(([x, y]) => x > 512 && y > 512), 'the far tile drawn again while the edits go on')
+  assert.ok(drew.some(([x, y]) => x < 512 && y < 512))
+  while (tiles.pending()) { p.calls.at(-1)!.done(); await settle() }
+  tiles.dispose()
+})

@@ -40,7 +40,7 @@ import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimU
 import { DesignSaves, DesignThumbs, LaterThumbs } from './saves'
 import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
-import { type Placed, crumbs, deltaIn, layersOn, placedOn, sameStyle, selectableInScope } from './selection'
+import { type Placed, crumbs, deltaIn, layersOn, placeTouched, placedOn, sameStyle, selectableInScope } from './selection'
 import './design.css'
 
 /**
@@ -514,6 +514,8 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     const board = file.design.artboards.find(a => a.id === s.board) ?? file.design.artboards[0]
     if (!board) return
+    // nothing selected on the artboard shown: nothing can have gone (and a large artboard isn't placed for nothing)
+    if (board.id === s.board && !s.ids.length && !s.scope) return
     const have = placedOn(board)
     const ids = s.ids.filter(id => have.has(id))
     const scope = s.scope && have.has(s.scope) ? s.scope : null
@@ -582,7 +584,15 @@ export default function DesignEditor(props: EditorProps) {
       const r = await applyOp(op, { name: agent?.name || 'Agent', op: op.op })
       if (r.file) {
         const ids = touched(r.result)
-        if (ids.length) setFlash({ ids, n: Date.now() })
+        if (ids.length) {
+          // the flash places just what the op touched (an artboard of 10,000 layers isn't placed for 20 new strokes)
+          const now = fileRef.current.design
+          for (const b of now.artboards) {
+            const was = before.artboards.find(x => x.id === b.id)
+            if (was && was !== b) placeTouched(b, was, ids)
+          }
+          setFlash({ ids, n: Date.now() })
+        }
         // the text being edited changed or went: the session ends (the person's text goes in after this step)
         texts.agentChanged(before, fileRef.current.design)
       }

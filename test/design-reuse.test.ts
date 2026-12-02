@@ -6,7 +6,8 @@ import { newDesign } from '../src/shared/design/model'
 import {
   type DrawCounts, type Downgrade, type LayerPart, MAX_RENDER_OUTPUT, NOT_DRAWN, OVER_BUDGET, type RenderOptions, designToParts, designToSvg
 } from '../src/shared/design/render'
-import { LayerReuse } from '../src/shared/design/reuse'
+import { LayerReuse, notedRun } from '../src/shared/design/reuse'
+import { closeOf, headOf, layerRun, runBounds } from '../src/renderer/src/design/cull'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Design, Layer } from '../src/shared/design/types'
 
@@ -326,5 +327,158 @@ test('budget and downgrades match with and without reuse', async () => {
     assert.deepEqual(r.counts, plain.counts)
     // the one marker's defs moved into its layer: the same characters, so the same budget
     assert.equal(r.out.length, plain.out.length)
+  }
+})
+
+// ---------- Task 5c: a long list drawn from its last drawing (renderRun) ----------
+
+/** Every part's markup, children and box, through the tree (parts compared by what they draw, not by identity). */
+const drawnOf = (parts: LayerPart[]): unknown[] => parts.map(p => [p.key, p.html, p.box, p.children ? drawnOf(p.children) : null])
+
+test('a long group drawn from its last drawing is what a fresh cache draws, through adds, deletes, edits and moves', async () => {
+  let d = newDesign('instagram')
+  d.artboards[0].layers = [
+    rect('r'),
+    group('g', Array.from({ length: 300 }, (_, i) => path(`p${i}`, i))),
+    group('c', [rect('mask', 0, { width: 200, height: 200 }), ...Array.from({ length: 80 }, (_, i) => path(`c${i}`, i))], { clip: true }),
+    group('h', Array.from({ length: 70 }, (_, i) => path(`h${i}`, i)), { visible: false })
+  ]
+  const { board, opts } = await setup(d)
+  const kept = new LayerReuse()
+  let seed = 11
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n }
+  let added = 0
+  for (let round = 0; round < 40; round++) {
+    const ids = (g: string) => (d.artboards[0].layers.find(l => l.id === g) as Layer & { children: Layer[] }).children.map(l => l.id)
+    const g = ['g', 'c', 'h'][rnd(3)]
+    const kids = ids(g).filter(id => id !== 'mask')
+    const pick = () => kids.splice(rnd(kids.length), 1)[0]
+    const ops: unknown[] = []
+    for (let k = 1 + rnd(3); k > 0; k--) {
+      const kind = rnd(5)
+      if (kind === 0) ops.push({ op: 'add', type: 'path', parent: g, props: { name: `n${added++}`, x: rnd(500), y: rnd(500), w: 9, h: 9, d: 'M0 0L9 9', stroke: '#123456' } })
+      else if (kind === 1 && kids.length > 75) ops.push({ op: 'delete', layer: pick() })
+      else if (kind === 2) ops.push({ op: 'set', layer: pick(), props: { opacity: (1 + rnd(9)) / 10 } })
+      else if (kind === 3) ops.push({ op: 'move', layer: pick(), to: ['front', 'back', 'forward', 'backward'][rnd(4)] })
+      else ops.push({ op: 'set', layer: pick(), props: { x: rnd(400) } })
+    }
+    const r = await applyDesignOp({ design: d, assets: {} }, { op: 'apply', ops } as never)
+    if (r.file) d = r.file.design
+    const downgrades: Downgrade[] = []
+    const fresh: Downgrade[] = []
+    const a = designToParts(d, board, { ...opts, reuse: kept, downgrades })
+    const b = designToParts(d, board, { ...opts, reuse: new LayerReuse(), downgrades: fresh })
+    assert.equal(joined(a), joined(b), `round ${round}`)
+    assert.deepEqual(drawnOf(a.layers), drawnOf(b.layers), `round ${round}`)
+    assert.deepEqual(downgrades, fresh)
+  }
+})
+
+test('a long group drawn from its last drawing meets the budget where a fresh drawing does', async () => {
+  const d0 = designWith(100)
+  const g = d0.artboards[0].layers[1]
+  const fonts = await fontsOf(d0)
+  const photoName = `assets/${'a'.repeat(64)}.png`
+  const sized = designToParts(d0, d0.artboards[0].id, { fonts, assets: {}, mode: 'raster' })
+  // a photo before the group that leaves room for about half of its paths
+  const room = Math.floor(sized.layers[1].html.length / 2) + sized.open.length + sized.close.length + sized.background.length
+  const assets = { [photoName]: new Uint8Array(Math.floor(((MAX_RENDER_OUTPUT - room) * 3) / 4)) }
+  // the same design but for the photo (its styles, brushes and components the same objects, so the group's kept
+  // drawing applies)
+  const photo = { ...base, id: 'photo', name: 'photo', type: 'image', x: 0, y: 0, width: 10, height: 10, asset: photoName, fit: 'fill' } as Layer
+  const d1: Design = { ...d0, artboards: [{ ...d0.artboards[0], layers: [photo, g] }] }
+  const draw = (d: Design, reuse?: LayerReuse) => {
+    const downgrades: Downgrade[] = []
+    const counts: DrawCounts = { svg: 0, fragmentElements: 0, paints: 0 }
+    const out = designToSvg(d, d.artboards[0].id, { fonts, assets, mode: 'raster', downgrades, counts, reuse })
+    return { out, downgrades, counts }
+  }
+  const plain = draw(d1)
+  const cut = plain.downgrades.filter(x => x.reason === OVER_BUDGET).length
+  assert.ok(cut > 10 && cut < 90, `about half the paths left out (${cut})`)
+  const reuse = new LayerReuse()
+  draw(d0, reuse)
+  reuse.looked = 0
+  const kept = draw(d1, reuse)
+  assert.ok(reuse.looked < 100 - cut + 5, 'the group drawn from its kept drawing')
+  assert.deepEqual(kept.downgrades, plain.downgrades)
+  assert.deepEqual(kept.counts, plain.counts)
+  assert.equal(kept.out.length, plain.out.length)
+  assert.equal(kept.out, draw(d1, new LayerReuse()).out)
+})
+
+test('a stroke added to a long group looks up only what changed: the work does not grow with the group', async () => {
+  const work = async (n: number) => {
+    let d = designWith(n)
+    const { board, opts } = await setup(d)
+    const reuse = new LayerReuse()
+    designToParts(d, board, { ...opts, reuse })
+    const counts: number[] = []
+    for (let k = 0; k < 3; k++) {
+      const ops = Array.from({ length: 20 }, (_, i) => ({ op: 'add', type: 'path', parent: 'g', props: { name: `n${k}-${i}`, x: i, y: k, w: 9, h: 9, d: 'M0 0L9 9', stroke: '#000000' } }))
+      d = (await applyDesignOp({ design: d, assets: {} }, { op: 'apply', ops } as never)).file!.design
+      reuse.looked = 0
+      designToParts(d, board, { ...opts, reuse })
+      counts.push(reuse.looked)
+    }
+    return counts
+  }
+  const small = await work(500)
+  assert.deepEqual(await work(5000), small)
+  // the new strokes, the group itself and the top layers
+  assert.ok(small.every(c => c <= 25), String(small))
+})
+
+test("a group's noted layer run is where a search of its markup finds them", async () => {
+  const d = newDesign('instagram')
+  d.artboards[0].layers = [
+    group('g', Array.from({ length: 70 }, (_, i) => path(`p${i}`, i)), { shadow: { x: 1, y: 1, blur: 2, color: '#000000' } }),
+    group('c', [rect('mask', 0, { width: 200, height: 200 }), rect('a', 5), group('inner', [rect('b', 9), rect('e', 12)])], { clip: true }),
+    group('s', [rect('m', 0), rect('x', 5), rect('y', 9)], { clip: true, maskMode: 'luminance' })
+  ]
+  const { board, opts } = await setup(d)
+  const parts = designToParts(d, board, { ...opts, reuse: new LayerReuse() }).layers
+  const groups = [...byKey(parts).values()].filter(p => p.children?.length)
+  assert.equal(groups.length, 4)
+  let noted = 0
+  for (const p of groups) {
+    if (notedRun(p)) noted++
+    // a copy has no note: its run is searched for
+    const searched = layerRun({ ...p })!
+    assert.deepEqual(layerRun(p), searched, p.key)
+    // the markup around the layers, as noted, is the markup's own
+    const b = runBounds(p)!
+    assert.equal(headOf(b), p.html.slice(0, searched.starts[0]), p.key)
+    assert.equal(closeOf(b), p.html.slice(searched.tail), p.key)
+  }
+  assert.equal(noted, 3, 'all but the soft mask noted')
+})
+
+test('what a long group draws with (a connector, timing) follows its changes as a fresh check finds it', () => {
+  let kids = Array.from({ length: 80 }, (_, i) => path(`p${i}`, i))
+  const link = (id: string) => ({ ...base, id, name: id, type: 'connector', x: 0, y: 0, width: 0, height: 0, from: { layer: 'p0' }, to: { layer: 'p1' }, route: 'straight' }) as Layer
+  const reuse = new LayerReuse()
+  let seed = 5
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n }
+  for (let round = 0; round < 60; round++) {
+    kids = kids.slice()
+    const at = rnd(kids.length)
+    const kind = rnd(4)
+    if (kind === 0) kids.splice(at, 0, link(`l${round}`))
+    else if (kind === 1) kids.splice(at, 0, path(`t${round}`, at, { timing: { start: 0, duration: 1 } } as Partial<Layer>))
+    else if (kind === 2 && kids.length > 70) kids.splice(at, 1)
+    else kids.push(path(`n${round}`, round))
+    const g = group('g', kids)
+    assert.equal(reuse.kindOf(g, undefined), new LayerReuse().kindOf(g, undefined), `round ${round}`)
+  }
+  // the only connector is the first of the kept end: a layer added before it leaves it drawing with a connector,
+  // and once it is gone nothing does
+  const solo = new LayerReuse()
+  const plain = Array.from({ length: 80 }, (_, i) => path(`s${i}`, i))
+  const one = [link('only'), ...plain]
+  const fresh = (ks: Layer[]) => new LayerReuse().kindOf(group('h', ks), undefined)
+  assert.notEqual(fresh(one), 0)
+  for (const ks of [one, [path('front', 0), ...one], [path('front', 0), ...plain], [path('again', 0), path('front', 0), ...plain]]) {
+    assert.equal(solo.kindOf(group('h', ks), undefined), fresh(ks))
   }
 })

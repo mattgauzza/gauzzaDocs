@@ -8,7 +8,10 @@ import { artboardOf, instanceOverride, walk } from './model'
 import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, parseTransform, pathBounds, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
-import { type BoardParts, type LayerPart, CONNECTED, LayerReuse, TIMED } from './reuse'
+import {
+  ACC, ACC_FRAGMENTS, ACC_INSTANCES, ACC_MISSING, ACC_PAINTINGS, ACC_PARTS, ACC_SVGS, ACC_USED, type BoardParts, CONNECTED, type LayerPart,
+  LayerReuse, type ReuseEntry, type RunMemo, TIMED, noteRun
+} from './reuse'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
@@ -194,6 +197,15 @@ interface Ctx {
   downs?: Downgrade[]
   /** in designToParts, where the layers drawn here put their parts */
   parts?: LayerPart[]
+  /**
+   * Set by groupSvg as it returns, when its layers lie one after another at the end of its markup: the markup before
+   * them and after them (null when they don't); and by drawLayer, a group's opening tag. For the group's part (noteRun).
+   */
+  kidsHead?: string | null
+  kidsTail?: string | null
+  groupOpen?: string | null
+  /** what the list renderRun drew last put in ctx.parts, and partsBox's fold of their boxes */
+  runFold?: { parts: LayerPart[]; count: number; box: Box | null }
 }
 
 /** Thrown while a layer is built once what it adds passes the budget: the layer is left out without finishing. */
@@ -825,11 +837,13 @@ const layerAttrs = (ctx: Ctx, key: string, name: unknown): string => {
  * and ids of its own, so its markup never depends on what was drawn before it. In designToParts each layer drawn also
  * gives its part.
  */
-function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
+function renderLayer(ctx: Ctx, src: Layer, scope: Scope, out?: { entry: ReuseEntry | null }): string {
+  if (out) out.entry = null
   if (!ctx.parts && !ctx.reuse) return drawLayer(ctx, src, scope)
   const reuse = ctx.reuse
   const sig = reuse && !ctx.full && src && typeof src === 'object' && !ctx.failed.has(src) ? reuseSig(ctx, reuse, src, scope) : null
   if (reuse && sig !== null) {
+    reuse.looked++
     const kept = reuse.get(src, sig)
     if (kept && ctx.used + kept.used <= MAX_RENDER_OUTPUT && ctx.instances + kept.instances <= MAX_INSTANCES) {
       reuse.stats.hits++
@@ -841,6 +855,7 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
       for (const d of kept.downgrades) note(ctx, d)
       include(scope.extent, kept.extent)
       if (kept.part) ctx.parts?.push(kept.part)
+      if (out) out.entry = kept
       return kept.part?.html ?? ''
     }
     reuse.stats.misses++
@@ -861,32 +876,53 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
   const local: Extent | undefined = scope.extent ? {} : undefined
   const drawn: { box: Box | null } = { box: null }
   let html: string
+  ctx.kidsTail = ctx.kidsHead = ctx.groupOpen = null
+  let head: string | null = null
+  let close: string | null = null
   try {
     html = drawLayer(ctx, src, local ? { ...scope, extent: local } : scope, outer.parts ? drawn : undefined)
+    // a group's markup is <g …>, then what groupSvg gave (the markup before its layers, they, the markup after), </g>
+    // (read through a widened type: the drawing set these since they were cleared)
+    const marks: Pick<Ctx, 'kidsHead' | 'kidsTail' | 'groupOpen'> = ctx
+    if (src.type === 'group' && marks.kidsTail != null && marks.kidsHead != null && marks.groupOpen != null) {
+      head = marks.groupOpen + marks.kidsHead
+      close = marks.kidsTail + '</g>'
+    }
   } finally {
     Object.assign(ctx, outer)
+    ctx.kidsTail = ctx.kidsHead = ctx.groupOpen = null
   }
   include(scope.extent, local?.box)
   if (reuse) {
     const defs = ctx.defs.splice(before.defs)
     if (html && defs.length) {
       const at = html.indexOf('>') + 1
-      html = html.slice(0, at) + `<defs>${defs.join('')}</defs>` + html.slice(at)
+      const more = `<defs>${defs.join('')}</defs>`
+      html = html.slice(0, at) + more + html.slice(at)
+      if (head !== null) head = at <= head.length ? head.slice(0, at) + more + head.slice(at) : null
     }
   }
   const part: LayerPart | null = html
     ? { key: safeId(scope.prefix + src.id), html, box: drawn.box, ...(src.type === 'group' ? { children: kids } : {}) }
     : null
   if (part) ctx.parts?.push(part)
+  if (part && kids.length && head !== null && close !== null) {
+    // where the layers lie, if the markup is just what was noted around them
+    let length = head.length + close.length
+    for (const k of kids) length += k.html.length
+    if (length === html.length) noteRun(part, { first: 0, tail: close.length, head, close })
+  }
   if (reuse && sig !== null && !ctx.full) {
     const downgrades = ctx.downs!.slice(before.downs)
     // what didn't fit depends on the rest of the drawing: only a layer that met no limit is kept
     if (!downgrades.some(d => d.reason === OVER_BUDGET || d.reason === TOO_MANY_INSTANCES)) {
-      reuse.set(src, sig, {
+      const entry: ReuseEntry = {
         part, used: ctx.used - before.used, paintings: ctx.paintings - before.paintings,
         fragmentElements: ctx.fragmentElements - before.fragmentElements, svgs: ctx.svgs - before.svgs,
         instances: ctx.instances - before.instances, downgrades, extent: local?.box
-      })
+      }
+      reuse.set(src, sig, entry)
+      if (out) out.entry = entry
     }
   }
   return html
@@ -900,11 +936,7 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
 function reuseSig(ctx: Ctx, reuse: LayerReuse, l: Layer, scope: Scope): string | null {
   const kind = reuse.kindOf(l, ctx.design.components)
   if (kind & CONNECTED) return null
-  let sig = ctx.scopeSigs.get(scope)
-  if (sig === undefined) {
-    sig = ctx.reuseSig + JSON.stringify([scope.prefix, scope.overrides.map(o => reuse.idOf(o)), scope.top, scope.comps, scope.at, !!scope.extent])
-    ctx.scopeSigs.set(scope, sig)
-  }
+  let sig = scopeSig(ctx, reuse, scope)
   const { seconds } = ctx.opts
   if (kind & TIMED && typeof seconds === 'number') {
     const b = ctx.board
@@ -913,12 +945,175 @@ function reuseSig(ctx: Ctx, reuse: LayerReuse, l: Layer, scope: Scope): string |
   return sig
 }
 
+/** What every layer's signature drawn in `scope` shares (all of it, but for a timed layer in a timed drawing). */
+function scopeSig(ctx: Ctx, reuse: LayerReuse, scope: Scope): string {
+  let sig = ctx.scopeSigs.get(scope)
+  if (sig === undefined) {
+    sig = ctx.reuseSig + JSON.stringify([scope.prefix, scope.overrides.map(o => reuse.idOf(o)), scope.top, scope.comps, scope.at, !!scope.extent])
+    ctx.scopeSigs.set(scope, sig)
+  }
+  return sig
+}
+
+/** Lists this long keep their last drawing (LayerReuse.run): a shorter one costs little to look up layer by layer. */
+export const RUN_MIN = 64
+
+/**
+ * The layers of one list (a group's, or the artboard's), each drawn by renderLayer in order, and their markup joined
+ * (null when `joined` is false). In reuse mode a long list keeps its last drawing under `key` (LayerReuse.run): the
+ * layers that are still the same objects at its start and at its end take the cache entries they were drawn from
+ * then, each with renderLayer's own checks (the budget, the instances, a drawing that filled up or left the layer out)
+ * and adding just what a hit adds, in the same order, so the drawing is the same. Only what changed between the two
+ * is looked up and drawn layer by layer: a stroke added to a group of 10,000 costs about what it adds.
+ */
+function renderRun(ctx: Ctx, layers: Layer[], scope: Scope, key: string, joined = true): string | null {
+  const reuse = ctx.reuse
+  const n = layers.length
+  if (!reuse || n < RUN_MIN || typeof ctx.opts.seconds === 'number' || scope.extent) {
+    if (!joined) {
+      for (const l of layers) renderLayer(ctx, l, scope)
+      return null
+    }
+    return layers.map(l => renderLayer(ctx, l, scope)).join('')
+  }
+  const sig = scopeSig(ctx, reuse, scope)
+  const memo = reuse.run(key)
+  const was = memo && memo.sig === sig ? memo : undefined
+  // how many layers are the same objects at the start, and then at the end
+  let lo = 0
+  let hi = 0
+  const m = was ? was.layers.length : 0
+  if (was) {
+    const most = Math.min(n, m)
+    while (lo < most && layers[lo] === was.layers[lo]) lo++
+    while (hi < most - lo && layers[n - 1 - hi] === was.layers[m - 1 - hi]) hi++
+  }
+  const parts = ctx.parts
+  const partsFrom = parts ? parts.length : 0
+  const entries: (ReuseEntry | null)[] = new Array(n)
+  const pieces: (string | undefined)[] | null = joined ? new Array(n) : null
+  const out: { entry: ReuseEntry | null } = { entry: null }
+
+  /** renderLayer's cache hit for layer i from kept entry e, without looking the layer up; false when it would miss. */
+  const hit = (i: number, e: ReuseEntry | null): boolean => {
+    if (!e || ctx.full || ctx.failed.has(layers[i]) || ctx.used + e.used > MAX_RENDER_OUTPUT || ctx.instances + e.instances > MAX_INSTANCES) return false
+    reuse.stats.hits++
+    ctx.used += e.used
+    ctx.paintings += e.paintings
+    ctx.fragmentElements += e.fragmentElements
+    ctx.svgs += e.svgs
+    ctx.instances += e.instances
+    for (const d of e.downgrades) note(ctx, d)
+    if (e.part) parts?.push(e.part)
+    entries[i] = e
+    return true
+  }
+  /**
+   * The kept entries [a, b) for layers [at, at + b - a), all at once: what layer-by-layer hits would add, when every one
+   * of them would hit (none missing or left out, and the budget and the instances hold for the range as a whole, which
+   * with no negative entry means they hold at each layer). False (nothing taken) when that can't be told.
+   */
+  const bulk = (w: RunMemo, a: number, b: number, at: number): boolean => {
+    const acc = w.acc
+    const A = a * ACC
+    const B = b * ACC
+    if (!w.nonneg || ctx.full || ctx.failed.size || acc[B + ACC_MISSING] !== acc[A + ACC_MISSING]) return false
+    const used = acc[B + ACC_USED] - acc[A + ACC_USED]
+    const instances = acc[B + ACC_INSTANCES] - acc[A + ACC_INSTANCES]
+    if (ctx.used + used > MAX_RENDER_OUTPUT || ctx.instances + instances > MAX_INSTANCES) return false
+    reuse.stats.hits += b - a
+    ctx.used += used
+    ctx.paintings += acc[B + ACC_PAINTINGS] - acc[A + ACC_PAINTINGS]
+    ctx.fragmentElements += acc[B + ACC_FRAGMENTS] - acc[A + ACC_FRAGMENTS]
+    ctx.svgs += acc[B + ACC_SVGS] - acc[A + ACC_SVGS]
+    ctx.instances += instances
+    for (const d of w.downs) if (d >= a && d < b) for (const g of w.entries[d]!.downgrades) note(ctx, g)
+    for (let j = a; j < b; j++) {
+      const e = w.entries[j]!
+      entries[at + j - a] = e
+      if (e.part) parts?.push(e.part)
+    }
+    return true
+  }
+  const draw = (i: number): void => {
+    const html = renderLayer(ctx, layers[i], scope, out)
+    entries[i] = out.entry
+    if (pieces) pieces[i] = html
+  }
+  // the start: the kept entries all at once, else layer by layer
+  const startBulk = !!was && lo > 0 && bulk(was, 0, lo, 0)
+  if (!startBulk) for (let i = 0; i < lo; i++) if (!hit(i, was!.entries[i])) draw(i)
+  for (let i = lo; i < n - hi; i++) draw(i)
+  if (hi && !bulk(was!, m - hi, m, n - hi)) for (let i = n - hi; i < n; i++) if (!hit(i, was!.entries[i - n + m])) draw(i)
+
+  // the running totals, from the kept ones where the start is the same
+  const acc = new Float64Array((n + 1) * ACC)
+  let from = 0
+  if (startBulk) {
+    acc.set(was!.acc.subarray(0, (lo + 1) * ACC))
+    from = lo
+  }
+  // (a start taken all at once had no negative entry)
+  let nonneg = true
+  const downs: number[] = startBulk ? was!.downs.filter(d => d < lo) : []
+  for (let i = from; i < n; i++) {
+    const e = entries[i]
+    const R = i * ACC
+    const S = R + ACC
+    if (e) {
+      acc[S + ACC_USED] = acc[R + ACC_USED] + e.used
+      acc[S + ACC_PAINTINGS] = acc[R + ACC_PAINTINGS] + e.paintings
+      acc[S + ACC_FRAGMENTS] = acc[R + ACC_FRAGMENTS] + e.fragmentElements
+      acc[S + ACC_SVGS] = acc[R + ACC_SVGS] + e.svgs
+      acc[S + ACC_INSTANCES] = acc[R + ACC_INSTANCES] + e.instances
+      acc[S + ACC_MISSING] = acc[R + ACC_MISSING]
+      acc[S + ACC_PARTS] = acc[R + ACC_PARTS] + (e.part ? 1 : 0)
+      if (e.used < 0 || e.instances < 0) nonneg = false
+      if (e.downgrades.length) downs.push(i)
+    } else {
+      for (let k = 0; k < ACC; k++) acc[S + k] = acc[R + k]
+      acc[S + ACC_MISSING] += 1
+    }
+  }
+
+  // partsBox's fold over the list's parts (when it put them in a list of its own), from the kept fold where the start is the same
+  let folds: (Box | null)[] | null = null
+  if (parts && partsFrom === 0) {
+    const keep = startBulk && was!.folds ? acc[lo * ACC + ACC_PARTS] : 0
+    folds = keep ? was!.folds!.slice(0, keep) : []
+    let box: Box | null | undefined = keep ? folds[keep - 1] : undefined
+    for (let k = keep; k < parts.length; k++) {
+      const b = parts[k].box
+      box = box === null || !b ? null : box ? union(box, b) : b
+      folds.push(box)
+    }
+    ctx.runFold = { parts, count: parts.length, box: folds.length ? folds[folds.length - 1] : null }
+  }
+
+  let html: string | null = null
+  if (pieces) {
+    // a list that only grew at its end: the kept markup, then the new layers' (the rest isn't copied again)
+    if (startBulk && lo === m && hi === 0 && was!.html !== null) html = was!.html + pieces.slice(lo).join('')
+    else {
+      for (let i = 0; i < n; i++) if (pieces[i] === undefined) pieces[i] = entries[i]?.part?.html ?? ''
+      html = pieces.join('')
+    }
+  }
+  reuse.setRun(key, { sig, layers: layers.slice(), entries, html, acc, nonneg, downs, folds })
+  return html
+}
+
 /** The ink of a group's or instance's layers, from their parts, grown by its own effects; null when any is unknown. */
-function partsBox(parts: LayerPart[] | undefined, reach: number, m: Matrix): Box | null {
+function partsBox(ctx: Ctx, parts: LayerPart[] | undefined, reach: number, m: Matrix): Box | null {
   let box: Box | null = null
-  for (const p of parts ?? []) {
-    if (!p.box) return null
-    box = box ? union(box, p.box) : p.box
+  const fold = ctx.runFold
+  // the fold renderRun kept for these very parts
+  if (parts && fold && fold.parts === parts && fold.count === parts.length) box = fold.box
+  else {
+    for (const p of parts ?? []) {
+      if (!p.box) return null
+      box = box ? union(box, p.box) : p.box
+    }
   }
   // the effects reach as far in artboard space as the transforms stretch them
   return box && reach ? grow(box, reach * Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]))) : box
@@ -1014,7 +1209,7 @@ function drawLayer(ctx: Ctx, src: Layer, scope: Scope, drawn?: { box: Box | null
     }
     if (drawn && !hidden && inner) {
       const m = mul(scope.at, matrix())
-      if (container) drawn.box = partsBox(ctx.parts, fid ? effectReach(l) : 0, m)
+      if (container) drawn.box = partsBox(ctx, ctx.parts, fid ? effectReach(l) : 0, m)
       else {
         // a box that can't be measured is unknown; it never stops the layer drawing
         try {
@@ -1025,6 +1220,7 @@ function drawLayer(ctx: Ctx, src: Layer, scope: Scope, drawn?: { box: Box | null
         }
       }
     }
+    if (l.type === 'group') ctx.groupOpen = `<g ${a}>`
     return `<g ${a}>${inner}</g>`
   } catch (e) {
     return out(e instanceof OverBudget || e instanceof OutlinesTooLong ? OVER_BUDGET : NOT_DRAWN)
@@ -1364,9 +1560,16 @@ function groupSvg(ctx: Ctx, g: Layer & { type: 'group' }, key: string, scope: Sc
     if (holder.length < least) ctx.used -= least - holder.length
     else if (!spend(ctx, holder.length - least)) throw new OverBudget('The clip mask does not fit.')
     ctx.paintings++ // the clip path is painted once, for the group that uses it
-    return holder + `<g clip-path="url(#${id})">${kids.slice(1).map(k => renderLayer(ctx, k, inner)).join('')}</g>`
+    const clipped = renderRun(ctx, kids.slice(1), inner, `clip:${key}`)!
+    const open = holder + `<g clip-path="url(#${id})">`
+    ctx.kidsHead = open
+    ctx.kidsTail = '</g>'
+    return open + clipped + '</g>'
   }
-  return kids.map(k => renderLayer(ctx, k, inner)).join('')
+  const html = renderRun(ctx, kids, inner, `group:${key}`)!
+  ctx.kidsHead = ''
+  ctx.kidsTail = ''
+  return html
 }
 
 /** Round both edges outward to the renderer's precision. */
@@ -1683,7 +1886,7 @@ export function designToParts(design: Design, artboardId: string, opts: RenderOp
   const scope: Scope = { prefix: '', overrides: [], top: true, ends: { layers: board.layers }, comps: [], at: IDENTITY }
   const background = boardBackground(ctx, board, W, H)
   const layers: LayerPart[] = (ctx.parts = [])
-  for (const l of board.layers) renderLayer(ctx, l, scope)
+  renderRun(ctx, board.layers, scope, `board:${board.id}`, false)
   return { open: svgOpen(ctx, W, H, opts.viewBox, opts.size), background, layers, close: '</svg>' }
 }
 

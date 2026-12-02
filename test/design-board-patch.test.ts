@@ -7,7 +7,7 @@ import { type LayerPart, type RenderOptions, designToParts } from '../src/shared
 import { LayerReuse } from '../src/shared/design/reuse'
 import type { Design, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { type PatchStep, planPatch } from '../src/renderer/src/design/boardPatch'
+import { type PatchStep, increasingRun, matchStats, planPatch } from '../src/renderer/src/design/boardPatch'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const fontsOf = (d: Design): Promise<FontSource> => fontsFor(d, {}, async () => liberation, liberation)
@@ -180,4 +180,57 @@ test('a hard clip group patches the layers inside its clip', async () => {
   const steps = planPatch(prev, draw(r.file!.design))
   assert.deepEqual(kinds(steps), ['descend'])
   assert.deepEqual(steps[0].steps!.map(s => [s.kind, s.key]), [['replace', 'p1'], ['keep', 'p2']])
+})
+
+/** planPatch before Task 5c, for flat lists: every layer matched by key, then the longest run that keeps its order. */
+function oldPlan(prev: LayerPart[], next: LayerPart[]): PatchStep[] {
+  const keepOrSwap = (a: LayerPart, b: LayerPart, index: number): PatchStep =>
+    a === b || a.html === b.html ? { kind: 'keep', key: b.key, index } : { kind: 'replace', key: b.key, index, html: b.html }
+  if (prev.length === next.length && prev.every((p, i) => p.key === next[i].key)) return next.map((p, i) => keepOrSwap(prev[i], p, i))
+  const prevAt = new Map<string, number>()
+  prev.forEach((p, i) => prevAt.set(p.key, i))
+  const from = next.map(p => prevAt.get(p.key) ?? -1)
+  const stays = increasingRun(from)
+  const staying = new Set<number>()
+  for (const i of stays) staying.add(from[i])
+  const steps: PatchStep[] = []
+  prev.forEach((p, index) => { if (!staying.has(index)) steps.push({ kind: 'remove', key: p.key, index }) })
+  const kept = new Set(stays)
+  next.forEach((p, index) => steps.push(kept.has(index) ? keepOrSwap(prev[from[index]], p, index) : { kind: 'insert', key: p.key, index, html: p.html }))
+  return steps
+}
+
+test('the plan is the same as matching every layer, for any reorder, insert, remove or change (Task 5c)', () => {
+  let seed = 7
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n }
+  for (let round = 0; round < 400; round++) {
+    const prev = Array.from({ length: 1 + rnd(30) }, (_, i) => part(`k${i}`))
+    let next = prev.slice()
+    for (let e = rnd(4); e >= 0; e--) {
+      const kind = rnd(5)
+      const i = rnd(next.length + 1)
+      if (kind === 0) next.splice(i, 0, part(`n${round}-${e}`))
+      else if (kind === 1 && next.length > 1) next.splice(i % next.length, 1)
+      else if (kind === 2 && next.length > 1) { const [m] = next.splice(i % next.length, 1); next.splice(rnd(next.length + 1), 0, m) }
+      else if (kind === 3 && next.length) { const k = i % next.length; next[k] = part(next[k].key, `<g id="l-${next[k].key}" opacity="0.5"></g>`) }
+      else next = next.map(p => p) // same objects, a new list
+    }
+    assert.deepEqual(planPatch(prev, next), oldPlan(prev, next), `round ${round}`)
+    assert.deepEqual(applied(prev, planPatch(prev, next)), next.map(p => p.html))
+  }
+})
+
+test('layers added to the end of a long group are matched alone: the work does not grow with the group (Task 5c)', () => {
+  const work = (n: number) => {
+    const kids = Array.from({ length: n }, (_, i) => part(`s${i}`, `<g id="l-s${i}"></g>`))
+    const more = [...kids, ...Array.from({ length: 20 }, (_, i) => part(`t${i}`, `<g id="l-t${i}"></g>`))]
+    const g = (ks: LayerPart[]) => part('g', `<g id="l-g">${ks.map(k => k.html).join('')}</g>`, ks)
+    matchStats.looked = 0
+    const steps = planPatch([g(kids)], [g(more)])
+    assert.deepEqual(kinds(steps), ['descend'])
+    assert.equal(steps[0].steps!.filter(s => s.kind === 'insert').length, 20)
+    return matchStats.looked
+  }
+  assert.equal(work(1000), work(10000))
+  assert.ok(work(10000) <= 20)
 })

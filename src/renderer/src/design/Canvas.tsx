@@ -19,7 +19,7 @@ import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
-  placedOn, placedVia, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
+  placedOn, placedOne, placedVia, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
   type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, mapAnchors, nodeMatrix, nodePathProps,
@@ -314,12 +314,12 @@ export function Canvas(p: Props) {
         let g = getters.get(board)
         if (!g) {
           const was = committedBoards.get(board)
-          if (!was || was === a) g = { get: (id: string) => placedOn(a).get(id) }
+          if (!was || was === a) g = { get: (id: string) => placedOne(a, id) }
           else {
             const seen = new Map<string, Placed | undefined>()
             g = {
               get: (id: string) => {
-                if (!seen.has(id)) seen.set(id, placedVia(a, id, placedOn(was).get(id)))
+                if (!seen.has(id)) seen.set(id, placedVia(a, id, placedOne(was, id)))
                 return seen.get(id)
               }
             }

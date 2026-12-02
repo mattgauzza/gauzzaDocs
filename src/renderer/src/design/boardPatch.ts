@@ -1,4 +1,5 @@
 import type { LayerPart } from '../../../shared/design/render'
+import { closeOf, headOf, runBounds } from './cull'
 
 // What changes between two drawings of an artboard, layer by layer, so the canvas touches only those elements. Pure:
 // BoardSvg applies the steps to the DOM. A part the drawing reused is the very same object, so an unchanged layer costs
@@ -29,21 +30,45 @@ export function planPatch(prev: LayerPart[] | null, next: LayerPart[]): PatchSte
   if (prev.length === next.length && prev.every((p, i) => p.key === next[i].key)) {
     return next.map((p, index) => compare(prev[index], p, index))
   }
-  const prevAt = new Map<string, number>()
-  prev.forEach((p, i) => prevAt.set(p.key, i))
-  const from = next.map(p => prevAt.get(p.key) ?? -1)
-  const stays = increasingRun(from)
-  const staying = new Set<number>()
-  for (const i of stays) staying.add(from[i])
+  const from = staying(prev, next)
+  const stays = new Uint8Array(prev.length)
+  for (const i of from) if (i >= 0) stays[i] = 1
   const steps: PatchStep[] = []
   prev.forEach((p, index) => {
-    if (!staying.has(index)) steps.push({ kind: 'remove', key: p.key, index })
+    if (!stays[index]) steps.push({ kind: 'remove', key: p.key, index })
   })
-  const kept = new Set(stays)
   next.forEach((p, index) => {
-    steps.push(kept.has(index) ? compare(prev[from[index]], p, index) : { kind: 'insert', key: p.key, index, html: p.html })
+    steps.push(from[index] >= 0 ? compare(prev[from[index]], p, index) : { kind: 'insert', key: p.key, index, html: p.html })
   })
   return steps
+}
+
+/**
+ * For each layer of `next`, where it was in `prev` when it stays where it is, else -1: the layers that keep their
+ * relative order, the longest such run (matched by key). The layers that are the very same objects at the start of both
+ * lists, and then at their end, stay as they are without a lookup (keys are unique in a list, so nothing between can
+ * match them, and the longest run holds them all the same), so a group of 10,000 with a few layers added or changed
+ * looks up only those.
+ */
+export function staying(prev: LayerPart[], next: LayerPart[]): number[] {
+  const n = next.length
+  const m = prev.length
+  const most = Math.min(n, m)
+  let lo = 0
+  while (lo < most && prev[lo] === next[lo]) lo++
+  let hi = 0
+  while (hi < most - lo && prev[m - 1 - hi] === next[n - 1 - hi]) hi++
+  const out = new Array<number>(n)
+  for (let i = 0; i < lo; i++) out[i] = i
+  for (let i = n - hi; i < n; i++) out[i] = i - n + m
+  const prevAt = new Map<string, number>()
+  for (let i = lo; i < m - hi; i++) prevAt.set(prev[i].key, i)
+  matchStats.looked += n - hi - lo
+  const from: number[] = []
+  for (let i = lo; i < n - hi; i++) from.push(prevAt.get(next[i].key) ?? -1)
+  for (let k = 0; k < from.length; k++) out[lo + k] = -1
+  for (const k of increasingRun(from)) out[lo + k] = from[k]
+  return out
 }
 
 /** One layer drawn before and now: kept, patched inside (a group whose own markup held), or replaced. */
@@ -55,32 +80,21 @@ function compare(prev: LayerPart, next: LayerPart, index: number): PatchStep {
   return { kind: 'replace', key: next.key, index, html: next.html }
 }
 
+/** Layers matched by key between two drawings (counted for the tests: an edit should cost what it changed). */
+export const matchStats = { looked: 0 }
+
 const HOLE = '\u0000'
-/** Only closing tags: what follows a group's layers when they're the last children of their element. */
-const CLOSING = /^(?:<\/[a-zA-Z]+>)*$/
 
 /**
  * A group's layers that sit together as the last children of one element (`run`), and the group's markup with them
  * taken out (`shell`). A soft mask's layer is drawn inside the group's mask definition, apart from the others: it stays
  * in the shell, so a change to it changes the shell and replaces the whole group. null when the layers can't be found
- * in order in the group's markup, or aren't last in their element.
+ * in order in the group's markup, or aren't last in their element (cull's layerRun finds them).
  */
 function layersOf(p: LayerPart): { shell: string; run: LayerPart[] } | null {
-  const kids = p.children!
-  const starts: number[] = []
-  let at = 0
-  let first = 0
-  for (let i = 0; i < kids.length; i++) {
-    const s = p.html.indexOf(kids[i].html, at)
-    if (s < 0) return null
-    // something between two layers: those before it aren't siblings of those after
-    if (i > 0 && s !== at) first = i
-    starts.push(s)
-    at = s + kids[i].html.length
-  }
-  const tail = p.html.slice(at)
-  if (!CLOSING.test(tail)) return null
-  return { shell: p.html.slice(0, starts[first]) + HOLE + tail, run: kids.slice(first) }
+  const r = runBounds(p)
+  if (!r) return null
+  return { shell: headOf(r) + HOLE + closeOf(r), run: r.first ? p.children!.slice(r.first) : p.children! }
 }
 
 /** The indexes (into `from`) of a longest run whose values (>= 0) increase: the layers that can stay where they are. */

@@ -45,7 +45,15 @@ function boardSize(open: string): { width: number; height: number } | null {
   return width > 0 && height > 0 ? { width, height } : null
 }
 
-const countParts = (ps: LayerPart[]): number => ps.reduce((n, p) => n + 1 + (p.children ? countParts(p.children) : 0), 0)
+/** Whether the parts hold at least `n` layers, through their groups (counted only as far as `n`). */
+function atLeast(ps: LayerPart[], n: number): boolean {
+  let left = n
+  const count = (list: LayerPart[]): boolean => {
+    for (const p of list) if (--left <= 0 || (p.children && count(p.children))) return true
+    return false
+  }
+  return n <= 0 || count(ps)
+}
 
 /** A drag under way on a large artboard: the layers taken off the board, and the SVGs drawn over it. */
 interface Drag {
@@ -160,7 +168,7 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     const el = host.current
     if (!el) return
     const down = Date.now() - paintDown.current < PAINT_RETRY_MS
-    const size = paint && !down && countParts(raw.layers) >= DRAG_SPLIT_MIN ? boardSize(raw.open) : null
+    const size = paint && !down && atLeast(raw.layers, DRAG_SPLIT_MIN) ? boardSize(raw.open) : null
     let t = tiles.current
     if (t && (!size || t.board.width !== size.width || t.board.height !== size.height)) {
       ending.current?.()
@@ -215,7 +223,7 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     const el = host.current
     const svg = el && boardOf(el)
     const prev = shown.current
-    if (!el || !svg || !prev || countParts(prev.layers) < DRAG_SPLIT_MIN) return
+    if (!el || !svg || !prev || !atLeast(prev.layers, DRAG_SPLIT_MIN)) return
     if (tiles.current) return startBitmapDrag(keys, svg, prev)
     const split = splitForDrag(prev.layers, keys)
     const under = underPicture(prev, split.below, movingArea(split.moving, keys))

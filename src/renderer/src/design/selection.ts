@@ -116,6 +116,60 @@ function placedBoard(board: Artboard): { byId: Map<string, Placed>; order: Map<s
  */
 export const placedOn = (board: Artboard): Map<string, Placed> => placedBoard(board).byId
 
+/** Layers placed by placeTouched, per artboard object. */
+const placedSome = new WeakMap<Artboard, Map<string, Placed>>()
+/** How many layers placeTouched placed (for the tests: an edit should cost what it changed). */
+export const touchedStats = { placed: 0 }
+
+/**
+ * Some layers of `board` (those an edit touched) placed just as placeAll places them, looked for only where the
+ * artboard differs from `was`, the artboard before the edit: an edit leaves what it didn't change the very same
+ * objects, so a layer it added, changed or moved lies in a list it made anew, among the layers that aren't the same
+ * objects at that list's start and end. A flash of 20 strokes added to a group of 10,000 places those 20 (placedOne
+ * gives them; one not found there, or a connector, whose box reads other layers, is placed with the whole artboard).
+ */
+export function placeTouched(board: Artboard, was: Artboard, ids: readonly string[]): Map<string, Placed> {
+  const want = new Set(ids)
+  const found = new Map<string, Placed>()
+  const visit = (list: Layer[], old: Layer[], outer: Matrix, ancestors: Layer[], hidden: boolean, locked: boolean): void => {
+    const n = list.length
+    const m = old.length
+    const most = Math.min(n, m)
+    let lo = 0
+    while (lo < most && list[lo] === old[lo]) lo++
+    let hi = 0
+    while (hi < most - lo && list[n - 1 - hi] === old[m - 1 - hi]) hi++
+    let olds: Map<string, Layer> | null = null
+    for (let i = lo; i < n - hi; i++) {
+      const layer = list[i]
+      touchedStats.placed++
+      const matrix = multiply(outer, ownMatrix(layer))
+      const h = hidden || !layer.visible
+      const k = locked || !!layer.locked
+      if (want.has(layer.id) && layer.type !== 'connector') found.set(layer.id, { layer, ancestors, outer, matrix, box: boxOf(layer), hidden: h, locked: k })
+      if (layer.type === 'group' && Array.isArray(layer.children)) {
+        if (!olds) {
+          olds = new Map()
+          for (let j = lo; j < m - hi; j++) if (old[j] && typeof old[j] === 'object') olds.set(old[j].id, old[j])
+        }
+        const before = olds.get(layer.id)
+        const kids = before?.type === 'group' && Array.isArray(before.children) ? before.children : []
+        visit(layer.children, kids, matrix, [...ancestors, layer], h, k)
+      }
+    }
+  }
+  if (Array.isArray(board.layers) && Array.isArray(was.layers)) visit(board.layers, was.layers, IDENTITY, [], false, false)
+  if (found.size) {
+    const kept = placedSome.get(board)
+    if (kept) for (const [id, p] of found) kept.set(id, p)
+    else placedSome.set(board, new Map(found))
+  }
+  return found
+}
+
+/** One layer of an artboard placed (placedOn), from what placeTouched placed of it when it did. */
+export const placedOne = (board: Artboard, id: string): Placed | undefined => placedSome.get(board)?.get(id) ?? placedOn(board).get(id)
+
 /**
  * One layer of an artboard placed just as placeAll places it, found through the groups that held it in another version
  * of the artboard (`was`, its placing there), without placing the rest: a drag's preview is a new artboard every
@@ -147,6 +201,8 @@ export function placedVia(board: Artboard, id: string, was: Placed | undefined):
 
 /** Some layers of an artboard, by id, in drawing order (as walk finds them); ids it doesn't hold are left out. */
 export function layersOn(board: Artboard, ids: readonly string[]): Layer[] {
+  // nothing asked for: the artboard isn't placed (an edit to a large one would place every layer on each render)
+  if (!ids.length) return []
   const { byId, order } = placedBoard(board)
   return [...new Set(ids)].filter(id => byId.has(id)).sort((a, b) => order.get(a)! - order.get(b)!).map(id => byId.get(id)!.layer)
 }
