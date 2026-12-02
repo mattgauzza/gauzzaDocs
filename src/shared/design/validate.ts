@@ -399,6 +399,9 @@ export function pastLimitKept(design: Design, before?: Design | Limits): Past | 
   return null
 }
 
+/** How many layers a list holds with everything inside its groups (walk's count), from the kept usage. */
+export const layersIn = (list: readonly unknown[]): number => listUsage(list).layers
+
 /** layerCount from the kept usage where it's exact (within the layer and depth limits); else counted. */
 export function layerCountKept(design: Design, most = MAX_LAYERS): number {
   try {
@@ -564,6 +567,7 @@ function jsonBytes(design: Design): number {
 
 /** How many entries, and bytes uncompressed, a design's zip comes to. */
 function zipUsage(design: Design, stored: Stored, json: number | undefined, exact: boolean): { entries: number; bytes: number } {
+  zipWalks.count++
   const refs = assetRefs(design)
   let bytes = (stored.thumbnail ?? 0) + (json ?? jsonBytes(design))
   for (const r of refs) if (Object.prototype.hasOwnProperty.call(stored.assets, r)) bytes += stored.assets[r]?.byteLength ?? 0
@@ -595,6 +599,177 @@ export function pastZipLimit(design: Design, stored: Stored, opts: { json?: numb
     return { reason: TOO_LARGE_UNCOMPRESSED, svg: false, message: TOO_LARGE_UNCOMPRESSED, op: OP_TOO_LARGE.uncompressed }
   }
   return null
+}
+
+// ---------- the zip's totals kept with each layer and layer list ----------
+//
+// What a layer (with all it holds) adds to the zip, kept with it like its usage: the assets it points to (how many
+// times each) and its size in design.json. A layer list an edit made (draft DELTAS) is the list it replaced, less what
+// left and plus what joined. JSON's size adds up piece by piece: a list is its brackets, its items and a comma between
+// each two, and a group is itself with no children plus its children's list.
+
+/** How many times zipUsage measured a whole design, for tests that check an edit doesn't. */
+export const zipWalks = { count: 0 }
+
+interface ZipKept { refs: Map<string, number>; json: number }
+interface ListZip { refs: Map<string, number>; json: number; items: number }
+const NO_REFS: Map<string, number> = new Map()
+const KEPT_ZIP = new WeakMap<object, ZipKept | ListZip>()
+
+/** UTF-8 bytes of a JSON text, as jsonBytes counts them. */
+function utf8Json(json: string): number {
+  let bytes = json.length
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i)
+    if (c >= 0x80) bytes += c < 0x800 || (c >= 0xd800 && c <= 0xdfff) ? 1 : 2
+  }
+  return bytes
+}
+
+/** JSON's size of a value, in UTF-8 bytes (a value JSON leaves out, in a list, is written as null). */
+const sizeOf = (v: unknown): number => utf8Json(JSON.stringify(v) ?? 'null')
+
+function addRefs(into: Map<string, number>, from: Map<string, number>, sign: 1 | -1): void {
+  for (const [r, n] of from) {
+    const now = (into.get(r) ?? 0) + sign * n
+    if (now) into.set(r, now)
+    else into.delete(r)
+  }
+}
+
+function layerZip(l: unknown): ZipKept {
+  if (!isObj(l)) return { refs: NO_REFS, json: sizeOf(l) }
+  const known = KEPT_ZIP.get(l) as ZipKept | undefined
+  if (known) return known
+  const own = new Map<string, number>()
+  const ref = (r: unknown): void => {
+    if (typeof r === 'string') own.set(r, (own.get(r) ?? 0) + 1)
+  }
+  let json: number
+  if ((l.type === 'image' || l.type === 'paint') && typeof l.asset === 'string') ref(l.asset)
+  else if (l.type === 'text' && Array.isArray(l.runs)) {
+    for (const r of l.runs) if (isObj(r) && isObj(r.font)) ref(r.font.asset)
+  } else if (l.type === 'instance' && isObj(l.overrides)) {
+    for (const o of Object.values(l.overrides)) if (isObj(o)) ref(o.asset)
+  }
+  if (l.type === 'group' && Array.isArray(l.children)) {
+    const kids = listZip(l.children)
+    addRefs(own, kids.refs, 1)
+    json = sizeOf({ ...l, children: [] }) - 2 + listJson(kids)
+  } else json = sizeOf(l)
+  const kept = { refs: own.size ? own : NO_REFS, json }
+  KEPT_ZIP.set(l, kept)
+  return kept
+}
+
+const listJson = (k: ListZip): number => 2 + k.json + Math.max(0, k.items - 1)
+
+function listZip(list: readonly unknown[]): ListZip {
+  const known = KEPT_ZIP.get(list) as ListZip | undefined
+  if (known) return known
+  const delta = DELTAS.get(list)
+  const base = delta?.base.deref()
+  const was = base && (KEPT_ZIP.get(base) as ListZip | undefined)
+  let k: ListZip
+  if (delta && was) {
+    const refs = new Map(was.refs)
+    let json = was.json
+    for (const x of delta.removed) {
+      const z = layerZip(x)
+      addRefs(refs, z.refs, -1)
+      json -= z.json
+    }
+    for (const x of delta.added) {
+      const z = layerZip(x)
+      addRefs(refs, z.refs, 1)
+      json += z.json
+    }
+    k = { refs: refs.size ? refs : NO_REFS, json, items: list.length }
+  } else {
+    const refs = new Map<string, number>()
+    let json = 0
+    for (const x of list) {
+      const z = layerZip(x)
+      addRefs(refs, z.refs, 1)
+      json += z.json
+    }
+    k = { refs: refs.size ? refs : NO_REFS, json, items: list.length }
+  }
+  KEPT_ZIP.set(list, k)
+  return k
+}
+
+/** The assets a design points to and design.json's size, from what's kept with its layers (zipUsage's walk, kept). */
+export function keptZip(design: Design): { refs: Set<string>; json: number } {
+  const refs = new Set<string>()
+  const take = (m: Map<string, number>): void => {
+    for (const r of m.keys()) refs.add(r)
+  }
+  const fontAsset = (r: unknown): void => {
+    if (isObj(r) && isObj(r.font) && typeof r.font.asset === 'string') refs.add(r.font.asset)
+  }
+  const top: Obj = { ...design }
+  let json = 0
+  if (Array.isArray(design.artboards)) {
+    top.artboards = []
+    let items = 0
+    for (const a of design.artboards) {
+      items++
+      if (!isObj(a) || !Array.isArray(a.layers)) {
+        json += sizeOf(a)
+        continue
+      }
+      if (isObj(a.reference) && typeof a.reference.asset === 'string') refs.add(a.reference.asset)
+      const layers = listZip(a.layers)
+      take(layers.refs)
+      json += sizeOf({ ...a, layers: [] }) - 2 + listJson(layers)
+    }
+    // the list's brackets are in `top`'s own size: its items and the commas between them
+    json += Math.max(0, items - 1)
+  }
+  if (Array.isArray(design.components)) {
+    top.components = []
+    let items = 0
+    for (const c of design.components) {
+      items++
+      if (!isObj(c) || !isObj(c.root)) {
+        json += sizeOf(c)
+        continue
+      }
+      const root = layerZip(c.root)
+      take(root.refs)
+      json += sizeOf({ ...c, root: null }) - 4 + root.json
+    }
+    // the list's brackets are in `top`'s own size: its items and the commas between them
+    json += Math.max(0, items - 1)
+  }
+  const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
+  for (const s of styles) if (isObj(s)) fontAsset(s.run)
+  json += sizeOf(top)
+  return { refs, json }
+}
+
+/**
+ * pastZipLimit(design, stored, { before }) for a design an op made, without walking what the op didn't change: when
+ * the kept totals are within both limits, so is the design; otherwise pastZipLimit decides, exactly as before.
+ */
+export function pastZipLimitKept(design: Design, stored: Stored, opts: { before?: { design: Design; stored: Stored } } = {}): Past | null {
+  const held = Object.keys(stored.assets)
+  let most = (stored.thumbnail ?? 0) + MAX_DESIGN_JSON
+  for (const k of held) most += stored.assets[k]?.byteLength ?? 0
+  if (held.length + 3 <= MAX_ENTRIES && most <= MAX_UNCOMPRESSED) return null
+  let kept: { refs: Set<string>; json: number }
+  try {
+    kept = keptZip(design)
+  } catch {
+    return pastZipLimit(design, stored, opts)
+  }
+  // as zipUsage counts for an op: design.json, the assets/ folder when there are assets, and a thumbnail either way
+  const entries = kept.refs.size + 1 + (kept.refs.size ? 1 : 0) + 1
+  let bytes = (stored.thumbnail ?? 0) + kept.json
+  for (const r of kept.refs) if (Object.prototype.hasOwnProperty.call(stored.assets, r)) bytes += stored.assets[r]?.byteLength ?? 0
+  if (entries <= MAX_ENTRIES && bytes <= MAX_UNCOMPRESSED) return null
+  return pastZipLimit(design, stored, opts)
 }
 
 /** The SVG markup some layers hold, with everything inside their groups, counted as reading counts it. */

@@ -22,7 +22,7 @@ import type {
 } from '../design/types'
 import {
   LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, heldIn, layerCount, layerCountKept, limitsOf, pastLimit,
-  pastLimitKept, pastZipLimit,
+  pastLimitKept, pastZipLimitKept,
   assetRefs, svgMarkupIn, svgMarkupOf
 } from '../design/validate'
 import type { AgentOp } from '../types'
@@ -35,7 +35,7 @@ import {
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { keepAssets, keepUnchanged } from './keepUnchanged'
-import { clone, draftOf } from '../design/draft'
+import { clone, draftOf, freshInOf, plain } from '../design/draft'
 import { addLayer, draftedBoards, forgetIndexes, handIndexes, takeIndexes } from './designIndex'
 import { OpError, type OpHandler, type OpServices, str } from './types'
 
@@ -136,6 +136,7 @@ export async function applyDesignOp(
   // the op edits a copy-on-write draft: only what it writes to (and what holds that) is copied, so a failure changes
   // nothing and everything it leaves alone comes back as the very same object (caches keyed on them hold)
   const drafting = draftOf(file.design)
+  services = outside(services)
   const draft: Draft = { design: drafting.root, assets: { ...file.assets }, taken: takenOf(file.design), changes: [], services, origin: file.design }
   // the artboards' indexes from the edit that made this design, if it was one (else they're built when first asked for)
   takeIndexes(drafting.root)
@@ -147,8 +148,9 @@ export async function applyDesignOp(
     const boards = draft.design === drafting.root ? draftedBoards(drafting.root) : []
     let design = finished(file.design, drafting, draft.design)
     const result = drafting.finish(out)
-    // an add (alone or in a batch) keeps its board's index exact; any other op may change layers out of its sight
-    if (op.op !== 'add' && op.op !== 'apply') forgetIndexes()
+    // an op other than add that put layers it made into the design may have gone on writing to them out of the index's
+    // sight (a batch checks after each of its ops)
+    if (op.op !== 'add' && op.op !== 'apply' && freshInOf(drafting.root)) forgetIndexes()
     handIndexes(boards)
     // connectors draw from their ends, so their boxes follow wherever the ends went; and the fonts the op's text
     // brought in travel with the design (packed, or as outlines): part of this one step. Each looks at every layer of
@@ -171,12 +173,26 @@ export async function applyDesignOp(
     const thumbnail = file.thumbnail?.byteLength
     const past =
       pastLimitKept(design, file.design) ??
-      pastZipLimit(design, { assets, thumbnail }, { before: { design: file.design, stored: { assets: file.assets, thumbnail } } })
+      pastZipLimitKept(design, { assets, thumbnail }, { before: { design: file.design, stored: { assets: file.assets, thumbnail } } })
     if (past) throw new OpError(refusal(past))
     TAKEN.set(design, draft.taken)
     return { result, file: { ...file, design, assets }, summary }
   } finally {
     drafting.revoke()
+  }
+}
+
+/**
+ * The services an op on a draft calls, taking plain data: what it hands them is read from the draft (a run's font, a
+ * diagram's graph), and a service may send it on over IPC, which can't copy a draft (fontBytes in the editor). `fonts`
+ * is the op's own font table, read in place and never sent on, so it is kept as it is (caches hold on to it).
+ */
+function outside(services: OpServices): OpServices {
+  const { fontBytes, layout } = services
+  return {
+    ...services,
+    ...(fontBytes ? { fontBytes: ref => fontBytes(plain(ref)) } : {}),
+    ...(layout ? { layout: graph => layout(plain(graph)) } : {})
   }
 }
 
@@ -2109,9 +2125,11 @@ async function applyOp(d: Draft, op: AgentOp): Promise<unknown> {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub) || typeof sub.op !== 'string') throw new OpError('each op needs an op name')
       if (sub.op === 'apply') throw new OpError("apply can't hold another apply")
       // the batch's artboard is each op's default
+      const made = freshInOf(d.design)
       results.push(await runOp(d, op.artboard !== undefined && sub.artboard === undefined ? { ...sub, artboard: op.artboard } : sub))
-      // an add keeps the board's index up to date; anything else may have changed layers in ways it can't see
-      if (sub.op !== 'add') forgetIndexes()
+      // the index follows what writes do through the draft; an op other than add that put layers it made into the design
+      // may have gone on writing to them directly, out of its sight
+      if (sub.op !== 'add' && freshInOf(d.design) !== made) forgetIndexes()
       if (known + d.taken.size - minted > MAX_LAYERS) {
         known = layerCount(d.design)
         minted = d.taken.size

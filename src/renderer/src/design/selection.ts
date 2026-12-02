@@ -98,16 +98,28 @@ export function placeAll(layers: Layer[], board?: Artboard): Placed[] {
   return out
 }
 
-const placedOnBoard = new WeakMap<Artboard, Map<string, Placed>>()
+const placedOnBoard = new WeakMap<Artboard, { byId: Map<string, Placed>; order: Map<string, number> }>()
+
+function placedBoard(board: Artboard): { byId: Map<string, Placed>; order: Map<string, number> } {
+  let m = placedOnBoard.get(board)
+  if (!m) {
+    const all = placeAll(board.layers, board)
+    m = { byId: new Map(all.map(x => [x.layer.id, x])), order: new Map(all.map((x, i) => [x.layer.id, i])) }
+    placedOnBoard.set(board, m)
+  }
+  return m
+}
 
 /**
  * An artboard's placed layers by id (placeAll), worked out once per artboard object: an edit that leaves an artboard
  * alone keeps it, so this is redone only for the artboards it changed, and only when something asks.
  */
-export function placedOn(board: Artboard): Map<string, Placed> {
-  let m = placedOnBoard.get(board)
-  if (!m) placedOnBoard.set(board, (m = new Map(placeAll(board.layers, board).map(x => [x.layer.id, x]))))
-  return m
+export const placedOn = (board: Artboard): Map<string, Placed> => placedBoard(board).byId
+
+/** Some layers of an artboard, by id, in drawing order (as walk finds them); ids it doesn't hold are left out. */
+export function layersOn(board: Artboard, ids: readonly string[]): Layer[] {
+  const { byId, order } = placedBoard(board)
+  return [...new Set(ids)].filter(id => byId.has(id)).sort((a, b) => order.get(a)! - order.get(b)!).map(id => byId.get(id)!.layer)
 }
 
 /** The four corners of a placed layer on the artboard: nw, ne, se, sw. */
@@ -289,7 +301,8 @@ export function sameStyle(board: Artboard, like: Layer, key: 'fill' | 'stroke', 
 export function crumbs(board: Artboard, scope: string | null): { id: string | null; name: string }[] {
   const root = { id: null, name: board.name }
   if (scope === null) return [root]
-  const found = placeAll(board.layers).find(p => p.layer.id === scope && p.layer.type === 'group')
+  const p = placedOn(board).get(scope)
+  const found = p?.layer.type === 'group' ? p : undefined
   return found ? [root, ...[...found.ancestors, found.layer].map(({ id, name }) => ({ id, name }))] : [root]
 }
 

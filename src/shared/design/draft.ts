@@ -13,9 +13,21 @@
 
 const STATE = Symbol('draft')
 
+/**
+ * What a write did to the layers, in order, for an index to follow (designIndex): a layer went into a list ('in', with
+ * the group or artboard holding the list), came out of one ('out'), or was renamed ('name').
+ */
+export interface LayerEvent { kind: 'in' | 'out' | 'name'; item: unknown; owner?: unknown }
+
 interface Scope {
-  /** bumped on every write that can change which layers a board holds, where, or what they're called (designIndex) */
+  /**
+   * bumped on a write an index can't follow: an id, a type, or a whole list (children, layers, artboards) replaced
+   */
   version: number
+  /** what writes did to layer lists and names, in order */
+  log: LayerEvent[]
+  /** how many objects the op made went into a layer list (an op may go on writing to them directly, unseen) */
+  freshIn: number
   /** values the op put into the draft (new objects, or ones from outside the design) */
   assigned: WeakSet<object>
   /** what finishing made of drafts over such values */
@@ -58,7 +70,7 @@ export const DELTAS = new WeakMap<readonly unknown[], Delta>()
 /** Groups whose box is exactly what refit would make of their children. Design objects are never changed in place. */
 export const FITTED = new WeakSet<object>()
 
-const STRUCTURAL = new Set<PropertyKey>(['children', 'layers', 'name', 'id', 'type', 'artboards'])
+const STRUCTURAL = new Set<PropertyKey>(['children', 'layers', 'id', 'type', 'artboards'])
 
 const own = (o: object, k: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
@@ -92,7 +104,7 @@ function noteIn(s: State, v: unknown): void {
 }
 
 function changed(s: State, key: PropertyKey | null): void {
-  if (s.list || (key !== null && STRUCTURAL.has(key))) s.scope.version++
+  if (key !== null && !Array.isArray(s.base) && STRUCTURAL.has(key)) s.scope.version++
   for (let t: State | null = s; t; t = t.parent) {
     t.modified = true
     t.fit = false
@@ -105,6 +117,13 @@ function track(s: State, removed: unknown[], added: unknown[]): void {
   if (!s.list) return
   if (removed.length) (s.removed ??= []).push(...removed)
   if (added.length) (s.added ??= []).push(...added)
+  const { log } = s.scope
+  for (const v of removed) log.push({ kind: 'out', item: v })
+  const owner = s.parent?.proxy
+  for (const v of added) {
+    log.push({ kind: 'in', item: v, owner })
+    if (!isDraft(v)) s.scope.freshIn++
+  }
 }
 
 function childDraft(s: State, v: object, key: PropertyKey | null): any {
@@ -163,8 +182,10 @@ function create(base: any, parent: State | null, scope: Scope, fresh: boolean, l
       const src = source(s)
       if (!own(src, key)) return Reflect.get(src, key)
       const v = src[key]
-      // a draft already made for this place (kept in the copy) comes back as it is, never wrapped in another
+      // a draft already made for this place (kept in the copy, or put inside an object the op made) comes back as it
+      // is, never wrapped in another; this draft gets a copy, since an edit through that one marks it changed
       if (isDraft(v)) {
+        prepareCopy(s)
         stateOf(v).parent = s
         return v
       }
@@ -195,6 +216,7 @@ function create(base: any, parent: State | null, scope: Scope, fresh: boolean, l
       noteIn(s, value)
       prepareCopy(s)[key] = value
       if (array && isIndex(key)) track(s, has && old !== undefined ? [old] : [], [value])
+      if (key === 'name' && !array) s.scope.log.push({ kind: 'name', item: s.proxy })
       changed(s, key)
       return true
     },
@@ -234,7 +256,7 @@ function create(base: any, parent: State | null, scope: Scope, fresh: boolean, l
  * edit: drafts as the objects they finish as; `revoke` (after finishing) retires every draft.
  */
 export function draftOf<T extends object>(base: T): { root: T; finish: <V>(value: V) => V; revoke: () => void } {
-  const scope: Scope = { version: 0, assigned: new WeakSet(), freshOut: new WeakSet(), revokers: [] }
+  const scope: Scope = { version: 0, log: [], freshIn: 0, assigned: new WeakSet(), freshOut: new WeakSet(), revokers: [] }
   const root = create(base, null, scope, false, false)
   return {
     root,
@@ -273,7 +295,7 @@ function finalize(s: State): any {
   if (!s.modified) out = s.fresh ? finalizeFresh(s.base, new Set()) : s.base
   else if (s.list && !s.fresh) out = finalizeList(s)
   else {
-    const copy = s.copy
+    const copy = prepareCopy(s)
     const visit = (k: string | number): void => {
       const x = copy[k]
       if (isDraft(x)) copy[k] = finalize(stateOf(x))
@@ -490,8 +512,22 @@ export const doneOf = (v: unknown): unknown => (isDraft(v) ? stateOf(v).done?.va
 /** What a draft started from (the object it stands for), else `v` itself. */
 export const baseOf = (v: unknown): unknown => (isDraft(v) ? stateOf(v).base : v)
 
-/** The scope's edit count (see Scope.version), or -1 outside a draft. */
+/** The scope's count of writes an index can't follow (see Scope.version), or -1 outside a draft. */
 export const versionOf = (v: unknown): number => (isDraft(v) ? stateOf(v).scope.version : -1)
+
+/** What the draft's writes did to layer lists and names so far (see LayerEvent); empty outside a draft. */
+export const logOf = (v: unknown): readonly LayerEvent[] => (isDraft(v) ? stateOf(v).scope.log : [])
+
+/** How many objects the op made have gone into layer lists so far (see Scope.freshIn), or 0 outside a draft. */
+export const freshInOf = (v: unknown): number => (isDraft(v) ? stateOf(v).scope.freshIn : 0)
+
+/** Whether a draft sits inside `holder` (a draft), or is it: followed up through where each draft now sits. */
+export function within(v: unknown, holder: unknown): boolean {
+  if (!isDraft(v) || !isDraft(holder)) return false
+  const target = stateOf(holder)
+  for (let s: State | null = stateOf(v); s; s = s.parent) if (s === target) return true
+  return false
+}
 
 /** Whether a group's box is what its children draw, as far as the draft knows. */
 export function isFit(group: object): boolean {
@@ -503,6 +539,28 @@ export function isFit(group: object): boolean {
 /** Notes that a group's box was just fitted to its children. */
 export function markFit(group: object): void {
   if (isDraft(group)) stateOf(group).fit = true
+}
+
+/**
+ * `v` with no drafts in it, for what leaves the op (a service that may send it over IPC, which structured-clones it and
+ * can't copy a proxy): each draft as a plain copy of what it reads as now; the rest shared, copied only to hold those.
+ */
+export function plain<T>(v: T): T {
+  if (isDraft(v)) return clone(v)
+  if (!draftable(v)) return v
+  let out: any = null
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const x = plain(v[i])
+      if (x !== v[i]) (out ??= v.slice())[i] = x
+    }
+  } else {
+    for (const k of Object.keys(v)) {
+      const x = plain((v as Record<string, unknown>)[k])
+      if (x !== (v as Record<string, unknown>)[k]) (out ??= Object.assign(Object.create(Object.getPrototypeOf(v)), v))[k] = x
+    }
+  }
+  return out ?? v
 }
 
 /**

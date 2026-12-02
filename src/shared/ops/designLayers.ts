@@ -4,7 +4,7 @@ import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerInd
 import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
 import { clone } from '../design/draft'
 import { newId, walk } from '../design/model'
-import { boundsOfLayers, nextNumber, oneHit, refitIndexed } from './designIndex'
+import { boundsOfLayers, nextNumber, oneHit, placed, refitIndexed } from './designIndex'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
@@ -82,6 +82,9 @@ export const upTo = (items: string[], most: number): string =>
 
 /** Where a layer sits: the list holding it, its place there and the group that list belongs to (null at the top). */
 export function locate(board: Artboard, id: string): { list: Layer[]; index: number; parent: GroupLayer | null } {
+  // on a drafted board, found by the index, without walking the board
+  const at = placed(board, id)
+  if (at) return at as { list: Layer[]; index: number; parent: GroupLayer | null }
   const find = (ls: Layer[], parent: GroupLayer | null): { list: Layer[]; index: number; parent: GroupLayer | null } | null => {
     for (let i = 0; i < ls.length; i++) {
       const l = ls[i]

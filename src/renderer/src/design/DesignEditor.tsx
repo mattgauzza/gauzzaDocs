@@ -12,6 +12,7 @@ import { type Downgrade, designToParts, designToSvg } from '../../../shared/desi
 import { LayerReuse } from '../../../shared/design/reuse'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
+import { layersIn } from '../../../shared/design/validate'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
 import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
@@ -39,7 +40,7 @@ import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimU
 import { DesignSaves, DesignThumbs } from './saves'
 import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
-import { type Placed, crumbs, deltaIn, placeAll, sameStyle, selectableInScope } from './selection'
+import { type Placed, crumbs, deltaIn, layersOn, placedOn, sameStyle, selectableInScope } from './selection'
 import './design.css'
 
 /**
@@ -86,7 +87,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100
 /** Every layer on every artboard, groups' children included. */
 function layerTotal(design: Design): number {
   let n = 0
-  for (const a of design.artboards) walk(a.layers, () => void n++)
+  for (const a of design.artboards) n += layersIn(a.layers)
   return n
 }
 
@@ -509,8 +510,7 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     const board = file.design.artboards.find(a => a.id === s.board) ?? file.design.artboards[0]
     if (!board) return
-    const have = new Set<string>()
-    walk(board.layers, l => have.add(l.id))
+    const have = placedOn(board)
     const ids = s.ids.filter(id => have.has(id))
     const scope = s.scope && have.has(s.scope) ? s.scope : null
     if (board.id !== s.board || ids.length !== s.ids.length || scope !== s.scope) select({ board: board.id, ids, scope })
@@ -627,7 +627,7 @@ export default function DesignEditor(props: EditorProps) {
   const tops = (s = selRef.current): { board: string; layers: Placed[] } => {
     const b = boardOf(s.board)
     if (!b) return { board: s.board, layers: [] }
-    const placed = new Map(placeAll(b.layers, b).map(p => [p.layer.id, p]))
+    const placed = placedOn(b)
     const layers = s.ids.map(id => placed.get(id)).filter((p): p is Placed => !!p && !p.ancestors.some(a => s.ids.includes(a.id)))
     return { board: s.board, layers }
   }
@@ -916,9 +916,7 @@ export default function DesignEditor(props: EditorProps) {
       })
     }
     if (!target.ids.length) return [{ label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
-    const selected: Layer[] = []
-    const ids = new Set(target.ids)
-    walk(b.layers, layer => { if (ids.has(layer.id)) selected.push(layer) })
+    const selected = layersOn(b, target.ids)
     if (!selected.length) return []
     const effective = tops(target).layers
     const update = (submit: typeof applyUserOps, property: 'visible' | 'locked', value: boolean) => {
@@ -955,16 +953,14 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     if (!s.scope) return select({ ...s, ids: [] })
     const b = boardOf(s.board)
-    const up = b ? placeAll(b.layers, b).find(p => p.layer.id === s.scope)?.ancestors.at(-1)?.id ?? null : null
+    const up = b && s.scope ? placedOn(b).get(s.scope)?.ancestors.at(-1)?.id ?? null : null
     select({ board: s.board, ids: [s.scope], scope: up })
   }
   /** The selected layers on the current artboard, as they are now. */
   const chosen = (): Layer[] => {
     const s = selRef.current
     const b = boardOf(s.board)
-    const out: Layer[] = []
-    if (b) walk(b.layers, l => s.ids.includes(l.id) && out.push(l))
-    return out
+    return b ? layersOn(b, s.ids) : []
   }
   const samePaint = (key: 'fill' | 'stroke'): Layer | undefined => {
     const [layer] = selRef.current.ids.length === 1 ? chosen() : []
@@ -1097,7 +1093,7 @@ export default function DesignEditor(props: EditorProps) {
     let board = boards.find(b => b.id === a.artboard)
     let found: Placed | undefined
     for (const b of board ? [board, ...boards.filter(x => x !== board)] : boards) {
-      found = a.layer ? placeAll(b.layers, b).find(p => p.layer.id === a.layer) : undefined
+      found = a.layer ? placedOn(b).get(a.layer) : undefined
       if (found) {
         board = b
         break
@@ -1552,11 +1548,7 @@ export default function DesignEditor(props: EditorProps) {
   const canRedo = future.current.length > 0
   const kitSource = kitRef.current?.file ?? null
   const brand = !isProjectKit() && (kitProject.current?.kit || file.design.kit) ? kitPanel(file.design, kitSource) : undefined
-  const picked = board ? (() => {
-    const out: Layer[] = []
-    walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
-    return out
-  })() : []
+  const picked = board ? layersOn(board, sel.ids) : []
   const trail = board && sel.scope ? crumbs(board, sel.scope) : []
   const groupable = board ? groupTargets(board, sel.ids).length : 0
   // the text a session on the one picked layer has selected, which the panel's text styles go on (Ruling 24)
@@ -1773,7 +1765,7 @@ export default function DesignEditor(props: EditorProps) {
             await flush()
             if (!propsRef.current.active || selRef.current.board !== board.id) return
             const current = boardOf(board.id)
-            const layer = current && placeAll(current.layers, current).find(p => p.layer.id === group)?.layer
+            const layer = current && placedOn(current).get(group)?.layer
             if (layer?.type === 'group' && layer.clip && layer.children[0]) {
               select({ board: board.id, ids: [layer.children[0].id], scope: group })
             }
@@ -1789,7 +1781,7 @@ export default function DesignEditor(props: EditorProps) {
             await flush()
             if (!propsRef.current.active || !canvas.current) return
             const current = boardOf(board.id)
-            const target = current && placeAll(current.layers, current).find(p => p.layer.id === id)
+            const target = current && placedOn(current).get(id)
             if (!target || target.locked) return
             const layer = target.layer
             if ((layer.type !== 'path' || layer.shape) && !(await convertToPath(board.id, [id]))) return

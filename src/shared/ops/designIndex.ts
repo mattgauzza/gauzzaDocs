@@ -1,13 +1,14 @@
-import { doneOf, isDraft, isFit, markFit, peek, versionOf } from '../design/draft'
+import { doneOf, isDraft, isFit, logOf, markFit, peek, versionOf, within } from '../design/draft'
 import { type Box, boxOf, fin, transformedBounds, union } from '../design/geometry'
 import type { Artboard, Layer } from '../design/types'
 
 // Finding layers on a drafted artboard, naming new ones, and fitting groups to what they hold, at the cost of what an
-// edit changes. An index of the board (by id, by name, and the highest "<Type> <n>" number taken) is built from what
-// the draft reads as now, without making drafts of every layer; an add updates it. Anything else that can move, add or
-// rename layers makes the next lookup build it again (the draft counts such writes, and each op in a batch other than
-// add forgets it). An index still current when the edit finishes is handed to the artboard it finished as, so the next
-// edit of that artboard starts from it instead of building it again.
+// edit changes. An index of the board (by id, by name, and the "<Type> <n>" numbers taken) is built from what the draft
+// reads as now, without making drafts of every layer, and then follows the draft's log of what writes did to layer
+// lists and names (a layer in, out, or renamed). A write it can't follow (an id or type changed, a whole list replaced,
+// or an op that wrote straight to objects it made: forgetIndexes) makes the next lookup build it again. An index still
+// current when the edit finishes is handed to the artboard it finished as, so the next edit of that artboard starts
+// from it instead of building it again. Every layer an index finds is checked against the board (resolve).
 
 /** How many layers boundsOf has measured, for tests that check an edit doesn't re-measure what it didn't touch. */
 export const measured = { boundsOf: 0 }
@@ -23,20 +24,28 @@ interface Entry {
   id: unknown
   name: unknown
   parent: Entry | null
-  depth: number
   group: boolean
   /** where it was in its list when indexed (a hint: inserts before it move it) */
   pos: number
+  /** taken out of its list and not put back: it has left the maps, and nothing under it resolves */
+  out?: boolean
 }
 
 interface BoardIndex {
   version: number
   epoch: number
+  /** how much of the draft's layer log (logOf) the index has followed */
+  logAt: number
   byId: Map<unknown, Entry[]>
   byName: Map<unknown, Entry[]>
-  /** the highest n in a name "<base> <n>", by base */
-  numbers: Map<string, number>
+  /** the names "<base> <n>" there are, by base: how many of each n, and the highest (null: count it again) */
+  numbers: Map<string, { counts: Map<number, number>; top: number | null }>
+  /** entries taken out, by id, so a layer moved elsewhere goes back in as the same entry (with those under it) */
+  taken: Map<unknown, Entry>
 }
+
+/** How many times a board's index was built by walking the board, for tests that check an edit doesn't rebuild it. */
+export const indexed = { builds: 0 }
 
 const INDEXES = new WeakMap<object, BoardIndex>()
 let epoch = 0
@@ -68,6 +77,7 @@ export function takeIndexes(design: { artboards: Artboard[] }): void {
     const board = design.artboards[i]
     idx.version = versionOf(board)
     idx.epoch = epoch
+    idx.logAt = logOf(board).length
     INDEXES.set(board, idx)
   }
 }
@@ -79,66 +89,200 @@ export function takeIndexes(design: { artboards: Artboard[] }): void {
 export function handIndexes(boards: Artboard[]): void {
   for (const board of boards) {
     const idx = INDEXES.get(board)
-    if (!idx || idx.version !== versionOf(board) || idx.epoch !== epoch) continue
+    if (!idx || idx.version !== versionOf(board) || idx.epoch !== epoch || !follow(idx, board)) continue
     const done = doneOf(board)
-    if (done) CARRIED.set(done as Artboard, idx)
+    if (!done) continue
+    idx.taken.clear()
+    CARRIED.set(done as Artboard, idx)
   }
 }
 
-/** Forgets every index, after an op that may have changed layers in ways the draft doesn't count. */
+/** Forgets every index, after an op that may have changed layers in ways the draft doesn't see. */
 export function forgetIndexes(): void {
   epoch++
 }
 
 const NUMBERED = /^([\s\S]*) (\d+)$/
 
+function count(idx: BoardIndex, name: unknown, by: 1 | -1): void {
+  if (typeof name !== 'string') return
+  const m = NUMBERED.exec(name)
+  if (!m) return
+  let taken = idx.numbers.get(m[1])
+  if (!taken) idx.numbers.set(m[1], (taken = { counts: new Map(), top: 0 }))
+  const n = Number(m[2])
+  const now = (taken.counts.get(n) ?? 0) + by
+  if (now > 0) taken.counts.set(n, now)
+  else taken.counts.delete(n)
+  if (by > 0 && taken.top !== null && n > taken.top) taken.top = n
+  if (by < 0 && now <= 0 && n === taken.top) taken.top = null
+}
+
+/** The highest n taken in "<base> <n>", or 0. */
+function topNumber(idx: BoardIndex, base: string): number {
+  const taken = idx.numbers.get(base)
+  if (!taken) return 0
+  if (taken.top === null) {
+    taken.top = 0
+    for (const n of taken.counts.keys()) if (n > taken.top) taken.top = n
+  }
+  return taken.top
+}
+
+const listAdd = (m: Map<unknown, Entry[]>, k: unknown, e: Entry): void => {
+  const list = m.get(k)
+  if (list) list.push(e)
+  else m.set(k, [e])
+}
+const listDrop = (m: Map<unknown, Entry[]>, k: unknown, e: Entry): void => {
+  const list = m.get(k)
+  if (!list) return
+  const i = list.indexOf(e)
+  if (i >= 0) list.splice(i, 1)
+  if (!list.length) m.delete(k)
+}
+
 function note(idx: BoardIndex, e: Entry): void {
-  const add = (m: Map<unknown, Entry[]>, k: unknown) => {
-    const list = m.get(k)
-    if (list) list.push(e)
-    else m.set(k, [e])
-  }
-  add(idx.byId, e.id)
-  add(idx.byName, e.name)
-  if (typeof e.name === 'string') {
-    const m = NUMBERED.exec(e.name)
-    if (m) idx.numbers.set(m[1], Math.max(idx.numbers.get(m[1]) ?? 0, Number(m[2])))
-  }
+  listAdd(idx.byId, e.id, e)
+  listAdd(idx.byName, e.name, e)
+  count(idx, e.name, 1)
+}
+
+function unnote(idx: BoardIndex, e: Entry): void {
+  listDrop(idx.byId, e.id, e)
+  listDrop(idx.byName, e.name, e)
+  count(idx, e.name, -1)
 }
 
 /** Indexes `list` (a draft or plain) and what its groups hold, as entries under `parent`. */
-function noteList(idx: BoardIndex, list: unknown, parent: Entry | null, depth: number): void {
+function noteList(idx: BoardIndex, list: unknown, parent: Entry | null): void {
   const raw = peek(list) as unknown[]
   if (!Array.isArray(raw)) return
-  for (let pos = 0; pos < raw.length; pos++) {
-    const el = raw[pos]
-    const l = peek(el) as Layer
-    if (!l || typeof l !== 'object') continue
-    const e: Entry = { id: l.id, name: l.name, parent, depth, pos, group: l.type === 'group' }
-    note(idx, e)
-    if (l.type === 'group') noteList(idx, l.children, e, depth + 1)
+  for (let pos = 0; pos < raw.length; pos++) noteLayer(idx, raw[pos], parent, pos)
+}
+
+/** Indexes one layer (a draft or plain) and what it holds, under `parent`. */
+function noteLayer(idx: BoardIndex, el: unknown, parent: Entry | null, pos: number): Entry | null {
+  const l = peek(el) as Layer
+  if (!l || typeof l !== 'object') return null
+  const e: Entry = { id: l.id, name: l.name, parent, pos, group: l.type === 'group' }
+  note(idx, e)
+  if (l.type === 'group') noteList(idx, l.children, e)
+  return e
+}
+
+/** The entry for a layer by its id, when there's exactly one. */
+function entryOf(idx: BoardIndex, id: unknown): Entry | null {
+  const found = idx.byId.get(id)
+  return found?.length === 1 ? found[0] : null
+}
+
+/**
+ * Brings the index up to what the draft's writes since did to the board's layers (logOf): a layer taken out leaves the
+ * maps; one put in goes in under the group (or board) now holding it, as the entry it had when it was taken out (so
+ * what it holds comes with it), else indexed with what it holds; a rename moves its name. False when a write can't be
+ * followed, and the index is built again.
+ */
+function follow(idx: BoardIndex, board: Artboard): boolean {
+  const log = logOf(board)
+  for (; idx.logAt < log.length; idx.logAt++) {
+    const ev = log[idx.logAt]
+    const id = idOf(ev.item)
+    if (ev.kind === 'out') {
+      const e = entryOf(idx, id)
+      if (e) takeOut(idx, ev.item, e)
+    } else if (ev.kind === 'name') {
+      const e = entryOf(idx, id)
+      if (!e) continue
+      const name = (peek(ev.item) as Layer).name
+      listDrop(idx.byName, e.name, e)
+      count(idx, e.name, -1)
+      e.name = name
+      listAdd(idx.byName, name, e)
+      count(idx, name, 1)
+    } else {
+      // only lists on this board: the board's own, or a group's on it
+      const owner = ev.owner
+      if (owner !== board && !within(owner, board)) {
+        idx.taken.delete(id)
+        continue
+      }
+      let parent: Entry | null = null
+      if (owner !== board) {
+        parent = entryOf(idx, idOf(owner))
+        if (!parent) return false
+      }
+      // ids are unique in a design: one already indexed is this layer, noted with a new group holding it, or the index
+      // has lost track
+      const known = idx.byId.get(id)
+      if (known?.length) {
+        if (known.length === 1 && known[0].parent === parent) continue
+        return false
+      }
+      const was = idx.taken.get(id)
+      if (was) putIn(idx, ev.item, parent, was)
+      else noteLayer(idx, ev.item, parent, 0)
+    }
+  }
+  return true
+}
+
+/** Takes a layer's entry, and those of what it holds, out of the maps, kept by id for a move to put back. */
+function takeOut(idx: BoardIndex, item: unknown, e: Entry): void {
+  unnote(idx, e)
+  e.out = true
+  idx.taken.set(e.id, e)
+  if (!e.group) return
+  const kids = peek((peek(item) as { children?: unknown }).children)
+  if (!Array.isArray(kids)) return
+  for (const k of kids) {
+    const ke = entryOf(idx, idOf(k))
+    if (ke && ke.parent === e) takeOut(idx, k, ke)
   }
 }
 
-/** The board's index, built again when the draft says layers moved, came or went, or were renamed since. */
+/** Puts a taken-out entry back under `parent`, and what the layer holds now (as its old entries where there are some). */
+function putIn(idx: BoardIndex, item: unknown, parent: Entry | null, e: Entry): void {
+  idx.taken.delete(e.id)
+  e.out = false
+  e.parent = parent
+  note(idx, e)
+  if (!e.group) return
+  const kids = peek((peek(item) as { children?: unknown }).children)
+  if (!Array.isArray(kids)) return
+  for (let pos = 0; pos < kids.length; pos++) {
+    const k = kids[pos]
+    const was = idx.taken.get(idOf(k))
+    if (was) putIn(idx, k, e, was)
+    else if (!idx.byId.get(idOf(k))?.length) noteLayer(idx, k, e, pos)
+  }
+}
+
+/** The board's index, built when there's none, or when a write it can't follow came since. */
 function indexOf(board: Artboard): BoardIndex | null {
   if (!isDraft(board)) return null
   const version = versionOf(board)
   const known = INDEXES.get(board)
-  if (known && known.version === version && known.epoch === epoch) return known
-  const idx: BoardIndex = { version, epoch, byId: new Map(), byName: new Map(), numbers: new Map() }
-  noteList(idx, peek(board).layers, null, 1)
+  if (known && known.version === version && known.epoch === epoch && follow(known, board)) return known
+  const idx: BoardIndex = {
+    version, epoch, logAt: logOf(board).length, byId: new Map(), byName: new Map(), numbers: new Map(), taken: new Map()
+  }
+  indexed.builds++
+  noteList(idx, peek(board).layers, null)
   INDEXES.set(board, idx)
   return idx
 }
 
-/** The draft of an indexed layer, found from the board down; null when the index no longer matches the board. */
-function resolve(board: Artboard, entry: Entry): Layer | null {
+interface Place { list: Layer[]; index: number; parent: Layer | null; layer: Layer }
+
+/** Where an indexed layer is, found from the board down (as drafts); null when the index no longer matches the board. */
+function placeOf(board: Artboard, entry: Entry): Place | null {
   const chain: Entry[] = []
   for (let e: Entry | null = entry; e; e = e.parent) chain.unshift(e)
   let list: Layer[] = board.layers
-  let node: Layer | null = null
+  let parent: Layer | null = null
   for (const e of chain) {
+    if (e.out) return null
     const raw = peek(list)
     if (!Array.isArray(raw)) return null
     let i = e.pos
@@ -153,14 +297,42 @@ function resolve(board: Artboard, entry: Entry): Layer | null {
       if (i < 0) return null
       e.pos = i
     }
-    node = list[i]
-    if (e !== entry) {
-      if (node.type !== 'group') return null
-      list = node.children
+    const node = list[i]
+    if (e === entry) {
+      const now = peek(node) as Layer | null
+      return now && now.id === entry.id && now.name === entry.name ? { list, index: i, parent, layer: node } : null
     }
+    if (node.type !== 'group') return null
+    parent = node
+    list = node.children
   }
-  const now = peek(node) as Layer | null
-  return now && now.id === entry.id && now.name === entry.name ? node : null
+  return null
+}
+
+/** The draft of an indexed layer, found from the board down; null when the index no longer matches the board. */
+const resolve = (board: Artboard, entry: Entry): Layer | null => placeOf(board, entry)?.layer ?? null
+
+/**
+ * Where the layer with id `id` is on a drafted board (its list, index and group), found by the index; null when that
+ * takes the full walk (no draft, no such layer indexed, or the index no longer matching the board).
+ */
+export function placed(board: Artboard, id: string): { list: Layer[]; index: number; parent: Layer | null } | null {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const idx = indexOf(board)
+    if (!idx) return null
+    const e = entryOf(idx, id)
+    if (!e) return null
+    const at = placeOf(board, e)
+    if (at) return at
+    INDEXES.delete(board)
+  }
+  return null
+}
+
+const depthOf = (e: Entry): number => {
+  let n = 0
+  for (let x: Entry | null = e; x; x = x.parent) n++
+  return n
 }
 
 const pathOf = (e: Entry): unknown[] => {
@@ -181,9 +353,8 @@ export function oneHit(board: Artboard, ref: string): Layer | null {
     if (!found?.length && ref.includes('/')) {
       const want = ref.split('/')
       found = (idx.byName.get(want[want.length - 1]) ?? []).filter(e => {
-        if (e.depth !== want.length) return false
         const names = pathOf(e)
-        return names.every((n, i) => n === want[i])
+        return names.length === want.length && names.every((n, i) => n === want[i])
       })
     }
     if (!found || found.length !== 1) return null
@@ -198,7 +369,7 @@ export function oneHit(board: Artboard, ref: string): Layer | null {
 /** The next free "<base> <n>" on a drafted board, or null when it isn't a draft. */
 export function nextNumber(board: Artboard, base: string): number | null {
   const idx = indexOf(board)
-  return idx ? (idx.numbers.get(base) ?? 0) + 1 : null
+  return idx ? topNumber(idx, base) + 1 : null
 }
 
 const turned = (l: Layer): boolean => !!fin(l.rotation, 0) || fin(l.scaleX, 1) !== 1 || fin(l.scaleY, 1) !== 1
@@ -223,12 +394,17 @@ export function refitIndexed(board: Artboard, ids: Set<string>): boolean {
     const idx = indexOf(board)
     if (!idx) return false
     const groups = new Set<Entry>()
+    // each layer is checked where the index has it, so the groups fitted are the ones holding it now
+    let found = true
     for (const id of ids) {
-      for (const e of idx.byId.get(id) ?? []) for (let g: Entry | null = e.group ? e : e.parent; g; g = g.parent) groups.add(g)
+      for (const e of idx.byId.get(id) ?? []) {
+        if (!resolve(board, e)) found = false
+        for (let g: Entry | null = e.group ? e : e.parent; g; g = g.parent) groups.add(g)
+      }
     }
-    const order = [...groups].sort((a, b) => b.depth - a.depth)
+    const order = [...groups].sort((a, b) => depthOf(b) - depthOf(a))
     const nodes = order.map(e => resolve(board, e))
-    if (nodes.every(n => n)) {
+    if (found && nodes.every(n => n)) {
       for (const n of nodes) fitGroup(n!)
       return true
     }
@@ -248,24 +424,16 @@ export function addLayer(board: Artboard, layer: Layer, parent: Layer | null, at
   const pos = Math.min(at, count)
   // whether the group's box was what its children drew, read before the insert (a write forgets it)
   const grow = !!parent && count > 0 && pos === count && isFit(parent)
-  const idx = indexOf(board)
-  into.splice(pos, 0, layer)
   if (layer.type === 'group' && layer.children?.length && !turned(layer)) {
     const b = boundsOfLayers(layer.children)
     Object.assign(layer, { x: b.x, y: b.y, width: b.w, height: b.h })
   }
-  let parentEntry: Entry | null = null
-  if (idx && parent) {
-    const found = idx.byId.get(peek(parent).id) ?? []
-    parentEntry = found.length === 1 ? found[0] : null
-  }
-  if (idx && (!parent || parentEntry)) {
-    const e: Entry = { id: layer.id, name: layer.name, parent: parentEntry, depth: (parentEntry?.depth ?? 0) + 1, pos, group: layer.type === 'group' }
-    note(idx, e)
-    if (layer.type === 'group') noteList(idx, layer.children, e, e.depth + 1)
-    // the insert was this add's own change, which the index now holds
-    idx.version = versionOf(board)
-  }
+  into.splice(pos, 0, layer)
+  // the index follows the insert from the draft's log
+  const idx = indexOf(board)
+  const parentEntry = idx && parent ? entryOf(idx, peek(parent).id) : null
+  const entry = idx ? entryOf(idx, layer.id) : null
+  if (entry) entry.pos = pos
   if (!parent) return
   if (grow && !turned(peek(parent))) {
     const g = peek(parent) as Layer

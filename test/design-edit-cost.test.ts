@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { test } from 'node:test'
+import { layoutDiagram } from '../src/core/design/layout'
+import { type FontSource, fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
-import type { DesignFile, Layer } from '../src/shared/design/types'
+import type { Design, DesignFile, FontRef, Layer, TextLayer } from '../src/shared/design/types'
+import { zipWalks } from '../src/shared/design/validate'
 import { type GroupLayer, boundsOfLayers, measured } from '../src/shared/ops/designLayers'
+import { indexed } from '../src/shared/ops/designIndex'
 import { applyDesignOp } from '../src/shared/ops/design'
+import type { OpServices } from '../src/shared/ops/types'
 import type { AgentOp } from '../src/shared/types'
 
 // Task 5a: an edit costs what it changes, not what the design holds.
@@ -182,4 +188,138 @@ test('limit refusals are unchanged', async () => {
   // nested 65 deep is refused as before
   const nest: AgentOp = { op: 'apply', ops: [{ op: 'add', type: 'rect', props: { name: 'L0' } }, ...Array.from({ length: 64 }, (_, i) => ({ op: 'group', layers: [`L${i}`], name: `L${i + 1}` }))] }
   await assert.rejects(applyDesignOp(file, nest), { message: `${UNOPENABLE}groups are nested more than 64 deep.` })
+})
+
+// Fix round 1: what leaves an op is plain data, a batch of other ops keeps the index, and the zip's limits follow edits.
+
+const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
+const bold = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf'))
+const installedFont = (ref: FontRef): Uint8Array | null => (ref.family === 'Brand' ? bold : ref.family === 'Liberation Sans' ? liberation : null)
+const fontsOf = (d: Design): Promise<FontSource> => fontsFor(d, {}, async ref => installedFont(ref), liberation)
+
+/** A service that sends what it's given on as IPC would: structured-cloned (a draft can't be), and what it was given kept. */
+function overIpc<A, R>(answer: (a: A) => Promise<R>): { call: (a: A) => Promise<R>; got: A[] } {
+  const got: A[] = []
+  return {
+    got,
+    call: async (a: A) => {
+      const copy = structuredClone(a)
+      got.push(a)
+      return answer(copy)
+    }
+  }
+}
+
+test('services get plain data, never drafts: fontBytes when an op changes a font and for a PDF, layout for a diagram', async () => {
+  const design = newDesign('instagram')
+  const text: TextLayer = {
+    ...at, id: 'T', name: 'Title', type: 'text', x: 10, y: 10, width: 300, height: 40, mode: 'box', align: 'left', valign: 'top',
+    runs: [{ text: 'Hello', font: { family: 'Liberation Sans', weight: 400, style: 'normal' }, size: 24 }]
+  }
+  design.artboards[0].layers = [text]
+  const file: DesignFile = { design, assets: {} }
+  // a set on a text the design holds: its runs are read through the draft, then the new face is packed
+  const bytes = overIpc(async (ref: FontRef) => installedFont(ref))
+  const services: OpServices = { fonts: await fontsOf(design), fontBytes: bytes.call }
+  const set = await applyDesignOp(file, { op: 'set', layer: 'T', props: { font: 'Brand', weight: 700 } }, services)
+  assert.ok(bytes.got.some(r => r.family === 'Brand'), 'the new face was asked for')
+  const run = (set.file!.design.artboards[0].layers[0] as TextLayer).runs[0]
+  assert.match(run.font.asset ?? '', /^assets\/[0-9a-f]{64}\.ttf$/, 'and packed')
+  // a PDF export reads every run's face from the draft
+  const pdfBytes = overIpc(async (ref: FontRef) => installedFont(ref))
+  await applyDesignOp(file, { op: 'export', format: 'pdf' }, { fonts: services.fonts, fontBytes: pdfBytes.call })
+  assert.ok(pdfBytes.got.length > 0, 'the PDF asked for its faces')
+  // a diagram, then laid out again from what the board holds
+  const graphs = overIpc(layoutDiagram)
+  const spec = { name: 'Flow', direction: 'right', nodes: [{ id: 'a', label: 'Start' }, { id: 'b', label: 'End' }], links: [{ from: 'a', to: 'b' }] }
+  const one = await applyDesignOp(file, { op: 'diagram', spec }, { fonts: services.fonts, layout: graphs.call })
+  const more = { ...spec, nodes: [...spec.nodes, { id: 'c', label: 'Also' }] }
+  await applyDesignOp(one.file!, { op: 'diagram', spec: more }, { fonts: services.fonts, layout: graphs.call })
+  assert.equal(graphs.got.length, 2)
+})
+
+/** 20 ops, every other one a set of x and y, the rest moves to another place in the same list. */
+const shuffle = (r: number, n: number): AgentOp => ({
+  op: 'apply',
+  ops: Array.from({ length: 20 }, (_, k) => {
+    const i = (r * 20 + k) % n
+    return k % 2 ? { op: 'set', layer: `s${i}`, props: { x: 10 + ((r + k) % 50), y: 20 } } : { op: 'move', layer: `Stroke ${i}`, to: { index: (k * 7) % n } }
+  })
+})
+
+/** `n` strokes at the top of the artboard. */
+function loose(n: number): DesignFile {
+  const design = newDesign('instagram')
+  design.artboards[0].layers = Array.from({ length: n }, (_, i) => stroke(i))
+  return { design, assets: {} }
+}
+
+test('a 20-op batch of sets and moves builds the board index at most once', async () => {
+  for (const file of [strokes(10_000), loose(10_000)]) {
+    indexed.builds = 0
+    let f = await apply(file, shuffle(0, 10_000))
+    assert.ok(indexed.builds <= 1, `the first batch built it ${indexed.builds} times`)
+    indexed.builds = 0
+    f = await apply(f, shuffle(1, 10_000))
+    assert.equal(indexed.builds, 0, 'the next batch starts from the index the last one handed on')
+  }
+})
+
+async function medianShuffle(n: number, runs = 5): Promise<number> {
+  let file = loose(n)
+  for (let w = 0; w < 2; w++) file = await apply(file, shuffle(w, n))
+  const times: number[] = []
+  for (let r = 0; r < runs; r++) {
+    const op = shuffle(2 + r, n)
+    const t = performance.now()
+    file = await apply(file, op)
+    times.push(performance.now() - t)
+  }
+  return times.sort((a, b) => a - b)[Math.floor(runs / 2)]
+}
+
+test('a 20-op batch of sets and moves on 10,000 layers is within 3x of the same batch on 100 layers', async t => {
+  await medianShuffle(100) // warm up the JIT
+  const small = await medianShuffle(100)
+  const large = await medianShuffle(10_000)
+  t.diagnostic(`median 20-op set/move batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
+  assert.ok(large <= 3 * Math.max(small, 2), `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
+})
+
+test("past the zip limits' quick check, an edit is measured by what it changed, and refused as before", async () => {
+  const ENTRIES = 'That would give this design too many entries (more than 10,000).'
+  const UNCOMPRESSED = 'That would make this design too large to open (over 1 GB uncompressed).'
+  // 9,997 assets (only their sizes), each an image of its own: with design.json, assets/ and a thumbnail, 10,000 entries
+  const design = newDesign('instagram')
+  const assets: Record<string, Uint8Array> = {}
+  for (let i = 0; i < 9997; i++) {
+    const asset = `assets/${String(i).padStart(64, '0')}.png`
+    assets[asset] = { byteLength: 40, length: 40 } as unknown as Uint8Array
+    design.artboards[0].layers.push({ ...at, id: `i${i}`, name: 'I', type: 'image', x: 0, y: 0, width: 10, height: 10, asset } as Layer)
+  }
+  let file: DesignFile = { design, assets }
+  file = await apply(file, { op: 'add', type: 'rect', props: { name: 'First' } })
+  zipWalks.count = 0
+  file = await apply(file, { op: 'set', layer: 'First', props: { x: 40 } })
+  file = await apply(file, { op: 'apply', ops: [{ op: 'add', type: 'rect' }, { op: 'delete', layer: 'i5' }, { op: 'duplicate', layer: 'i6' }] })
+  assert.equal(zipWalks.count, 0, 'no edit measured the whole design')
+  // the asset that left made room for one more image; a second is refused in the same words as before
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0, 0, 0, 0])
+  const image = (n: number): AgentOp => ({ op: 'add', type: 'image', props: { data: Buffer.concat([png, Buffer.alloc(n)]).toString('base64') } })
+  file = await apply(file, image(1))
+  await assert.rejects(applyDesignOp(file, image(2)), { message: ENTRIES })
+  // two assets 150 KB short of 1 GB: a 100 KB path fits and can be moved, a copy of it doesn't fit
+  const big = newDesign('instagram')
+  const half = (1024 * 1024 * 1024 - 150 * 1024) / 2
+  const bigAssets: Record<string, Uint8Array> = {}
+  for (const i of [0, 1]) {
+    const asset = `assets/${String(i).repeat(64)}.png`
+    bigAssets[asset] = { byteLength: half, length: half } as unknown as Uint8Array
+    big.artboards[0].layers.push({ ...at, id: `big${i}`, name: `Big ${i}`, type: 'image', x: 0, y: 0, width: 10, height: 10, asset } as Layer)
+  }
+  let large = await apply({ design: big, assets: bigAssets }, { op: 'add', type: 'path', props: { name: 'Long', d: 'M0 0' + ' L1 1'.repeat(20_000) } })
+  zipWalks.count = 0
+  large = await apply(large, { op: 'set', layer: 'Long', props: { x: 5 } })
+  assert.equal(zipWalks.count, 0)
+  await assert.rejects(applyDesignOp(large, { op: 'duplicate', layer: 'Long' }), { message: UNCOMPRESSED })
 })
