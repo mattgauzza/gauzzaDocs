@@ -10,6 +10,8 @@ const MAX_FILE_BRUSHES = 100
 const MAX_BRUSH_ID = 64
 export const MAX_PRESSURE = 256
 export const MAX_BRUSH_PATH = 100_000
+export const MAX_ART_VARIANTS = 8
+export const BRUSH_VARIANTS_TOO_MANY = 'A brush can have at most 8 variants.'
 export const BRUSH_PATH_TOO_LONG = 'Brush art needs valid SVG path data of at most 100,000 characters.'
 
 const TAPER = { start: 0.2, end: 0.2, min: 0.1 }
@@ -56,13 +58,31 @@ export function checkBrush(v: unknown): BrushDef | string {
     brush.nib = { angle: nib.angle, roundness: nib.roundness }
   }
   if (kind === 'art' || kind === 'pattern' || art !== undefined) {
-    if (!object(art) || !finite(art.width) || art.width <= 0 || !finite(art.height) || art.height <= 0) {
-      return 'Brush art needs a positive width and height.'
+    const shape = (s: unknown): { d: string; width: number; height: number } | string => {
+      if (!object(s) || !finite(s.width) || s.width <= 0 || !finite(s.height) || s.height <= 0) {
+        return 'Brush art needs a positive width and height.'
+      }
+      if (typeof s.d !== 'string' || s.d.length > MAX_BRUSH_PATH || !validDrawingPath(s.d)) return BRUSH_PATH_TOO_LONG
+      return { d: s.d, width: s.width, height: s.height }
     }
-    if (typeof art.d !== 'string' || art.d.length > MAX_BRUSH_PATH || !validDrawingPath(art.d)) {
-      return BRUSH_PATH_TOO_LONG
+    const base = shape(art)
+    if (typeof base === 'string') return base
+    const variants = object(art) ? art.variants : undefined
+    if (variants !== undefined) {
+      if (!Array.isArray(variants)) return 'Brush variants must be a list of shapes.'
+      if (variants.length > MAX_ART_VARIANTS) return BRUSH_VARIANTS_TOO_MANY
+      const checked: { d: string; width: number; height: number }[] = []
+      let length = base.d.length
+      for (const variant of variants) {
+        const s = shape(variant)
+        if (typeof s === 'string') return s
+        length += s.d.length
+        if (length > MAX_BRUSH_PATH) return BRUSH_PATH_TOO_LONG
+        checked.push(s)
+      }
+      if (checked.length) brush.art = { ...base, variants: checked }
     }
-    brush.art = { d: art.d, width: art.width, height: art.height }
+    brush.art ??= base
   }
   if (pressure !== undefined) {
     if (typeof pressure !== 'boolean') return 'A brush pressure setting must be true or false.'

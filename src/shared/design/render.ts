@@ -147,7 +147,7 @@ interface Ctx {
   design: Design; board: Artboard; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
   paints: Map<string, { sig: string; id: string }>
-  lastBrush?: { layer: Layer; ink?: BrushInk }
+  lastBrush?: { layer: Layer; key: string; ink?: BrushInk }
   /** keys of the gradients in the order they were added, so a layer left out can take its own back */
   paintLog: string[]
   /** svg layers inlined so far, which numbers each one's id prefix */
@@ -653,7 +653,7 @@ function textExtent(fonts: FontSource, l: TextLayer, overrideText?: string): Box
 }
 
 /** The area a layer draws in its own coordinates, before its filter: what the filter region has to cover. */
-function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[]): Box {
+function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[], prefix = ''): Box {
   if (l.type === 'connector') {
     if (!pts.length) return boxOf(l)
     const sw = fin(l.strokeWidth, CONNECTOR_WIDTH)
@@ -665,17 +665,20 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
   let b = l.type === 'text' ? textExtent(ctx.opts.fonts, l, overrideText) : boxOf(l)
   if (l.type === 'group') {
     walk(l.children ?? [], d => {
-      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : shapeExtent(ctx, d, boxOf(d))
+      const own = d.type === 'text' ? textExtent(ctx.opts.fonts, d) : shapeExtent(ctx, d, boxOf(d), prefix)
       // a child's own shadows and blur draw inside the group's filter too, so its region holds them
       b = union(b, transformedBounds(hasEffects(d) ? grow(own, effectReach(d)) : own, d))
     })
   }
-  return shapeExtent(ctx, l, b)
+  return shapeExtent(ctx, l, b, prefix)
 }
 
-function brushInk(ctx: Ctx, l: Layer): BrushInk | undefined {
+/** The key a drawn layer's element is made with (an instance's layer gets its prefix): what picks its art variant. */
+const drawnKey = (prefix: string, l: Layer): string => safeId(prefix + l.id)
+
+function brushInk(ctx: Ctx, l: Layer, key: string): BrushInk | undefined {
   if (l.type !== 'path' || !l.brush) return undefined
-  if (ctx.lastBrush?.layer === l) return ctx.lastBrush.ink
+  if (ctx.lastBrush?.layer === l && ctx.lastBrush.key === key) return ctx.lastBrush.ink
   const found = ctx.design.brushes?.find(b => b.id === l.brush)
   // a brush from a newer release draws as an ordinary stroke, as a missing one does
   const def = found?.unknownKind ? undefined : found
@@ -688,10 +691,10 @@ function brushInk(ctx: Ctx, l: Layer): BrushInk | undefined {
     const width = fin(l.strokeWidth, 1) * (pressure?.[0] ?? 1)
     ink = l.stroke && width > 0 ? { texture, uniformWidth: width } : { outline: '' }
   } else if (def) {
-    const outline = pathBrushOutline(ctx.design, l)
+    const outline = pathBrushOutline(ctx.design, l, undefined, key)
     if (outline !== undefined) ink = { outline, texture }
   }
-  ctx.lastBrush = { layer: l, ink }
+  ctx.lastBrush = { layer: l, key, ink }
   return ink
 }
 
@@ -701,8 +704,8 @@ function brushBounds(brush: BrushInk, l: Extract<Layer, { type: 'path' }>): Box 
   return brush.bounds = b && brush.uniformWidth ? grow(b, brush.uniformWidth / 2) : b
 }
 
-function shapeExtent(ctx: Ctx, l: Layer, box: Box): Box {
-  const brush = brushInk(ctx, l)
+function shapeExtent(ctx: Ctx, l: Layer, box: Box, prefix: string): Box {
+  const brush = brushInk(ctx, l, drawnKey(prefix, l))
   if (!brush || l.type !== 'path') return grow(box, strokeReach(l))
   if (brush.outline === '') return box
   const padded = grow(box, fin(l.strokeWidth, 1) / 2)
@@ -713,16 +716,16 @@ function shapeExtent(ctx: Ctx, l: Layer, box: Box): Box {
 }
 
 /** Ink bounds for a leaf in a soft mask, including outlines that can extend past the layer's box. */
-function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[]): Box {
+function maskLeafExtent(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Point[], prefix: string): Box {
   const glyphs = l.type === 'text' ? storedGlyphs(ctx.opts.fonts, l, overrideText, textRuns(l, overrideText)) : null
   const d = l.type === 'path' ? l.d : glyphs
   const ink = d ? pathBounds(parsePath(d)) : null
   // Path layers and stored glyphs write a translate in the same precision as the SVG box attributes.
   const origin = glyphs ? boxOf(l) : l
   const b = ink
-    ? shapeExtent(ctx, l, { ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) })
-    : extentOf(ctx, l, overrideText, pts)
-  if (brushInk(ctx, l)) return b
+    ? shapeExtent(ctx, l, { ...ink, x: ink.x + Number(n(fin(origin.x, 0))), y: ink.y + Number(n(fin(origin.y, 0))) }, prefix)
+    : extentOf(ctx, l, overrideText, pts, prefix)
+  if (brushInk(ctx, l, drawnKey(prefix, l))) return b
   const stroke = l.stroke ?? (l.type === 'line' ? l.fill : undefined)
   const outlined = l.type === 'path' || glyphs !== null
   if (!stroke || offCenter(l) || !(outlined || l.type === 'rect' || l.type === 'ellipse' || l.type === 'line')) return b
@@ -1191,11 +1194,11 @@ function drawLayer(ctx: Ctx, src: Layer, scope: Scope, drawn?: { box: Box | null
     const drawnExtent = () => {
       if (container) return tracked?.box
       if (revealExtent) return revealExtent.box
-      return leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts)
+      return leafExtent ??= maskLeafExtent(ctx, l, overrideText, pts, scope.prefix)
     }
     // A tracked container's filter needs the ink its children actually drew, in this container's space.
     const trackedBody = tracked ? content(ctx, l, key, { ...inside, extent: tracked }, o, pts) : undefined
-    const fid = filterFor(ctx, l, key, () => (tracked || scope.extent || revealExtent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts))
+    const fid = filterFor(ctx, l, key, () => (tracked || scope.extent || revealExtent ? drawnExtent() : undefined) ?? extentOf(ctx, l, overrideText, pts, scope.prefix))
     if (fid) a += ` filter="url(#${fid})"`
     const inner = trackedBody ?? revealBody ?? content(ctx, l, key, inside, o, pts)
     // a group's or instance's layers paid for themselves; anything else pays for what it drew beyond its least, or
@@ -1317,7 +1320,7 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     }
     return ''
   }
-  const brush = paint ? brushInk(ctx, l) : undefined
+  const brush = paint ? brushInk(ctx, l, key) : undefined
   if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     if (brush.outline === '') return fill

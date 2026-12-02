@@ -289,7 +289,11 @@ function usageWith(design: Design, layers: (u: Usage, roots: readonly unknown[])
   const brushList = list(design.brushes)
   u.brushes = brushList.length
   for (const brush of brushList.slice(0, MAX_BRUSHES)) {
-    if (isObj(brush) && isObj(brush.art) && typeof brush.art.d === 'string' && brush.art.d.length > MAX_BRUSH_PATH) u.brushPaths++
+    if (isObj(brush) && isObj(brush.art) && typeof brush.art.d === 'string') {
+      const variants = Array.isArray(brush.art.variants) ? brush.art.variants.slice(0, 64) : []
+      const length = variants.reduce<number>((sum, v) => sum + (isObj(v) && typeof v.d === 'string' ? v.d.length : 0), brush.art.d.length)
+      if (length > MAX_BRUSH_PATH) u.brushPaths++
+    }
   }
   const comps = list(design.components)
   u.components = comps.length
