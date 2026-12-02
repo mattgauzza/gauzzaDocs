@@ -381,6 +381,40 @@ per-stroke filters, mostly for the autosave thumbnail.
   2 s at 10k.
 - [ ] **Step 5: Commit:** "Keep the board still while dragging and keep saves cheap"
 
+### Task 5d: Keep the board as a bitmap while editing large designs
+
+Added after Task 5b. At 10,000 Bristle strokes the wall is GPU raster, not script: each stroke's filter
+(feTurbulence plus displacement) costs about 3 ms of GPU time, and any change to the board invalidates its tiles, so
+re-rasterizing takes 3.5 to 7 s and drag frames stall behind it (drag 6 to 17 fps, edit paint up to 7.6 s). Per-element
+`will-change` made about 3,000 compositing layers and ran at 1 fps. Task 5b's drag snapshot is the frozen live board
+plus an under-picture, so dragging a low layer lifts every layer above it off the board and re-rasters.
+
+**Files:**
+- Modify: `src/renderer/src/design/BoardSvg.tsx`, `Canvas.tsx`, `dragLayers.ts`, and a new bitmap-board module beside
+  them; the bench `scripts/bench-design-paint.mjs` (a low-layer drag case and a settle step that waits for GPU raster)
+- Test: `test/design-bitmap-board.test.ts` (pure parts: tile/area bookkeeping, which areas an edit dirties)
+
+**Requirements:**
+- For a design of 500 layers or more, the editor shows the artboard as device-pixel-ratio bitmap tiles instead of the
+  live SVG. The live SVG parts from Tasks 2-4 stay the source of truth; the bitmap is drawn from them.
+- An edit re-renders only the tiles its changed layers touch (old and new boxes, including filter and effect margins),
+  from the layers in those tiles, off the input path. Until a tile is redrawn, the old tile stays shown, so the board
+  never goes blank.
+- A drag of any layer, at any depth, shows a below bitmap, the moving layers live, and an above bitmap, taken once at
+  drag start. No board re-raster during the drag.
+- Zoom changes redraw tiles at the new scale for the visible area first; scrolling draws newly visible tiles within a
+  frame of their becoming visible, showing the nearest scale available meanwhile.
+- Selection, hover, hit testing, text editing and comments work as before (they don't read the bitmap).
+- Exports, `gdocs look` and `design sample` are unchanged.
+
+- [ ] **Step 1: Write the failing tests** for the pure tile and dirty-area bookkeeping.
+- [ ] **Step 2: Run them to make sure they fail.**
+- [ ] **Step 3: Implement the bitmap board, tile redraw and three-layer drag.**
+- [ ] **Step 4: Run the suite, typecheck and build, then the benchmark** for `plain`, `art` and `bristle` at 10,000,
+  including a low-layer drag. Expected: drag at 55 fps or more in all three, a Bristle edit visible under 300 ms, MATCH
+  between the bitmap and a full redraw at the same scale.
+- [ ] **Step 5: Commit:** "Keep the board as a bitmap while editing large designs"
+
 ### Task 5c: Re-run the benchmark against the target
 
 - [ ] Run `node scripts/bench-design-paint.mjs 10000 20 plain`, then `bristle`, then `art`. Expected: PASS for batch
