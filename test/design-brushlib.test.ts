@@ -350,6 +350,7 @@ test('removing a pack removes only its brushes', async () => {
 test('a design that used a pack brush draws the same after the pack updates', async () => {
   const { designToSvg } = await import('../src/shared/design/render')
   const { newDesign } = await import('../src/shared/design/model')
+  const { designZipBytes, readDesignZip } = await import('../src/core/formats/design')
   const { installPackBrushes, listLibraryBrushes } = await library()
   const art = (d: string): BrushDef => ({ id: 'stamp', name: 'Stamp', kind: 'art', art: { d, width: 10, height: 10 } })
   await installPackBrushes(packA, [art('M0 0H10V10H0Z')])
@@ -359,12 +360,15 @@ test('a design that used a pack brush draws the same after the pack updates', as
     id: 'l', name: 'l', type: 'path', d: 'M0 0H100', x: 0, y: 0, width: 100, height: 0, visible: true, locked: false, opacity: 1,
     blend: 'normal', rotation: 0, scaleX: 1, scaleY: 1, stroke: { type: 'color', color: '#000000' }, strokeWidth: 10, brush: 'stamp'
   } as never]
-  const draw = () => designToSvg(design, design.artboards[0].id, { mode: 'export', assets: {}, fonts: {} as never })
-  const copy = JSON.stringify(design.brushes)
-  const before = draw()
+  const draw = (d: typeof design) => designToSvg(d, d.artboards[0].id, { mode: 'export', assets: {}, fonts: {} as never })
+  const file = path.join(home, 'uses-pack-brush.gdesign')
+  await fs.promises.writeFile(file, await designZipBytes({ design, assets: {} }))
+  const before = draw((await readDesignZip(await fs.promises.readFile(file))).design)
+  assert.equal(before, draw(design))
   await installPackBrushes({ ...packA, version: '2.0.0' }, [art('M0 0L10 5L0 10Z')])
-  assert.equal(JSON.stringify(design.brushes), copy)
-  assert.equal(draw(), before)
+  const after = (await readDesignZip(await fs.promises.readFile(file))).design
+  assert.equal(draw(after), before)
+  await fs.promises.unlink(file)
 })
 
 test('library files without a pack label still read as before', async () => {
@@ -400,4 +404,30 @@ test("a pack brush can't be deleted on its own", async () => {
   await installPackBrushes(packA, [packBrush('a', { name: 'Fine ink' })])
   await assert.rejects(removeLibraryBrush('a'), new Error('Fine ink came with the Ink Pack pack. Remove the pack instead.'))
   assert.equal((await listLibraryBrushes()).length, 1)
+})
+
+test('a renamed pack brush keeps its id when the pack updates', async () => {
+  const { installPackBrushes, saveLibraryBrush } = await library()
+  await saveLibraryBrush(packBrush('oil-filbert', { name: 'My filbert' }))
+  await installPackBrushes(packA, [packBrush('oil-filbert')])
+  for (const version of ['2.0.0', '3.0.0']) {
+    const result = await installPackBrushes({ ...packA, version }, [packBrush('oil-filbert')])
+    assert.deepEqual(result, { added: [], updated: ['oil-filbert-2'], removed: [], renamed: [{ from: 'oil-filbert', to: 'oil-filbert-2' }] })
+  }
+})
+
+test('a pack with no brushes is refused and the installed one stays', async () => {
+  const { installPackBrushes, listLibraryBrushes } = await library()
+  await installPackBrushes(packA, [packBrush('a')])
+  await assert.rejects(installPackBrushes({ ...packA, version: '2.0.0' }, []), new Error('Ink Pack has no brushes.'))
+  assert.deepEqual((await listLibraryBrushes()).map(b => b.id), ['a'])
+})
+
+test('the installed pack shows its highest version', async () => {
+  const { installedPacks } = await library()
+  await fs.promises.mkdir(dir, { recursive: true })
+  for (const [id, version] of [['a', '1.9.0'], ['b', '1.10.0'], ['c', '1.2.0']]) {
+    await fs.promises.writeFile(path.join(dir, id + '.gbrush'), JSON.stringify({ format: 1, brushes: [packBrush(id)], pack: { ...packA, version } }))
+  }
+  assert.deepEqual(await installedPacks(), [{ ...packA, version: '1.10.0' }])
 })

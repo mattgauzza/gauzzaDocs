@@ -207,9 +207,17 @@ export async function removeLibraryBrush(id: string): Promise<void> {
   })
 }
 
+/** Compares dotted version numbers part by part, so 1.10.0 is newer than 1.9.0. */
+function newerVersion(a: string, b: string): boolean {
+  return a.localeCompare(b, 'en', { numeric: true }) > 0
+}
+
 export async function installedPacks(): Promise<PackLabel[]> {
   const packs = new Map<string, PackLabel>()
-  for (const { pack } of await storedEntries()) if (pack && !packs.has(pack.id)) packs.set(pack.id, pack)
+  for (const { pack } of await storedEntries()) {
+    const seen = packs.get(pack?.id ?? '')
+    if (pack && (!seen || newerVersion(pack.version, seen.version))) packs.set(pack.id, pack)
+  }
   return [...packs.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 }
 
@@ -239,6 +247,7 @@ export type PackInstall = { added: string[]; updated: string[]; removed: string[
 export async function installPackBrushes(pack: PackLabel, defs: BrushDef[]): Promise<PackInstall> {
   const label = packLabelOf(pack)
   if (!label) throw new Error('A pack needs an id, a name, a version and where it came from.')
+  if (!defs.length) throw new Error(`${label.name} has no brushes.`)
   const checked: BrushDef[] = []
   for (const def of defs) {
     const brush = checkBrush(def)
@@ -257,8 +266,15 @@ export async function installPackBrushes(pack: PackLabel, defs: BrushDef[]): Pro
     const taken = new Set([...BUILTIN_BRUSHES.map(b => b.id), ...entries.filter(entry => !mine.has(entry.def.id)).map(entry => entry.def.id)])
     const result: PackInstall = { added: [], updated: [], removed: [], renamed: [] }
     const planned: BrushDef[] = []
+    const incoming = new Set(checked.map(def => def.id))
     for (const def of checked) {
-      const brush = taken.has(def.id) ? { ...def, id: freePackId(def.id, id => taken.has(id) || mine.has(id)) } : def
+      let brush = def
+      if (taken.has(def.id)) {
+        // A brush renamed by an earlier install keeps that id, so agents and designs keep finding it.
+        const earlier = [...mine.keys()].filter(id => id.startsWith(def.id + '-') && /^\d+$/.test(id.slice(def.id.length + 1)) &&
+          !incoming.has(id) && !taken.has(id)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0]
+        brush = { ...def, id: earlier ?? freePackId(def.id, id => taken.has(id)) }
+      }
       if (brush.id !== def.id) result.renamed.push({ from: def.id, to: brush.id })
       taken.add(brush.id)
       ;(mine.has(brush.id) ? result.updated : result.added).push(brush.id)
