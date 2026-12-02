@@ -80,14 +80,17 @@ export function look(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
   return untilDeadline(run, deadline)
 }
 
+/** The look window goes (idle, a look past its time, a video stopped). The board painter keeps its own time (closePainter). */
 export function closeLook() {
   clearTimeout(idle)
   if (w && !w.isDestroyed()) w.destroy()
   w = null
-  clearTimeout(painterIdle)
-  if (painter && !painter.isDestroyed()) painter.destroy()
-  painter = null
-  painterReady = null
+}
+
+/** Both hidden windows go: the app's window closed, or the app quits. */
+export function closeLookWindows() {
+  closeLook()
+  closePainter()
 }
 
 /** The hidden window, made (or resized) to `size`; with no size, as it is (made at the default look size). */

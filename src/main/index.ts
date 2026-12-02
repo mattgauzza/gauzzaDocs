@@ -22,7 +22,7 @@ import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
-import { LOOK_MAX, closeLook, look, paintBoard, rasterize, withVideo } from './look'
+import { LOOK_MAX, closeLookWindows, look, paintBoard, rasterize, withVideo } from './look'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions, type VideoSnapshot } from '../core/design/export'
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { setProjectKit } from '../core/design/kitStore'
@@ -598,7 +598,7 @@ function createWindow() {
     nativeTheme.off('updated', updateWindowColors)
     win = null
     tabs = []
-    closeLook()
+    closeLookWindows()
   })
   // Links in documents open in the browser, never inside the app.
   attachContextMenu(win) // right-click menu with spelling suggestions (see contextMenu.ts)
@@ -1153,7 +1153,7 @@ else {
         })
       return
     }
-    closeLook()
+    closeLookWindows()
     runner?.shutdown()
     stopWorker()
     stopWatching()

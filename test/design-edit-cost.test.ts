@@ -76,15 +76,39 @@ async function fastest(file: DesignFile, op: (r: number) => AgentOp): Promise<{ 
   return { ms, file }
 }
 
+/**
+ * The timing check, second to the counted work each timing test checks first: within 3x, with SLACK_MS on top. A batch
+ * takes about a millisecond, so a ratio alone fails on a fraction of a millisecond of noise (copies of this file running
+ * side by side); a cost that grows with the design is many times that.
+ */
+const SLACK_MS = 2
+function within3x(large: number, small: number, what: string): void {
+  assert.ok(large <= 3 * small + SLACK_MS, `${what}: ${large.toFixed(2)} ms against ${small.toFixed(2)} ms (3x + ${SLACK_MS} ms)`)
+}
+
+/** The work one batch counts: layers measured, places looked at, board indexes built. */
+async function workOf(file: DesignFile, op: AgentOp): Promise<{ boundsOf: number; scanned: number; builds: number }> {
+  measured.boundsOf = 0
+  measured.scanned = 0
+  indexed.builds = 0
+  await apply(file, op)
+  return { ...measured, builds: indexed.builds }
+}
+
 /** The fastest 20-add batch into a group of `n`. */
 const addBatch = async (n: number): Promise<number> => (await fastest(strokes(n), r => batch(1000 + r * 20))).ms
 
 test('a 20-add apply batch on 10,000 layers is within 3x of the same batch on 100 layers', async t => {
+  // the work, counted: a batch into twice the children does as much
+  const work = async (n: number) => workOf(await apply(strokes(n), batch(0)), batch(1000))
+  const [ten, twenty] = [await work(10_000), await work(20_000)]
+  t.diagnostic(`a 20-add batch on 10,000 children: ${JSON.stringify(ten)}`)
+  assert.deepEqual(twenty, ten)
   await addBatch(100) // warm up the JIT
   const small = await addBatch(100)
   const large = await addBatch(10_000)
   t.diagnostic(`fastest 20-add batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
-  assert.ok(large <= 3 * small, `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
+  within3x(large, small, '20 adds, 10,000 layers against 100')
 })
 
 test('a group box after add equals a full refit', async () => {
@@ -275,11 +299,17 @@ test('a 20-op batch of sets and moves builds the board index at most once', asyn
 const looseShuffle = async (n: number): Promise<number> => (await fastest(loose(n), r => shuffle(r, n))).ms
 
 test('a 20-op batch of sets and moves on 10,000 layers is within 3x of the same batch on 100 layers', async t => {
+  // the work, counted: once the board index is built, a batch on twice the layers does as much, and builds none
+  const work = async (n: number) => workOf(await apply(loose(n), shuffle(0, n)), shuffle(1, n))
+  const [ten, twenty] = [await work(10_000), await work(20_000)]
+  t.diagnostic(`a 20-op set/move batch on 10,000 layers: ${JSON.stringify(ten)}`)
+  assert.deepEqual(twenty, ten)
+  assert.equal(ten.builds, 0)
   await looseShuffle(100) // warm up the JIT
   const small = await looseShuffle(100)
   const large = await looseShuffle(10_000)
   t.diagnostic(`fastest 20-op set/move batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
-  assert.ok(large <= 3 * small, `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
+  within3x(large, small, '20 sets and moves, 10,000 layers against 100')
 })
 
 test("past the zip limits' quick check, an edit is measured by what it changed, and refused as before", async () => {
@@ -324,30 +354,24 @@ test("past the zip limits' quick check, an edit is measured by what it changed, 
 const groupShuffle = (n: number): Promise<{ ms: number; file: DesignFile }> => fastest(strokes(n), r => shuffle(r, n))
 
 test('a 20-op batch of sets and moves on the children of a 10,000-child group refits it once, and exactly', async t => {
+  // the work, counted (what the timing stands for, so checked first): the same batches on twice the children measure as
+  // many layers to fit the group and look at as many places to find the layers they name; none of it grows with the group
+  const work = async (n: number) => workOf((await groupShuffle(n)).file, shuffle(15, n))
+  const [ten, twenty] = [await work(10_000), await work(20_000)]
+  t.diagnostic(`a batch on 10,000 children measured ${ten.boundsOf} layers and looked at ${ten.scanned} places`)
+  assert.deepEqual(twenty, ten)
+  assert.ok(ten.boundsOf < 10_000 / 4, `a 20-op batch measured ${ten.boundsOf} layers of 10,000`)
   await groupShuffle(100) // warm up the JIT
   const small = await groupShuffle(100)
   const large = await groupShuffle(10_000)
   t.diagnostic(`fastest 20-op set/move batch in one group: ${small.ms.toFixed(2)} ms of 100 children, ${large.ms.toFixed(2)} ms of 10,000`)
-  assert.ok(large.ms <= 3 * small.ms, `10,000 children: ${large.ms.toFixed(2)} ms; 100 children: ${small.ms.toFixed(2)} ms`)
   for (const { file } of [small, large]) {
     // the moves take strokes out of the group, to the top of the artboard
     const g = file.design.artboards[0].layers.find(l => l.id === 'G') as GroupLayer
     const b = boundsOfLayers(g.children)
     assert.deepEqual(box(g), { x: b.x, y: b.y, w: b.w, h: b.h })
   }
-  // the work, counted (what the timing stands for): the same batches on twice the children measure as many layers to
-  // fit the group and look at as many places to find the layers they name; none of it grows with the group
-  const work = async (n: number): Promise<{ boundsOf: number; scanned: number }> => {
-    const { file } = await groupShuffle(n)
-    measured.boundsOf = 0
-    measured.scanned = 0
-    await apply(file, shuffle(15, n))
-    return { ...measured }
-  }
-  const [ten, twenty] = [await work(10_000), await work(20_000)]
-  t.diagnostic(`a batch on 10,000 children measured ${ten.boundsOf} layers and looked at ${ten.scanned} places`)
-  assert.deepEqual(twenty, ten)
-  assert.ok(ten.boundsOf < 10_000 / 4, `a 20-op batch measured ${ten.boundsOf} layers of 10,000`)
+  within3x(large.ms, small.ms, '20 sets and moves in one group, 10,000 children against 100')
 })
 
 test('a batch that sets a child and then deletes the last child leaves the group box as one op at a time would', async () => {
