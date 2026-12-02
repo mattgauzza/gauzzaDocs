@@ -922,6 +922,9 @@ const api: Record<string, (...a: any[]) => unknown> = {
   pluginsInstall: (id: string) => work('pluginsInstall', [id, BUNDLED_PLUGINS]),
   pluginsUpdateAll: () => work('pluginsUpdateAll', [BUNDLED_PLUGINS]),
   pluginsRemove: (id: string) => work('pluginsRemove', [id]),
+  brushPacksLibrary: () => work('brushPacksLibrary', [BUNDLED_PLUGINS]),
+  brushPacksInstall: (id: string) => work('brushPacksInstall', [id, BUNDLED_PLUGINS]),
+  brushPacksRemove: (id: string) => work('brushPacksRemove', [id]),
   pluginsSetEnabled: (id: string, on: boolean) => work('pluginsSetEnabled', [id, on]),
   // Comments made in the window are the person's.
   commentsList: (file: string, all?: boolean) => comments.list(file, { all }),

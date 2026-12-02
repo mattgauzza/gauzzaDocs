@@ -19,6 +19,12 @@ export interface MarketPlugin {
   id: string; name: string; version: string; description?: string; author?: string; category?: string; tags?: string[]
   icon?: string; languages?: string[]; size?: number; installed?: string; update?: boolean; compatible?: boolean
 }
+/** Mirrors core/brushPacks.ts BrushPackEntry. */
+export interface BrushPack {
+  id: string; name: string; version: string; description: string; author: string; tags: string[]; icon: string; minApp?: string
+  brushes: string; preview: string; path: string; size: number; installed?: string; update?: boolean; compatible: boolean
+}
+export interface BrushPackInstall { added: string[]; updated: string[]; removed: string[]; renamed: { from: string; to: string }[] }
 export interface Market { source: string; name?: string; categories: string[]; plugins: MarketPlugin[]; offline?: string }
 /** Mirrors core/projects.ts. */
 export interface Project { path: string; name: string; added: number; opened: number; missing?: boolean; kit?: { id: string; path: string } }
@@ -122,6 +128,9 @@ export const api = {
   pluginsUpdateAll: () => window.gd.call<{ id: string; from: string; to: string }[]>('pluginsUpdateAll'),
   pluginsInstall: (id: string) => window.gd.call<InstalledPlugin>('pluginsInstall', id),
   pluginsRemove: (id: string) => window.gd.call('pluginsRemove', id),
+  brushPacksLibrary: () => window.gd.call<{ packs: BrushPack[]; offline: boolean }>('brushPacksLibrary'),
+  brushPacksInstall: (id: string) => window.gd.call<BrushPackInstall>('brushPacksInstall', id),
+  brushPacksRemove: (id: string) => window.gd.call<string[]>('brushPacksRemove', id),
   pluginsSetEnabled: (id: string, on: boolean) => window.gd.call('pluginsSetEnabled', id, on),
   cliInfo: () => window.gd.call<{ port?: number; cli: string; home: string }>('cliInfo'),
   largeIndex: (path: string) => window.gd.call<{ lines: number; size: number; crlf: boolean }>('largeIndex', path),

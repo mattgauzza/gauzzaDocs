@@ -1,4 +1,4 @@
-// Builds the plugin marketplace from plugins/<id>/plugin.json and plugins/external.json:
+// Builds the plugin marketplace from plugins/<id>/plugin.json, plugins/external.json and plugins/brush-packs/<id>/pack.json:
 //   plugins/marketplace.json  what the app reads, with a SHA-256 for every file (downloads that differ are refused)
 //   plugins/MARKETPLACE.md    the same catalog as a page people can read on GitHub
 // Run after changing a plugin:  npm run marketplace      CI:  npm run marketplace:check (fails when out of date)
@@ -34,6 +34,7 @@ const entry = (m, pathOrUrl, files, external) => ({
 
 const plugins = []
 for (const dir of fs.readdirSync(ROOT, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()) {
+  if (dir === 'brush-packs') continue
   if (!fs.existsSync(path.join(ROOT, dir, 'plugin.json'))) continue
   const r = await checkPlugin(path.join(ROOT, dir))
   if (r.problems.length) {
@@ -60,12 +61,71 @@ for (const ext of await fetchExternal(ROOT, os.tmpdir())) {
 }
 plugins.sort((a, b) => a.id.localeCompare(b.id))
 
+// Brush packs: plugins/brush-packs/<id>/pack.json beside a .gbrush file and a preview. Every file is hashed.
+const MAX_GBRUSH = 1024 * 1024
+const MAX_PREVIEW = 512 * 1024
+const PACKS = path.join(ROOT, 'brush-packs')
+const packProblems = (dir, p, bytes) => {
+  const out = []
+  for (const k of ['id', 'name', 'version', 'description', 'author', 'icon', 'brushes', 'preview']) if (typeof p[k] !== 'string' || !p[k]) out.push(`pack.json needs "${k}"`)
+  if (p.id !== dir) out.push(`pack.json id "${p.id}" must match the folder name "${dir}"`)
+  if (typeof p.version === 'string' && !/^\d+\.\d+\.\d+$/.test(p.version)) out.push('version must look like 1.2.3')
+  if (p.minApp !== undefined && !/^\d+\.\d+\.\d+$/.test(String(p.minApp))) out.push('minApp must look like 1.2.3')
+  if (!Array.isArray(p.tags)) out.push('pack.json needs "tags" (a list)')
+  for (const k of ['brushes', 'preview']) {
+    const f = p[k]
+    if (typeof f !== 'string') continue
+    if (path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) out.push(`${k} must be a file inside the pack folder`)
+    else if (!bytes[k]) out.push(`${f} is missing`)
+  }
+  if (bytes.brushes) {
+    if (bytes.brushes.length > MAX_GBRUSH) out.push(`${p.brushes} is over 1 MB`)
+    try {
+      const v = JSON.parse(bytes.brushes.toString('utf8').replace(/^﻿/, ''))
+      if (v.format !== 1 || !Array.isArray(v.brushes) || !v.brushes.length) out.push(`${p.brushes} needs format 1 and at least one brush`)
+    } catch {
+      out.push(`${p.brushes} is not valid JSON`)
+    }
+  }
+  if (bytes.preview && bytes.preview.length > MAX_PREVIEW) out.push(`${p.preview} is over 512 KB`)
+  return out
+}
+const brushPacks = []
+if (fs.existsSync(PACKS)) {
+  for (const dir of fs.readdirSync(PACKS, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()) {
+    const root = path.join(PACKS, dir)
+    let p
+    try {
+      p = JSON.parse(fs.readFileSync(path.join(root, 'pack.json'), 'utf8'))
+    } catch {
+      console.error(`plugins/brush-packs/${dir}: pack.json is missing or not valid JSON`)
+      process.exit(1)
+    }
+    const read = f => (typeof f === 'string' && !path.isAbsolute(f) && fs.existsSync(path.join(root, f)) ? fs.readFileSync(path.join(root, f)) : null)
+    const problems = packProblems(dir, p, { brushes: read(p.brushes), preview: read(p.preview) })
+    if (problems.length) {
+      console.error(`plugins/brush-packs/${dir}:\n  - ${problems.join('\n  - ')}`)
+      process.exit(1)
+    }
+    const files = ['pack.json', p.brushes, p.preview].map(f => {
+      const buf = fs.readFileSync(path.join(root, f))
+      return { path: f, sha256: sha(buf), size: buf.length }
+    })
+    brushPacks.push({
+      id: p.id, name: p.name, version: p.version, description: p.description, author: p.author, tags: p.tags, icon: p.icon,
+      ...(p.minApp ? { minApp: p.minApp } : {}), brushes: p.brushes, preview: p.preview,
+      path: `brush-packs/${dir}`, size: files.reduce((n, e) => n + e.size, 0), files
+    })
+  }
+}
+
 const market = {
   name: 'gauzzaDocs plugin marketplace',
   schema: 1,
   repository: REPO,
   categories: [...new Set(plugins.map(p => p.category))].sort(),
-  plugins
+  plugins,
+  brushPacks
 }
 const json = JSON.stringify(market, null, 2) + '\n'
 
@@ -93,7 +153,19 @@ const md = [
         return `| ${p.icon} | [**${cell(p.name)}**](${link}) \`${p.id}\`${p.external ? ' (community)' : ''} | ${p.version} | ${cell(p.description)} | ${cell(langs)} |`
       }),
     ''
-  ])
+  ]),
+  ...(brushPacks.length
+    ? [
+        '## Brush packs',
+        '',
+        'Install these from the brush library in the design editor, or with `gdocs brushes packs`.',
+        '',
+        '| | Pack | Version | What it has |',
+        '| --- | --- | --- | --- |',
+        ...brushPacks.map(p => `| ${p.icon} | [**${cell(p.name)}**](${p.path}/) \`${p.id}\` | ${p.version} | ${cell(p.description)} |`),
+        ''
+      ]
+    : [])
 ].join('\n')
 
 if (process.argv.includes('--check')) {
@@ -102,9 +174,9 @@ if (process.argv.includes('--check')) {
     console.error('plugins/marketplace.json or MARKETPLACE.md is out of date: run npm run marketplace and commit the result')
     process.exit(1)
   }
-  console.log(`marketplace is current (${plugins.length} plugins)`)
+  console.log(`marketplace is current (${plugins.length} plugins, ${brushPacks.length} brush packs)`)
 } else {
   fs.writeFileSync(OUT, json)
   fs.writeFileSync(OUT_MD, md)
-  console.log(`wrote plugins/marketplace.json and MARKETPLACE.md: ${plugins.length} plugins in ${market.categories.length} categories`)
+  console.log(`wrote plugins/marketplace.json and MARKETPLACE.md: ${plugins.length} plugins in ${market.categories.length} categories, ${brushPacks.length} brush packs`)
 }

@@ -13,6 +13,7 @@ import { findInFile, forgetIndex, indexFile, readLines } from '../core/large'
 import { runOffline } from '../core/ops'
 import { referenceFileOp } from '../core/design/imageFile'
 import * as plugins from '../core/plugins'
+import * as brushPacks from '../core/brushPacks'
 import * as projects from '../core/projects'
 import { detectAgents, installSkills, refreshInstalledSkills, removeSkills } from '../core/agentSkills'
 import { checkOutside, onHistoryPaused, recoverDroppedObjects } from '../core/history'
@@ -90,6 +91,9 @@ const fns: Record<string, Fn> = {
   pluginsInstall: ([id, fallback]) => plugins.install(id, fallback),
   pluginsUpdateAll: ([fallback]) => plugins.updateAll(fallback),
   pluginsRemove: ([id]) => plugins.remove(id),
+  brushPacksLibrary: ([fallback]) => brushPacks.brushPackLibrary(fallback),
+  brushPacksInstall: ([id, fallback]) => brushPacks.installBrushPack(id, fallback),
+  brushPacksRemove: ([id]) => brushPacks.removeBrushPack(id),
   pluginsSetEnabled: ([id, on]) => plugins.setEnabled(id, on),
   // Projects (folders on the home screen and in the explorer). Listing and search never block the window.
   projectsList: () => projects.listProjects(),

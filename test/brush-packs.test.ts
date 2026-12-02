@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, test } from 'node:test'
+import type { BrushDef } from '../src/shared/design/types'
+
+// Its own home: the other brush tests share the runner's home and empty its brush folder while they run.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-home-'))
+process.env.GAUZZADOCS_HOME = home
+const brushDir = path.join(home, 'brushes')
+const packs = () => import('../src/core/brushPacks')
+const library = () => import('../src/core/design/brushLibrary')
+const sha = (text: string | Buffer) => crypto.createHash('sha256').update(text).digest('hex')
+const UNREACHABLE = 'http://127.0.0.1:9/marketplace.json'
+
+const ink: BrushDef = { id: 'ink-1', name: 'Ink', kind: 'calligraphic', nib: { angle: 30, roundness: 0.2 } }
+const chalk: BrushDef = { id: 'chalk-1', name: 'Chalk', kind: 'calligraphic', nib: { angle: 60, roundness: 0.5 } }
+
+type Opts = { version?: string; minApp?: string; brushes?: unknown[] }
+/** A marketplace folder holding one pack (and one plugin, so a plugin reader has something to read). */
+function makeMarket(o: Opts = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-'))
+  const version = o.version ?? '1.0.0'
+  const pack = {
+    id: 'studio', name: 'Studio', version, description: 'Inks', author: 'Me', tags: ['ink'], icon: 'i',
+    ...(o.minApp ? { minApp: o.minApp } : {}), brushes: 'studio.gbrush', preview: 'preview.svg'
+  }
+  const files: Record<string, string> = {
+    'pack.json': JSON.stringify(pack),
+    'studio.gbrush': JSON.stringify({ format: 1, brushes: o.brushes ?? [ink, chalk] }),
+    'preview.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>'
+  }
+  const root = path.join(dir, 'brush-packs', 'studio')
+  fs.mkdirSync(root, { recursive: true })
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(root, f), text)
+  fs.mkdirSync(path.join(dir, 'tool'))
+  fs.writeFileSync(path.join(dir, 'tool', 'plugin.json'), '{}')
+  const entry = {
+    ...pack, path: 'brush-packs/studio', size: Object.values(files).reduce((n, t) => n + t.length, 0),
+    files: Object.entries(files).map(([p, t]) => ({ path: p, sha256: sha(t), size: t.length }))
+  }
+  const plugin = { id: 'tool', name: 'Tool', version: '1.0.0', category: 'Text', path: 'tool', minApi: 1 }
+  fs.writeFileSync(path.join(dir, 'marketplace.json'), JSON.stringify({ name: 'm', schema: 1, categories: ['Text'], plugins: [plugin], brushPacks: [entry] }))
+  return dir
+}
+
+async function useRegistry(registry: string) {
+  const { setSettings } = await import('../src/core/paths')
+  setSettings({ registry })
+}
+
+afterEach(async () => {
+  fs.rmSync(brushDir, { recursive: true, force: true })
+  await useRegistry(UNREACHABLE)
+})
+
+/** Answers fetches for https://m.test/ from a folder. */
+function serve(t: { mock: { method: (o: object, n: string, f: (url: string) => Promise<Response>) => unknown } }, dir: string, urls: string[] = []) {
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(String(url))
+    const file = path.join(dir, decodeURIComponent(String(url).replace('https://m.test/', '')))
+    return fs.existsSync(file) ? new Response(new Uint8Array(fs.readFileSync(file))) : new Response('', { status: 404 })
+  })
+  return useRegistry('https://m.test/marketplace.json')
+}
+
+test('the marketplace lists brush packs beside plugins and an old reader still sees only plugins', async () => {
+  const dir = makeMarket()
+  await useRegistry(dir)
+  const reg = JSON.parse(fs.readFileSync(path.join(dir, 'marketplace.json'), 'utf8'))
+  assert.equal(reg.schema, 1)
+  // What 0.4.3's library() does with the file: read `plugins` and ignore everything else.
+  const old = (await (await import('../src/core/plugins')).library()).plugins
+  assert.deepEqual(old.map(p => p.id), ['tool'])
+  assert.deepEqual(old.map(p => p.path), reg.plugins.map((p: { path: string }) => p.path))
+
+  const { packs: listed, offline } = await (await packs()).brushPackLibrary()
+  assert.equal(offline, false)
+  assert.deepEqual(listed.map(p => [p.id, p.version, p.compatible]), [['studio', '1.0.0', true]])
+
+  // The checked-in marketplace keeps schema 1, carries a brushPacks list, and keeps packs out of plugins.
+  const real = JSON.parse(fs.readFileSync('plugins/marketplace.json', 'utf8'))
+  assert.equal(real.schema, 1)
+  assert.ok(Array.isArray(real.brushPacks))
+  assert.ok(real.plugins.every((p: { path: string }) => !p.path.startsWith('brush-packs')))
+})
+
+test('a pack installs from the marketplace with verified files', async () => {
+  await useRegistry(makeMarket())
+  const report = await (await packs()).installBrushPack('studio')
+  assert.deepEqual([report.added, report.updated, report.removed], [['ink-1', 'chalk-1'], [], []])
+  const entries = await (await library()).listLibraryEntries()
+  assert.deepEqual(entries.map(e => e.def.id).sort(), ['chalk-1', 'ink-1'])
+  assert.deepEqual(entries[0].pack, { id: 'studio', name: 'Studio', version: '1.0.0', source: 'marketplace' })
+})
+
+test('a file whose SHA-256 differs is refused and the library is unchanged', async () => {
+  const dir = makeMarket()
+  fs.appendFileSync(path.join(dir, 'brush-packs', 'studio', 'studio.gbrush'), ' ')
+  await useRegistry(dir)
+  await assert.rejects((await packs()).installBrushPack('studio'), /studio\.gbrush/)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+})
+
+test('a pack entry that leaves a file out of its list is refused', async () => {
+  const dir = makeMarket()
+  const file = path.join(dir, 'marketplace.json')
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  reg.brushPacks[0].files = reg.brushPacks[0].files.filter((f: { path: string }) => f.path !== 'preview.svg')
+  fs.writeFileSync(file, JSON.stringify(reg))
+  await useRegistry(dir)
+  await assert.rejects((await packs()).installBrushPack('studio'), /preview\.svg/)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+})
+
+test('downloads over the size limits are refused, even with no content-length', async t => {
+  const dir = makeMarket()
+  const big = 'x'.repeat(512 * 1024 + 1)
+  fs.writeFileSync(path.join(dir, 'brush-packs', 'studio', 'preview.svg'), big)
+  const file = path.join(dir, 'marketplace.json')
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const f = reg.brushPacks[0].files.find((x: { path: string }) => x.path === 'preview.svg')
+  f.sha256 = sha(big)
+  f.size = big.length
+  fs.writeFileSync(file, JSON.stringify(reg))
+  await useRegistry(dir)
+  await assert.rejects((await packs()).installBrushPack('studio'), /too large/)
+
+  // Over the network the body is checked after it arrives (a Response made from bytes has no content-length).
+  await serve(t, dir)
+  await assert.rejects((await packs()).installBrushPack('studio'), /too large/)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+})
+
+test('a brush file that has skipped brushes is refused as needing a newer app', async () => {
+  await useRegistry(makeMarket({ brushes: [ink, { id: 'bad', name: 'Bad', kind: 'from-the-future' }] }))
+  await assert.rejects((await packs()).installBrushPack('studio'), /Studio needs a newer gauzzaDocs\./)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+})
+
+test('offline, packs list and install from the bundled marketplace', async () => {
+  const bundled = makeMarket()
+  await useRegistry(UNREACHABLE)
+  const { brushPackLibrary, installBrushPack } = await packs()
+  const lib = await brushPackLibrary(bundled)
+  assert.equal(lib.offline, true)
+  assert.deepEqual(lib.packs.map(p => p.id), ['studio'])
+  await installBrushPack('studio', bundled)
+  assert.equal((await (await library()).listLibraryEntries()).length, 2)
+})
+
+test('a pack that needs a newer app is listed but not installed', async () => {
+  await useRegistry(makeMarket({ minApp: '99.0.0' }))
+  const { brushPackLibrary, installBrushPack } = await packs()
+  assert.equal((await brushPackLibrary()).packs[0].compatible, false)
+  await assert.rejects(installBrushPack('studio'), /Studio needs a newer gauzzaDocs\./)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+  await assert.rejects(installBrushPack('nope'), /nope/)
+})
+
+test('an installed pack shows its version and whether an update is waiting', async () => {
+  await useRegistry(makeMarket())
+  const { brushPackLibrary, installBrushPack, removeBrushPack } = await packs()
+  const first = async () => (await brushPackLibrary()).packs[0]
+  await installBrushPack('studio')
+  let p = await first()
+  assert.deepEqual([p.installed, p.update], ['1.0.0', false])
+  await useRegistry(makeMarket({ version: '1.1.0' }))
+  p = await first()
+  assert.deepEqual([p.installed, p.update], ['1.0.0', true])
+  await installBrushPack('studio')
+  p = await first()
+  assert.deepEqual([p.installed, p.update], ['1.1.0', false])
+  assert.deepEqual(await removeBrushPack('studio'), ['chalk-1', 'ink-1'])
+  p = await first()
+  assert.equal(p.installed, undefined)
+})
+
+test('nothing is requested beyond the marketplace and the pack files', async t => {
+  const urls: string[] = []
+  await serve(t, makeMarket(), urls)
+  await (await packs()).installBrushPack('studio')
+  assert.deepEqual(urls.map(u => u.slice('https://m.test/'.length)), [
+    'marketplace.json',
+    'brush-packs/studio/pack.json', 'brush-packs/studio/studio.gbrush', 'brush-packs/studio/preview.svg'
+  ])
+})
