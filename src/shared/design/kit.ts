@@ -1,3 +1,4 @@
+import { clone } from './draft'
 import { BUILTIN_BRUSHES, MAX_BRUSHES, brushWithFreeId } from './brushes'
 import { eachPaint, newId, renameStyleRefs, walk } from './model'
 import type { Component, Design, DesignFile, KitItem, Paint, Styles } from './types'
@@ -185,7 +186,7 @@ export function findKitItem(design: Design, name: string, kind?: KitItem['kind']
 }
 
 export function detachKitItem(target: DesignFile, name: string, kind?: KitItem['kind']): DesignFile {
-  const design = structuredClone(target.design)
+  const design = clone(target.design)
   const items = design.kit?.items
   const item = findKitItem(design, name, kind)
   if (!items || !item) throw new Error(`This design has no brand kit link named ${name}.`)
@@ -210,7 +211,7 @@ function startLink(target: DesignFile, kit: KitSource): { file: DesignFile; item
   if (target.design.kit && target.design.kit.kitId !== kit.design.id) {
     throw new Error('This design already links to another brand kit.')
   }
-  const design = structuredClone(target.design)
+  const design = clone(target.design)
   const { items } = (design.kit ??= { kitId: kit.design.id, items: [] })
   return { file: { ...target, design, assets: { ...target.assets } }, items }
 }
@@ -302,8 +303,8 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
     const reverse = new Map([...mapped].map(([from, to]) => [to, from]))
     const own = new Map<string, string>()
     if (previous) walk([previous.root], layer => { own.set(layer.id, reverse.get(layer.id) ?? layer.id) })
-    const copy = previous ?? structuredClone(original)
-    const root = previous ? structuredClone(original.root) : copy.root
+    const copy = previous ?? clone(original)
+    const root = previous ? clone(original.root) : copy.root
     const assigned = new Set<string>()
     walk([root], layer => {
       const sourceId = layer.id
@@ -359,7 +360,7 @@ function copyComponents(file: DesignFile, kit: KitSource, items: KitItem[], orig
     if (!savedBrushes.has(brush.id)) {
       if (savedBrushes.size >= MAX_BRUSHES) throw new Error(TOO_LONG.brushes)
       const brushes = file.design.brushes ??= []
-      brushes.push(structuredClone(brush))
+      brushes.push(clone(brush))
       savedBrushes.set(brush.id, brush)
     }
     brushRefs.set(id, brush.id)

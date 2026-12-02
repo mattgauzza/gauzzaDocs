@@ -18,7 +18,7 @@ import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
-  placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
+  placedOn, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
   type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, mapAnchors, nodeMatrix, nodePathProps,
@@ -295,11 +295,18 @@ export function Canvas(p: Props) {
     [preview, panelDesign]
   )
   const design = shown?.design ?? p.file.design
-  /** Each artboard's layers by id, where they're drawn (following a drag). */
+  /**
+   * Each artboard's layers by id, where they're drawn (following a drag): placed when first asked for, and kept per
+   * artboard object, so an edit doesn't place every layer of every artboard again.
+   */
   const placedBy = useMemo(() => {
-    const m = new Map<string, Map<string, Placed>>()
-    for (const a of design.artboards) m.set(a.id, new Map(placeAll(a.layers, a).map(x => [x.layer.id, x])))
-    return m
+    const boards = new Map(design.artboards.map(a => [a.id, a]))
+    return {
+      get: (board: string): Pick<Map<string, Placed>, 'get'> | undefined => {
+        const a = boards.get(board)
+        return a ? { get: (id: string) => placedOn(a).get(id) } : undefined
+      }
+    }
   }, [design])
   const previewBoard = shown && !shown.aidsOnly ? shown.board : null
   const timeBoard = p.time === null ? null : p.sel.board
@@ -333,7 +340,7 @@ export function Canvas(p: Props) {
   /** Placed layers on the design as committed (what a new drag starts from). */
   const committed = (board: string, file = pr.current.file): Map<string, Placed> => {
     const a = file.design.artboards.find(x => x.id === board)
-    return new Map(a ? placeAll(a.layers, a).map(x => [x.layer.id, x]) : [])
+    return a ? placedOn(a) : new Map()
   }
   const boardOf = (id: string): Artboard | undefined => pr.current.file.design.artboards.find(a => a.id === id)
   const drawingGroup = (board: Artboard) => {

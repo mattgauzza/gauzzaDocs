@@ -3,6 +3,7 @@ import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
 import type { Design, Layer, Override, Paint, Timing, TrackProp } from './types'
+import { DELTAS } from './draft'
 
 // A design read from a file, checked against the schema in types.ts before anything else touches it. design.json is
 // whatever a file holds, so every field this release knows is checked for its type and size, ids are made safe and
@@ -155,10 +156,13 @@ interface Usage {
    */
   bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
   guides: number; tracks: number; keyframes: number; durations: number; kitItems: number; brushes: number; pressure: number; brushPaths: number
+  /** connectors and text layers held, which no limit counts (heldIn) */
+  connectors: number; texts: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, kitItems: 0, brushes: 0, pressure: 0, brushPaths: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, kitItems: 0, brushes: 0, pressure: 0, brushPaths: 0,
+  connectors: 0, texts: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -203,22 +207,7 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (!isObj(l)) continue
     if (++u.layers > MAX_LAYERS) return
     if (depth > u.depth) u.depth = depth
-    const id = typeof l.id === 'string' ? l.id.slice(0, 64) : ''
-    if (longName(l.name)) u.names++
-    if (tooWide(l.width) || tooWide(l.height)) u.wide++
-    if (manyStops(l.fill)) u.stops++
-    if (manyStops(l.stroke)) u.stops++
-    if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
-    if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
-    if (isObj(l.timing) && Array.isArray(l.timing.tracks)) {
-      for (const track of l.timing.tracks) {
-        if (isObj(track) && Array.isArray(track.keys) && track.keys.length > MAX_KEYS) u.keyframes++
-      }
-    }
-    if (l.type === 'path') {
-      if (isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
-      if (Array.isArray(l.pressure) && l.pressure.length > MAX_PRESSURE) u.pressure++
-    }
+    measureLayer(u, l)
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -230,33 +219,57 @@ function measure(u: Usage, roots: readonly unknown[]): void {
         stack.push(kids[i])
         depths.push(depth + 1)
       }
-    } else if (l.type === 'text' && Array.isArray(l.runs)) {
-      if (l.runs.length > u.runs) [u.runs, u.runsAt] = [l.runs.length, id]
-      if (l.runs.length > MAX_RUNS) continue
-      let chars = 0
-      for (const r of l.runs) {
-        if (!isObj(r)) continue
-        if (typeof r.text === 'string') chars += r.text.length
-        if (manyStops(r.color)) u.stops++
-      }
-      if (chars > u.layerText) [u.layerText, u.layerTextAt] = [chars, id]
-      u.text += chars
-    } else if (l.type === 'instance' && isObj(l.overrides)) {
-      for (const o of Object.values(l.overrides)) {
-        if (!isObj(o)) continue
-        if (manyStops(o.fill)) u.stops++
-        if (manyStops(o.stroke)) u.stops++
-        if (typeof o.text !== 'string') continue
-        if (o.text.length > u.overrideText) u.overrideText = o.text.length
-        u.text += o.text.length
-      }
-    } else if (l.type === 'connector') {
-      if (longName(l.label)) u.labels++
-      if (Array.isArray(l.points) && l.points.length > MAX_POINTS) u.points++
-    } else if (l.type === 'svg' && typeof l.svg === 'string') {
-      u.svg += l.svg.length
-      if (utf8Over(l.svg, MAX_SVG_BYTES)) u.bigSvg++
     }
+  }
+}
+
+/** What one layer takes of the limits by itself (what's inside a group is its children's). */
+function measureLayer(u: Usage, l: Obj): void {
+  const id = typeof l.id === 'string' ? l.id.slice(0, 64) : ''
+  if (longName(l.name)) u.names++
+  if (tooWide(l.width) || tooWide(l.height)) u.wide++
+  if (manyStops(l.fill)) u.stops++
+  if (manyStops(l.stroke)) u.stops++
+  if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
+  if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
+  if (isObj(l.timing) && Array.isArray(l.timing.tracks)) {
+    for (const track of l.timing.tracks) {
+      if (isObj(track) && Array.isArray(track.keys) && track.keys.length > MAX_KEYS) u.keyframes++
+    }
+  }
+  if (l.type === 'path') {
+    if (isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
+    if (Array.isArray(l.pressure) && l.pressure.length > MAX_PRESSURE) u.pressure++
+  }
+  if (l.type === 'group') return
+  if (l.type === 'text' && Array.isArray(l.runs)) {
+    u.texts++
+    if (l.runs.length > u.runs) [u.runs, u.runsAt] = [l.runs.length, id]
+    if (l.runs.length > MAX_RUNS) return
+    let chars = 0
+    for (const r of l.runs) {
+      if (!isObj(r)) continue
+      if (typeof r.text === 'string') chars += r.text.length
+      if (manyStops(r.color)) u.stops++
+    }
+    if (chars > u.layerText) [u.layerText, u.layerTextAt] = [chars, id]
+    u.text += chars
+  } else if (l.type === 'instance' && isObj(l.overrides)) {
+    for (const o of Object.values(l.overrides)) {
+      if (!isObj(o)) continue
+      if (manyStops(o.fill)) u.stops++
+      if (manyStops(o.stroke)) u.stops++
+      if (typeof o.text !== 'string') continue
+      if (o.text.length > u.overrideText) u.overrideText = o.text.length
+      u.text += o.text.length
+    }
+  } else if (l.type === 'connector') {
+    u.connectors++
+    if (longName(l.label)) u.labels++
+    if (Array.isArray(l.points) && l.points.length > MAX_POINTS) u.points++
+  } else if (l.type === 'svg' && typeof l.svg === 'string') {
+    u.svg += l.svg.length
+    if (utf8Over(l.svg, MAX_SVG_BYTES)) u.bigSvg++
   }
 }
 
@@ -265,6 +278,11 @@ function measure(u: Usage, roots: readonly unknown[]): void {
  * the names of artboards, components, styles and diagrams.
  */
 function usageOf(design: Design): Usage {
+  return usageWith(design, measure)
+}
+
+/** usageOf, with `layers` adding what some top-level layers (and everything inside their groups) take. */
+function usageWith(design: Design, layers: (u: Usage, roots: readonly unknown[]) => void): Usage {
   const u = noUsage()
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
   u.kitItems = list(design.kit?.items).length
@@ -275,7 +293,7 @@ function usageOf(design: Design): Usage {
   }
   const comps = list(design.components)
   u.components = comps.length
-  measure(u, comps.map(c => (isObj(c) ? c.root : undefined)))
+  layers(u, comps.map(c => (isObj(c) ? c.root : undefined)))
   for (const c of comps) if (isObj(c) && longName(c.name)) u.names++
   for (const a of list(design.artboards)) {
     if (!isObj(a)) continue
@@ -286,7 +304,7 @@ function usageOf(design: Design): Usage {
     if (Array.isArray(a.guides) && a.guides.length > MAX_GUIDES) u.guides++
     if (isObj(a.grid)) for (const t of [a.grid.columns, a.grid.rows]) if (isObj(t) && typeof t.count === 'number' && t.count > MAX_TRACKS) u.tracks++
     for (const d of list(a.diagrams)) if (isObj(d) && longName(d.name)) u.names++
-    if (Array.isArray(a.layers)) measure(u, a.layers)
+    if (Array.isArray(a.layers)) layers(u, a.layers)
   }
   const styles: Obj = isObj(design.styles) ? design.styles : {}
   for (const s of list(styles.colors)) if (isObj(s) && longName(s.name)) u.names++
@@ -296,6 +314,110 @@ function usageOf(design: Design): Usage {
     if (isObj(s.run) && manyStops(s.run.color)) u.stops++
   }
   return u
+}
+
+// ---------- usage kept with each layer and layer list ----------
+//
+// Design objects are never changed in place (an edit makes new ones for what it changes), so what a layer, with all it
+// holds, takes of the limits is measured once and kept with it; a layer list an edit made (draft DELTAS) is the list it
+// replaced, less what left and plus what joined. Depth is counted from the layer (or list) itself. Totals are exact;
+// the largest-one figures (depth, runs, text in one layer or override) never shrink when a layer goes, so they can only
+// come out too high, which sends pastLimitKept to the full walk.
+
+const KEPT = new WeakMap<object, Usage>()
+const SUMS = [
+  'layers', 'svg', 'text', 'bigSvg', 'names', 'labels', 'stops', 'dashes', 'points', 'wide', 'shadows', 'shapes', 'pressure', 'keyframes', 'connectors', 'texts'
+] as const
+const MOSTS = ['depth', 'runs', 'layerText', 'overrideText'] as const
+
+/** Adds `x` (a list's usage, `deeper` levels below `u`'s top) into `u`, or takes it out (`sign` -1; maxima stay). */
+function addUsage(u: Usage, x: Usage, deeper: number, sign = 1): void {
+  for (const k of SUMS) u[k] += sign * x[k]
+  if (sign < 0) return
+  if (x.depth && x.depth + deeper > u.depth) u.depth = x.depth + deeper
+  for (const k of MOSTS) if (k !== 'depth' && x[k] > u[k]) u[k] = x[k]
+}
+
+function layerUsage(l: unknown): Usage {
+  if (!isObj(l)) return noUsage()
+  const known = KEPT.get(l)
+  if (known) return known
+  const u = noUsage()
+  u.layers = 1
+  u.depth = 1
+  measureLayer(u, l)
+  if (l.type === 'group' && Array.isArray(l.children)) addUsage(u, listUsage(l.children), 1)
+  KEPT.set(l, u)
+  return u
+}
+
+function listUsage(list: readonly unknown[]): Usage {
+  const known = KEPT.get(list)
+  if (known) return known
+  const delta = DELTAS.get(list)
+  const base = delta?.base.deref()
+  let u: Usage
+  if (delta && base && KEPT.has(base)) {
+    u = { ...KEPT.get(base)! }
+    for (const x of delta.removed) addUsage(u, layerUsage(x), 0, -1)
+    for (const x of delta.added) addUsage(u, layerUsage(x), 0)
+  } else {
+    u = noUsage()
+    for (const x of list) addUsage(u, layerUsage(x), 0)
+  }
+  KEPT.set(list, u)
+  return u
+}
+
+/** usageOf from what's kept with each layer list and layer: what an edit didn't change isn't measured again. */
+function keptUsage(design: Design): Usage {
+  return usageWith(design, (u, roots) => {
+    const x = Array.isArray(roots) && (KEPT.has(roots) || DELTAS.has(roots)) ? listUsage(roots) : sumOf(roots)
+    addUsage(u, x, 0)
+  })
+}
+
+const sumOf = (roots: readonly unknown[]): Usage => {
+  const u = noUsage()
+  for (const x of roots) addUsage(u, layerUsage(x), 0)
+  return u
+}
+
+/**
+ * pastLimit(design, before) for a design an op made, without walking what the op didn't change: when the kept usage is
+ * within every limit, so is the design; otherwise (or past the layer or depth limits a walk stops at) pastLimit decides.
+ */
+export function pastLimitKept(design: Design, before?: Design | Limits): Past | null {
+  let now: Usage
+  try {
+    now = keptUsage(design)
+  } catch {
+    return pastLimit(design, before)
+  }
+  if (now.layers > MAX_LAYERS || now.depth > MAX_DEPTH) return pastLimit(design, before)
+  for (const c of CHECKS) if ((now[c.key] as number) > c.most) return pastLimit(design, before)
+  return null
+}
+
+/** layerCount from the kept usage where it's exact (within the layer and depth limits); else counted. */
+export function layerCountKept(design: Design, most = MAX_LAYERS): number {
+  try {
+    const u = keptUsage(design)
+    if (u.layers <= most && u.depth <= MAX_DEPTH) return u.layers
+  } catch {
+    // counted below
+  }
+  return layerCount(design, most)
+}
+
+/** How many connectors and text layers a design holds (on artboards and in components), from the kept usage. */
+export function heldIn(design: Design): { connectors: number; texts: number } {
+  try {
+    const u = keptUsage(design)
+    return { connectors: u.connectors, texts: u.texts }
+  } catch {
+    return { connectors: 1, texts: 1 }
+  }
 }
 
 /** What a design took of each limit at some point, to compare a later state with (pastLimit's `before`). */

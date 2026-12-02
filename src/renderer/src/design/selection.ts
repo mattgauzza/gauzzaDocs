@@ -98,6 +98,18 @@ export function placeAll(layers: Layer[], board?: Artboard): Placed[] {
   return out
 }
 
+const placedOnBoard = new WeakMap<Artboard, Map<string, Placed>>()
+
+/**
+ * An artboard's placed layers by id (placeAll), worked out once per artboard object: an edit that leaves an artboard
+ * alone keeps it, so this is redone only for the artboards it changed, and only when something asks.
+ */
+export function placedOn(board: Artboard): Map<string, Placed> {
+  let m = placedOnBoard.get(board)
+  if (!m) placedOnBoard.set(board, (m = new Map(placeAll(board.layers, board).map(x => [x.layer.id, x]))))
+  return m
+}
+
 /** The four corners of a placed layer on the artboard: nw, ne, se, sw. */
 export function corners(p: Placed): Point[] {
   const { x, y, w, h } = p.box

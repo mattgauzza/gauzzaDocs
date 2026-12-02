@@ -21,7 +21,8 @@ import type {
   TextRun
 } from '../design/types'
 import {
-  LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, layerCount, limitsOf, pastLimit, pastZipLimit,
+  LIMIT, MAX_GRID_SIZE, MAX_LAYERS, MAX_SVG_MARKUP, MAX_TRACKS, type Past, SVG_LAYERS_FULL, TOO_LONG, heldIn, layerCount, layerCountKept, limitsOf, pastLimit,
+  pastLimitKept, pastZipLimit,
   assetRefs, svgMarkupIn, svgMarkupOf
 } from '../design/validate'
 import type { AgentOp } from '../types'
@@ -34,6 +35,8 @@ import {
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { keepAssets, keepUnchanged } from './keepUnchanged'
+import { clone, draftOf } from '../design/draft'
+import { addLayer, draftedBoards, forgetIndexes, handIndexes, takeIndexes } from './designIndex'
 import { OpError, type OpHandler, type OpServices, str } from './types'
 
 /**
@@ -130,31 +133,57 @@ export async function applyDesignOp(
 ): Promise<{ result: unknown; file?: DesignFile; summary: string }> {
   // A painter can request a color after each stroke. Reading pixels does not need an editable copy or an ID index.
   if (op.op === 'sampleDrawing') return { result: sampleDrawing(file, op, services), summary: '' }
-  const draft: Draft = {
-    design: structuredClone(file.design),
-    assets: { ...file.assets },
-    taken: takenIds(file.design),
-    changes: [],
-    services
+  // the op edits a copy-on-write draft: only what it writes to (and what holds that) is copied, so a failure changes
+  // nothing and everything it leaves alone comes back as the very same object (caches keyed on them hold)
+  const drafting = draftOf(file.design)
+  const draft: Draft = { design: drafting.root, assets: { ...file.assets }, taken: takenOf(file.design), changes: [], services, origin: file.design }
+  // the artboards' indexes from the edit that made this design, if it was one (else they're built when first asked for)
+  takeIndexes(drafting.root)
+  try {
+    const out = await runOp(draft, op)
+    const summary = describe(draft.changes)
+    // what the op answers may hold layers it read: as plain objects, since every draft is retired when this returns
+    if (!draft.changes.length) return { result: drafting.finish(out), summary }
+    const boards = draft.design === drafting.root ? draftedBoards(drafting.root) : []
+    let design = finished(file.design, drafting, draft.design)
+    const result = drafting.finish(out)
+    // an add (alone or in a batch) keeps its board's index exact; any other op may change layers out of its sight
+    if (op.op !== 'add' && op.op !== 'apply') forgetIndexes()
+    handIndexes(boards)
+    // connectors draw from their ends, so their boxes follow wherever the ends went; and the fonts the op's text
+    // brought in travel with the design (packed, or as outlines): part of this one step. Each looks at every layer of
+    // its kind, so each runs only when the design holds one.
+    const held = heldIn(design)
+    if (held.connectors || held.texts) {
+      const again = draftOf(design)
+      try {
+        const doc: Draft = { ...draft, design: again.root }
+        if (held.connectors) fitConnectors(doc.design)
+        if (held.texts) await keepFonts(doc, file, services)
+        design = finished(design, again, doc.design)
+      } finally {
+        again.revoke()
+      }
+    }
+    const assets = keepAssets(file.assets, draft.assets)
+    // never make a design reading would refuse or repair: past any of its limits, the file couldn't be opened once saved
+    // (or wouldn't come back as it was), and that includes the zip's own limits
+    const thumbnail = file.thumbnail?.byteLength
+    const past =
+      pastLimitKept(design, file.design) ??
+      pastZipLimit(design, { assets, thumbnail }, { before: { design: file.design, stored: { assets: file.assets, thumbnail } } })
+    if (past) throw new OpError(refusal(past))
+    TAKEN.set(design, draft.taken)
+    return { result, file: { ...file, design, assets }, summary }
+  } finally {
+    drafting.revoke()
   }
-  const result = await runOp(draft, op)
-  const summary = describe(draft.changes)
-  if (!draft.changes.length) return { result, summary }
-  // connectors draw from their ends, so their boxes follow wherever the ends went
-  fitConnectors(draft.design)
-  // the fonts the op's text brought in travel with the design (packed, or as outlines): part of this one step
-  await keepFonts(draft, file, services)
-  // the copy made every layer new; the ones the op left alone go back to their old objects so caches keyed on them hold
-  draft.design = keepUnchanged(file.design, draft.design)
-  draft.assets = keepAssets(file.assets, draft.assets)
-  // never make a design reading would refuse or repair: past any of its limits, the file couldn't be opened once saved
-  // (or wouldn't come back as it was), and that includes the zip's own limits
-  const thumbnail = file.thumbnail?.byteLength
-  const past =
-    pastLimit(draft.design, file.design) ??
-    pastZipLimit(draft.design, { assets: draft.assets, thumbnail }, { before: { design: file.design, stored: { assets: file.assets, thumbnail } } })
-  if (past) throw new OpError(refusal(past))
-  return { result, file: { ...file, design: draft.design, assets: draft.assets }, summary }
+}
+
+/** What a draft finished as: an op that put a new design in place of the draft has it kept against `before`. */
+function finished(before: Design, drafting: { root: Design; finish: <V>(v: V) => V }, value: Design): Design {
+  const out = drafting.finish(value)
+  return value === drafting.root ? out : keepUnchanged(before, out)
 }
 
 /**
@@ -176,6 +205,8 @@ export interface Draft extends DesignDoc {
   /** every id in the design, so new ones never repeat one (ids deleted in the same batch stay taken) */
   taken: Set<string>
   changes: Change[]
+  /** the design the op started from, as it was (not a draft) */
+  origin?: Design
 }
 /** One thing an op did: a verb and the layers it did it to ("set" with what: "fill"), or a whole phrase. */
 export interface Change { verb: string; names: string[]; what?: string }
@@ -291,6 +322,17 @@ function describe(changes: Change[]): string {
   if (!parts.length) return 'no changes'
   if (parts.length > 4) return `${parts.slice(0, 3).join(', ')} and ${parts.length - 3} more changes`
   return list(parts)
+}
+
+/**
+ * The ids a design holds, kept with each design an op makes from it: the set only grows (ids an op made, or that a
+ * later edit dropped, stay taken), so new ids never repeat one, without walking the design for every edit.
+ */
+const TAKEN = new WeakMap<Design, Set<string>>()
+function takenOf(design: Design): Set<string> {
+  let ids = TAKEN.get(design)
+  if (!ids) TAKEN.set(design, (ids = takenIds(design)))
+  return ids
 }
 
 function takenIds(design: Design): Set<string> {
@@ -757,8 +799,13 @@ function addOp(d: Draft, op: AgentOp): unknown {
   if (sampledPressure && layer!.type === 'path' && !layer.pressure && d.design.brushes?.find(b => b.id === layer.brush)?.pressure) {
     layer.pressure = sampledPressure
   }
-  insert(board, layer!, op.parent, op.index)
-  refit(board, new Set([layer!.id]))
+  // into its group, which grows to hold it (without measuring what was already there), found by the board's index
+  const parentRef = op.parent
+  const parent = parentRef !== undefined && parentRef !== null && parentRef !== '' ? layerOn(board, parentRef) : null
+  if (parent && parent.type !== 'group') throw new OpError(`"${parent.name}" isn't a group`)
+  const index = op.index
+  const at = index === undefined || index === null || index === '' ? Infinity : Math.round(number('index', index, 0))
+  addLayer(board, layer!, parent, at, refit)
   d.changes.push({ verb: 'added', names: [layer!.name] })
   return { ids: [layer!.id] }
 }
@@ -1347,7 +1394,7 @@ function duplicateOp(d: Draft, op: AgentOp): unknown {
   const board = boardOf(d, op)
   const src = layerOn(board, op.layer)
   roomForSvg(d, [src])
-  const copy = structuredClone(src)
+  const copy = clone(src)
   freshIds(d, copy)
   shift(copy, op.dx === undefined ? 0 : coord('dx', op.dx), op.dy === undefined ? 0 : coord('dy', op.dy))
   const at = locate(board, src.id)
@@ -1869,16 +1916,16 @@ function detachInstance(d: Draft, op: AgentOp): unknown {
   })
   if (attached.length) throw new OpError(`Connectors are attached to ${inst.name}: ${attached.join(', ')}. Detach or delete them first.`)
   roomForSvg(d, [comp.root])
-  const root = structuredClone(comp.root) as GroupLayer
+  const root = clone(comp.root) as GroupLayer
   const overrides = inst.overrides && typeof inst.overrides === 'object' ? inst.overrides : {}
   walk([root], l => {
     const o: Override | undefined = Object.hasOwn(overrides, l.id) ? overrides[l.id] : undefined
     if (!o) return
     if (o.fill !== undefined) {
-      if (l.type === 'text') for (const r of l.runs) r.color = structuredClone(o.fill)
-      else l.fill = structuredClone(o.fill)
+      if (l.type === 'text') for (const r of l.runs) r.color = clone(o.fill)
+      else l.fill = clone(o.fill)
     }
-    if (o.stroke !== undefined) l.stroke = structuredClone(o.stroke)
+    if (o.stroke !== undefined) l.stroke = clone(o.stroke)
     if (typeof o.visible === 'boolean') l.visible = o.visible
     if (typeof o.asset === 'string' && (l.type === 'image' || l.type === 'paint')) l.asset = o.asset
     if (typeof o.d === 'string' && l.type === 'path') {
@@ -2051,7 +2098,7 @@ async function applyOp(d: Draft, op: AgentOp): Promise<unknown> {
   // again doubles it) before the check at its end. What the design held at the start plus a new id for every layer made
   // since bounds it for nothing; it's counted again only when that bound passes the limit. A copy is the one op that
   // multiplies what a design holds (a long text copied again and again), so after each one every limit is checked.
-  const start = layerCount(d.design)
+  const start = d.origin ? layerCountKept(d.origin) : layerCount(d.design)
   let known = start
   let minted = d.taken.size
   const copies = op.ops.some(o => !!o && typeof o === 'object' && (o as AgentOp).op === 'duplicate')
@@ -2063,6 +2110,8 @@ async function applyOp(d: Draft, op: AgentOp): Promise<unknown> {
       if (sub.op === 'apply') throw new OpError("apply can't hold another apply")
       // the batch's artboard is each op's default
       results.push(await runOp(d, op.artboard !== undefined && sub.artboard === undefined ? { ...sub, artboard: op.artboard } : sub))
+      // an add keeps the board's index up to date; anything else may have changed layers in ways it can't see
+      if (sub.op !== 'add') forgetIndexes()
       if (known + d.taken.size - minted > MAX_LAYERS) {
         known = layerCount(d.design)
         minted = d.taken.size

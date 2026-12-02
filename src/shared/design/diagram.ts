@@ -1,3 +1,4 @@
+import { clone } from './draft'
 import type { FontSource } from './fonts'
 import { type Box, boxOf, centerOf, fin, layerIndex, transformedBounds, union } from './geometry'
 import { ICONS } from './icons'
@@ -551,12 +552,12 @@ function iconComponent(
   if (!comp) {
     const name = freeName(design, 'Diagram node with icon')
     const zero = { x: 0, y: 0, w: size.width, h: size.height }
-    const { text: _text, ...style } = structuredClone(like.runs[0] ?? { ...NODE_RUN, text: '' })
+    const { text: _text, ...style } = clone(like.runs[0] ?? { ...NODE_RUN, text: '' })
     const label = textLayer(newId(taken), 'Label', zero, style, 'Label', { mode: 'box', align: 'center', valign: 'middle' })
     const rect: Layer = { ...basics(newId(taken), 'Box', zero), type: 'rect', radius: 10, fill: color('#ffffff'), stroke: color('#94a3b8'), strokeWidth: 1.5 }
     const icon: Layer = {
       ...basics(newId(taken), 'Icon', { x: 0, y: 0, w: ICON_SIZE, h: ICON_SIZE }), type: 'path', d, fill: null,
-      stroke: structuredClone(style.color ?? NODE_RUN.color), strokeWidth: 2, cap: 'round', join: 'round'
+      stroke: clone(style.color ?? NODE_RUN.color), strokeWidth: 2, cap: 'round', join: 'round'
     }
     comp = { id: newId(taken), name, root: { ...basics(newId(taken), name, zero), type: 'group', children: [rect, icon, label] } }
     ;(design.components ??= []).push(comp)
