@@ -1171,8 +1171,10 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   const segs = transformPath(parsePath(out), back)
   const b = pathBounds(segs) ?? { x: 0, y: 0, w: 0, h: 0 }
   const brushed = shapes[0].brushed
-  const fill: Paint | null = brushed ? bottom.stroke ?? null
+  const moved: Paint | null = brushed ? bottom.stroke ?? null
     : bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
+  // an along paint only works on a stroke, so a fill made from one takes its first stop as a plain color
+  const fill: Paint | null = moved && moved.type === 'along' ? { type: 'color', color: moved.stops[0]?.color ?? '#000000' } : moved
   const layer: Layer = {
     id: newId(d.taken), name: op.name === undefined ? bottom.name : nameOf('name', op.name), type: 'path', visible: bottom.visible,
     locked: false, opacity: bottom.opacity, blend: bottom.blend, x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1,

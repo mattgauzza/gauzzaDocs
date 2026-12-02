@@ -1230,7 +1230,9 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     return { type: 'color', color: (stops[0]?.color as string | undefined) ?? '#000000' }
   }
   const out: Obj = { ...kept(v, 'gradient', r), type: v.type, stops }
-  if (v.type !== 'along' && out.angle !== undefined) {
+  // an along paint has no angle: a hand-written one is dropped rather than kept outside the unknown-field budget
+  if (v.type === 'along') delete out.angle
+  else if (out.angle !== undefined) {
     const a = r.number(out.angle, 'a gradient angle')
     if (a === undefined || !Number.isFinite(a)) delete out.angle
     else out.angle = clamp(a, -MAX_COORD, MAX_COORD)

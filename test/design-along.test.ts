@@ -119,3 +119,37 @@ test('a hand-written along fill reads and draws as its first stop color', () => 
   const svg = designToSvg(d, d.artboards[0].id, { mode: 'export', assets: {}, fonts })
   assert.match(svg, /fill="#112233"/)
 })
+
+test('along keeps no angle, however it is written', () => {
+  const big = { a: { b: { c: 'x'.repeat(5000) } } }
+  for (const angle of [big, 'sideways', 1e300]) {
+    const s = strokeOf(validateDesign(raw({ type: 'along', stops, angle })))
+    assert.equal(s.type, 'along')
+    assert.equal('angle' in s, false)
+  }
+})
+
+test('a hand-written along on text and on a connector reads unchanged and draws as its first stop', async () => {
+  const along = { type: 'along', stops }
+  const design = JSON.parse(JSON.stringify(newDesign('instagram')))
+  const base = { rotation: 0, scaleX: 1, scaleY: 1, visible: true, locked: false, opacity: 1, blend: 'normal' }
+  design.artboards[0].layers = [
+    { ...base, type: 'rect', id: 'a', name: 'A', x: 0, y: 0, width: 10, height: 10, fill: null, stroke: null },
+    { ...base, type: 'rect', id: 'b', name: 'B', x: 100, y: 0, width: 10, height: 10, fill: null, stroke: null },
+    { ...base, type: 'connector', id: 'c', name: 'C', x: 0, y: 0, width: 110, height: 10, from: { layer: 'a' }, to: { layer: 'b' }, route: 'straight', arrow: 'none', stroke: { type: 'along', stops: [{ offset: 0, color: '#aa0000' }, { offset: 1, color: '#00aa00' }] }, strokeWidth: 3 },
+    {
+      ...base, type: 'text', id: 't', name: 'T', x: 0, y: 50, width: 100, height: 30, mode: 'point', align: 'left', valign: 'top',
+      runs: [{ text: 'hi', font: { family: 'Arial', weight: 400, style: 'normal' }, size: 20, color: along }], stroke: along, strokeWidth: 2
+    }
+  ]
+  const d = validateDesign(design)
+  const [, , c, t] = d.artboards[0].layers as any[]
+  assert.equal(c.stroke.type, 'along')
+  assert.deepEqual(t.runs[0].color, along)
+  assert.deepEqual(t.stroke, along)
+  const svg = designToSvg(d, d.artboards[0].id, { mode: 'export', assets: {}, fonts: await measure() })
+  assert.match(svg, /#aa0000/)
+  assert.doesNotMatch(svg, /#00aa00/)
+  assert.match(svg, /#112233/)
+  assert.doesNotMatch(svg, /#ddeeff/)
+})
