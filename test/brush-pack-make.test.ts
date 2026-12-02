@@ -102,11 +102,15 @@ test('brushes pack never writes over a different pack, and prints what the check
   fs.writeFileSync(path.join(folder, 'notes.txt'), 'mine')
 
   // another pack's id in the same folder: refused, nothing changes
-  const before = fs.readFileSync(path.join(folder, 'pack.json'), 'utf8')
-  const other = gdocs(['brushes', 'pack', folder, ...meta('different'), '--brushes', 'ink-1'])
+  const taken = folderOf('different')
+  fs.mkdirSync(taken, { recursive: true })
+  fs.copyFileSync(path.join(folder, 'pack.json'), path.join(taken, 'pack.json'))
+  const before = fs.readFileSync(path.join(taken, 'pack.json'), 'utf8')
+  const other = gdocs(['brushes', 'pack', taken, ...meta('different'), '--brushes', 'ink-1'])
   assert.notEqual(other.code, 0)
-  assert.match(other.stderr, /already has a different pack/)
-  assert.equal(fs.readFileSync(path.join(folder, 'pack.json'), 'utf8'), before)
+  assert.match(other.stderr, /already has a different pack \(studio\)/)
+  assert.equal(fs.readFileSync(path.join(taken, 'pack.json'), 'utf8'), before)
+  assert.deepEqual(fs.readdirSync(taken), ['pack.json'])
   assert.equal(fs.readFileSync(path.join(folder, 'notes.txt'), 'utf8'), 'mine')
 
   // an update keeps unrelated files
@@ -120,16 +124,28 @@ test('brushes pack never writes over a different pack, and prints what the check
   assert.notEqual(gdocs(['brushes', 'pack', loose, ...meta('loose'), '--brushes', 'ink-1']).code, 0)
   assert.equal(fs.readFileSync(path.join(loose, 'preview.svg'), 'utf8'), 'theirs')
 
-  // a bad version is written, then named by the check, and the command fails
+  // a bad version, id or minApp is refused before anything is written
   const wrong = folderOf('wrong')
-  const r = gdocs(['brushes', 'pack', wrong, '--id', 'wrong', '--name', 'W', '--version', '1.0', '--description', 'd', '--author', 'a', '--brushes', 'ink-1'])
+  const base = ['--name', 'W', '--description', 'd', '--author', 'a', '--brushes', 'ink-1']
+  const r = gdocs(['brushes', 'pack', wrong, '--id', 'wrong', '--version', '1.0', ...base])
   assert.notEqual(r.code, 0)
-  assert.match(r.stderr, /version/)
+  assert.match(r.stderr, /version.*1\.2\.3/)
+  assert.match(gdocs(['brushes', 'pack', wrong, '--id', 'wrong', '--version', '1.0.0', '--min-app', 'x', ...base]).stderr, /minApp.*1\.2\.3/)
+  assert.match(gdocs(['brushes', 'pack', wrong, '--id', 'other', '--version', '1.0.0', ...base]).stderr, /must be the name of the folder/)
+  assert.equal(fs.existsSync(wrong), false)
+
+  // an id that climbs out of the folder writes nothing anywhere
+  const inner = folderOf('inner')
+  const escape = gdocs(['brushes', 'pack', inner, '--id', '../../x', '--version', '1.0.0', ...base])
+  assert.notEqual(escape.code, 0)
+  assert.match(escape.stderr, /letters, digits/)
+  assert.equal(fs.existsSync(inner), false)
+  assert.equal(fs.existsSync(path.resolve(inner, '..', '..', 'x.gbrush')), false)
+  assert.equal(fs.existsSync(path.resolve(inner, '..', 'x.gbrush')), false)
 })
 
-test('the preview is the same bytes every time and has no script or outside links', async () => {
+test('the preview is the same bytes every time, with a generic font and no outside references', async () => {
   const { brushPreviewSvg } = await import('../src/core/brushPreview')
-  const { checkPreviewText } = await import('../src/core/brushPacks')
   const hostile: BrushDef = { id: 'evil-1', name: '<script>alert(1)</script> " onload="x" href="https://evil.test"', kind: 'calligraphic', nib: { angle: 0, roundness: 0.5 } }
   const defs = [ink, chalk, stamp, hostile]
   const a = brushPreviewSvg(defs)
@@ -137,10 +153,11 @@ test('the preview is the same bytes every time and has no script or outside link
   assert.equal(brushPreviewSvg(JSON.parse(JSON.stringify(defs))), a)
   assert.match(a, /^<svg /)
   for (const b of [ink, chalk, stamp]) assert.ok(a.includes(`>${b.name}<`), `${b.name} is labeled`)
-  assert.match(a, /sans-serif/)
+  assert.match(a, /font-family="sans-serif"/)
+  assert.doesNotMatch(a, /&apos;/)
   assert.doesNotMatch(a, /<script/i)
   assert.doesNotMatch(a, /<image|<use/)
-  assert.deepEqual(checkPreviewText(a), [])
+  assert.doesNotMatch(brushPreviewSvg([ink, chalk, stamp]), /href|url\(|@import/i)
   // taller with more brushes, and different brushes give different bytes
   assert.notEqual(brushPreviewSvg([ink]), brushPreviewSvg([chalk]))
   assert.match(brushPreviewSvg([ink]), /height="80"/)
@@ -167,13 +184,19 @@ test('a pack folder installs locally and its brushes work by id', async () => {
   ok(['design', 'add', file, '--type', 'path', '--name', 'Line', '--props', '{"d":"M0 0L10 10","stroke":"#000000","strokeWidth":6,"brush":"chalk-1"}'])
   assert.equal((await readDesignZip(fs.readFileSync(file))).design.brushes?.[0].id, 'chalk-1')
 
-  // a pack with problems is refused with every one named, and installs nothing
+  // a folder install never shows the preview, so an altered one still installs; a broken pack.json does not
   fs.writeFileSync(path.join(folder, 'preview.svg'), '<svg><script>1</script></svg>')
   ok(['brushes', 'remove', 'studio'])
+  ok(['brushes', 'get', folder])
+  assert.deepEqual((await installedPacks()).map(p => p.id), ['studio'])
+  ok(['brushes', 'remove', 'studio'])
+  const pj = fs.readFileSync(path.join(folder, 'pack.json'), 'utf8')
+  fs.writeFileSync(path.join(folder, 'pack.json'), pj.replace('1.0.0', '1.0'))
   const refused = gdocs(['brushes', 'get', folder, '--json'])
   assert.notEqual(refused.code, 0)
-  assert.match(JSON.parse(refused.stderr).error, /script/)
+  assert.match(JSON.parse(refused.stderr).error, /version/)
   assert.deepEqual((await installedPacks()), [])
+  fs.writeFileSync(path.join(folder, 'pack.json'), pj)
 
   // a pack id already installed from the marketplace is refused by the library
   const { installPackBrushes } = await import('../src/core/design/brushLibrary')
@@ -207,12 +230,26 @@ test('the pack check names each problem', async () => {
 
   const preview = (svg: string) => checkPackFolder(writePack('p', { 'pack.json': goodPack('p'), 'p.gbrush': { format: 1, brushes: [ink] }, 'preview.svg': svg }))
   const good = brushPreviewSvg([ink])
-  assert.match((await preview(good.replace('</svg>', '<SCRIPT>1</SCRIPT></svg>'))).errors.join('\n'), /script/i)
-  assert.match((await preview(good.replace('<svg ', '<svg onload="x()" '))).errors.join('\n'), /event/i)
-  assert.match((await preview(good.replace('</svg>', '<image href="https://x.test/a.png"/></svg>'))).errors.join('\n'), /outside/i)
-  assert.match((await preview(good.replace('</svg>', '<use xlink:href="//x.test/a.svg#b"/></svg>'))).errors.join('\n'), /outside/i)
-  assert.match((await preview(good.replace('</svg>', '<rect fill="url(https://x.test/a.svg#g)"/></svg>'))).errors.join('\n'), /outside/i)
-  assert.deepEqual((await preview(good.replace('</svg>', '<use href="#a"/><rect fill="url(#g)"/></svg>'))).errors, [])
+  const sneakyFirst = (svg: string) => svg.replace('<svg ', '<svg onload="x()" ')
+  assert.deepEqual((await preview(good)).errors, [])
+  const notDrawn = /preview\.svg is not the preview gauzzaDocs draws for these brushes\. Run gdocs brushes pack again\./
+  for (const sneaky of [
+    '<s:script xmlns:s="http://www.w3.org/2000/svg">1</s:script>', '<_x onclick="1"/>', '<?xml-stylesheet href="https://x.test/a.css"?>',
+    '<set attributeName="href" to="javascript:1"/>', '<foreignObject><img src="https://x.test/a.png"/></foreignObject>',
+    '<style>@im&#112;ort "https://x.test/a.css"; a{b:ur\\6c(https://x.test/a.png)}</style>', '<!DOCTYPE svg [<!ENTITY a "b">]>'
+  ]) assert.match((await preview(good.replace('</svg>', sneaky + '</svg>'))).errors.join('\n'), notDrawn, sneaky)
+  assert.match((await preview(sneakyFirst(good))).errors.join('\n'), notDrawn)
+  // folder installs skip the preview, but its size limit still applies
+  const loose = writePack('t', { 'pack.json': goodPack('t'), 't.gbrush': { format: 1, brushes: [ink] }, 'preview.svg': '<svg><script>1</script></svg>' })
+  assert.deepEqual((await checkPackFolder(loose, { preview: 'ignore' })).errors, [])
+  assert.match((await checkPackFolder(loose)).errors.join('\n'), notDrawn)
+  fs.writeFileSync(path.join(loose, 'preview.svg'), ' '.repeat(512 * 1024 + 1))
+  assert.match((await checkPackFolder(loose, { preview: 'ignore' })).errors.join('\n'), /512 KB/)
+  // a link in place of a file is refused
+  const linked = writePack('u', { 'pack.json': goodPack('u'), 'u.gbrush': { format: 1, brushes: [ink] } })
+  fs.writeFileSync(path.join(work, 'real.svg'), good)
+  try { fs.symlinkSync(path.join(work, 'real.svg'), path.join(linked, 'preview.svg')) } catch { /* no permission to link here */ }
+  if (fs.existsSync(path.join(linked, 'preview.svg'))) assert.match((await checkPackFolder(linked)).errors.join('\n'), /not a link/)
   assert.match((await preview(good + ' '.repeat(512 * 1024))).errors.join('\n'), /512 KB/)
 
   // files that are not there, not inside the folder, or not the right kind

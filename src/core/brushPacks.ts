@@ -100,33 +100,6 @@ export function removeBrushPack(id: string): Promise<string[]> {
 const VERSION = /^\d+\.\d+\.\d+$/
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
 
-/**
- * What a pack's preview picture must not hold: scripts, event attributes (onload=...), and anything that points
- * outside the picture (an href, xlink:href or url(...) that is not #something in the same file). Only real tags and
- * attributes count, so a brush named with such words (written as text) is fine. One message for each kind of problem.
- */
-export function checkPreviewText(svg: string): string[] {
-  const errors: string[] = []
-  if (/<script/i.test(svg)) errors.push('The preview has a script in it.')
-  let event = false
-  let outside = /@import/i.test(svg)
-  const local = (v: string) => v.trim().startsWith('#')
-  const urls = (v: string) => [...v.matchAll(/url\(\s*['"]?\s*([^)]*)/gi)].some(m => !local(m[1]))
-  for (const [, tag] of svg.matchAll(/<([a-z][^\s>/]*(?:"[^"]*"|'[^']*'|[^>"'])*)>/gi)) {
-    for (const m of tag.matchAll(/([^\s=/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-      const name = m[1].toLowerCase()
-      const value = m[2] ?? m[3] ?? m[4]
-      if (name.startsWith('on')) event = true
-      if ((name === 'href' || name === 'xlink:href') && !local(value)) outside = true
-      if (urls(value)) outside = true
-    }
-  }
-  for (const [, css] of svg.matchAll(/<style[^>]*>([^]*?)<\/style>/gi)) if (urls(css)) outside = true
-  if (event) errors.push('The preview has an event attribute (like onload).')
-  if (outside) errors.push('The preview points outside itself (a link or url that is not #something in the same file).')
-  return errors
-}
-
 /** Reads a file in the pack folder, or says why it can't. */
 function packFile(dir: string, name: unknown, key: string, ext: string, max: number, errors: string[]): Buffer | null {
   if (!text(name)) return null // the missing field is already named
@@ -141,7 +114,11 @@ function packFile(dir: string, name: unknown, key: string, ext: string, max: num
   const file = path.join(dir, name)
   let size = -1
   try {
-    const stat = fs.statSync(file)
+    const stat = fs.lstatSync(file)
+    if (stat.isSymbolicLink()) {
+      errors.push(`${name} must be a file, not a link to one.`)
+      return null
+    }
     if (stat.isFile()) size = stat.size
   } catch { /* reported below */ }
   if (size < 0) {
@@ -160,7 +137,7 @@ function packFile(dir: string, name: unknown, key: string, ext: string, max: num
  * reports every problem it finds, not just the first. With errors, `pack` and `brushes` hold whatever could be read
  * and must not be installed.
  */
-export async function checkPackFolder(dir: string): Promise<{ pack: PackJson; brushes: BrushDef[]; errors: string[] }> {
+export async function checkPackFolder(dir: string, opts: { preview?: 'exact' | 'ignore' } = {}): Promise<{ pack: PackJson; brushes: BrushDef[]; errors: string[] }> {
   const errors: string[] = []
   const folder = path.resolve(dir)
   const done = (pack: Partial<PackJson>, brushes: BrushDef[] = []) => ({ pack: pack as PackJson, brushes, errors })
@@ -205,13 +182,17 @@ export async function checkPackFolder(dir: string): Promise<{ pack: PackJson; br
     }
   }
   const preview = packFile(folder, pack.preview, 'preview', '.svg', MAX_PREVIEW_FILE, errors)
-  if (preview) errors.push(...checkPreviewText(preview.toString('utf8')))
+  // The preview is drawn by this app from the brushes, so a pack to publish must hold exactly that picture (nothing
+  // else can carry a script or an outside link). A folder install never shows the preview, so it skips this.
+  if (preview && (opts.preview ?? 'exact') === 'exact' && brushes.length && preview.toString('utf8') !== brushPreviewSvg(brushes)) {
+    errors.push(`${pack.preview} is not the preview gauzzaDocs draws for these brushes. Run gdocs brushes pack again.`)
+  }
   return done(pack, brushes)
 }
 
 /** Installs a pack from a folder on this computer: checked first, nothing downloaded or hashed, labeled as local. */
 export async function installPackFolder(dir: string): Promise<PackInstall & { pack: string }> {
-  const { pack, brushes, errors } = await checkPackFolder(dir)
+  const { pack, brushes, errors } = await checkPackFolder(dir, { preview: 'ignore' })
   if (errors.length) throw new Error(`${path.resolve(dir)} is not a brush pack I can install:\n- ${errors.join('\n- ')}`)
   if (!compatible(pack.minApp)) throw new Error(needsNewer(pack.name))
   return { pack: pack.id, ...(await installPackBrushes({ id: pack.id, name: pack.name, version: pack.version, source: 'local' }, brushes)) }
@@ -220,13 +201,20 @@ export async function installPackFolder(dir: string): Promise<PackInstall & { pa
 export type PackMeta = { id: string; name: string; version: string; description: string; author: string; tags: string[]; minApp?: string }
 
 /**
- * Writes pack.json, <id>.gbrush and preview.svg into `dir`, then runs the pack check and returns what it found. It
+ * Writes pack.json, <id>.gbrush and preview.svg into `dir`, then runs the pack check and returns what it found. The preview is exactly the one the check wants. It
  * never deletes anything, and refuses a folder that holds a different pack, or a file of someone else's that it
  * would write over. Writing again over the same pack id updates it.
  */
 export async function writeBrushPack(dir: string, meta: PackMeta, brushes: BrushDef[]): Promise<{ folder: string; files: string[]; errors: string[] }> {
   const folder = path.resolve(dir)
   const files = ['pack.json', `${meta.id}.gbrush`, 'preview.svg']
+  // Checked before anything is written: the id becomes a file name, so it must not reach outside the folder.
+  if (!isBrushId(meta.id)) throw new Error('The pack id must be 1 to 64 letters, digits, - or _.')
+  if (meta.id !== path.basename(folder)) throw new Error(`The pack id "${meta.id}" must be the name of the folder ("${path.basename(folder)}").`)
+  if (!VERSION.test(meta.version)) throw new Error(`The version "${meta.version}" must look like 1.2.3.`)
+  if (meta.minApp !== undefined && !VERSION.test(meta.minApp)) throw new Error(`minApp "${meta.minApp}" must look like 1.2.3.`)
+  const preview = brushPreviewSvg(brushes)
+  if (Buffer.byteLength(preview) > MAX_PREVIEW_FILE) throw new Error('The preview picture for these brushes would be over 512 KB. Use fewer or simpler brushes.')
   if (fs.existsSync(path.join(folder, 'pack.json'))) {
     let have: unknown
     try { have = JSON.parse(fs.readFileSync(path.join(folder, 'pack.json'), 'utf8')).id } catch { /* not a pack file */ }
@@ -242,6 +230,6 @@ export async function writeBrushPack(dir: string, meta: PackMeta, brushes: Brush
   fs.mkdirSync(folder, { recursive: true })
   fs.writeFileSync(path.join(folder, files[0]), JSON.stringify(pack, null, 2) + '\n')
   fs.writeFileSync(path.join(folder, files[1]), JSON.stringify({ format: 1, brushes }))
-  fs.writeFileSync(path.join(folder, files[2]), brushPreviewSvg(brushes))
+  fs.writeFileSync(path.join(folder, files[2]), preview)
   return { folder, files, errors: (await checkPackFolder(folder)).errors }
 }

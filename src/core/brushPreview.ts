@@ -46,5 +46,7 @@ export function brushPreviewSvg(defs: BrushDef[]): string {
     format: 1, id: 'brush-preview', components: [], styles: { colors: [], text: [] }, brushes: defs.map(d => ({ ...d })),
     artboards: [{ id: 'preview', name: 'Preview', width: WIDTH, height: Math.max(1, defs.length) * ROW, background: color('#f7f7f4'), layers }]
   }
-  return designToSvg(design, 'preview', { mode: 'export', assets: {}, fonts, fontFamily: () => 'sans-serif' })
+  const svg = designToSvg(design, 'preview', { mode: 'export', assets: {}, fonts, fontFamily: () => 'sans-serif' })
+  // The renderer quotes a family as a name; here it is the generic family, so it is written bare.
+  return svg.replaceAll('font-family="&apos;sans-serif&apos;"', 'font-family="sans-serif"')
 }
