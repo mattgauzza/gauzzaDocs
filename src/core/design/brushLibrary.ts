@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, MAX_BRUSH_ID, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, MAX_BRUSH_ID, brushLabel, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
 import type { BrushDef } from '../../shared/design/types'
 import { HOME } from '../paths'
 
@@ -303,29 +303,60 @@ export async function installPackBrushes(pack: PackLabel, defs: BrushDef[]): Pro
   })
 }
 
-export async function importBrushFile(file: string, opts: BrushImportOptions = {}): Promise<{ brushes: BrushDef[]; notes: string[] }> {
-  if (typeof file !== 'string' || !file) throw new Error('Choose a brush file.')
-  const result = await parseBrushFile(file, await readBrushFile(file), opts)
-  const brushes: BrushDef[] = []
-  if (!result.brushes.length) return result
+export type BrushAdd = { brushes: BrushDef[]; notes: string[]; renamed: { from: string; to: string }[] }
+/** `id` and `name` replace the brush's own when exactly one brush is added. */
+export type BrushRename = { id?: string; name?: string }
+
+/** Writes brushes to the library, giving a clashing id a free one (or reusing an identical copy). */
+async function saveBrushes(result: { brushes: BrushDef[]; notes: string[] }, opts: BrushImportOptions, nameVariant: boolean): Promise<BrushAdd> {
+  const saved: BrushAdd = { brushes: [], notes: result.notes, renamed: [] }
+  if (!result.brushes.length) return saved
   await mutate(async () => {
     const stored = opts.replace ? [] : await listLibraryBrushes()
     // Reserve stock IDs when available, but a legacy app copy owns the file and must be preserved.
     const occupied = new Map([...BUILTIN_BRUSHES, ...stored].map(brush => [brush.id, brush]))
-    const isSvg = path.extname(file).toLowerCase() === '.svg'
     for (const brush of result.brushes) {
-      const candidate = opts.replace ? brush : brushWithFreeId(brush, id => occupied.get(id), isSvg)
+      const candidate = opts.replace ? brush : brushWithFreeId(brush, id => occupied.get(id), nameVariant)
       try {
         await writeLibraryBrush(candidate)
         occupied.set(candidate.id, candidate)
-        brushes.push(candidate)
+        saved.brushes.push(candidate)
+        if (candidate.id !== brush.id) saved.renamed.push({ from: brush.id, to: candidate.id })
       } catch (error) {
-        result.notes.push(`Could not save brush "${candidate.id}". ${error instanceof Error ? error.message : String(error)}`)
+        saved.notes.push(`Could not save brush "${candidate.id}". ${error instanceof Error ? error.message : String(error)}`)
       }
     }
   })
-  if (brushes.length !== result.brushes.length) {
-    result.notes.push(`Saved ${brushes.length} of ${result.brushes.length} valid brushes.`)
+  if (saved.brushes.length !== result.brushes.length) {
+    saved.notes.push(`Saved ${saved.brushes.length} of ${result.brushes.length} valid brushes.`)
   }
-  return { brushes, notes: result.notes }
+  return saved
+}
+
+/** Applies --id and --name to the only brush, and checks the result. */
+function renamed(brushes: BrushDef[], rename: BrushRename): BrushDef[] {
+  if (rename.id === undefined && rename.name === undefined) return brushes
+  if (brushes.length !== 1) throw new Error(`--name and --id only work when you add one brush. This adds ${brushes.length}.`)
+  const brush = checkBrush({ ...brushes[0], ...(rename.id === undefined ? {} : { id: rename.id }), ...(rename.name === undefined ? {} : { name: rename.name }) })
+  if (typeof brush === 'string') throw new Error(`Brush ${brushLabel(brushes[0], 0)} has a problem. ${brush}`)
+  return [brush]
+}
+
+export async function importBrushFile(file: string, opts: BrushImportOptions & BrushRename = {}): Promise<BrushAdd> {
+  if (typeof file !== 'string' || !file) throw new Error('Choose a brush file.')
+  const result = await parseBrushFile(file, await readBrushFile(file), opts)
+  const brushes = renamed(result.brushes, opts)
+  return saveBrushes({ brushes, notes: result.notes }, opts, path.extname(file).toLowerCase() === '.svg')
+}
+
+/** Adds hand-written brushes. Every brush is checked first, and nothing is saved if any one is wrong. */
+export async function addLibraryBrushes(values: unknown[], opts: BrushRename = {}): Promise<BrushAdd> {
+  const checked: BrushDef[] = []
+  for (const [i, value] of values.entries()) {
+    const brush = checkBrush(value)
+    if (typeof brush === 'string') throw new Error(`Brush ${brushLabel(value, i)} has a problem. ${brush}`)
+    checked.push(brush)
+  }
+  if (!checked.length) throw new Error('There are no brushes to add.')
+  return saveBrushes({ brushes: renamed(checked, opts), notes: [] }, {}, false)
 }

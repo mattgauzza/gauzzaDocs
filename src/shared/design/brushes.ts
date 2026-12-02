@@ -34,6 +34,12 @@ const inRange = (v: unknown, min: number, max: number): v is number => finite(v)
 
 export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v !== NO_BRUSH && v.length >= 1 && v.length <= MAX_BRUSH_ID && !/[^A-Za-z0-9_-]/.test(v)
 
+/** Names a brush in a message: its id, or its position (counting from 1) when the id is missing, empty, too long or has odd characters. */
+export function brushLabel(value: unknown, index: number): string {
+  const id = object(value) ? value.id : undefined
+  return typeof id === 'string' && (isBrushId(id) || id === NO_BRUSH) ? id : String(index + 1)
+}
+
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
   if (!object(v)) return 'A brush must be an object.'
@@ -154,8 +160,7 @@ export async function parseBrushFile(name: string, text: string, opts: { pattern
     for (const [i, valueOfBrush] of value.brushes.slice(0, MAX_FILE_BRUSHES).entries()) {
       const def = checkBrush(valueOfBrush)
       if (typeof def === 'string') {
-        const id = object(valueOfBrush) && typeof valueOfBrush.id === 'string' ? valueOfBrush.id : undefined
-        result.notes.push(`Brush ${id ?? i + 1} was skipped. ${def}`)
+        result.notes.push(`Brush ${brushLabel(valueOfBrush, i)} was skipped. ${def}`)
       }
       else result.brushes.push(def)
     }
