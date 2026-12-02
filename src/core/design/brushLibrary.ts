@@ -342,21 +342,21 @@ function renamed(brushes: BrushDef[], rename: BrushRename): BrushDef[] {
   return [brush]
 }
 
-export async function importBrushFile(file: string, opts: BrushImportOptions & BrushRename = {}): Promise<BrushAdd> {
-  if (typeof file !== 'string' || !file) throw new Error('Choose a brush file.')
-  const result = await parseBrushFile(file, await readBrushFile(file), opts)
+/** `strict` refuses the whole input when any brush is skipped or a limit is hit, instead of saving the valid ones. */
+export type BrushTextOptions = BrushImportOptions & BrushRename & { strict?: boolean }
+
+/** Reads brushes from file text (the name gives the type) and saves them. */
+export async function importBrushText(name: string, text: string, opts: BrushTextOptions = {}): Promise<BrushAdd> {
+  const result = await parseBrushFile(name, text, opts)
+  if (opts.strict) {
+    if (result.notes.length) throw new Error(result.notes.map(note => note.replace(/^(Brush .*) was skipped[.] /, '$1 has a problem. ')).join('\n'))
+    if (!result.brushes.length) throw new Error('There are no brushes to add.')
+  }
   const brushes = renamed(result.brushes, opts)
-  return saveBrushes({ brushes, notes: result.notes }, opts, path.extname(file).toLowerCase() === '.svg')
+  return saveBrushes({ brushes, notes: result.notes }, opts, path.extname(name).toLowerCase() === '.svg')
 }
 
-/** Adds hand-written brushes. Every brush is checked first, and nothing is saved if any one is wrong. */
-export async function addLibraryBrushes(values: unknown[], opts: BrushRename = {}): Promise<BrushAdd> {
-  const checked: BrushDef[] = []
-  for (const [i, value] of values.entries()) {
-    const brush = checkBrush(value)
-    if (typeof brush === 'string') throw new Error(`Brush ${brushLabel(value, i)} has a problem. ${brush}`)
-    checked.push(brush)
-  }
-  if (!checked.length) throw new Error('There are no brushes to add.')
-  return saveBrushes({ brushes: renamed(checked, opts), notes: [] }, {}, false)
+export async function importBrushFile(file: string, opts: BrushTextOptions = {}): Promise<BrushAdd> {
+  if (typeof file !== 'string' || !file) throw new Error('Choose a brush file.')
+  return importBrushText(file, await readBrushFile(file), opts)
 }

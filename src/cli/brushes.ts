@@ -2,17 +2,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { brushPackLibrary, installBrushPack, removeBrushPack } from '../core/brushPacks'
-import { addLibraryBrushes, importBrushFile, listLibraryEntries, removeLibraryBrush, type BrushAdd } from '../core/design/brushLibrary'
+import { importBrushFile, importBrushText, listLibraryEntries, removeLibraryBrush, type BrushAdd } from '../core/design/brushLibrary'
+import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE } from '../shared/design/brushes'
 import type { Ctx } from './common'
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-/** What `brushes add -` reads: one brush, or a whole .gbrush file's JSON. */
-function brushesOnStdin(text: string): unknown[] {
+/** What `brushes add -` reads: one brush, or a whole .gbrush file's JSON, as the text of a .gbrush file. */
+function brushFileText(text: string): string {
+  if (Buffer.byteLength(text) > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
   let value: unknown
   try { value = JSON.parse(text.replace(/^﻿/, '')) } catch { throw new Error('The brush on standard input is not valid JSON.') }
-  if (object(value) && 'kind' in value) return [value]
-  if (object(value) && value.format === 1 && Array.isArray(value.brushes)) return value.brushes
+  if (object(value) && 'kind' in value) return JSON.stringify({ format: 1, brushes: [value] })
+  if (object(value) && value.format === 1 && Array.isArray(value.brushes)) return JSON.stringify(value)
   throw new Error('Standard input needs one brush (an object with a kind) or a file: {"format":1,"brushes":[...]}.')
 }
 
@@ -36,16 +38,17 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
 
   group.command('add <source>')
     .description('add your own brushes from a .svg or .gbrush file, or "-" for JSON on standard input (one brush, or {"format":1,"brushes":[...]})')
-    .option('--pattern', 'an SVG file becomes a pattern brush (repeats along the stroke) instead of a stretched one')
+    .option('--pattern', '(.svg files only) an SVG file becomes a pattern brush (repeats along the stroke) instead of a stretched one')
     .option('--name <name>', 'name for the brush (only when adding one brush)')
     .option('--id <id>', 'id for the brush (only when adding one brush)')
     .action(async (source: string, o: { pattern?: boolean; name?: string; id?: string }) => {
-      const rename = { id: o.id, name: o.name }
+      if (source === '-' && o.pattern) throw new Error('--pattern is for .svg files.')
+      // Strict: a brush with a mistake, or a file over the limits, refuses the whole input and saves nothing.
+      const opts = { pattern: o.pattern, id: o.id, name: o.name, strict: true }
       const r = source === '-'
-        ? await addLibraryBrushes(brushesOnStdin(ctx.input('-')), rename)
-        : await importBrushFile(path.resolve(source), { pattern: o.pattern, ...rename })
+        ? await importBrushText('standard-input.gbrush', brushFileText(ctx.input('-')), opts)
+        : await importBrushFile(path.resolve(source), opts)
       out({ added: r.brushes.map(b => b.id), renamed: r.renamed, notes: r.notes }, () => addedText(r))
-      if (!r.brushes.length) process.exitCode = 1
     })
 
   group.command('delete <id>').description("delete one of your own brushes by id (a pack's brush goes with its pack: gdocs brushes remove <pack>)").action(async (id: string) => {
@@ -87,7 +90,7 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
     const done: (Awaited<ReturnType<typeof installBrushPack>> & { pack: string })[] = []
     for (const id of ids) done.push({ pack: id, ...(await installBrushPack(id, fallbackDir)) })
     out(done, () => done.map(d => [
-      `${d.pack} installed.`,
+      `${d.pack} ${d.updated.length ? 'updated' : 'installed'}.`,
       ...(['added', 'updated', 'removed'] as const).filter(k => d[k].length).map(k => `  ${k}: ${d[k].join(', ')}`),
       ...(d.renamed.length ? [`  renamed: ${d.renamed.map(r => `${r.from} -> ${r.to}`).join(', ')} (the id was taken)`] : [])
     ].join('\n')).join('\n'))

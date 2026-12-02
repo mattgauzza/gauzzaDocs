@@ -12,7 +12,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-cli-home-'))
 process.env.GAUZZADOCS_HOME = home
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-cli-work-'))
 // inside the project, so the bundle's bare imports resolve from our node_modules
-const cliDir = fs.mkdtempSync(path.resolve('test', '.cli-design-'))
+const cliDir = fs.mkdtempSync(path.resolve('test', '.cli-brushes-'))
 const cli = path.join(cliDir, 'gdocs.mjs')
 const brushDir = path.join(home, 'brushes')
 const UNREACHABLE = 'http://127.0.0.1:9/marketplace.json'
@@ -199,4 +199,37 @@ test('add reads .svg files; export writes a .gbrush that adds back to the same b
   const svg = path.join(work, 'blob.svg')
   fs.writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><path d="M0 10L50 0L100 10L50 20Z"/></svg>')
   assert.equal(JSON.parse(ok(['brushes', 'add', svg, '--pattern', '--json'])).added.length, 1)
+})
+
+test('add is strict for every source: a mix of good and bad brushes, too many brushes, or only bad ones saves nothing and fails with an error', () => {
+  const refuse = (args: string[], stdin: string | undefined, expected: RegExp) => {
+    const r = gdocs([...args, '--json'], stdin)
+    assert.notEqual(r.code, 0)
+    assert.equal(r.stdout, '')
+    assert.match(JSON.parse(r.stderr).error, expected)
+    assert.deepEqual(listed(), [], 'nothing was saved')
+  }
+  const good = { ...ink, id: 'ok1' }
+  const bad = { ...chalk, id: 'my brush' }
+  const mixed = path.join(work, 'mixed.gbrush')
+  fs.writeFileSync(mixed, JSON.stringify({ format: 1, brushes: [good, bad] }))
+  refuse(['brushes', 'add', mixed], undefined, /Brush 2 \(id "my brush"\) has a problem\./)
+  refuse(['brushes', 'add', '-'], fs.readFileSync(mixed, 'utf8'), /Brush 2 \(id "my brush"\) has a problem\./)
+  const allBad = path.join(work, 'all-bad.gbrush')
+  fs.writeFileSync(allBad, JSON.stringify({ format: 1, brushes: [bad, { ...bad, id: 'other one' }] }))
+  refuse(['brushes', 'add', allBad], undefined, /Brush 1 .*has a problem\..*\nBrush 2 .*has a problem\./)
+  const many = Array.from({ length: 101 }, (_, i) => ({ ...ink, id: `b${i}` }))
+  refuse(['brushes', 'add', '-'], JSON.stringify({ format: 1, brushes: many }), /first 100 brushes/)
+  refuse(['brushes', 'add', '-'], JSON.stringify({ ...ink, name: 'x'.repeat(1024 * 1024) }), /at most 1 MB/)
+  refuse(['brushes', 'add', '-', '--pattern'], JSON.stringify(ink), /--pattern is for \.svg files/)
+  // 100 is fine, and a BOM in front of the JSON is too
+  assert.equal(JSON.parse(ok(['brushes', 'add', '-', '--json'], JSON.stringify({ format: 1, brushes: many.slice(0, 100) }))).added.length, 100)
+  fs.rmSync(brushDir, { recursive: true, force: true })
+  assert.deepEqual(JSON.parse(ok(['brushes', 'add', '-', '--json'], '\uFEFF' + JSON.stringify(ink))).added, ['ink-1'])
+})
+
+test('get says updated when the pack was already installed', async () => {
+  await useRegistry(makeMarket())
+  assert.match(ok(['brushes', 'get', 'studio']), /^studio installed\./)
+  assert.match(ok(['brushes', 'get', 'studio']), /^studio updated\./)
 })

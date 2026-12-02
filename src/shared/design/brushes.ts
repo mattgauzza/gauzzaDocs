@@ -37,7 +37,11 @@ export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v
 /** Names a brush in a message: its id, or its position (counting from 1) when the id is missing, empty, too long or has odd characters. */
 export function brushLabel(value: unknown, index: number): string {
   const id = object(value) ? value.id : undefined
-  return typeof id === 'string' && (isBrushId(id) || id === NO_BRUSH) ? id : String(index + 1)
+  if (typeof id !== 'string') return String(index + 1)
+  if (id === NO_BRUSH || isBrushId(id)) return id
+  // Echo what was written so the person can find it (an empty id has nothing to echo).
+  const written: string = id
+  return written ? `${index + 1} (id ${JSON.stringify(written.length > 40 ? written.slice(0, 40) + '...' : written)})` : String(index + 1)
 }
 
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
