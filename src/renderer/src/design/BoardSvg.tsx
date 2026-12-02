@@ -88,7 +88,6 @@ function movingArea(pieces: LayerPart[], keys: ReadonlySet<string>): Box | null 
   return pieces.every(add) ? box : null
 }
 
-
 declare global {
   interface Window {
     /** How many times a BoardSvg drew its whole artboard (the first drawing included), read by the paint benchmark. */
@@ -264,7 +263,6 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
       Object.assign(img.style, { left: `${under.x * zoom}px`, top: `${under.y * zoom}px`, width: `${under.w * zoom}px`, height: `${under.h * zoom}px` })
       url = URL.createObjectURL(new Blob([under.svg], { type: 'image/svg+xml' }))
       img.src = url
-      const shownImg = img
     }
     const over = sheet('')
     if (img) {
@@ -335,7 +333,8 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
 
   /**
    * The drag ends: the sheets go and the board's elements go back where they were, as the last drawing left them. Over
-   * a bitmap board the sheets stay until the tiles show the drawing the drag left (a new drag or a new board ends it sooner).
+   * a bitmap board the sheets stay until the tiles in view that waited then are drawn, a second at most (BitmapTiles
+   * endDrag; a new drag or a new board ends it sooner).
    */
   const endDrag = (): void => {
     const d = drag.current

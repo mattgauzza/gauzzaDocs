@@ -26,7 +26,7 @@ g.window ??= globalThis
 g.document ??= { createElement: (tag: string) => new El(tag) }
 g.ImageData ??= class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} }
 
-const { BitmapTiles } = await import('../src/renderer/src/design/bitmapTiles')
+const { BitmapTiles, forgetInlined, inlineBlobs, inlinedCount } = await import('../src/renderer/src/design/bitmapTiles')
 
 const leaf = (key: string, x: number, y = 10, w = 10, h = 10, color = '#000'): LayerPart =>
   ({ key, html: `<rect id="l-${key}" x="${x}" y="${y}" width="${w}" height="${h}" fill="${color}"/>`, box: { x, y, w, h } })
@@ -289,4 +289,86 @@ test('edits that keep dirtying one tile never hold up the tiles not drawn yet, n
   assert.ok(drew.some(([x, y]) => x < 512 && y < 512))
   while (tiles.pending()) { p.calls.at(-1)!.done(); await settle() }
   tiles.dispose()
+})
+
+test("let go while edits keep coming (an agent streaming): the drag's pictures go once the tiles dirty then are drawn", async () => {
+  const m = leaf('m', 500, 500)
+  const layers = (k: number, mm = m) => [mm, leaf('a', 10 + (k % 5), 10)]
+  const p = painter()
+  // releaseMs far off: only the tiles being drawn can end the wait here
+  const tiles = new BitmapTiles({ width: 1000, height: 1000 }, board(layers(0), 1000), p.paint, { retryMs: 1, releaseMs: 60_000 })
+  tiles.setView({ x: 0, y: 0, w: 1000, h: 1000 }, 1, 1)
+  await settle()
+  assert.equal(tiles.pending(), 0)
+  p.auto = false
+  tiles.startDrag(splitForDrag(layers(0), new Set(['m'])), m.box)
+  const moved = leaf('m', 700, 700)
+  tiles.setParts(board(layers(0, moved), 1000))
+  tiles.dragAt(moved.box)
+  await settle()
+  let ended = false
+  void tiles.endDrag().then(() => { ended = true })
+  // each step an edit lands (dirtying the tile near `a` again) before the drawing under way does
+  let steps = 0
+  for (let k = 1; k <= 40 && !ended; k++, steps++) {
+    tiles.setParts(board(layers(k, moved), 1000))
+    p.calls.at(-1)?.done()
+    await settle()
+  }
+  assert.ok(ended, 'the pictures went while the edits went on')
+  assert.ok(steps < 20, `${steps} drawings`)
+  assert.ok(tiles.pending() > 0, 'tiles still wait for the newest edits')
+  while (tiles.pending()) { p.calls.at(-1)!.done(); await settle() }
+  tiles.dispose()
+})
+
+test("let go with a painter that's slow to answer: the drag's pictures go after releaseMs at most", async () => {
+  const m = leaf('m', 50, 50)
+  const p = painter()
+  const tiles = new BitmapTiles({ width: 100, height: 100 }, board([m]), p.paint, { retryMs: 1, releaseMs: 20 })
+  tiles.setView(null, 1, 1)
+  await settle()
+  p.auto = false
+  tiles.startDrag(splitForDrag([m], new Set(['m'])), m.box)
+  tiles.setParts(board([leaf('m', 60, 60)]))
+  let ended = false
+  const started = performance.now()
+  void tiles.endDrag().then(() => { ended = true })
+  await settle()
+  assert.ok(!ended || performance.now() - started >= 20)
+  await settle(5)
+  assert.ok(ended, 'gone after releaseMs though the tiles still wait')
+  assert.ok(tiles.pending() > 0)
+  for (const c of p.calls) c.done()
+  tiles.dispose()
+})
+
+test("a blob: URL's data: URL is let go when the URL is (forgetInlined), and fetched again if asked for after", async () => {
+  const g2 = globalThis as Record<string, unknown>
+  const saved = { fetch: g2.fetch, FileReader: g2.FileReader }
+  let fetched = 0
+  g2.fetch = async (u: string) => { fetched++; return { blob: async () => u } }
+  g2.FileReader = class {
+    result = ''
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    error = null
+    readAsDataURL(b: string) { this.result = `data:image/png;base64,${Buffer.from(b).toString('base64')}`; queueMicrotask(() => this.onload?.()) }
+  }
+  try {
+    const n = inlinedCount()
+    const svg = '<image xlink:href="blob:app://x/1"/><image xlink:href="blob:app://x/2"/><image xlink:href="blob:app://x/1"/>'
+    const out = await inlineBlobs(svg)
+    assert.ok(!out.includes('blob:'))
+    assert.equal(fetched, 2)
+    assert.equal(inlinedCount(), n + 2)
+    await inlineBlobs(svg)
+    assert.equal(fetched, 2, 'kept while the URLs are')
+    forgetInlined('blob:app://x/1')
+    forgetInlined('blob:app://x/2')
+    assert.equal(inlinedCount(), n)
+  } finally {
+    g2.fetch = saved.fetch
+    g2.FileReader = saved.FileReader
+  }
 })
