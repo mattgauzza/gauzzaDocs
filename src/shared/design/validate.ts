@@ -853,6 +853,7 @@ const KNOWN: Record<string, Set<string>> = {
   kitItem: keys('itemId name kind local ids byName')
 }
 const NONE = new Set<string>()
+const NEWER_NOTE = "This design uses brushes or paints from a newer gauzzaDocs. They're drawn simply here and kept when you save."
 
 /**
  * A copy of what the file holds for an object of kind `kind`, so the checked fields can be set over it. Fields this
@@ -913,6 +914,15 @@ class Reader {
 
   constructor(size: number, private readonly rejectRepair?: (message: string) => never, readonly knownOnly = false) {
     this.size = size
+  }
+
+  private newer = false
+
+  /** The note for paints and brushes from a newer release: once per file, however many there are. */
+  noteNewer(): void {
+    if (this.newer) return
+    this.newer = true
+    this.note(NEWER_NOTE)
   }
 
   note(s: string): void {
@@ -1141,7 +1151,7 @@ function paint(v: unknown, r: Reader): Paint | undefined {
   if (!isObj(v)) return undefined
   if (v.type === 'color') return isColor(v.color) ? ({ ...kept(v, 'colorPaint', r), type: 'color', color: v.color } as Paint) : undefined
   if (v.type === 'style') return typeof v.ref === 'string' && v.ref.length <= MAX_NAME ? ({ ...kept(v, 'stylePaint', r), type: 'style', ref: v.ref } as Paint) : undefined
-  if (v.type !== 'linear' && v.type !== 'radial') return undefined
+  if (v.type !== 'linear' && v.type !== 'radial') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
   const raw = Array.isArray(v.stops) ? v.stops : []
   const stops: Obj[] = []
   for (const s of raw) {
@@ -1167,6 +1177,26 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     else out.angle = clamp(a, -MAX_COORD, MAX_COORD)
   }
   return out as unknown as Paint
+}
+
+/**
+ * A paint of a type a newer release wrote: drawn as a color (its first well-formed stop's, else its own `color`, else
+ * black), with the object as written kept in `unknown` for saving. Kept within the bounds unknown fields have; past
+ * them it's dropped like any paint that can't be read.
+ */
+function newerPaint(v: Obj, r: Reader): Paint | undefined {
+  if (!r.keepUnknown(v)) return undefined
+  r.noteNewer()
+  let color = isColor(v.color) ? v.color : '#000000'
+  if (Array.isArray(v.stops)) {
+    for (const s of v.stops) {
+      if (isObj(s) && isColor(s.color) && typeof s.offset === 'number' && Number.isFinite(s.offset)) {
+        color = s.color
+        break
+      }
+    }
+  }
+  return { type: 'color', color, unknown: v }
 }
 
 /** An optional paint field: null stays null (no paint), anything that isn't a paint is dropped. */
@@ -1676,6 +1706,14 @@ function readBrushStroke(out: Obj, r: Reader): void {
   delete out.pressure
 }
 
+const BRUSH_KINDS: readonly string[] = ['taper', 'calligraphic', 'art', 'pattern', 'bristle', 'soft-edge']
+
+/** A brush with a valid id and name whose kind is one this release doesn't know: kept as written, drawn as a plain stroke. */
+function newerBrush(raw: unknown): raw is Obj & { id: string } {
+  return isObj(raw) && isBrushId(raw.id) && typeof raw.name === 'string' && !!raw.name.trim() && raw.name.length <= 1000 &&
+    typeof raw.kind === 'string' && !!raw.kind && !BRUSH_KINDS.includes(raw.kind)
+}
+
 function readBrushes(design: Obj, r: Reader): void {
   if (design.brushes === undefined) return
   if (!Array.isArray(design.brushes)) {
@@ -1688,6 +1726,20 @@ function readBrushes(design: Obj, r: Reader): void {
   const brushes: Obj[] = []
   for (const raw of design.brushes.slice(0, MAX_BRUSHES)) {
     const brush = checkBrush(raw)
+    if (typeof brush === 'string' && newerBrush(raw)) {
+      const id = raw.id as string
+      if (seen.has(id)) {
+        r.note('a duplicate brush id (the first definition was kept)')
+        continue
+      }
+      if (!r.keepUnknown(raw)) continue
+      seen.add(id)
+      r.noteNewer()
+      const out: Obj = { ...raw, unknownKind: true }
+      delete out.__proto__
+      brushes.push(out)
+      continue
+    }
     if (typeof brush === 'string') {
       r.note(brush + ' The brush was dropped.')
       continue
@@ -1698,6 +1750,7 @@ function readBrushes(design: Obj, r: Reader): void {
     }
     seen.add(brush.id)
     const out = kept(raw, 'brush', r)
+    delete out.unknownKind // only reading sets it
     for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt']] as const) {
       if (brush[key]) out[key] = kept(raw[key], kind, r)
     }

@@ -676,7 +676,9 @@ function extentOf(ctx: Ctx, l: Layer, overrideText: string | undefined, pts: Poi
 function brushInk(ctx: Ctx, l: Layer): BrushInk | undefined {
   if (l.type !== 'path' || !l.brush) return undefined
   if (ctx.lastBrush?.layer === l) return ctx.lastBrush.ink
-  const def = ctx.design.brushes?.find(b => b.id === l.brush)
+  const found = ctx.design.brushes?.find(b => b.id === l.brush)
+  // a brush from a newer release draws as an ordinary stroke, as a missing one does
+  const def = found?.unknownKind ? undefined : found
   const texture = brushTexture(def?.kind)
   const pressure = def?.pressure ? l.pressure : undefined
   let ink: BrushInk | undefined

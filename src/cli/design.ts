@@ -643,8 +643,10 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     if (o.pattern && (typeof o.add !== 'string' || !/\.svg$/i.test(o.add))) throw new Error('--pattern goes with --add <file.svg>.')
     if ((o.name !== undefined) !== (o.rename !== undefined)) throw new Error('--rename needs --name <name>.')
     if (o.list) {
-      const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: { id: string; name: string; kind: string; builtIn: boolean }[] }
-      ctx.out(r, () => ['Brushes:', ...r.brushes.map(b => `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
+      const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: boolean }[] }
+      ctx.out(r, () => ['Brushes:', ...r.brushes.map(b => b.unknownKind
+        ? `  ${b.id}  ${b.name}  needs a newer gauzzaDocs`
+        : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
     } else if (typeof o.add === 'string') {
       const { brushes, notes } = await parseBrushFile(o.add, readBrushFile(o.add), { pattern: o.pattern === true })
       if (!brushes.length) throw new Error(notes.join('\n') || 'The file has no brushes.')

@@ -835,7 +835,7 @@ function addOp(d: Draft, op: AgentOp): unknown {
   layer!.name = nextName(board, name)
   // a polygon or star's data is made at the size it ends up, whether or not the props name a shape
   writeProps(d, board, layer!, shaped && props.shape === undefined ? { ...props, shape: {} } : props)
-  if (sampledPressure && layer!.type === 'path' && !layer.pressure && d.design.brushes?.find(b => b.id === layer.brush)?.pressure) {
+  if (sampledPressure && layer!.type === 'path' && !layer.pressure && d.design.brushes?.find(b => b.id === layer.brush && !b.unknownKind)?.pressure) {
     layer.pressure = sampledPressure
   }
   // into its group, which grows to hold it (without measuring what was already there), found by the board's index
@@ -1806,11 +1806,13 @@ function svgOp(d: Draft, op: AgentOp): unknown {
 function brushOp(d: Draft, op: AgentOp): unknown {
   const saved = d.design.brushes ?? []
   if (op.action === 'list') {
-    const brushes = new Map(BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }]))
+    const brushes = new Map<string, { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true }>(
+      BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }])
+    )
     for (const def of saved) {
       const { id, name, kind } = def
       const stock = BUILTIN_BRUSHES.find(b => b.id === id)
-      brushes.set(id, { id, name, kind, builtIn: !!stock && sameBrush(stock, def) })
+      brushes.set(id, def.unknownKind ? { id, name, kind, builtIn: false, unknownKind: true } : { id, name, kind, builtIn: !!stock && sameBrush(stock, def) })
     }
     return { brushes: [...brushes.values()] }
   }
@@ -1830,6 +1832,7 @@ function brushOp(d: Draft, op: AgentOp): unknown {
     throw new OpError(`No brush "${id}".`)
   }
   if (op.action === 'rename') {
+    if (brush.unknownKind) throw new OpError(`Brush "${id}" needs a newer gauzzaDocs.`)
     const stock = BUILTIN_BRUSHES.find(b => b.id === id)
     if (stock && sameBrush(stock, brush)) throw new OpError('Built-in brushes keep their names.')
     const def = checkBrush({ ...brush, name: op.name })

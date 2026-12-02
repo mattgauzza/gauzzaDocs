@@ -15,7 +15,8 @@ export function brushChoices(design: Design, library: BrushDef[]): BrushChoice[]
   }
   for (const def of design.brushes ?? []) {
     choices.delete(def.id)
-    choices.set(def.id, { def, source: 'design' })
+    // a brush from a newer release can't be picked here: it draws as a plain stroke
+    if (!def.unknownKind) choices.set(def.id, { def, source: 'design' })
   }
   return [...choices.values()]
 }
