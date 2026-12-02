@@ -177,7 +177,7 @@ function drawn(ls: Layer[], brushes?: BrushDef[], mode: 'export' | 'raster' = 'e
 }
 /** The colors of the pieces drawn for a layer, in order. */
 const useColors = (svg: string, id: string): string[] =>
-  [...svg.matchAll(new RegExp(`<use href="#ai-${id}-1" color="(#[0-9a-f]{6})"`, 'g'))].map(m => m[1])
+  [...svg.matchAll(new RegExp(`<use xlink:href="#ai-${id}-1" color="(#[0-9a-f]{6})"`, 'g'))].map(m => m[1])
 const inkOf = (svg: string, id: string): string => new RegExp(`<g id="ai-${id}-1">(.*?)</g>`).exec(svg)?.[1] ?? ''
 const pointsOf = (d: string): string[] => [...d.matchAll(/[ML](-?[\d.]+ -?[\d.]+)/g)].map(m => m[1])
 
@@ -302,4 +302,54 @@ test('designs without along paint render byte-identical', () => {
   const out = drawn(ls, [taper]) + drawn(ls, [taper], 'raster')
   assert.equal(createHash('sha256').update(out).digest('hex'), BEFORE_ALONG)
   assert.doesNotMatch(out, /<use|currentColor/)
+})
+
+// ---------- fix round 1 ----------
+
+test('a zero-length or very short along stroke is its first color', () => {
+  const redBlue = along([{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }])
+  const ls = [
+    pathLayer('one', 'M5 5', { stroke: redBlue, cap: 'round' }),
+    pathLayer('same', 'M5 5L5 5', { stroke: redBlue, cap: 'round' }),
+    shape('line', 'flat', { width: 0, height: 0, stroke: redBlue, cap: 'round' }),
+    pathLayer('short', 'M0 0H3', { stroke: redBlue })
+  ]
+  const svg = drawn(ls)
+  for (const l of ls) assert.deepEqual(useColors(svg, l.id), ['#ff0000'], l.id)
+  assert.doesNotMatch(svg, /#800080/)
+  assert.equal(alongPieces(redBlue.stops, 0)[0].color, '#ff0000')
+  assert.equal(alongPieces(redBlue.stops, 3)[0].color, '#ff0000')
+})
+
+test('a soft-edge along stroke reaches past the texture filter region, so no ink is clipped', () => {
+  const soft: BrushDef = { id: 'soft', name: 'Soft', kind: 'soft-edge' }
+  const bristle: BrushDef = { id: 'bristle', name: 'Bristle', kind: 'bristle' }
+  for (const def of [soft, bristle]) {
+    const svg = drawn([pathLayer('t', 'M0 0H200', { brush: def.id, strokeWidth: 30 })], [def])
+    const f = /<filter id="bt-t-1" filterUnits="userSpaceOnUse" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)"/.exec(svg)
+    assert.ok(f, def.kind)
+    // the filter region is in the path's own space; the slabs are in the layer's, where the path sits at (10, 20)
+    const [fx, fy, fw, fh] = f!.slice(1).map(Number)
+    const region = { x0: fx + 10, y0: fy + 20, x1: fx + fw + 10, y1: fy + fh + 20 }
+    const slabs = [...svg.matchAll(/<clipPath id="ac-t-\d+"><path d="([^"]+)"\/>/g)].map(m => m[1])
+    assert.ok(slabs.length > 10)
+    const pts = slabs.flatMap(pointsOf).map(p => p.split(' ').map(Number))
+    const xs = pts.map(p => p[0])
+    const ys = pts.map(p => p[1])
+    assert.ok(Math.min(...xs) <= region.x0 + 1e-6 && Math.max(...xs) >= region.x1 - 1e-6, `${def.kind} x`)
+    assert.ok(Math.min(...ys) <= region.y0 + 1e-6 && Math.max(...ys) >= region.y1 - 1e-6, `${def.kind} y`)
+    // and each piece reaches as far across the stroke as the texture does: half the width plus the texture's margin
+    const first = pointsOf(slabs[0]).map(p => p.split(' ').map(Number))
+    const across = Math.max(...first.map(p => Math.abs(p[1] - 20)))
+    const margin = def.kind === 'soft-edge' ? 3 * 30 * 0.13 : Math.min(7, 30 * 0.14) / 2
+    assert.ok(across >= 15 + margin - 1e-6, `${def.kind} across ${across}`)
+  }
+})
+
+test('an exported along stroke places its ink with xlink:href', () => {
+  const counts: DrawCounts = { svg: 0, fragmentElements: 0, paints: 0 }
+  const svg = drawn([pathLayer('x', 'M0 0H200')], undefined, 'export', counts)
+  const clean = cleanSvg(svg, exportLimits(svg, counts)).svg
+  assert.match(clean, /<use xlink:href="#ai-x-1" color="#[0-9a-f]{6}" clip-path="url\(#ac-x-1\)"\/>/)
+  assert.doesNotMatch(clean, /<use href=/)
 })

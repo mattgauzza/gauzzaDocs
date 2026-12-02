@@ -112,9 +112,9 @@ test('along strokes stay vector in the PDF plan', async () => {
   assert.deepEqual(plan.raster, [])
   const html = designPdfHtml(d, ids(d), { fonts, assets: {}, plan, images: new Map() })
   assert.doesNotMatch(html, /<image/)
-  assert.match(html, /<use href="#[^"]*ai-p-1" color="#[0-9a-f]{6}" clip-path="url\(#[^"]*ac-p-1\)"\/>/)
-  assert.match(html, /<use href="#[^"]*ai-b-1"/)
-  assert.match(html, /<use href="#[^"]*ai-r-1"/)
+  assert.match(html, /<use xlink:href="#[^"]*ai-p-1" color="#[0-9a-f]{6}" clip-path="url\(#[^"]*ac-p-1\)"\/>/)
+  assert.match(html, /<use xlink:href="#[^"]*ai-b-1"/)
+  assert.match(html, /<use xlink:href="#[^"]*ai-r-1"/)
 })
 
 test('a brushed stroke stays a filled vector path in the PDF page HTML', async () => {

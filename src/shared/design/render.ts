@@ -1,7 +1,7 @@
 import { alongBrushReach, alongCenterline, alongColor, alongLength, alongPieces, alongSlab, isAlongTarget } from './along'
 import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
-import { brushTexture, brushTextureFilter, textureExtent, type BrushTexture } from './brushTexture'
+import { brushTexture, brushTextureFilter, textureExtent, textureMargin, type BrushTexture } from './brushTexture'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, intersectBoxes, layerIndex, midpoint, transformedBounds, union } from './geometry'
@@ -1439,6 +1439,9 @@ function alongEl(
     reach = brush.uniformWidth !== undefined
       ? brush.uniformWidth / 2
       : alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+    // a texture draws past the ink (a soft edge's fade, bristles' rough edge): every piece keeps all of it, out to
+    // where the texture's filter region ends
+    if (brush.texture) reach += textureMargin(brush.texture, w)
   } else if (align) {
     const clip = borderClip(ctx, l, key, align, pb)
     clips = 1
@@ -1518,7 +1521,8 @@ function alongPlaced(
     }
     ctx.paintings += clips
     ctx.useElements += inkElements
-    out += `<use href="#${id}"${attrs}/>`
+    // xlink:href, as the renderer's other references, so SVG 1.1 importers (Illustrator) follow it
+    out += `<use xlink:href="#${id}"${attrs}/>`
   })
   // (the ink's own clip counted itself once when it was made)
   if (out) ctx.paintings -= clips

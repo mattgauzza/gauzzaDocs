@@ -75,12 +75,13 @@ export const alongColor = (stops: unknown, t: number): string => colorAt(stopsOf
 
 /**
  * The pieces an along stroke `length` px long is drawn in: about 4 px each, at least 1 and at most 64, broken at every
- * stop's offset, each in the stops' color at its middle.
+ * stop's offset, each in the stops' color at its middle. A stroke drawn in one piece (a dot, or one too short to split)
+ * is in its first color.
  */
 export function alongPieces(stops: { offset: number; color: string }[], length: number): { from: number; to: number; color: string }[] {
   const list = stopsOf(stops)
   const total = Number.isFinite(length) && length > 0 ? length : 0
-  if (!total) return [{ from: 0, to: 0, color: colorAt(list, 0.5) }]
+  if (!total) return [{ from: 0, to: 0, color: colorAt(list, 0) }]
   let marks = [...new Set(list.map(s => s.at).filter(at => at > 0 && at < 1))]
   // (more stops than pieces: only some of them can be boundaries, spread over the whole list)
   if (marks.length > MAX_ALONG_PIECES - 1) {
@@ -95,6 +96,7 @@ export function alongPieces(stops: { offset: number; color: string }[], length: 
   for (let i = 1; i < cuts.length; i++) {
     pieces.push({ from: cuts[i - 1] * total, to: i === cuts.length - 1 ? total : cuts[i] * total, color: colorAt(list, (cuts[i - 1] + cuts[i]) / 2) })
   }
+  if (pieces.length === 1) pieces[0].color = colorAt(list, 0)
   return pieces
 }
 
