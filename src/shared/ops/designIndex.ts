@@ -18,7 +18,51 @@ export const boundsOf = (l: Layer): Box => {
   measured.boundsOf++
   return transformedBounds(boxOf(l), l)
 }
-export const boundsOfLayers = (ls: Layer[]): Box => ls.map(boundsOf).reduce((a, b) => union(a, b))
+/**
+ * The layers' boundsOf folded together with union, first to last: the very same arithmetic (so the same box to the
+ * bit), done on numbers instead of boxes and corner lists, since fitting a group measures every layer it holds.
+ */
+export function boundsOfLayers(ls: Layer[]): Box {
+  if (!ls.length) throw new TypeError('Reduce of empty array with no initial value')
+  let x = 0, y = 0, w = 0, h = 0
+  for (let i = 0; i < ls.length; i++) {
+    const l = ls[i]
+    measured.boundsOf++
+    // boxOf(l), and transformedBounds of it: its corners turned and scaled about its center, as an upright box
+    let bx = fin(l.x, 0), by = fin(l.y, 0), bw = fin(l.width, 0), bh = fin(l.height, 0)
+    if (bw < 0) [bx, bw] = [bx + bw, -bw]
+    if (bh < 0) [by, bh] = [by + bh, -bh]
+    const cx = bx + bw / 2
+    const cy = by + bh / 2
+    const sx = fin(l.scaleX, 1)
+    const sy = fin(l.scaleY, 1)
+    const r = (fin(l.rotation, 0) * Math.PI) / 180
+    const cos = Math.cos(r)
+    const sin = Math.sin(r)
+    const x0 = (bx - cx) * sx, x1 = (bx + bw - cx) * sx
+    const y0 = (by - cy) * sy, y1 = (by + bh - cy) * sy
+    // the corners in transformedBounds' order: (x0, y0), (x1, y0), (x0, y1), (x1, y1)
+    const p0 = cx + x0 * cos - y0 * sin, q0 = cy + x0 * sin + y0 * cos
+    const p1 = cx + x1 * cos - y0 * sin, q1 = cy + x1 * sin + y0 * cos
+    const p2 = cx + x0 * cos - y1 * sin, q2 = cy + x0 * sin + y1 * cos
+    const p3 = cx + x1 * cos - y1 * sin, q3 = cy + x1 * sin + y1 * cos
+    const lx = Math.min(p0, p1, p2, p3)
+    const ly = Math.min(q0, q1, q2, q3)
+    const lw = Math.max(p0, p1, p2, p3) - lx
+    const lh = Math.max(q0, q1, q2, q3) - ly
+    if (i === 0) {
+      x = lx, y = ly, w = lw, h = lh
+      continue
+    }
+    // union: the bounds of both boxes' corners
+    const ax = x, ay = y, ar = x + w, ab = y + h, br = lx + lw, bb = ly + lh
+    x = Math.min(ax, ar, lx, br)
+    y = Math.min(ay, ab, ly, bb)
+    w = Math.max(ax, ar, lx, br) - x
+    h = Math.max(ay, ab, ly, bb) - y
+  }
+  return { x, y, w, h }
+}
 
 interface Entry {
   id: unknown

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { test } from 'node:test'
 import { layoutDiagram } from '../src/core/design/layout'
 import { type FontSource, fontsFor } from '../src/shared/design/fonts'
+import { boxOf, transformedBounds, union } from '../src/shared/design/geometry'
 import { newDesign } from '../src/shared/design/model'
 import type { Design, DesignFile, FontRef, Layer, TextLayer } from '../src/shared/design/types'
 import { zipWalks } from '../src/shared/design/validate'
@@ -322,4 +323,75 @@ test("past the zip limits' quick check, an edit is measured by what it changed, 
   large = await apply(large, { op: 'set', layer: 'Long', props: { x: 5 } })
   assert.equal(zipWalks.count, 0)
   await assert.rejects(applyDesignOp(large, { op: 'duplicate', layer: 'Long' }), { message: UNCOMPRESSED })
+})
+
+/** The median time of `runs` 20-op set/move batches on the children of one group of `n`, after two warm-up batches. */
+async function medianGroupShuffle(n: number, runs = 11): Promise<{ ms: number; file: DesignFile }> {
+  let file = strokes(n)
+  for (let w = 0; w < 4; w++) file = await apply(file, shuffle(w, n))
+  const times: number[] = []
+  for (let r = 0; r < runs; r++) {
+    const op = shuffle(4 + r, n)
+    const t = performance.now()
+    file = await apply(file, op)
+    times.push(performance.now() - t)
+  }
+  return { ms: times.sort((a, b) => a - b)[Math.floor(runs / 2)], file }
+}
+
+test('a 20-op batch of sets and moves on the children of a 10,000-child group refits it once, and exactly', async t => {
+  await medianGroupShuffle(100) // warm up the JIT
+  const small = await medianGroupShuffle(100)
+  const large = await medianGroupShuffle(10_000)
+  t.diagnostic(`median 20-op set/move batch in one group: ${small.ms.toFixed(2)} ms of 100 children, ${large.ms.toFixed(2)} ms of 10,000`)
+  assert.ok(large.ms <= 3 * Math.max(small.ms, 2), `10,000 children: ${large.ms.toFixed(2)} ms; 100 children: ${small.ms.toFixed(2)} ms`)
+  for (const { file } of [small, large]) {
+    // the moves take strokes out of the group, to the top of the artboard
+    const g = file.design.artboards[0].layers.find(l => l.id === 'G') as GroupLayer
+    const b = boundsOfLayers(g.children)
+    assert.deepEqual(box(g), { x: b.x, y: b.y, w: b.w, h: b.h })
+  }
+  // one batch measures the group's children about once, not once per op
+  measured.boundsOf = 0
+  await apply(large.file, shuffle(9, 10_000))
+  assert.ok(measured.boundsOf <= 2 * 10_000, `a 20-op batch measured ${measured.boundsOf} layers`)
+})
+
+test('a batch that sets a child and then deletes the last child leaves the group box as one op at a time would', async () => {
+  const design = newDesign('instagram')
+  design.artboards[0].layers = [{ ...at, id: 'G', name: 'Strokes', type: 'group', x: 0, y: 0, width: 1, height: 1, children: [stroke(1)] }]
+  const ops: AgentOp[] = [{ op: 'set', layer: 's1', props: { x: 300, y: 200 } }, { op: 'delete', layer: 's1' }]
+  let one: DesignFile = { design, assets: {} }
+  for (const o of ops) one = await apply(one, o)
+  const all = await apply({ design, assets: {} }, { op: 'apply', ops })
+  assert.deepEqual(box(group(all)), box(group(one)))
+  // and a set on the group after a set on its child moves it from its fitted box
+  const nested = await apply({ design: strokes(5).design, assets: {} }, { op: 'apply', ops: [
+    { op: 'set', layer: 's0', props: { x: 400 } }, { op: 'set', layer: 'Strokes', props: { x: 0 } }
+  ] })
+  let step: DesignFile = strokes(5)
+  step = await apply(step, { op: 'set', layer: 's0', props: { x: 400 } })
+  step = await apply(step, { op: 'set', layer: 'Strokes', props: { x: 0 } })
+  assert.deepEqual(group(nested).children.map(box), group(step).children.map(box))
+  assert.deepEqual(box(group(nested)), box(group(step)))
+})
+
+test("boundsOfLayers is the union fold of every layer's turned and scaled box, to the bit", () => {
+  let seed = 7
+  const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32)
+  const pick = <T>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)]
+  const odd = [0, -0, 0.1, 1e-9, -3.3, 1e15, NaN, Infinity, 1 / 3]
+  const ls: Layer[] = Array.from({ length: 2000 }, (_, i) => ({
+    ...stroke(i),
+    x: rnd() < 0.1 ? pick(odd) : rnd() * 2000 - 1000, y: rnd() < 0.1 ? pick(odd) : rnd() * 2000 - 1000,
+    width: rnd() < 0.1 ? pick(odd) : rnd() * 300 - 50, height: rnd() < 0.1 ? pick(odd) : rnd() * 300 - 50,
+    rotation: rnd() < 0.5 ? 0 : rnd() < 0.1 ? pick(odd) : rnd() * 720 - 360,
+    scaleX: rnd() < 0.5 ? 1 : rnd() * 4 - 2, scaleY: rnd() < 0.5 ? 1 : pick([1, 0.5, -1, 3.7, NaN])
+  }))
+  const fold = (xs: Layer[]) => xs.map(l => transformedBounds(boxOf(l), l)).reduce((a, b) => union(a, b))
+  for (const n of [1, 2, 3, 17, 2000]) {
+    const want = fold(ls.slice(0, n))
+    const got = boundsOfLayers(ls.slice(0, n))
+    for (const k of ['x', 'y', 'w', 'h'] as const) assert.ok(Object.is(got[k], want[k]), `${n} layers, ${k}: ${got[k]} vs ${want[k]}`)
+  }
 })

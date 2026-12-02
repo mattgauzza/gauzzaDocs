@@ -223,6 +223,29 @@ export interface Draft extends DesignDoc {
   changes: Change[]
   /** the design the op started from, as it was (not a draft) */
   origin?: Design
+  /**
+   * In a batch: the layers whose groups set, delete and move left to fit again, by artboard. They're fitted once (refit
+   * of them all) before any other op runs, before an op that reads a group's box, and at the batch's end (refitDue).
+   */
+  refits?: Map<Artboard, Set<string>>
+}
+
+/**
+ * Fits the groups holding `ids` again (refit): at once outside a batch, else once for the whole batch. A board with
+ * diagrams fits at once, since pinning a moved node reads the boxes around it.
+ */
+function refitSoon(d: Draft, board: Artboard, ids: Iterable<string>): void {
+  if (!d.refits || board.diagrams?.length) return refit(board, new Set(ids))
+  let due = d.refits.get(board)
+  if (!due) d.refits.set(board, (due = new Set()))
+  for (const id of ids) due.add(id)
+}
+
+/** Fits the groups a batch left to fit, now (each once, innermost first, as refit does). */
+function refitDue(d: Draft): void {
+  if (!d.refits?.size) return
+  for (const [board, ids] of d.refits) refit(board, ids)
+  d.refits.clear()
 }
 /** One thing an op did: a verb and the layers it did it to ("set" with what: "fill"), or a whole phrase. */
 export interface Change { verb: string; names: string[]; what?: string }
@@ -852,6 +875,8 @@ function setOp(d: Draft, op: AgentOp): unknown {
   let what: string[] = []
   const notes: string[] = []
   for (const { board, layer } of found) {
+    // a group's own x and y move what it holds from its box, which must be fitted first
+    if (layer.type === 'group') refitDue(d)
     if (op.part !== undefined) what = setPart(d, layer, op)
     else {
       const props = propsOf(op, layer.type)
@@ -861,7 +886,7 @@ function setOp(d: Draft, op: AgentOp): unknown {
         throw new OpError('set with layerIds takes opacity, blend, visible or locked')
       }
       what = writeProps(d, board, layer, props, notes)
-      if (!bulk) refit(board, new Set([layer.id]))
+      if (!bulk) refitSoon(d, board, [layer.id])
       // a diagram node placed by hand stays there, and its links re-route to it
       if (GEOMETRY.some(k => k in props)) pinMoved(board, layer)
     }
@@ -871,7 +896,7 @@ function setOp(d: Draft, op: AgentOp): unknown {
   if (what.length === 1 && what[0] === 'onPath') d.changes.push({ verb: "changed the text's path on", names })
   else d.changes.push({ verb: 'set', names, what: what.length > 3 ? `${what.length} properties` : list(what.map(words)) })
   const ids = found.map(f => f.layer.id)
-  if (bulk) refit(found[0].board, new Set(ids))
+  if (bulk) refitSoon(d, found[0].board, ids)
   return notes.length ? { ids, note: [...new Set(notes)].join(' ') } : { ids }
 }
 
@@ -904,12 +929,14 @@ function deleteOp(d: Draft, op: AgentOp): unknown {
   const ids: string[] = []
   for (const { board, layer } of found) {
     const at = locate(board, layer.id)
+    // a group left empty keeps the box it had, so it's fitted to what it held first
+    if (at.list.length === 1) refitDue(d)
     at.list.splice(at.index, 1)
     const gone = new Set<string>()
     walk([layer], l => gone.add(l.id))
     dropDangling(board, gone)
     ids.push(...gone)
-    if (at.parent) refit(board, new Set([at.parent.id]))
+    if (at.parent) refitSoon(d, board, [at.parent.id])
   }
   d.changes.push({ verb: 'deleted', names: found.map(f => f.layer.name) })
   return { ids }
@@ -961,14 +988,17 @@ function moveOp(d: Draft, op: AgentOp): unknown {
     }
     if (!to || typeof to !== 'object' || Array.isArray(to)) throw new OpError('to must be front, back, forward, backward or { parent, index }')
     const dest = to as Record<string, unknown>
-    if (dest.parent !== undefined && dest.parent !== null && dest.parent !== '') {
+    const into = dest.parent !== undefined && dest.parent !== null && dest.parent !== ''
+    if (into) {
       const p = layerOn(board, dest.parent)
       if (p.type !== 'group') throw new OpError(`"${p.name}" isn't a group`)
       if (contains(layer, p.id)) throw new OpError("A group can't go inside itself")
     }
+    // a group it goes into grows from its fitted box, and a group left empty keeps the box it had
+    if (into || layer.type === 'group' || at.list.length === 1) refitDue(d)
     at.list.splice(at.index, 1)
     insert(board, layer, dest.parent, dest.index)
-    refit(board, new Set([layer.id, ...(at.parent ? [at.parent.id] : [])]))
+    refitSoon(d, board, [layer.id, ...(at.parent ? [at.parent.id] : [])])
     pinMoved(board, layer)
   }
   d.changes.push({ verb: 'moved', names: found.map(f => f.layer.name) })
@@ -2119,29 +2149,39 @@ async function applyOp(d: Draft, op: AgentOp): Promise<unknown> {
   let minted = d.taken.size
   const copies = op.ops.some(o => !!o && typeof o === 'object' && (o as AgentOp).op === 'duplicate')
   const before = copies ? limitsOf(d.design) : undefined
-  for (let i = 0; i < op.ops.length; i++) {
-    const sub = op.ops[i] as AgentOp
-    try {
-      if (!sub || typeof sub !== 'object' || Array.isArray(sub) || typeof sub.op !== 'string') throw new OpError('each op needs an op name')
-      if (sub.op === 'apply') throw new OpError("apply can't hold another apply")
-      // the batch's artboard is each op's default
-      const made = freshInOf(d.design)
-      results.push(await runOp(d, op.artboard !== undefined && sub.artboard === undefined ? { ...sub, artboard: op.artboard } : sub))
-      // the index follows what writes do through the draft; an op other than add that put layers it made into the design
-      // may have gone on writing to them directly, out of its sight
-      if (sub.op !== 'add' && freshInOf(d.design) !== made) forgetIndexes()
-      if (known + d.taken.size - minted > MAX_LAYERS) {
-        known = layerCount(d.design)
-        minted = d.taken.size
-        if (known > MAX_LAYERS && known > start) throw new OpError(`That would leave a design that can't be opened: ${LIMIT.layers}.`)
+  // set, delete and move leave their groups to be fitted once for the batch (refitSoon)
+  d.refits = new Map()
+  try {
+    for (let i = 0; i < op.ops.length; i++) {
+      const sub = op.ops[i] as AgentOp
+      try {
+        if (!sub || typeof sub !== 'object' || Array.isArray(sub) || typeof sub.op !== 'string') throw new OpError('each op needs an op name')
+        if (sub.op === 'apply') throw new OpError("apply can't hold another apply")
+        // only set, delete and move run with groups left to fit
+        if (sub.op !== 'set' && sub.op !== 'delete' && sub.op !== 'move') refitDue(d)
+        // the batch's artboard is each op's default
+        const made = freshInOf(d.design)
+        results.push(await runOp(d, op.artboard !== undefined && sub.artboard === undefined ? { ...sub, artboard: op.artboard } : sub))
+        // the index follows what writes do through the draft; an op other than add that put layers it made into the design
+        // may have gone on writing to them directly, out of its sight
+        if (sub.op !== 'add' && freshInOf(d.design) !== made) forgetIndexes()
+        if (known + d.taken.size - minted > MAX_LAYERS) {
+          known = layerCount(d.design)
+          minted = d.taken.size
+          if (known > MAX_LAYERS && known > start) throw new OpError(`That would leave a design that can't be opened: ${LIMIT.layers}.`)
+        }
+        if (before && sub.op === 'duplicate') {
+          const past = pastLimit(d.design, before)
+          if (past) throw new OpError(refusal(past))
+        }
+      } catch (e) {
+        throw new OpError(`op ${i + 1}: ${(e as Error).message}`)
       }
-      if (before && sub.op === 'duplicate') {
-        const past = pastLimit(d.design, before)
-        if (past) throw new OpError(refusal(past))
-      }
-    } catch (e) {
-      throw new OpError(`op ${i + 1}: ${(e as Error).message}`)
     }
+    // fitted before anything reads the design: the batch's result and its limits (a failed batch keeps nothing)
+    refitDue(d)
+  } finally {
+    d.refits = undefined
   }
   return { results }
 }
