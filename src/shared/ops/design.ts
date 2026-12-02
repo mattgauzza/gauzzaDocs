@@ -1,4 +1,4 @@
-import { BUILTIN_BRUSHES, checkBrush, sameBrush, withoutMisplaced } from '../design/brushes'
+import { BUILTIN_BRUSHES, brushLoad, checkBrush, sameBrush, withoutMisplaced } from '../design/brushes'
 import { bristleSettings, type BristleSettings } from '../design/bristleMarks'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
@@ -1818,11 +1818,17 @@ function svgOp(d: Draft, op: AgentOp): unknown {
 function brushOp(d: Draft, op: AgentOp): unknown {
   const saved = d.design.brushes ?? []
   if (op.action === 'list') {
-    type Row = { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true; bristle?: BristleSettings }
-    // a bristle-curve brush lists its settings, the defaults filled in
+    type Row = {
+      id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true; bristle?: BristleSettings
+      load?: { ridges: number; grooves: number }
+    }
+    // a bristle-curve brush lists its settings, the defaults filled in; a loaded brush its load
     const row = (def: BrushDef, builtIn: boolean): Row => {
       const { id, name, kind } = def
-      return kind === 'bristle-curve' ? { id, name, kind, builtIn, bristle: bristleSettings(def) } : { id, name, kind, builtIn }
+      const out: Row = kind === 'bristle-curve' ? { id, name, kind, builtIn, bristle: bristleSettings(def) } : { id, name, kind, builtIn }
+      const load = brushLoad(def)
+      if (load) out.load = { ridges: load.ridges, grooves: load.grooves }
+      return out
     }
     const brushes = new Map<string, Row>(BUILTIN_BRUSHES.map(def => [def.id, row(def, true)]))
     for (const def of saved) {

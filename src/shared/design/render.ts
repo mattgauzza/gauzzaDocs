@@ -2,6 +2,7 @@ import { alongBrushReach, alongCenterline, alongColor, alongLength, alongPieces,
 import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
 import { bristleMarks, type BristleInk } from './bristleMarks'
+import { brushLoad, withoutMisplaced } from './brushes'
 import { brushTexture, brushTextureFilter, textureExtent, textureMargin, type BrushTexture } from './brushTexture'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
@@ -20,7 +21,7 @@ import {
   type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathInk, runSize, shownText,
   textPaths, textRuns, textUnits, type TextUnit
 } from './text'
-import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
+import type { Artboard, BrushDef, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
 
 export { connectorPath } from './geometry'
 export type { BoardParts, LayerPart } from './reuse'
@@ -149,8 +150,17 @@ interface BrushInk {
   texture?: BrushTexture
   /** a bristle-curve stroke's core and marks */
   bristle?: BristleInk
+  /** a loaded brush's ridges and grooves, over the ink above (loadedEls) */
+  load?: LoadInk
   bounds?: Box | null
 }
+/**
+ * A loaded brush's marks over its body: ridges and grooves as compound paths of open polylines (each left out at an
+ * amount of 0), stroked `markWidth` wide, drawn at 0.6 times their amounts.
+ */
+interface LoadInk { ridges?: string; grooves?: string; markWidth: number; ridgeOpacity: number; grooveOpacity: number }
+/** How strongly a loaded brush's ridges and grooves show at an amount of 1. */
+const LOAD_OPACITY = 0.6
 interface Ctx {
   design: Design; board: Artboard; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
@@ -707,16 +717,45 @@ function brushInk(ctx: Ctx, l: Layer, prefix: string, drawn?: string): BrushInk 
     ink = l.stroke && width > 0 ? { texture, uniformWidth: width } : { outline: '' }
   } else if (def?.kind === 'bristle-curve') {
     const width = fin(l.strokeWidth, 1)
-    const marks = l.stroke && width > 0 ? bristleMarks(l.d, def, width, pressure, key) : { marks: [], markWidth: 0 }
+    const load = loadOf(def)
+    const marks = l.stroke && width > 0 ? bristleMarks(l.d, def, width, pressure, key, load ? { tones: true } : undefined) : { marks: [], markWidth: 0 }
     // too many marks to draw: a plain round stroke
     if (!marks) ink = { uniformWidth: width }
-    else ink = marks.core || marks.marks.length ? { bristle: marks } : { outline: '' }
+    else if (!marks.core && !marks.marks.length) ink = { outline: '' }
+    else if (load) {
+      // the body is the whole brush, every mark in the stroke's color; its ridges and grooves go over it
+      const all = marks.marks.map(m => m.d).join('')
+      const body: BristleInk = { ...marks, marks: all ? [{ d: all, tone: 'body' }] : [] }
+      ink = { bristle: body, load: loadInk(marks, load) }
+    } else ink = { bristle: marks }
   } else if (def) {
     const outline = pathBrushOutline(ctx.design, l, undefined, key)
-    if (outline !== undefined) ink = { outline, texture }
+    if (outline !== undefined) {
+      ink = { outline, texture }
+      const load = loadOf(def)
+      if (outline && load) {
+        // marks the outline clips (its own bristle settings only when it's a bristle-curve); past their budget, none
+        const marks = bristleMarks(l.d, withoutMisplaced(def), fin(l.strokeWidth, 1), pressure, key, { core: false, tones: true })
+        if (marks?.marks.length) ink.load = loadInk(marks, load)
+      }
+    }
   }
   ctx.lastBrush = { layer: l, key, ink }
   return ink
+}
+
+/** A brush's load when it draws one: its kind takes it, and it has ridges or grooves to show. */
+function loadOf(def: BrushDef): { ridges: number; grooves: number } | undefined {
+  const load = brushLoad(def)
+  return load && (load.ridges > 0 || load.grooves > 0) ? load : undefined
+}
+
+function loadInk(marks: BristleInk, load: { ridges: number; grooves: number }): LoadInk {
+  const of = (tone: 'ridge' | 'groove', amount: number) => (amount > 0 ? marks.marks.find(m => m.tone === tone)?.d : undefined)
+  return {
+    ridges: of('ridge', load.ridges), grooves: of('groove', load.grooves), markWidth: marks.markWidth,
+    ridgeOpacity: load.ridges * LOAD_OPACITY, grooveOpacity: load.grooves * LOAD_OPACITY
+  }
 }
 
 function brushBounds(brush: BrushInk, l: Extract<Layer, { type: 'path' }>): Box | null {
@@ -1358,6 +1397,16 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
   if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     if (brush.outline === '') return fill
+    if (brush.load) {
+      const s = l.stroke
+      if (s && s.type !== 'linear' && s.type !== 'radial') {
+        // one group in the stroke's color: everything in it is painted currentColor, white or black
+        const c = solid(ctx, s)
+        const ink = loadedEls(ctx, key, brush, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
+        return fill + `<g color="${c.hex}"${c.alpha < 1 ? ` opacity="${n(c.alpha, 3)}"` : ''}>${ink}</g>`
+      }
+      return fill + `<g>${loadedEls(ctx, key, brush, el, paintAttr(ctx, s, 'fill', key, pb), paintAttr(ctx, s, 'stroke', key, pb))}</g>`
+    }
     if (brush.bristle) {
       const s = l.stroke
       if (s && s.type !== 'linear' && s.type !== 'radial') {
@@ -1427,6 +1476,36 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
 }
 
 /**
+ * A loaded brush's ink: its body (its outline, or a bristle-curve's core and marks) painted with `fill` and `stroke`; its
+ * ridges stroked with `stroke` and again in white; its grooves in black. The white and black are at the load's
+ * opacities. When the body is an outline, it's lb-<key>-<n>, and the ridges and grooves are drawn in one group clipped
+ * to it (lc-<key>-<n> in defs, which uses the outline rather than writing it again).
+ */
+function loadedEls(
+  ctx: Ctx, key: string, brush: BrushInk, el: (attrs: string, pathData?: string) => string, fill: string, stroke: string
+): string {
+  const load = brush.load!
+  const attrs = (paint: string) => ` fill="none"${paint} stroke-width="${n(load.markWidth, 3)}" stroke-linecap="round" stroke-linejoin="round"`
+  let marks = ''
+  if (load.ridges) {
+    marks += el(attrs(stroke), load.ridges)
+    marks += el(attrs(` stroke="#ffffff" stroke-opacity="${n(load.ridgeOpacity, 3)}"`), load.ridges)
+  }
+  if (load.grooves) marks += el(attrs(` stroke="#000000" stroke-opacity="${n(load.grooveOpacity, 3)}"`), load.grooves)
+  // a bristle-curve's marks stay inside its width on their own
+  if (brush.bristle) return bristleEls(brush.bristle, el, fill, stroke) + marks
+  const body = nextId(ctx, 'lb', key)
+  const clip = nextId(ctx, 'lc', key)
+  // (the clip's content is in the group's space, as the outline's own element is: it carries the outline's transform)
+  addDef(ctx, `<clipPath id="${clip}"><use xlink:href="#${body}"/></clipPath>`)
+  ctx.paintings++ // painted once, for the one group that uses it
+  return el(` id="${body}"${fill} fill-rule="nonzero"`, brush.outline) + `<g clip-path="url(#${clip})">${marks}</g>`
+}
+
+/** The clip paths in a loaded brush's ink: one when its marks are clipped to its outline (it has one). */
+const loadClips = (brush: BrushInk): number => (brush.bristle ? 0 : 1)
+
+/**
  * A bristle-curve stroke's ink: its core filled with `fill`, then one compound path of marks per tone, stroked with
  * `stroke` at the marks' width with round caps and joins.
  */
@@ -1462,7 +1541,12 @@ function alongEl(
   let copy: ((markers: string) => string) | null = null
   let seated = { start: false, end: false }
   const align = offCenter(l)
-  if (brush?.bristle && l.type === 'path') {
+  if (brush?.load && l.type === 'path') {
+    // body, ridges and grooves in one ink, so each piece tones them from its own color
+    ink = loadedEls(ctx, key, brush, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
+    clips = loadClips(brush)
+    reach = alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+  } else if (brush?.bristle && l.type === 'path') {
     ink = bristleEls(brush.bristle, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
     reach = alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
   } else if (brush && l.type === 'path') {

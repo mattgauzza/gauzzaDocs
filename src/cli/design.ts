@@ -6,7 +6,7 @@ import { type ExportOptions, type ExportResult, exportDesign } from '../core/des
 import { listLibraryEntries, type PackLabel } from '../core/design/brushLibrary'
 import { setProjectKit } from '../core/design/kitStore'
 import { isArrangeDirection } from '../shared/design/arrange'
-import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, brushLoad, parseBrushFile } from '../shared/design/brushes'
 import { bristleSettings, type BristleSettings } from '../shared/design/bristleMarks'
 import { ICONS } from '../shared/design/icons'
 import { kindOf } from '../shared/kinds'
@@ -135,11 +135,14 @@ function diagramText(r: DiagramResult): string {
 type ListedBrush = {
   id: string; name: string; kind: string; builtIn: boolean; unknownKind?: boolean
   source: 'builtin' | 'design' | 'library'; pack?: PackLabel; bristle?: BristleSettings
+  load?: { ridges: number; grooves: number }
 }
 /** A bristle-curve brush's settings for the brush list, after two spaces; nothing for other kinds. */
 const bristleText = (b: ListedBrush): string => b.bristle
   ? `  density ${b.bristle.density}, length ${b.bristle.length}, coverage ${b.bristle.coverage}, edge ${b.bristle.edge}`
   : ''
+/** A loaded brush's load for the brush list, after two spaces; nothing for a brush without one. */
+const loadText = (b: ListedBrush): string => b.load ? `  loaded (ridges ${b.load.ridges}, grooves ${b.load.grooves})` : ''
 
 export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
@@ -662,14 +665,15 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
         if (taken.has(def.id)) continue
         brushes.push({
           id: def.id, name: def.name, kind: def.kind, builtIn: false, source: 'library', ...(pack ? { pack } : {}),
-          ...(def.kind === 'bristle-curve' ? { bristle: bristleSettings(def) } : {})
+          ...(def.kind === 'bristle-curve' ? { bristle: bristleSettings(def) } : {}),
+          ...(brushLoad(def) ? { load: brushLoad(def) } : {})
         })
       }
       ctx.out({ ...r, brushes }, () => ['Brushes:', ...brushes.map(b => b.unknownKind
         ? `  ${b.id}  ${b.name}  needs a newer gauzzaDocs`
         : b.source === 'library'
-          ? `  ${b.id}  ${b.name} (library${b.pack ? `, ${b.pack.name} ${b.pack.version}` : ''})${bristleText(b)}`
-          : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}${bristleText(b)}`)].join('\n'))
+          ? `  ${b.id}  ${b.name} (library${b.pack ? `, ${b.pack.name} ${b.pack.version}` : ''})${bristleText(b)}${loadText(b)}`
+          : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}${bristleText(b)}${loadText(b)}`)].join('\n'))
     } else if (typeof o.add === 'string') {
       const { brushes, notes } = await parseBrushFile(o.add, readBrushFile(o.add), { pattern: o.pattern === true })
       if (!brushes.length) throw new Error(notes.join('\n') || 'The file has no brushes.')

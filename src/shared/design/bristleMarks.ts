@@ -129,11 +129,19 @@ class TooBig extends Error {}
 interface Run { length: number; closed: boolean; x: number[]; y: number[]; nx: number[]; ny: number[]; s: number[]; p: number[] }
 
 /**
+ * How a stroke's marks are made: `core` false leaves the core out (a loaded brush of another kind has its outline as its
+ * body); `tones` picks each mark's tone by seed, half ridges and half grooves (a loaded brush), instead of 'body'.
+ */
+export interface BristleOptions { core?: boolean; tones?: boolean }
+
+/**
  * A bristle-curve stroke along `d`, `size` px wide: its core and its marks. Null when the marks would need more than
  * MAX_MARK_POINTS points; the stroke then draws as a plain round stroke. A stroke with no ink (zero width or zero
  * pressure) has no core and no marks.
  */
-export function bristleMarks(d: string, def: BrushDef, size: number, pressure: number[] | undefined, seedKey: string): BristleInk | null {
+export function bristleMarks(
+  d: string, def: BrushDef, size: number, pressure: number[] | undefined, seedKey: string, options: BristleOptions = {}
+): BristleInk | null {
   if (!(size > 0 && Number.isFinite(size))) return { marks: [], markWidth: 0 }
   const settings = bristleSettings(def)
   const count = markCount(size, settings.density)
@@ -213,7 +221,7 @@ export function bristleMarks(d: string, def: BrushDef, size: number, pressure: n
   try {
     // the core: under the marks, as wide as coverage says (90% of the width at 1), scaled by pressure
     let core: string | undefined
-    if (settings.coverage > 0) {
+    if (settings.coverage > 0 && options.core !== false) {
       const coreHalf = (settings.coverage * CORE * size) / 2
       const parts: string[] = []
       for (const r of runs) {
@@ -247,6 +255,9 @@ export function bristleMarks(d: string, def: BrushDef, size: number, pressure: n
     const gapScale = mix(0.8, 0.4, settings.coverage)
     const written = new Set<string>()
     let out = ''
+    // a loaded brush's tones, from a generator of their own so the marks are where they'd be without them
+    const ridge = options.tones ? ridgeMarks(count, seedKey) : null
+    let grooves = ''
     for (let i = 0; i < count; i++) {
       const spacing = 2 / (count - 1)
       const offset = Math.max(-1, Math.min(1, -1 + i * spacing + (rand() - 0.5) * spacing * 0.5))
@@ -276,20 +287,36 @@ export function bristleMarks(d: string, def: BrushDef, size: number, pressure: n
             // (two runs too short to tell apart once written are one mark)
             if (written.has(line)) continue
             written.add(line)
-            out += line
+            if (ridge && !ridge[i]) grooves += line
+            else out += line
           }
           if (end >= to) break
           s = end + size * (0.15 + 0.5 * rand()) * gapScale
         }
       }
     }
-    const marks: BristleInk['marks'] = out ? [{ d: out, tone: 'body' }] : []
+    const marks: BristleInk['marks'] = []
+    if (out) marks.push({ d: out, tone: ridge ? 'ridge' : 'body' })
+    if (grooves) marks.push({ d: grooves, tone: 'groove' })
     if (!core && !marks.length) return empty
     return core ? { core, marks, markWidth } : { marks, markWidth }
   } catch (error) {
     if (error instanceof TooBig) return null
     throw error
   }
+}
+
+/** Which of `count` marks are ridges, by seed: half of them (the odd one out a groove), the rest grooves. */
+function ridgeMarks(count: number, seedKey: string): boolean[] {
+  const rand = random(seedOf(seedKey + ':load'))
+  const order = Array.from({ length: count }, (_, i) => i)
+  for (let i = count - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1))
+    ;[order[i], order[j]] = [order[j], order[i]]
+  }
+  const ridge = new Array<boolean>(count).fill(false)
+  for (const i of order.slice(0, Math.floor(count / 2))) ridge[i] = true
+  return ridge
 }
 
 /** Points written so far, and steps taken (a run, or a point looked at). */

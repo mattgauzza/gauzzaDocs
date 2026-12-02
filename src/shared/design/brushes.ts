@@ -35,8 +35,17 @@ export const BUILTIN_BRUSHES: BrushDef[] = [
  * misplaced one; a file's reader keeps it as an unknown field instead (a newer release may write it on that kind), and
  * drawing ignores it. A later field of this sort is listed here too.
  */
-export const KIND_FIELDS: Record<'bristle', { kinds: readonly BrushDef['kind'][]; refusal: string }> = {
-  bristle: { kinds: ['bristle-curve'], refusal: 'Bristle settings work only on a bristle-curve brush.' }
+export const KIND_FIELDS: Record<'bristle' | 'load', { kinds: readonly BrushDef['kind'][]; refusal: string }> = {
+  bristle: { kinds: ['bristle-curve'], refusal: 'Bristle settings work only on a bristle-curve brush.' },
+  load: {
+    kinds: ['taper', 'calligraphic', 'art', 'pattern', 'bristle-curve'],
+    refusal: "A loaded brush can't be bristle or soft-edge. Use bristle-curve."
+  }
+}
+
+/** A brush's load when its kind takes one (a file can keep one on another kind, which draws without it). */
+export function brushLoad(def: BrushDef | undefined): BrushDef['load'] {
+  return def?.load && KIND_FIELDS.load.kinds.includes(def.kind) ? def.load : undefined
 }
 
 /** The fields of a brush that its kind doesn't take (KIND_FIELDS). */
@@ -75,7 +84,7 @@ export function brushLabel(value: unknown, index: number): string {
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
   if (!object(v)) return 'A brush must be an object.'
-  const { id, name, kind, taper, nib, art, pressure, bristle } = v
+  const { id, name, kind, taper, nib, art, pressure, bristle, load } = v
   if (id === NO_BRUSH) return 'The brush id "none" is reserved for clearing a brush.'
   if (!isBrushId(id)) return 'A brush needs an id of up to 64 letters, digits, underscores or hyphens.'
   if (typeof name !== 'string' || !name.trim() || name.length > 1000) return 'A brush needs a name of up to 1,000 characters.'
@@ -136,6 +145,14 @@ export function checkBrush(v: unknown): BrushDef | string {
       settings[key] = value
     }
     brush.bristle = settings
+  }
+  if (load !== undefined) {
+    if (!KIND_FIELDS.load.kinds.includes(kind)) return KIND_FIELDS.load.refusal
+    if (!object(load)) return 'A brush load must be an object of ridges and grooves.'
+    for (const key of ['ridges', 'grooves'] as const) {
+      if (!inRange(load[key], 0, 1)) return `Load ${key} must be a number from 0 to 1.`
+    }
+    brush.load = { ridges: load.ridges as number, grooves: load.grooves as number }
   }
   if (pressure !== undefined) {
     if (typeof pressure !== 'boolean') return 'A brush pressure setting must be true or false.'

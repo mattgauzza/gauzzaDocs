@@ -70,6 +70,11 @@ export interface BrushDef {
    */
   bristle?: { density?: number; length?: number; coverage?: number; edge?: number }
   /**
+   * A loaded brush: bristle marks over its body in the stroke's own color, half lighter ridges and half darker grooves.
+   * Each amount runs 0 to 1. Taper, calligraphic, art, pattern and bristle-curve brushes can have it.
+   */
+  load?: { ridges: number; grooves: number }
+  /**
    * A brush of a kind a newer release wrote (`kind` is then that kind, whatever it is), kept as written: drawn as an
    * ordinary stroke, and saved without this flag. Reading sets it.
    */
