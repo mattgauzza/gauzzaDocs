@@ -8,7 +8,8 @@ import { KIT_PREFIX, kitPanel } from '../../../shared/design/kit'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
-import { type Downgrade, designToSvg } from '../../../shared/design/render'
+import { type Downgrade, designToParts, designToSvg } from '../../../shared/design/render'
+import { LayerReuse } from '../../../shared/design/reuse'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { stem } from '../../../shared/kinds'
@@ -1136,13 +1137,15 @@ export default function DesignEditor(props: EditorProps) {
   /**
    * How this editor's canvas draws: ids of its own, and pictures from blob: URLs made once per asset, so a drawing
    * never carries a photo as base64. URLs of assets the design no longer holds are let go after each change (an undo
-   * that brings one back makes it again), and all of them when the editor closes.
+   * that brings one back makes it again), and all of them when the editor closes. Each layer's drawing is kept (reuse)
+   * while it and what it reads are the same objects, so an edit redraws only what it changed; it's let go on close.
    */
   const blobs = useRef(new Map<Uint8Array, string>())
   const draw = useMemo(
     () => ({
       idPrefix: `e${++editors}-`,
       editorReference: true,
+      reuse: new LayerReuse(),
       imageUrl: (bytes: Uint8Array, mime: string): string => {
         let url = blobs.current.get(bytes)
         if (!url) blobs.current.set(bytes, (url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }))))
@@ -1157,12 +1160,15 @@ export default function DesignEditor(props: EditorProps) {
       if (held.has(bytes)) continue
       URL.revokeObjectURL(url)
       blobs.current.delete(bytes)
+      // a kept drawing may name the URL just let go: an undo bringing its layer back must draw it again
+      draw.reuse.clear()
     }
   }, [file])
   useEffect(
     () => () => {
       for (const url of blobs.current.values()) URL.revokeObjectURL(url)
       blobs.current.clear()
+      draw.reuse.clear()
     },
     []
   )
@@ -1177,9 +1183,9 @@ export default function DesignEditor(props: EditorProps) {
           const info = bytes && imageInfo(bytes)
           if (info) besideUrl = draw.imageUrl(bytes, `image/${info.type === 'jpg' ? 'jpeg' : info.type}`)
         }
-        return { a, besideUrl, svg: designToSvg(file.design, a.id, { ...draw, fonts, assets: file.assets, mode: 'raster', downgrades }) }
+        return { a, besideUrl, parts: designToParts(file.design, a.id, { ...draw, fonts, assets: file.assets, mode: 'raster', downgrades }) }
       } catch (e) {
-        return { a, svg: '', error: (e as Error).message }
+        return { a, parts: null, error: (e as Error).message }
       }
     })
     return { boards, downgrades }

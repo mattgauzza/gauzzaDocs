@@ -2,11 +2,12 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSt
 import { createPortal } from 'react-dom'
 import { brushTexture, type BrushTexture } from '../../../shared/design/brushTexture'
 import { BrushTexturePreview } from './BrushTexturePreview'
+import { BoardSvg } from './BoardSvg'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, grow, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
-import { type RenderOptions, designToSvg } from '../../../shared/design/render'
+import { type BoardParts, type RenderOptions, designToParts } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
@@ -36,7 +37,7 @@ import { type PencilSettings, type Tool, PENCIL_SMOOTHING, fitPencilPath, handle
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
 /** An artboard as the renderer drew it. */
-export interface Drawn { a: Artboard; svg: string; besideUrl?: string; error?: string }
+export interface Drawn { a: Artboard; parts: BoardParts | null; besideUrl?: string; error?: string }
 
 export interface CanvasHandle { editPoints(board: string, id: string, file?: DesignFile): void }
 /** A factory resolves against the file in the op queue, including when the op must be retried. */
@@ -47,8 +48,8 @@ interface Props {
   file: DesignFile
   kit?: KitSource | null
   fonts: FontSource
-  /** How this editor draws: its own id prefix and picture URLs (RenderOptions idPrefix and imageUrl). */
-  draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl' | 'editorReference'>
+  /** How this editor draws: its own id prefix, picture URLs and kept layer drawings (RenderOptions idPrefix, imageUrl, reuse). */
+  draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl' | 'editorReference' | 'reuse'>
   boards: Drawn[]
   time: number | null
   zoom: number
@@ -230,9 +231,9 @@ const NO_NODES = "This path can't be edited by its points."
 interface Caret { s: number; e: number; back: boolean }
 
 /**
- * The design editor's canvas: every artboard side by side, each drawn by designToSvg (raster), with the selection,
- * handles and agent flashes drawn over it. Click selects (Shift adds), dragging moves, the eight handles resize (Shift
- * keeps the shape), dragging empty canvas draws a marquee, a double-click enters a group, and Space-drag or the middle
+ * The design editor's canvas: every artboard side by side, each drawn by designToParts (raster) and patched layer by
+ * layer (BoardSvg), with the selection, handles and agent flashes drawn over it. Click selects (Shift adds), dragging
+ * moves, the eight handles resize (Shift keeps the shape), dragging empty canvas draws a marquee, a double-click enters a group, and Space-drag or the middle
  * button pans. A drag shows as a preview and becomes one op when the pointer is released, so it's one undo step.
  */
 export function Canvas(p: Props) {
@@ -304,14 +305,15 @@ export function Canvas(p: Props) {
   const timeBoard = p.time === null ? null : p.sel.board
   const renderedPreviews = useMemo(() => {
     if (!previewBoard && !timeBoard) return null
+    // the editor's kept layer drawings (p.draw.reuse): a drag redraws only the layers it moves
     const render = (id: string, design: Design, time: number | null) => {
       try {
-        return { svg: designToSvg(design, id, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster', seconds: time ?? undefined }) }
+        return { parts: designToParts(design, id, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster', seconds: time ?? undefined }) }
       } catch (e) {
-        return { svg: '', error: (e as Error).message }
+        return { parts: null, error: (e as Error).message }
       }
     }
-    const boards = new Map<string, { svg: string; error?: string }>()
+    const boards = new Map<string, { parts: BoardParts | null; error?: string }>()
     if (previewBoard && shown) boards.set(previewBoard, render(previewBoard, shown.design, timeBoard === previewBoard ? p.time : null))
     if (timeBoard && (timeBoard !== previewBoard || p.timingPreview)) {
       boards.set(timeBoard, render(timeBoard, p.timingPreview ?? p.file.design, p.time))
@@ -1836,7 +1838,7 @@ export function Canvas(p: Props) {
     >
       {p.boards.flatMap(board => {
         const { a } = board
-        const { svg, error } = renderedPreviews?.get(a.id) ?? board
+        const { parts, error } = renderedPreviews?.get(a.id) ?? board
         const w = a.width * z
         const h = a.height * z
         const placed = placedBy.get(a.id)
@@ -1877,15 +1879,10 @@ export function Canvas(p: Props) {
                 return () => void boardEls.current.delete(a.id)
               }}
             >
-              {error ? (
+              {error || !parts ? (
                 <div className="de-board de-board-error">{error}</div>
               ) : (
-                <div
-                  className={`de-board${a.background ? '' : ' clear'}`}
-                  data-artboard={a.id}
-                  // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
-                  dangerouslySetInnerHTML={{ __html: svg }}
-                />
+                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>
                 {grid && (

@@ -33,7 +33,7 @@ import {
   STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
-import { keepUnchanged } from './keepUnchanged'
+import { keepAssets, keepUnchanged } from './keepUnchanged'
 import { OpError, type OpHandler, type OpServices, str } from './types'
 
 /**
@@ -146,6 +146,7 @@ export async function applyDesignOp(
   await keepFonts(draft, file, services)
   // the copy made every layer new; the ones the op left alone go back to their old objects so caches keyed on them hold
   draft.design = keepUnchanged(file.design, draft.design)
+  draft.assets = keepAssets(file.assets, draft.assets)
   // never make a design reading would refuse or repair: past any of its limits, the file couldn't be opened once saved
   // (or wouldn't come back as it was), and that includes the zip's own limits
   const thumbnail = file.thumbnail?.byteLength

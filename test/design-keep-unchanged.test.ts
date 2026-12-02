@@ -38,6 +38,12 @@ test('adding one path keeps every other layer object', async () => {
   assert.equal(r.file!.design.components, file.design.components)
 })
 
+test('an edit that leaves the assets alone keeps the asset map itself', async () => {
+  const file = { ...fileWith3Layers(), assets: { 'assets/a.png': new Uint8Array([1, 2, 3]) } }
+  const r = await applyDesignOp(file, { op: 'add', type: 'path', parent: 'G', props: { name: 'New', points: [[0, 0], [9, 9]], stroke: '#000', fill: 'none' } })
+  assert.equal(r.file!.assets, file.assets)
+})
+
 test('a set on one layer replaces only that layer and its ancestors', async () => {
   const file = fileWith3Layers()
   const r = await applyDesignOp(file, { op: 'set', layer: 'P2', props: { opacity: 0.5 } })

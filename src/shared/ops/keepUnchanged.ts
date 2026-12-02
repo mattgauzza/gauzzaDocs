@@ -69,3 +69,16 @@ function same(a: unknown, b: unknown, skip?: string[]): boolean {
   for (const k in y) if (!skip?.includes(k)) other++
   return count === other
 }
+
+/**
+ * The `before` asset map itself when the op left every asset as it was (same names, same byte arrays): the editor's
+ * drawing cache reads the map's identity, so a fresh copy on every edit would redraw every layer.
+ */
+export function keepAssets<T>(before: Record<string, T>, after: Record<string, T>): Record<string, T> {
+  let count = 0
+  for (const k in after) {
+    if (!Object.prototype.hasOwnProperty.call(before, k) || before[k] !== after[k]) return after
+    count++
+  }
+  return count === Object.keys(before).length ? before : after
+}
