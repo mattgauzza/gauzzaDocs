@@ -1,3 +1,4 @@
+import { alongBrushReach, alongCenterline, alongColor, alongLength, alongPieces, alongSlab, isAlongTarget } from './along'
 import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
 import { brushTexture, brushTextureFilter, textureExtent, type BrushTexture } from './brushTexture'
@@ -96,7 +97,11 @@ export interface RenderOptions {
  * inlined (export mode) and how many elements their fragments come to, and how many times its own markers and clip
  * paths are painted (counted as cleanSvg counts them: once for each use, each holding one element).
  */
-export interface DrawCounts { svg: number; fragmentElements: number; paints: number }
+export interface DrawCounts {
+  svg: number; fragmentElements: number; paints: number
+  /** elements its own <use> elements draw again (an along stroke's pieces), when there are any */
+  uses?: number
+}
 
 /**
  * Most characters one drawing may write, over every part (shapes, text, images, names, instances and svg layers) in
@@ -158,6 +163,8 @@ interface Ctx {
    */
   fragmentElements: number
   paintings: number
+  /** elements the drawing's own <use> elements draw again (along strokes' pieces): DrawCounts.uses */
+  useElements: number
   /** characters written so far, and whether MAX_RENDER_OUTPUT has been reached (after which nothing more is drawn) */
   used: number
   full: boolean
@@ -560,14 +567,17 @@ function gradient(ctx: Ctx, p: Extract<Paint, { type: 'linear' | 'radial' }>, ke
   return id
 }
 
+/** What an along stroke's ink is painted: the color each of its pieces gives it. */
+const CURRENT = 'currentColor'
+
 /**
- * A stroke's attributes: its paint, width (times `times`: an aligned border draws at twice its width), dash, and caps
+ * A stroke's attributes: its paint (or currentColor), width (times `times`: an aligned border draws at twice its width), dash, and caps
  * and joins when they're set and not SVG's defaults (R20). Empty when nothing strokes.
  */
-function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | null | undefined, width = 1, times = 1): string {
+function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | typeof CURRENT | null | undefined, width = 1, times = 1): string {
   const w = fin(l.strokeWidth, width)
   if (!p || w <= 0) return ''
-  let s = paintAttr(ctx, p, 'stroke', key, b) + ` stroke-width="${n(w * times)}"`
+  let s = (p === CURRENT ? ` stroke="${CURRENT}"` : paintAttr(ctx, p, 'stroke', key, b)) + ` stroke-width="${n(w * times)}"`
   if (Array.isArray(l.dash) && l.dash.length) s += ` stroke-dasharray="${l.dash.map(d => n(Math.max(0, fin(d, 0)))).join(' ')}"`
   if (l.cap === 'round' || l.cap === 'square') s += ` stroke-linecap="${l.cap}"`
   if (l.join === 'round' || l.join === 'bevel') s += ` stroke-linejoin="${l.join}"`
@@ -1323,6 +1333,10 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     return ''
   }
   const brush = paint ? brushInk(ctx, l, '', key) : undefined
+  if (paint && l.stroke?.type === 'along' && isAlongTarget(l, 'stroke')) {
+    const along = alongEl(ctx, l, key, el, b, pb, brush)
+    if (along !== null) return along
+  }
   if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     if (brush.outline === '') return fill
@@ -1382,6 +1396,133 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     }
   }
   return ''
+}
+
+/**
+ * A shape whose stroke changes color along its length (an along paint): its fill on its own, then the stroke's ink (a
+ * plain stroke, an aligned border or a brush outline) once in defs as ai-<key>-<n>, painted currentColor, placed once
+ * per piece (alongPieces) in that piece's color, clipped to its slab (alongSlab, ac-<key>-<n>). Arrowheads are drawn by
+ * unpainted copies of the line: one carrying only marker-start, in the color at the start, and one carrying only
+ * marker-end, in the color at the end. Null when the stroke draws nothing, so the shape is drawn as any other.
+ */
+function alongEl(
+  ctx: Ctx, l: Layer, key: string, el: (attrs: string, pathData?: string) => string, b: Box, pb: Box, brush: BrushInk | undefined
+): string | null {
+  const stops = (l.stroke as Extract<Paint, { type: 'along' }>).stops
+  const center = alongCenterline(l)
+  if (center === null) return null
+  const w = fin(l.strokeWidth, 1)
+  const fill = l.type !== 'line' && l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
+  let ink: string
+  /** how far the ink reaches from the centerline */
+  let reach: number
+  /** clip paths inside the ink, which every piece paints again */
+  let clips = 0
+  /** an unpainted copy of the line carrying these marker attributes, when it has arrowheads */
+  let copy: ((markers: string) => string) | null = null
+  let seated = { start: false, end: false }
+  const align = offCenter(l)
+  if (brush && l.type === 'path') {
+    if (brush.outline === '') return fill
+    let attrs = brush.uniformWidth !== undefined
+      ? ` fill="none" stroke="${CURRENT}" stroke-width="${n(brush.uniformWidth)}" stroke-linecap="round" stroke-linejoin="round"`
+      : ` fill="${CURRENT}" fill-rule="nonzero"`
+    if (brush.texture) {
+      const box = brushBounds(brush, l)
+      if (box) {
+        const id = nextId(ctx, 'bt', key)
+        addDef(ctx, brushTextureFilter(brush.texture, w, box, l.id, id))
+        attrs += ` filter="url(#${id})"`
+      }
+    }
+    ink = el(attrs, brush.outline)
+    reach = brush.uniformWidth !== undefined
+      ? brush.uniformWidth / 2
+      : alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+  } else if (align) {
+    const clip = borderClip(ctx, l, key, align, pb)
+    clips = 1
+    ink = el(` fill="none"${strokeAttr(ctx, l, key, pb, CURRENT, 1, 2)} clip-path="url(#${clip})"`)
+    reach = alignedReach(l)
+    if (hasArrow(l)) copy = m => el(` fill="none" stroke-width="${n(w)}"${m}`)
+  } else {
+    const s = strokeAttr(ctx, l, key, l.type === 'line' ? b : pb, CURRENT)
+    if (!s) return null
+    // a centered stroke's widest reach: a miter's tip (SVG's limit of 4 takes it to twice the width), else a square cap's corner
+    reach = !l.join || l.join === 'miter' ? 2 * w : l.cap === 'square' ? w * Math.SQRT1_2 : w / 2
+    if (l.type === 'line') {
+      const x = fin(l.x, 0)
+      const y = fin(l.y, 0)
+      let pts: Point[] = [[x, y], [x + fin(l.width, 0), y + fin(l.height, 0)]]
+      if (hasArrow(l)) {
+        const ends = arrowEnds(l.arrow)
+        const cut = trimPoints(pts, HEAD_LENGTH * w, ends.start, ends.end)
+        pts = cut.shape
+        seated = cut
+      }
+      const line = (attrs: string): string => `<line x1="${n(pts[0][0])}" y1="${n(pts[0][1])}" x2="${n(pts[1][0])}" y2="${n(pts[1][1])}"${attrs}/>`
+      ink = line(s)
+      if (hasArrow(l)) copy = m => line(` stroke-width="${n(w)}"${m}`)
+    } else {
+      // an open path stops where its heads begin (arrows.ts); a closed one has no ends to cut
+      let cut: ReturnType<typeof trimPath> | null = null
+      if (l.type === 'path' && hasArrow(l)) {
+        const ends = arrowEnds(l.arrow)
+        cut = closedPath(l.d) ? null : trimPath(l.d, HEAD_LENGTH * w, ends.start, ends.end)
+        if (cut) seated = cut
+      }
+      ink = el(` fill="none"${s}`, cut?.shape)
+      if (hasArrow(l)) copy = m => el(` fill="none" stroke-width="${n(w)}"${m}`, cut?.shape)
+    }
+  }
+  if (copy) reach += HEAD_LENGTH * w
+  let out = fill + alongPlaced(ctx, key, ink, center, reach, clips, stops)
+  if (copy && hasArrow(l)) {
+    const ends = arrowEnds(l.arrow)
+    if (ends.start) out += copy(markerAttrs(ctx, key, color(alongColor(stops, 0)).hex, 'start', seated))
+    if (ends.end) out += copy(markerAttrs(ctx, key, color(alongColor(stops, 1)).hex, 'end', seated))
+  }
+  return out
+}
+
+/**
+ * How far an opaque piece's clip runs on past its end, under the next piece (drawn over it): two clips meeting on one
+ * edge each soften it, which would leave a faint line across the stroke. A see-through piece doesn't, as the overlap
+ * would show.
+ */
+const ALONG_OVERLAP = 1
+
+/** An along stroke's ink, once in defs, placed once per piece in that piece's color and clipped to its slab. */
+function alongPlaced(
+  ctx: Ctx, key: string, ink: string, center: string, reach: number, clips: number, stops: Extract<Paint, { type: 'along' }>['stops']
+): string {
+  const id = nextId(ctx, 'ai', key)
+  const def = `<g id="${id}">${ink}</g>`
+  addDef(ctx, def)
+  const inkElements = elementCount(def)
+  const length = alongLength(center)
+  const pieces = alongPieces(stops, length)
+  let out = ''
+  pieces.forEach((p, i) => {
+    const c = color(p.color)
+    let attrs = ` color="${c.hex}"` + (c.alpha < 1 ? ` opacity="${n(c.alpha, 3)}"` : '')
+    // one piece is the whole stroke: it needs no clip
+    if (pieces.length > 1) {
+      const to = i === pieces.length - 1 || c.alpha < 1 ? p.to : Math.min(length, p.to + ALONG_OVERLAP)
+      const slab = alongSlab(center, p.from, to, reach)
+      if (!slab) return
+      const cid = nextId(ctx, 'ac', key)
+      addDef(ctx, `<clipPath id="${cid}"><path d="${slab}"/></clipPath>`)
+      ctx.paintings++ // painted once, for the one piece that uses it
+      attrs += ` clip-path="url(#${cid})"`
+    }
+    ctx.paintings += clips
+    ctx.useElements += inkElements
+    out += `<use href="#${id}"${attrs}/>`
+  })
+  // (the ink's own clip counted itself once when it was made)
+  if (out) ctx.paintings -= clips
+  return out
 }
 
 const GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'inherit', 'initial', 'unset', 'default'])
@@ -1767,7 +1908,7 @@ function newCtx(design: Design, board: Artboard, opts: RenderOptions): Ctx {
   const reuse = opts.mode === 'raster' && !opts.asImage && opts.only === undefined ? opts.reuse : undefined
   const id = (o: unknown): number => reuse?.idOf(o) ?? 0
   return {
-    design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
+    design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, useElements: 0, used: 0, full: false, instances: 0,
     svgCache: inlineCaches(), listed: new Set(), compEnds: new Map(), room: MAX_RENDER_OUTPUT, failed: new Map(),
     escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts),
     reuse, downs: reuse ? [] : undefined, scopeSigs: new WeakMap(),
@@ -1869,7 +2010,7 @@ function boardBackground(ctx: Ctx, board: Artboard, W: string, H: string): strin
 /** The svg element's opening, with the drawing's definitions; it sets opts.counts, so it comes once all is drawn. */
 function svgOpen(ctx: Ctx, W: string, H: string, vb: Box | undefined, size: { width: number; height: number } | undefined): string {
   const opts = ctx.opts
-  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
+  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings }, ctx.useElements ? { uses: ctx.useElements } : {})
   const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
   const shown = size
     ? `width="${n(fin(size.width, 0))}" height="${n(fin(size.height, 0))}"`
@@ -1957,7 +2098,7 @@ export function layerToSvg(design: Design, layer: Layer, opts: RenderOptions): s
   }
   const ctx = newCtx(design, board, opts)
   const out = renderLayer(ctx, layer, { prefix: '', overrides: [], top, ends: { layers: board.layers }, comps: [], at: IDENTITY })
-  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
+  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings }, ctx.useElements ? { uses: ctx.useElements } : {})
   if (!out || !ctx.defs.length) return out
   const at = out.indexOf('>') + 1
   return out.slice(0, at) + `<defs>${ctx.defs.join('')}</defs>` + out.slice(at)

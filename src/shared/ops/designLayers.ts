@@ -1,3 +1,4 @@
+import { isAlongTarget } from '../design/along'
 import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, pressureAlong, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
@@ -398,10 +399,7 @@ function styleRef(doc: DesignDoc, name: string, key: string, explicitKit = false
 
 export const ALONG_ONLY_STROKES = 'Along-stroke color works on the strokes of paths, lines, rectangles and ellipses.'
 
-/** Whether a layer's paint can be an along-stroke paint: only the stroke of a path, line, rectangle or ellipse. */
-export function isAlongTarget(layer: Layer, key: 'fill' | 'stroke'): boolean {
-  return key === 'stroke' && (layer.type === 'path' || layer.type === 'line' || layer.type === 'rect' || layer.type === 'ellipse')
-}
+export { isAlongTarget }
 
 /** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. `allowAlong` lets an along paint through. */
 export function paintOf(doc: DesignDoc, key: string, v: unknown, allowAlong = false): Paint | null {

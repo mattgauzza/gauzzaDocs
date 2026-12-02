@@ -1502,10 +1502,11 @@ export function elementCount(svg: string): number {
  * renderer itself (its 128 MB of characters, at most 3 UTF-8 bytes each), since embedded images alone pass 5 MB, and
  * nesting gets room for the groups and instances a fragment sits in.
  */
-export function exportLimits(svg: string, drawn: { svg: number; fragmentElements: number; paints: number }): CleanLimits {
+export function exportLimits(svg: string, drawn: { svg: number; fragmentElements: number; paints: number; uses?: number }): CleanLimits {
   const whole = (n: number): number => Math.max(0, Math.floor(n) || 0)
   const k = 1 + whole(drawn.svg)
-  const own = Math.max(0, elementCount(svg) - whole(drawn.fragmentElements))
+  // (and what its own <use> elements draw again: an along stroke's pieces)
+  const own = Math.max(0, elementCount(svg) - whole(drawn.fragmentElements)) + whole(drawn.uses ?? 0)
   const paints = whole(drawn.paints)
   return {
     elements: MAX_SVG_ELEMENTS * k + own, painted: MAX_PAINTS * k + paints, paintSteps: MAX_PAINT_STEPS * k + paints,

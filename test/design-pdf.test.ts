@@ -98,6 +98,25 @@ test('a PDF takes the painted appearance of textured paths, including brushes in
   assert.ok(plan.softRaster.has('copy'))
 })
 
+test('along strokes stay vector in the PDF plan', async () => {
+  const along = { type: 'along' as const, stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#ddeeff' }] }
+  const layers: Layer[] = [
+    { ...base, id: 'p', name: 'P', type: 'path', x: 10, y: 20, width: 100, height: 0, d: 'M0 0H100', fill: null, stroke: along, strokeWidth: 6, arrow: 'end' },
+    { ...base, id: 'b', name: 'B', type: 'path', x: 10, y: 60, width: 100, height: 0, d: 'M0 0H100', brush: 'taper', fill: null, stroke: along, strokeWidth: 10 },
+    rect('r', { stroke: along, strokeWidth: 4, strokeAlign: 'inside' })
+  ]
+  const d = designOf([{ width: 400, height: 500, layers }])
+  d.brushes = BUILTIN_BRUSHES.filter(b => b.id === 'taper')
+  const fonts = await fontsOf(d)
+  const plan = await pdfPlan(d, ids(d), fonts, installed)
+  assert.deepEqual(plan.raster, [])
+  const html = designPdfHtml(d, ids(d), { fonts, assets: {}, plan, images: new Map() })
+  assert.doesNotMatch(html, /<image/)
+  assert.match(html, /<use href="#[^"]*ai-p-1" color="#[0-9a-f]{6}" clip-path="url\(#[^"]*ac-p-1\)"\/>/)
+  assert.match(html, /<use href="#[^"]*ai-b-1"/)
+  assert.match(html, /<use href="#[^"]*ai-r-1"/)
+})
+
 test('a brushed stroke stays a filled vector path in the PDF page HTML', async () => {
   const layer: Layer = {
     ...base, id: 'brush', name: 'Brush', type: 'path', x: 10, y: 20, width: 100, height: 1,
