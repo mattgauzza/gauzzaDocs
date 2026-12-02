@@ -34,7 +34,8 @@ release 3.
 
 ## Non-goals
 
-- Smudge, wet blending, thick-paint relief, painted (pixel) layers and erasing: part 3.
+- Smudge, wet blending, thick-paint relief, painted (pixel) layers, erasing and flattening a group into a picture:
+  part 3.
 - New text, layout or logo tools.
 - Pressure curves, tilt or other pen settings beyond today's pressure.
 
@@ -161,6 +162,22 @@ New brushes ship without an app release, free, through the plugin marketplace th
   curve-following kinds ship, a 2.0 of the pack adds loaded filberts and a flat using them. Variants are picked per
   layer by seed, so agents use one id, such as `oil-filbert`, and still get variety.
 
+### Compact: remove hidden strokes
+
+Paintings pile up strokes that later strokes cover completely (the face study held about 14,000). They cost memory,
+speed and file size while showing nothing.
+
+- A **Compact** command on a group, an artboard or a selection deletes layers nothing shows of, as one undo step.
+  Everything still visible stays exactly as it was, and editable.
+- The drawing must stay pixel-identical. Before committing, compare the drawing before and after, at the editor's 2x
+  scale and in vector export. If anything differs, keep the layers it would have removed.
+- Only plain layers qualify for removal: no animation timing, not part of a component, not a mask or clip, not a
+  connector end. Covering counts only opaque ink above, at full opacity with normal blending.
+- It reports what it saved: layers removed, file size before and after, and memory before and after, as measured.
+- CLI: `gdocs design compact <file> [--layer <group>]`, with `--dry-run` to report without changing anything. The
+  skill tells agents to run it when a painting is finished, and before handing over a large drawing.
+- Flattening a group into one picture is left for part 3, as an option to turn a group into a painted layer.
+
 ### Agents and the skill
 
 - `gdocs ops`, the CLI help and the installed skill describe the new settings, paints and brushes, with one short
@@ -169,6 +186,8 @@ New brushes ship without an app release, free, through the plugin marketplace th
 
 ### Done when
 
+- Compact on the face study removes a large share of its strokes, the drawing compares pixel-identical, and the report
+  shows smaller memory and file size.
 - The Oil pack installs from the marketplace on the current release, and its brushes work live from the CLI and the
   Pencil.
 - A 300-stroke oil study streamed with the Oil pack's loaded brushes, one layer per stroke, looks painted to Matt. The face
@@ -185,6 +204,7 @@ New brushes ship without an app release, free, through the plugin marketplace th
 - How curve-following grain and loaded tones are drawn, within the constraints above.
 - Final property names and value ranges, matching the existing ops style.
 - The exact shapes and count of oil brush variants.
+- How Compact finds covered layers. Coverage measured at 2x is fine, as long as the final check is exact.
 - How pack brushes are labeled and grouped in the brush library, and the marketplace listing layout for packs.
 - Pencil and properties-panel controls for the new settings: follow the existing brush library patterns.
 
