@@ -46,9 +46,11 @@ export class DesignSaves {
 /**
  * The thumbnail a design's saves carry. A save draws the first artboard anew when the file's thumbnail doesn't show the
  * design being saved (drawing needs the window, so it's handed in). If drawing fails, the save goes ahead without one,
- * marked thumbnailStale, and the next save tries again; the flag goes once a thumbnail shows the design. Designs are
- * the editor's own objects, which every change replaces, so the same object means the same design. Plain code with no
- * window, so tests drive it.
+ * marked thumbnailStale, and the next save tries again; the flag goes once a thumbnail shows the design. The editor's
+ * own saves draw `later`: the save goes out at once (marked stale unless a thumbnail drawn before shows the design), and
+ * the thumbnail is drawn after it's written and kept with `drawn`, so the next save of that design carries it. Designs
+ * are the editor's own objects, which every change replaces, so the same object means the same design. Plain code with
+ * no window, so tests drive it.
  */
 export class DesignThumbs {
   /** The last thumbnail drawn (or the file's own when it was current on opening): the design it shows, and its PNG. */
@@ -66,11 +68,15 @@ export class DesignThumbs {
   /**
    * The file as a save writes it. With `draw` (a save to the file itself) a thumbnail is drawn when the file's own
    * doesn't show this design, and such a save sends a thumbnail only when it's new. Without it (a whole copy for
-   * elsewhere) nothing is drawn and what there is goes along. Pass the payload made from it to `handOut`.
+   * elsewhere) nothing is drawn and what there is goes along. `later`: a save to the file itself that draws nothing now;
+   * `stale` is then the design to draw a thumbnail of once it's written (null when one shows it). Pass the payload made
+   * from it to `handOut`.
    */
-  async prepare(f: DesignFile, draw: ((f: DesignFile) => Promise<Uint8Array>) | null): Promise<{ file: DesignFile; shows: Design | null }> {
+  async prepare(
+    f: DesignFile, draw: ((f: DesignFile) => Promise<Uint8Array>) | 'later' | null
+  ): Promise<{ file: DesignFile; shows: Design | null; stale: Design | null }> {
     const onDisk = this.onDisk === f.design
-    if (draw && !onDisk && this.last?.design !== f.design) {
+    if (typeof draw === 'function' && !onDisk && this.last?.design !== f.design) {
       try {
         this.last = { design: f.design, png: await draw(f) }
       } catch {
@@ -82,7 +88,12 @@ export class DesignThumbs {
     const { thumbnailStale: _stale, ...unmarked } = f.design
     const file: DesignFile = { design: current ? unmarked : { ...f.design, thumbnailStale: true }, assets: f.assets }
     if (png && (!draw || !onDisk)) file.thumbnail = png
-    return { file, shows: current ? f.design : null }
+    return { file, shows: current ? f.design : null, stale: draw === 'later' && !current ? f.design : null }
+  }
+
+  /** A thumbnail drawn after a save of `design`: the next save of that design carries it. */
+  drawn(design: Design, png: Uint8Array): void {
+    this.last = { design, png }
   }
 
   /** A payload made from what prepare gave, remembered with the design its thumbnail shows. */
@@ -95,5 +106,41 @@ export class DesignThumbs {
   saved(p: FilePayload): void {
     const shows = this.sent.get(p)
     if (shows !== undefined) this.onDisk = shows
+  }
+}
+
+/**
+ * Thumbnails drawn after saves (DesignThumbs `later`), never in a save's way: each waits for the window to be idle, a
+ * newer save's drawing takes the place of an older one not started yet, and an older one already drawing is let go
+ * (what it gives is dropped). Plain code with no window: the editor hands in how to wait, draw and keep.
+ */
+export class LaterThumbs<T> {
+  private job = 0
+
+  constructor(
+    private idle: (run: () => void) => void,
+    private draw: (saved: T) => Promise<Uint8Array>,
+    private keep: (saved: T, png: Uint8Array, mtime: number | undefined) => void
+  ) {}
+
+  /** A thumbnail of what was just saved (its file now modified at `mtime`), drawn when the window is idle. */
+  ask(saved: T, mtime?: number): void {
+    const job = ++this.job
+    this.idle(() => {
+      if (job !== this.job) return
+      this.draw(saved).then(
+        png => {
+          if (job === this.job) this.keep(saved, png, mtime)
+        },
+        () => {
+          // left stale: the next save asks again
+        }
+      )
+    })
+  }
+
+  /** Lets go of every drawing asked for (the editor is closing). */
+  stop(): void {
+    this.job++
   }
 }

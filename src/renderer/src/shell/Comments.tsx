@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CommentAnchor } from '../../../shared/types'
 import { type Listener, type Thread, api, when } from '../lib'
 import { Icon } from './icons'
@@ -116,13 +116,16 @@ function CommentsPanel(props: PanelProps & {
   }, [props.path])
   // Clicking a highlight in the editor brings its thread into view.
   const listRef = useRef<HTMLDivElement>(null)
+  // Only a new click scrolls: a comment arriving later (threads.length) just retries one that wasn't loaded yet.
+  const scrolledFor = useRef<number | undefined>(undefined)
   useEffect(() => {
     const id = props.focusThread?.id
-    if (!id) return
+    if (!id || scrolledFor.current === props.focusThread?.n) return
     if (threads.find(t => t.id === id)?.resolved) setShowResolved(true)
     const t = setTimeout(() => {
       const el = listRef.current?.querySelector(`[data-thread="${id}"]`) as HTMLElement | null
       if (!el) return
+      scrolledFor.current = props.focusThread?.n
       el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       el.classList.remove('focused')
       void el.offsetWidth
@@ -142,7 +145,30 @@ function CommentsPanel(props: PanelProps & {
   // clicking it clears "Needs you", and it mustn't then jump away from under the pointer.
   const onTop = useRef(new Set<string>())
   for (const id of needs) onTop.current.add(id)
-  const shown = threads.filter(t => showResolved || !t.resolved).reverse().sort((a, b) => +onTop.current.has(b.id) - +onTop.current.has(a.id))
+  const sorted = threads.filter(t => showResolved || !t.resolved).reverse().sort((a, b) => +onTop.current.has(b.id) - +onTop.current.has(a.id))
+  // While the person is typing in the list, threads keep their places (new ones go on top) and the thread they're
+  // typing in stays put on screen, so arriving comments and a cleared "Needs you" never move the box under them.
+  const [typing, setTyping] = useState(false)
+  const order = useRef<string[]>([])
+  let shown = sorted
+  if (typing) {
+    const at = new Map(order.current.map((id, i) => [id, i]))
+    const added = sorted.filter(t => !at.has(t.id))
+    shown = [...added, ...sorted.filter(t => at.has(t.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!)]
+  }
+  order.current = shown.map(t => t.id)
+  // The box being typed in (the same element across renders, since threads are keyed) and where it was on screen.
+  const held = useRef<{ el: Element; top: number } | null>(null)
+  const measure = () => {
+    const el = document.activeElement
+    held.current = el && el !== listRef.current && listRef.current?.contains(el) ? { el, top: el.getBoundingClientRect().top } : null
+  }
+  useLayoutEffect(() => {
+    const was = held.current
+    const list = listRef.current
+    if (was && list?.contains(was.el)) list.scrollTop += was.el.getBoundingClientRect().top - was.top
+    measure()
+  })
 
   return (
     <aside className="comments" style={{ width }}>
@@ -202,7 +228,9 @@ function CommentsPanel(props: PanelProps & {
         )}
       </div>
 
-      <div className="cm-list" ref={listRef}>
+      <div className="cm-list" ref={listRef} onScroll={measure}
+        onFocus={e => { if (e.target instanceof HTMLTextAreaElement) setTyping(true); measure() }}
+        onBlur={e => { if (!listRef.current?.contains(e.relatedTarget as Node | null)) setTyping(false) }}>
         {!shown.length && <p className="muted small cm-empty">No comments yet. Select something and press Ctrl+Alt+M, or write above.</p>}
         {shown.map(t => (
           <ThreadCard key={t.id} t={t} path={props.path} fresh={fresh.current} needsYou={needs.has(t.id)} onChange={load} onPick={props.onPick} />

@@ -438,6 +438,62 @@ test('a save draws a thumbnail when the file has none that shows the design, and
   assert.equal(unchanged.shows, opened.design)
 })
 
+test("the editor's saves draw the thumbnail later: the save goes out stale, and the next save of that design carries it", async () => {
+  const { DesignThumbs } = await import('../src/renderer/src/design/saves')
+  const png = new Uint8Array([4, 5, 6])
+  const f: DesignFile = { design: { ...newDesign('logo'), thumbnailStale: true }, assets: {} }
+  const thumbs = new DesignThumbs(f)
+  let r = await thumbs.prepare(f, 'later')
+  assert.deepEqual([r.file.design.thumbnailStale, 'thumbnail' in r.file, r.stale, r.shows], [true, false, f.design, null])
+  // drawn after the save was written: the next save of the same design carries it, and draws nothing more
+  thumbs.drawn(f.design, png)
+  r = await thumbs.prepare(f, 'later')
+  assert.deepEqual([r.file.thumbnail, r.file.design.thumbnailStale, r.stale, r.shows], [png, undefined, null, f.design])
+  thumbs.saved(thumbs.handOut({ kind: 'design', file: r.file }, r.shows))
+  r = await thumbs.prepare(f, 'later')
+  assert.deepEqual(['thumbnail' in r.file, r.stale], [false, null])
+  // a changed design goes out stale again, asking for its own
+  const g: DesignFile = { ...f, design: { ...f.design, id: 'changed' } }
+  r = await thumbs.prepare(g, 'later')
+  assert.deepEqual([r.file.design.thumbnailStale, r.stale], [true, g.design])
+})
+
+test('a thumbnail asked for after a save waits for idle, and a newer save cancels an older one', async () => {
+  const { LaterThumbs } = await import('../src/renderer/src/design/saves')
+  const idle: (() => void)[] = []
+  const drawing: { design: Design; done: (png: Uint8Array) => void }[] = []
+  const kept: [string, number, number | undefined][] = []
+  const later = new LaterThumbs<Design>(
+    run => idle.push(run),
+    design => new Promise(done => drawing.push({ design, done })),
+    (design, png, mtime) => kept.push([design.id, png[0], mtime])
+  )
+  const [a, b, c] = ['a', 'b', 'c'].map(id => ({ ...newDesign('logo'), id }))
+  // asked for twice before the window was idle: only the newer is drawn
+  later.ask(a, 1)
+  later.ask(b, 2)
+  assert.equal(drawing.length, 0, 'nothing is drawn until the window is idle')
+  for (const run of idle.splice(0)) run()
+  assert.deepEqual(drawing.map(d => d.design.id), ['b'])
+  drawing[0].done(new Uint8Array([2]))
+  await Promise.resolve()
+  assert.deepEqual(kept, [['b', 2, 2]])
+  // one drawing under way when a newer save asks: the older one's picture is dropped
+  later.ask(a, 3)
+  for (const run of idle.splice(0)) run()
+  later.ask(c, 4)
+  for (const run of idle.splice(0)) run()
+  drawing[1].done(new Uint8Array([1]))
+  drawing[2].done(new Uint8Array([3]))
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(kept, [['b', 2, 2], ['c', 3, 4]])
+  // stopped (the editor closing): nothing asked for before is kept
+  later.ask(a, 5)
+  later.stop()
+  for (const run of idle.splice(0)) run()
+  assert.equal(drawing.length, 3)
+})
+
 test('the thumbnail is 512 px on its long side', async () => {
   const { thumbnailSize } = await import('../src/renderer/src/design/raster')
   assert.deepEqual(thumbnailSize(1080, 1080), { width: 512, height: 512 })

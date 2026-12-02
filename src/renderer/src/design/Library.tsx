@@ -215,6 +215,9 @@ export function Library(p: LibraryProps) {
   const kitComponents = [...(p.brand?.components ?? []), ...(saved?.components.filter(c => !liveComponentRefs.has(c.ref ?? kitName(c.name))) ?? [])]
   const counts = useMemo(() => {
     const n = new Map<string, number>()
+    // only the design's own components show a count: with none, no layer is walked (an edit to a large design would
+    // walk them all on every render)
+    if (!ownComponents.length) return n
     const roots = [...design.artboards.flatMap(a => a.layers), ...comps.flatMap(c => (c.root ? [c.root] : []))]
     walk(roots, l => {
       if (l.type === 'instance') n.set(l.component, (n.get(l.component) ?? 0) + 1)

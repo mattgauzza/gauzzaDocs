@@ -1,3 +1,4 @@
+import { DELTAS } from '../../../shared/design/draft'
 import type { Design, DesignFile } from '../../../shared/design/types'
 
 /** Whether the focused control owns its keyboard input. */
@@ -21,29 +22,37 @@ export function historyShortcut(
   return key === 'z' && !e.shiftKey ? 'undo' : 'redo'
 }
 
-/** Bytes the objects of a design take, by design object (designs are never changed in place: every change makes a new one). */
-const weights = new WeakMap<Design, number>()
+/**
+ * Bytes an object takes with all it holds, by object (designs are never changed in place: every change makes a new
+ * one), kept for arrays and objects with an id (layers, artboards), so a new design is weighed by what changed.
+ */
+const weights = new WeakMap<object, number>()
 
 /**
  * About how many bytes a design's objects take: 2 per string character, 8 per number (or boolean), 48 per object or
- * array. Assets aren't counted (undo steps share them). One walk with a stack, remembered per design object.
+ * array. Assets aren't counted (undo steps share them). What an edit left alone is the same object, and its weight is
+ * remembered; a layer list an edit made is weighed from the one it replaced (draft DELTAS).
  */
 export function designWeight(d: Design): number {
-  const known = weights.get(d)
+  return weigh(d)
+}
+
+function weigh(v: unknown): number {
+  if (typeof v === 'string') return 2 * v.length
+  if (typeof v === 'number' || typeof v === 'boolean') return 8
+  if (!v || typeof v !== 'object') return 0
+  const known = weights.get(v)
   if (known !== undefined) return known
-  let bytes = 0
-  const stack: unknown[] = [d]
-  while (stack.length) {
-    const v = stack.pop()
-    if (typeof v === 'string') bytes += 2 * v.length
-    else if (typeof v === 'number' || typeof v === 'boolean') bytes += 8
-    else if (v && typeof v === 'object') {
-      bytes += 48
-      if (Array.isArray(v)) for (const x of v) stack.push(x)
-      else for (const k of Object.keys(v)) stack.push((v as Record<string, unknown>)[k])
-    }
-  }
-  weights.set(d, bytes)
+  let bytes = 48
+  const delta = Array.isArray(v) ? DELTAS.get(v) : undefined
+  const base = delta?.base.deref()
+  if (delta && base && weights.has(base)) {
+    bytes = weights.get(base)!
+    for (const x of delta.removed) bytes -= weigh(x)
+    for (const x of delta.added) bytes += weigh(x)
+  } else if (Array.isArray(v)) for (const x of v) bytes += weigh(x)
+  else for (const k of Object.keys(v)) bytes += weigh((v as Record<string, unknown>)[k])
+  if (Array.isArray(v) || typeof (v as { id?: unknown }).id === 'string' || 'artboards' in v) weights.set(v, bytes)
   return bytes
 }
 

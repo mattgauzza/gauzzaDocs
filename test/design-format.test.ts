@@ -395,7 +395,7 @@ test('validateDesign: names are cut, numbers clamped, gradients kept to 256 good
     rrect('g1', 'G', { fill: { type: 'linear', angle: BAD(), stops: stops(300) } }),
     rrect('g2', 'G', { fill: { type: 'radial', stops: [null, { offset: 'a', color: '#fff' }, { color: 'red', offset: 0 }] } }),
     rrect('g3', 'G', { fill: { type: 'linear', stops: [{ offset: 2, color: '#123456' }] } }),
-    rrect('g4', 'G', { stroke: { type: 'mystery' } })
+    rrect('g4', 'G', { stroke: { type: 5 } })
   ])
   raw.artboards[0].background = { type: 'linear', stops: [null] }
   const d = validateDesign(raw, notes)

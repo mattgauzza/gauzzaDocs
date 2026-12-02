@@ -80,10 +80,17 @@ export function look(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
   return untilDeadline(run, deadline)
 }
 
+/** The look window goes (idle, a look past its time, a video stopped). The board painter keeps its own time (closePainter). */
 export function closeLook() {
   clearTimeout(idle)
   if (w && !w.isDestroyed()) w.destroy()
   w = null
+}
+
+/** Both hidden windows go: the app's window closed, or the app quits. */
+export function closeLookWindows() {
+  closeLook()
+  closePainter()
 }
 
 /** The hidden window, made (or resized) to `size`; with no size, as it is (made at the default look size). */
@@ -168,11 +175,12 @@ async function shoot(req: LookRequest, ask: Ask, preload: string, load: (w: Brow
 
 /**
  * Draws SVG (a design in raster mode) to PNG bytes at a size in the hidden window, over its 'design-raster' channel
- * (renderer/src/design/raster.ts), for PNG export. It shares the window and its queue with looks.
+ * (renderer/src/design/raster.ts), for PNG export. It shares the window and its queue with looks. `software`: drawn
+ * without the GPU (a thumbnail in the background, which then never holds up the editor's own frames).
  */
 export function rasterize(
   svg: string, width: number, height: number, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>,
-  region?: import('../shared/design/sample').SampleRegion
+  region?: import('../shared/design/sample').SampleRegion, software?: boolean
 ): Promise<Uint8Array> {
   const run = queue.then(async () => {
     let win: BrowserWindow
@@ -182,7 +190,7 @@ export function rasterize(
       throw new Error(`gauzzaDocs couldn't open a window to draw in: ${(e as Error)?.message || e}`)
     }
     try {
-      const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region }, 120_000)) as Uint8Array
+      const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region, ...(software ? { software } : {}) }, 120_000)) as Uint8Array
       return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
     } finally {
       idle = setTimeout(closeLook, IDLE_MS)
@@ -190,6 +198,78 @@ export function rasterize(
   })
   queue = run.catch(() => undefined)
   return run
+}
+
+// ---------- the board painter: a large artboard's bitmap tiles for the editor (renderer/src/design/bitmapTiles.ts) ----------
+/** A second hidden window of its own, so a look, an export or a video in the look window never holds up the tiles. */
+let painter: BrowserWindow | null = null
+let painterReady: Promise<BrowserWindow> | null = null
+let painterIdle: NodeJS.Timeout | undefined
+/** Kept a while between edits: opening it again takes about half a second. */
+const PAINTER_IDLE_MS = 10 * 60_000
+/** The longest one drawing may take (a whole 4096 px area of thousands of filtered strokes takes some seconds). */
+const PAINT_TIMEOUT_MS = 60_000
+
+function painterWindow(preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<BrowserWindow> {
+  if (painter && !painter.isDestroyed() && painterReady) return painterReady
+  const win = new BrowserWindow({
+    show: false, width: 64, height: 64,
+    webPreferences: { preload, sandbox: false, offscreen: true, spellcheck: false, backgroundThrottling: false }
+  })
+  painter = win
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', e => e.preventDefault())
+  win.on('closed', () => {
+    if (painter !== win) return
+    painter = null
+    painterReady = null
+  })
+  // a crashed or hung painter is let go (askWeb fails what it was asked); the next drawing opens a new one
+  win.webContents.on('render-process-gone', () => { if (painter === win) closePainter() })
+  win.on('unresponsive', () => { if (painter === win) closePainter() })
+  const ready = (async () => {
+    await load(win)
+    for (let i = 0; i < 100 && !win.isDestroyed(); i++) {
+      if (await win.webContents.executeJavaScript('!!document.querySelector(".look-host")').catch(() => false)) break
+      await sleep(100)
+    }
+    return win
+  })()
+  painterReady = ready
+  ready.catch(() => {
+    if (painter === win) closePainter()
+  })
+  return ready
+}
+
+function closePainter() {
+  clearTimeout(painterIdle)
+  if (painter && !painter.isDestroyed()) painter.destroy()
+  painter = null
+  painterReady = null
+}
+
+/**
+ * One area of a large artboard (a raster-mode SVG of just that area) drawn to straight-alpha RGBA bytes, in software, in
+ * the painter window: never on the editor's thread or the GPU the editor composites on. Requests are answered in turn.
+ */
+export async function paintBoard(
+  svg: string, width: number, height: number, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+): Promise<Uint8Array> {
+  const win = await painterWindow(preload, load)
+  clearTimeout(painterIdle)
+  try {
+    const region = { x: 0, y: 0, width, height }
+    const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region, software: true }, PAINT_TIMEOUT_MS)) as Uint8Array
+    return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
+  } catch (e) {
+    // no answer in time, or the window went: a new painter for the next drawing (a drawing it refused keeps it)
+    if (painter === win && (win.isDestroyed() || win.webContents.isCrashed() || !(e instanceof Error) || /in time|closed/.test(e.message))) closePainter()
+    throw e
+  } finally {
+    clearTimeout(painterIdle)
+    if (painter) painterIdle = setTimeout(closePainter, PAINTER_IDLE_MS)
+  }
 }
 
 interface VideoSession {

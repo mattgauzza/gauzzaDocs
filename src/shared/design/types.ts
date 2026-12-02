@@ -2,7 +2,9 @@
 // so files never need converting.
 
 export type Paint =
-  | { type: 'color'; color: string } // #rrggbb or #rrggbbaa
+  // #rrggbb or #rrggbbaa. `unknown` is a paint of a type a newer release wrote, as written: this is how it draws, and
+  // saving writes `unknown` in its place. Reading sets it; a new paint never has it.
+  | { type: 'color'; color: string; unknown?: object }
   | { type: 'linear' | 'radial'; stops: { offset: number; color: string }[]; angle?: number }
   | { type: 'style'; ref: string } // a named color in styles, or kit/<name> (release 2)
 export type BlendMode =
@@ -55,6 +57,11 @@ export interface BrushDef {
   nib?: { angle: number; roundness: number }
   art?: { d: string; width: number; height: number }
   pressure?: boolean
+  /**
+   * A brush of a kind a newer release wrote (`kind` is then that kind, whatever it is), kept as written: drawn as an
+   * ordinary stroke, and saved without this flag. Reading sets it.
+   */
+  unknownKind?: true
 }
 export type Layer =
   | (Base & { type: 'rect' | 'ellipse' })

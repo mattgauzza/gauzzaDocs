@@ -154,6 +154,17 @@ you choose them. Run one \`gdocs design stream study.gdesign\` process. Send new
 can be one design op or a short array of ops that the person can undo together. Group strokes by what they paint.
 Wait for the ready record, then the acknowledgement for each line before sending the next batch.
 
+Keep the person able to follow it:
+- Once the stream is ready, check that \`gdocs status --json\` shows the design as active. Run \`gdocs open\` on it
+  if it isn't.
+- Send 2 to 12 strokes a line and pause about 0.1 seconds between lines. Streams are fast, so a whole pass sent at
+  once looks like one jump.
+- Put a recognizable subject down early. A background alone looks like nothing is happening. Block in the big
+  shapes, then go from broad strokes to fine ones, with the eyes and other focal points last.
+- Plan the next pass while the current one streams in the background. If you need a longer pause, tell the person.
+- Start each pass with a group named for what it adds, such as "Block-in" or "Iris and lids".
+- Check each pass with \`gdocs design export study.gdesign --format png --out <folder>\`, which gives the whole artboard.
+
 \`\`\`
 {"op":"add","type":"group","props":{"name":"Back hair"}}
 {"op":"add","type":"path","parent":"Back hair","props":{"name":"Copper curl","points":[[24,20],[42,35],[36,58]],"brush":"bristle","stroke":"#b45031","strokeWidth":12,"fill":"none"}}
@@ -199,6 +210,23 @@ Choose a brush with \`gdocs design set post.gdesign --layer Line --brush calligr
 Use \`gdocs design brush post.gdesign --list\` to find brush ids, --add leaf.svg to make an art brush from filled
 shapes or --add brushes.gbrush to import a set of definitions. Add --pattern with an SVG to repeat the art along the
 stroke. Copying a path's style carries its brush.
+
+To define your own brushes, write a .gbrush file and import it with --add. Art runs left to right along the stroke and
+is as tall as the stroke is wide. Use filled, closed shapes:
+
+\`\`\`
+{"format":1,"brushes":[{"id":"oil-ridges","name":"Oil ridges","kind":"art","art":{"width":200,"height":100,"d":"M5 12L180 8L190 11L8 16ZM20 44L170 40L185 43L22 50ZM0 80L150 76L160 79L4 86Z"}}]}
+\`\`\`
+
+For an oil-painted look, make several variants of a ragged body, separate bristle ridges, broken dry-brush trails and
+pebbly scumble, and pick between them at random. Lay a body stroke, then ridges a little lighter and a little darker
+over it, for the larger strokes. Keep each plane one color, vary warm and cool between neighboring strokes and let
+hard edges show. Thousands of small strokes that match a smooth source look computer generated, so spend fine strokes
+on the focal point and leave the rest broad.
+
+Acknowledgement time no longer grows with the number of strokes, so a long painting stays responsive with plain,
+Bristle and art brushes alike. Keep sending a few strokes at a time and pause briefly so the person can watch it
+come together. Each stroke is one flat paint and the built-in bristle has no grain settings.
 
 Create the parent first and use --parent as you add its children:
 \`\`\`

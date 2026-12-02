@@ -810,7 +810,7 @@ const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart, focusPart, onFlip }: { design: Design; brushes: BrushChoice[]; layer: Layer; range: TextRange | null; onSet: Props['onSet']; onPreview: Props['onPreview']; onPart: Props['onPart']; focusPart: Props['focusPart']; onFlip: Props['onFlip'] }) {
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
   const brush = l.type === 'path' ? l.brush : undefined
-  const brushed = !!brush && !!design.brushes?.some(def => def.id === brush)
+  const brushed = !!brush && !!design.brushes?.some(def => def.id === brush && !def.unknownKind)
   const brushHint = 'Brushes draw their own shape'
   /** Previews one paint prop on this layer (null: stop). */
   const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })

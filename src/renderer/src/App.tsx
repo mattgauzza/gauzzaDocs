@@ -446,7 +446,7 @@ export default function App() {
     try {
       // a design's partial save that fails is made again in full (see savePayload)
       const { payload, mtime } = await savePayload(h, p => api.save(t.path, p, ctxOf(t, taken)))
-      h.saved?.(payload)
+      h.saved?.(payload, mtime)
       patch(id, { saving: false, dirty: (changeSeq.current.get(id) || 0) !== seq, mtime, saved: Date.now(), external: false })
       window.gd.changed(t.path, { type: 'saved' })
     } catch (e) {

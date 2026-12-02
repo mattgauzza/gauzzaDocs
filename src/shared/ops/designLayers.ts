@@ -2,7 +2,9 @@ import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clamp
 import { fitStroke, pressureAlong, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
+import { clone } from '../design/draft'
 import { newId, walk } from '../design/model'
+import { boundsOfLayers, nextNumber, oneHit, placed, refitIndexed } from './designIndex'
 import { parsePath, pathBounds, pathToString, scale as scaleMatrix, transformPath } from '../design/path'
 import { DEFAULT_STAR_RATIO, closedPath, shapePath } from '../design/shapes'
 import { sharedAssetName } from '../design/sha256'
@@ -40,6 +42,9 @@ export const list = (items: string[]): string =>
 
 /** Every layer on the board `ref` names: by id, else by name, else by a Group/Child path. */
 export function hits(board: Artboard, ref: string): Layer[] {
+  // on a drafted board, one layer found by the index, without walking the board
+  const one = oneHit(board, ref)
+  if (one) return [one]
   const all: { layer: Layer; path: string[] }[] = []
   walk(board.layers, (layer, _p, path) => all.push({ layer, path }))
   const byId = all.filter(e => e.layer.id === ref)
@@ -77,6 +82,9 @@ export const upTo = (items: string[], most: number): string =>
 
 /** Where a layer sits: the list holding it, its place there and the group that list belongs to (null at the top). */
 export function locate(board: Artboard, id: string): { list: Layer[]; index: number; parent: GroupLayer | null } {
+  // on a drafted board, found by the index, without walking the board
+  const at = placed(board, id)
+  if (at) return at as { list: Layer[]; index: number; parent: GroupLayer | null }
   const find = (ls: Layer[], parent: GroupLayer | null): { list: Layer[]; index: number; parent: GroupLayer | null } | null => {
     for (let i = 0; i < ls.length; i++) {
       const l = ls[i]
@@ -107,6 +115,8 @@ export const contains = (outer: Layer, id: string): boolean => {
  */
 export function nextName(board: Artboard, base: string): string {
   base = base.slice(0, MAX_NAME - 8)
+  const n = nextNumber(board, base)
+  if (n !== null) return `${base} ${n}`
   let most = 0
   const re = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (\\d+)$`)
   walk(board.layers, l => {
@@ -196,14 +206,15 @@ export function linkKitItem(doc: DesignDoc, kind: 'color' | 'component', name: s
 // ---------- geometry ----------
 
 /** Where a layer draws, as an upright box: its box after its own rotation and scale. */
-export const boundsOf = (l: Layer): Box => transformedBounds(boxOf(l), l)
-export const boundsOfLayers = (ls: Layer[]): Box => ls.map(boundsOf).reduce((a, b) => union(a, b))
+export { boundsOf, boundsOfLayers, measured } from './designIndex'
 
 /**
  * Fits every group holding one of `ids` (and the groups themselves) to its children again, innermost first. Groups
  * that are rotated or scaled keep their box, so what they draw doesn't move.
  */
 export function refit(board: Artboard, ids: Set<string>): void {
+  // a drafted board finds the groups by its index; a plain one (or a stale index) walks
+  if (refitIndexed(board, ids)) return
   const go = (ls: Layer[]): boolean => {
     let any = false
     for (const l of ls) {
@@ -702,7 +713,7 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean; e
       const named = opts.resolve ? design.styles?.colors?.find(c => c.name === p.ref)?.color : undefined
       return named ?? (opts.exactPaints ? { ...p } : `style:${p.ref}`)
     }
-    return structuredClone(p)
+    return clone(p)
   }
   const keys = new Set(styleKeysFor(l.type))
   const run = l.type === 'text' ? l.runs?.[0] : undefined
@@ -720,7 +731,7 @@ export function styleProps(design: Design, l: Layer, opts: { resolve: boolean; e
     out.brush = l.brush ?? NO_BRUSH
     if (opts.resolve && l.brush) {
       const def = design.brushes?.find(b => b.id === l.brush)
-      if (def) out.brushDef = structuredClone(def)
+      if (def) out.brushDef = clone(def)
     }
   }
   out.opacity = fin(l.opacity, 1)

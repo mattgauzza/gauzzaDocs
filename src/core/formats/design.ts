@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { inflateRaw } from 'node:zlib'
 import type { Design, DesignFile, Layer } from '../../shared/design/types'
 import {
-  MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, assetRefs, checkTimingForSave, pastLimit, pastZipLimit, validateDesign
+  MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, ASSET_PATH, assetRefs, checkTimingForSave, pastLimit, pastZipLimit, validateDesign
 } from '../../shared/design/validate'
 
 type JSZipT = InstanceType<typeof import('jszip')>
@@ -19,7 +19,7 @@ const newZip = async (): Promise<JSZipT> => new (await import('jszip')).default(
 
 // the zip's limits live with the rest in validate.ts, so the ops and saving check exactly what reading checks
 export { MAX_ENTRIES, MAX_UNCOMPRESSED }
-const ASSET_RE = /^assets\/[0-9a-f]{64}\.[a-z0-9]+$/
+const ASSET_RE = ASSET_PATH
 const DESIGN ='design.json'
 const THUMB = 'thumbnail.png'
 
@@ -144,6 +144,20 @@ function saveFailure(e: unknown): Error {
 }
 
 /**
+ * JSON.stringify's replacer for what reading kept of a newer release's work: a color paint holding `unknown` is written
+ * as that object, and a brush loses the `unknownKind` flag reading gave it, so both come out as the file had them.
+ */
+function newerWritten(this: unknown, key: string, value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (key === 'unknownKind' && value === true && typeof (this as { kind?: unknown })?.kind === 'string') return undefined
+    return value
+  }
+  const p = value as { type?: unknown; unknown?: unknown }
+  if (p.type === 'color' && p.unknown && typeof p.unknown === 'object' && !Array.isArray(p.unknown)) return p.unknown
+  return value
+}
+
+/**
  * design.json for a design, or a plain error saying why it can't be saved: past a limit reading enforces (pastLimit,
  * the same check every op makes), layer timing the reader would repair, an asset pointer outside
  * assets/, values nested too deep to write, or a design.json over 64 MB (reading would refuse it). Nothing is written
@@ -161,6 +175,8 @@ function designJson(design: Design): string {
   let json: string
   try {
     json = JSON.stringify(design)
+    // paints and brushes from a newer release go back as they were read; the plain walk above is the usual case
+    if (json.includes('"unknown":') || json.includes('"unknownKind":')) json = JSON.stringify(design, newerWritten)
   } catch (e) {
     throw saveFailure(e)
   }
@@ -451,6 +467,8 @@ export async function readDesignThumbnail(bytes: Uint8Array): Promise<Uint8Array
 export async function designZipBytes(f: DesignFile, base?: Uint8Array): Promise<Uint8Array> {
   const json = designJson(f.design)
   const refs = assetRefs(f.design)
+  // a path found only inside a newer release's paint or brush is packed when held, never required
+  const required = assetRefs(f.design, false)
   const baseZip = base ? await openChecked(base) : null
   const budget: Budget = { left: MAX_UNCOMPRESSED }
   const assets: Record<string, Uint8Array> = {}
@@ -460,7 +478,11 @@ export async function designZipBytes(f: DesignFile, base?: Uint8Array): Promise<
       const e = baseZip?.files[name]
       if (e && !e.dir) data = await readEntry(e, name, MAX_UNCOMPRESSED, budget)
     }
-    if (!data) throw new Error(`Asset ${name} is missing.`)
+    if (!data) {
+      if (required.has(name)) throw new Error(`Asset ${name} is missing.`)
+      refs.delete(name)
+      continue
+    }
     assets[name] = data
   }
   let thumb = f.thumbnail

@@ -2,11 +2,13 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSt
 import { createPortal } from 'react-dom'
 import { brushTexture, type BrushTexture } from '../../../shared/design/brushTexture'
 import { BrushTexturePreview } from './BrushTexturePreview'
+import { BoardSvg } from './BoardSvg'
+import { api } from '../lib'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, grow, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
-import { type RenderOptions, designToSvg } from '../../../shared/design/render'
+import { type BoardParts, type RenderOptions, designToParts, partKey } from '../../../shared/design/render'
 import { defaultShape, shapePath } from '../../../shared/design/shapes'
 import { cleanText } from '../../../shared/design/text'
 import type { Artboard, Design, DesignFile, Layer, Paint } from '../../../shared/design/types'
@@ -17,7 +19,7 @@ import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
 import {
   HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
-  placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
+  placedOn, placedOne, placedVia, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
   type Anchor, type PointSelection, type Sub, EDIT_POINTS_HINT, anchorsOf, deleteAnchor, insertAnchor, isSmooth, isSmoothAt, mapAnchors, nodeMatrix, nodePathProps,
@@ -36,7 +38,7 @@ import { type PencilSettings, type Tool, PENCIL_SMOOTHING, fitPencilPath, handle
 /** What's selected: layers on one artboard, and the group a double-click entered (clicks pick inside it). */
 export interface Sel { board: string; ids: string[]; scope: string | null }
 /** An artboard as the renderer drew it. */
-export interface Drawn { a: Artboard; svg: string; besideUrl?: string; error?: string }
+export interface Drawn { a: Artboard; parts: BoardParts | null; besideUrl?: string; error?: string }
 
 export interface CanvasHandle { editPoints(board: string, id: string, file?: DesignFile): void }
 /** A factory resolves against the file in the op queue, including when the op must be retried. */
@@ -47,8 +49,8 @@ interface Props {
   file: DesignFile
   kit?: KitSource | null
   fonts: FontSource
-  /** How this editor draws: its own id prefix and picture URLs (RenderOptions idPrefix and imageUrl). */
-  draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl' | 'editorReference'>
+  /** How this editor draws: its own id prefix, picture URLs and kept layer drawings (RenderOptions idPrefix, imageUrl, reuse). */
+  draw: Pick<RenderOptions, 'idPrefix' | 'imageUrl' | 'editorReference' | 'reuse'>
   boards: Drawn[]
   time: number | null
   zoom: number
@@ -200,6 +202,8 @@ interface Preview {
   board: string; design: Design; n: number
   /** only the editor aids changed (a guide dragged): the overlay draws it, and the artboard isn't drawn again */
   aidsOnly?: boolean
+  /** the keys of the layers the drag changes, one set for the whole drag (BoardSvg keeps the rest of the board still) */
+  moving?: ReadonlySet<string>
 }
 
 /**
@@ -230,9 +234,9 @@ const NO_NODES = "This path can't be edited by its points."
 interface Caret { s: number; e: number; back: boolean }
 
 /**
- * The design editor's canvas: every artboard side by side, each drawn by designToSvg (raster), with the selection,
- * handles and agent flashes drawn over it. Click selects (Shift adds), dragging moves, the eight handles resize (Shift
- * keeps the shape), dragging empty canvas draws a marquee, a double-click enters a group, and Space-drag or the middle
+ * The design editor's canvas: every artboard side by side, each drawn by designToParts (raster) and patched layer by
+ * layer (BoardSvg), with the selection, handles and agent flashes drawn over it. Click selects (Shift adds), dragging
+ * moves, the eight handles resize (Shift keeps the shape), dragging empty canvas draws a marquee, a double-click enters a group, and Space-drag or the middle
  * button pans. A drag shows as a preview and becomes one op when the pointer is released, so it's one undo step.
  */
 export function Canvas(p: Props) {
@@ -248,7 +252,7 @@ export function Canvas(p: Props) {
   /** Ends the drag under way without applying it. */
   const stopDrag = useRef<(() => void) | null>(null)
   /** A preview waiting for the next frame: each one redraws a whole artboard, so a drag draws at most one a frame. */
-  const pending = useRef<{ n: number; board: string; build: () => Design | null; aidsOnly?: boolean } | null>(null)
+  const pending = useRef<{ n: number; board: string; build: () => Design | null; aidsOnly?: boolean; moving?: ReadonlySet<string> } | null>(null)
   const frame = useRef(0)
   const [box, setBox] = useState<Box | null>(null)
   /** The snap guides of the drag under way. */
@@ -294,24 +298,51 @@ export function Canvas(p: Props) {
     [preview, panelDesign]
   )
   const design = shown?.design ?? p.file.design
-  /** Each artboard's layers by id, where they're drawn (following a drag). */
+  /**
+   * Each artboard's layers by id, where they're drawn (following a drag): placed when first asked for, and kept per
+   * artboard object, so an edit doesn't place every layer of every artboard again. A preview's artboard (new each frame)
+   * places only the layers asked for, through where they sit in the committed one (placedVia).
+   */
   const placedBy = useMemo(() => {
-    const m = new Map<string, Map<string, Placed>>()
-    for (const a of design.artboards) m.set(a.id, new Map(placeAll(a.layers, a).map(x => [x.layer.id, x])))
-    return m
-  }, [design])
+    const boards = new Map(design.artboards.map(a => [a.id, a]))
+    const committedBoards = new Map(p.file.design.artboards.map(a => [a.id, a]))
+    const getters = new Map<string, Pick<Map<string, Placed>, 'get'>>()
+    return {
+      get: (board: string): Pick<Map<string, Placed>, 'get'> | undefined => {
+        const a = boards.get(board)
+        if (!a) return undefined
+        let g = getters.get(board)
+        if (!g) {
+          const was = committedBoards.get(board)
+          if (!was || was === a) g = { get: (id: string) => placedOne(a, id) }
+          else {
+            const seen = new Map<string, Placed | undefined>()
+            g = {
+              get: (id: string) => {
+                if (!seen.has(id)) seen.set(id, placedVia(a, id, placedOne(was, id)))
+                return seen.get(id)
+              }
+            }
+          }
+          getters.set(board, g)
+        }
+        return g
+      }
+    }
+  }, [design, p.file.design])
   const previewBoard = shown && !shown.aidsOnly ? shown.board : null
   const timeBoard = p.time === null ? null : p.sel.board
   const renderedPreviews = useMemo(() => {
     if (!previewBoard && !timeBoard) return null
+    // the editor's kept layer drawings (p.draw.reuse): a drag redraws only the layers it moves
     const render = (id: string, design: Design, time: number | null) => {
       try {
-        return { svg: designToSvg(design, id, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster', seconds: time ?? undefined }) }
+        return { parts: designToParts(design, id, { ...p.draw, fonts: p.fonts, assets: p.file.assets, mode: 'raster', seconds: time ?? undefined }) }
       } catch (e) {
-        return { svg: '', error: (e as Error).message }
+        return { parts: null, error: (e as Error).message }
       }
     }
-    const boards = new Map<string, { svg: string; error?: string }>()
+    const boards = new Map<string, { parts: BoardParts | null; error?: string }>()
     if (previewBoard && shown) boards.set(previewBoard, render(previewBoard, shown.design, timeBoard === previewBoard ? p.time : null))
     if (timeBoard && (timeBoard !== previewBoard || p.timingPreview)) {
       boards.set(timeBoard, render(timeBoard, p.timingPreview ?? p.file.design, p.time))
@@ -331,7 +362,7 @@ export function Canvas(p: Props) {
   /** Placed layers on the design as committed (what a new drag starts from). */
   const committed = (board: string, file = pr.current.file): Map<string, Placed> => {
     const a = file.design.artboards.find(x => x.id === board)
-    return new Map(a ? placeAll(a.layers, a).map(x => [x.layer.id, x]) : [])
+    return a ? placedOn(a) : new Map()
   }
   const boardOf = (id: string): Artboard | undefined => pr.current.file.design.artboards.find(a => a.id === id)
   const drawingGroup = (board: Artboard) => {
@@ -364,14 +395,14 @@ export function Canvas(p: Props) {
     const job = pending.current
     pending.current = null
     const design = job?.build()
-    if (job && design) setPreview({ board: job.board, design, n: job.n, ...(job.aidsOnly ? { aidsOnly: true } : {}) })
+    if (job && design) setPreview({ board: job.board, design, n: job.n, ...(job.aidsOnly ? { aidsOnly: true } : {}), ...(job.moving ? { moving: job.moving } : {}) })
   }
   /**
    * Shows drag n's preview of `board` on the next frame (the newest asked for wins). `aidsOnly`: only guides change, so
-   * the artboard keeps its drawing and only the overlay follows.
+   * the artboard keeps its drawing and only the overlay follows. `moving`: the keys of the layers the drag changes.
    */
-  const showPreview = (n: number, board: string, build: () => Design | null, aidsOnly = false) => {
-    pending.current = { n, board, build, aidsOnly }
+  const showPreview = (n: number, board: string, build: () => Design | null, aidsOnly = false, moving?: ReadonlySet<string>) => {
+    pending.current = { n, board, build, aidsOnly, moving }
     if (!frame.current) frame.current = requestAnimationFrame(drawPending)
   }
   /** Drops drag n's preview, and only its own: a newer drag's stays. */
@@ -391,12 +422,21 @@ export function Canvas(p: Props) {
     let over = false
     let busy = false
     let queued: AgentOp | null = null
+    // the new layer: each preview makes it anew, with an id of its own
+    const moving = new Set<string>()
     const render = async (op: AgentOp): Promise<void> => {
       busy = true
       try {
         const r = await applyDesignOp(pr.current.file, { ...op, artboard: board }, { fonts: pr.current.fonts })
         const d = r.file?.design
-        if (d && !over) showPreview(n, board, () => d)
+        if (d && !over) {
+          const keys = idsOf(r.result).map(partKey)
+          showPreview(n, board, () => {
+            moving.clear()
+            for (const k of keys) moving.add(k)
+            return d
+          }, false, moving)
+        }
       } catch {
         // nothing to draw: the add says why when it's applied
       }
@@ -570,6 +610,7 @@ export function Canvas(p: Props) {
     let deltas: Point[] | null = null
     const travelled = (ev: PointerEvent) => Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 3
     const edits = (ds: Point[]) => new Map(movers.map((m, i) => [m.layer.id, moveProps(m.layer, ds[i])]))
+    const moving = new Set(movers.map(m => partKey(m.layer.id)))
     // what the moving layers catch on, and where they sit as a whole (as drawn) when the drag starts
     const b = boardOf(board)
     const targets = b ? targetsOf(b, new Set(movers.map(m => m.layer.id))) : null
@@ -597,7 +638,7 @@ export function Canvas(p: Props) {
         // spacing labels (R26): measured from where the layers are really drawn (after rounding), Ctrl or not
         const list = targets ? spacingGaps(movedBounds(movers.map((m, i) => ({ pts: heldPts[i], outer: m.outer, d: ds[i] }))), targets.boxes) : []
         setGaps(list.length ? { board, list } : null)
-        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)))
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, edits(ds)), false, moving)
       },
       ev => {
         if (segment) {
@@ -645,6 +686,7 @@ export function Canvas(p: Props) {
     const onY = k.includes('n') || k.includes('s')
     // only what changed (the undo step names it: "set width on Logo"); point text becomes box text at the new size
     let props: Record<string, unknown> = {}
+    const moving = new Set([partKey(l.id)])
     track(
       ev => {
         let now = toBoard(board, ev.clientX, ev.clientY)
@@ -665,7 +707,7 @@ export function Canvas(p: Props) {
         } else setGuides(null)
         const next = resizeProps(l, nb)
         props = next
-        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])))
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, next]])), false, moving)
       },
       () => {
         drawPending()
@@ -684,11 +726,12 @@ export function Canvas(p: Props) {
     const n = ++drags.current
     const from = toBoard(board, e.clientX, e.clientY)
     let rotation: number | null = null
+    const moving = new Set([partKey(l.id)])
     track(
       ev => {
         const r = rotationFor(target, from, toBoard(board, ev.clientX, ev.clientY), ev.shiftKey)
         rotation = r
-        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, { rotation: r }]])))
+        showPreview(n, board, () => edited(pr.current.file, pr.current.fonts, board, new Map([[l.id, { rotation: r }]])), false, moving)
       },
       () => {
         drawPending()
@@ -1836,7 +1879,7 @@ export function Canvas(p: Props) {
     >
       {p.boards.flatMap(board => {
         const { a } = board
-        const { svg, error } = renderedPreviews?.get(a.id) ?? board
+        const { parts, error } = renderedPreviews?.get(a.id) ?? board
         const w = a.width * z
         const h = a.height * z
         const placed = placedBy.get(a.id)
@@ -1877,15 +1920,11 @@ export function Canvas(p: Props) {
                 return () => void boardEls.current.delete(a.id)
               }}
             >
-              {error ? (
+              {error || !parts ? (
                 <div className="de-board de-board-error">{error}</div>
               ) : (
-                <div
-                  className={`de-board${a.background ? '' : ' clear'}`}
-                  data-artboard={a.id}
-                  // our own renderer's output: every value in it is escaped, and svg layers are drawn as images
-                  dangerouslySetInnerHTML={{ __html: svg }}
-                />
+                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} scroller={p.scroller} zoom={z} paint={api.boardPaint}
+                  moving={previewBoard === a.id && renderedPreviews?.get(a.id)?.parts === parts ? shown?.moving : undefined} />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>
                 {grid && (

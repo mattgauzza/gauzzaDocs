@@ -1,4 +1,5 @@
-import type { Design, FontRef, Layer } from './types'
+import { tally } from './kept'
+import type { Design, FontRef, Layer, TextLayer } from './types'
 
 // Fonts for designs. A design names fonts by family, weight, style and PostScript name. A font file is packed into the
 // design only when its license allows it (OS/2 fsType 0 or 8), and packed fonts register as `gd-<12 hex>`.
@@ -236,8 +237,21 @@ export async function parseFace(bytes: Uint8Array, ref: FontRef): Promise<any | 
  */
 export function newFonts(before: Design, after: Design): boolean {
   if (before === after) return false
-  const had = new Set(textRefs(before).map(keyOf))
-  return textRefs(after).some(r => !had.has(keyOf(r)))
+  const had = fontKeys(before)
+  for (const k of fontKeys(after)) if (!had.has(k)) return true
+  return false
+}
+
+/** The fonts each layer's runs name (keyOf), kept per layer and layer list: an edit is looked at for what it changed. */
+const RUN_FONTS = tally(l => (l.type === 'text' ? (l.runs as TextLayer['runs']).map(r => keyOf(r.font)) : []))
+
+/** Every font a design names (textRefs, as keys). */
+function fontKeys(design: Design): Set<string> {
+  const keys = new Set<string>()
+  for (const a of design.artboards) for (const k of RUN_FONTS.ofList(a.layers).keys()) keys.add(k)
+  for (const c of design.components) for (const k of RUN_FONTS.ofLayer(c.root).keys()) keys.add(k)
+  for (const t of design.styles.text) keys.add(keyOf(t.run.font))
+  return keys
 }
 
 /**

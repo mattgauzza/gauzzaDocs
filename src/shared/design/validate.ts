@@ -3,6 +3,7 @@ import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
 import type { Design, Layer, Override, Paint, Timing, TrackProp } from './types'
+import { DELTAS } from './draft'
 
 // A design read from a file, checked against the schema in types.ts before anything else touches it. design.json is
 // whatever a file holds, so every field this release knows is checked for its type and size, ids are made safe and
@@ -155,10 +156,13 @@ interface Usage {
    */
   bigSvg: number; names: number; labels: number; stops: number; dashes: number; points: number; wide: number; shadows: number; shapes: number
   guides: number; tracks: number; keyframes: number; durations: number; kitItems: number; brushes: number; pressure: number; brushPaths: number
+  /** connectors and text layers held, which no limit counts (heldIn) */
+  connectors: number; texts: number
 }
 const noUsage = (): Usage => ({
   depth: 0, layers: 0, components: 0, svg: 0, side: 0, runs: 0, runsAt: '', layerText: 0, layerTextAt: '', overrideText: 0, text: 0,
-  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, kitItems: 0, brushes: 0, pressure: 0, brushPaths: 0
+  bigSvg: 0, names: 0, labels: 0, stops: 0, dashes: 0, points: 0, wide: 0, shadows: 0, shapes: 0, guides: 0, tracks: 0, keyframes: 0, durations: 0, kitItems: 0, brushes: 0, pressure: 0, brushPaths: 0,
+  connectors: 0, texts: 0
 })
 
 /** Whether `s` comes to more than `most` bytes as UTF-8 (a lone surrogate as the 3 bytes of U+FFFD), without encoding it. */
@@ -203,22 +207,7 @@ function measure(u: Usage, roots: readonly unknown[]): void {
     if (!isObj(l)) continue
     if (++u.layers > MAX_LAYERS) return
     if (depth > u.depth) u.depth = depth
-    const id = typeof l.id === 'string' ? l.id.slice(0, 64) : ''
-    if (longName(l.name)) u.names++
-    if (tooWide(l.width) || tooWide(l.height)) u.wide++
-    if (manyStops(l.fill)) u.stops++
-    if (manyStops(l.stroke)) u.stops++
-    if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
-    if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
-    if (isObj(l.timing) && Array.isArray(l.timing.tracks)) {
-      for (const track of l.timing.tracks) {
-        if (isObj(track) && Array.isArray(track.keys) && track.keys.length > MAX_KEYS) u.keyframes++
-      }
-    }
-    if (l.type === 'path') {
-      if (isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
-      if (Array.isArray(l.pressure) && l.pressure.length > MAX_PRESSURE) u.pressure++
-    }
+    measureLayer(u, l)
     if (l.type === 'group') {
       const kids = l.children
       if (!Array.isArray(kids) || depth > MAX_DEPTH) continue
@@ -230,33 +219,57 @@ function measure(u: Usage, roots: readonly unknown[]): void {
         stack.push(kids[i])
         depths.push(depth + 1)
       }
-    } else if (l.type === 'text' && Array.isArray(l.runs)) {
-      if (l.runs.length > u.runs) [u.runs, u.runsAt] = [l.runs.length, id]
-      if (l.runs.length > MAX_RUNS) continue
-      let chars = 0
-      for (const r of l.runs) {
-        if (!isObj(r)) continue
-        if (typeof r.text === 'string') chars += r.text.length
-        if (manyStops(r.color)) u.stops++
-      }
-      if (chars > u.layerText) [u.layerText, u.layerTextAt] = [chars, id]
-      u.text += chars
-    } else if (l.type === 'instance' && isObj(l.overrides)) {
-      for (const o of Object.values(l.overrides)) {
-        if (!isObj(o)) continue
-        if (manyStops(o.fill)) u.stops++
-        if (manyStops(o.stroke)) u.stops++
-        if (typeof o.text !== 'string') continue
-        if (o.text.length > u.overrideText) u.overrideText = o.text.length
-        u.text += o.text.length
-      }
-    } else if (l.type === 'connector') {
-      if (longName(l.label)) u.labels++
-      if (Array.isArray(l.points) && l.points.length > MAX_POINTS) u.points++
-    } else if (l.type === 'svg' && typeof l.svg === 'string') {
-      u.svg += l.svg.length
-      if (utf8Over(l.svg, MAX_SVG_BYTES)) u.bigSvg++
     }
+  }
+}
+
+/** What one layer takes of the limits by itself (what's inside a group is its children's). */
+function measureLayer(u: Usage, l: Obj): void {
+  const id = typeof l.id === 'string' ? l.id.slice(0, 64) : ''
+  if (longName(l.name)) u.names++
+  if (tooWide(l.width) || tooWide(l.height)) u.wide++
+  if (manyStops(l.fill)) u.stops++
+  if (manyStops(l.stroke)) u.stops++
+  if (Array.isArray(l.dash) && l.dash.length > MAX_DASH) u.dashes++
+  if (Array.isArray(l.shadows) && l.shadows.length > MAX_SHADOWS) u.shadows++
+  if (isObj(l.timing) && Array.isArray(l.timing.tracks)) {
+    for (const track of l.timing.tracks) {
+      if (isObj(track) && Array.isArray(track.keys) && track.keys.length > MAX_KEYS) u.keyframes++
+    }
+  }
+  if (l.type === 'path') {
+    if (isObj(l.shape) && !goodCount(l.shape.count)) u.shapes++
+    if (Array.isArray(l.pressure) && l.pressure.length > MAX_PRESSURE) u.pressure++
+  }
+  if (l.type === 'group') return
+  if (l.type === 'text' && Array.isArray(l.runs)) {
+    u.texts++
+    if (l.runs.length > u.runs) [u.runs, u.runsAt] = [l.runs.length, id]
+    if (l.runs.length > MAX_RUNS) return
+    let chars = 0
+    for (const r of l.runs) {
+      if (!isObj(r)) continue
+      if (typeof r.text === 'string') chars += r.text.length
+      if (manyStops(r.color)) u.stops++
+    }
+    if (chars > u.layerText) [u.layerText, u.layerTextAt] = [chars, id]
+    u.text += chars
+  } else if (l.type === 'instance' && isObj(l.overrides)) {
+    for (const o of Object.values(l.overrides)) {
+      if (!isObj(o)) continue
+      if (manyStops(o.fill)) u.stops++
+      if (manyStops(o.stroke)) u.stops++
+      if (typeof o.text !== 'string') continue
+      if (o.text.length > u.overrideText) u.overrideText = o.text.length
+      u.text += o.text.length
+    }
+  } else if (l.type === 'connector') {
+    u.connectors++
+    if (longName(l.label)) u.labels++
+    if (Array.isArray(l.points) && l.points.length > MAX_POINTS) u.points++
+  } else if (l.type === 'svg' && typeof l.svg === 'string') {
+    u.svg += l.svg.length
+    if (utf8Over(l.svg, MAX_SVG_BYTES)) u.bigSvg++
   }
 }
 
@@ -265,6 +278,11 @@ function measure(u: Usage, roots: readonly unknown[]): void {
  * the names of artboards, components, styles and diagrams.
  */
 function usageOf(design: Design): Usage {
+  return usageWith(design, measure)
+}
+
+/** usageOf, with `layers` adding what some top-level layers (and everything inside their groups) take. */
+function usageWith(design: Design, layers: (u: Usage, roots: readonly unknown[]) => void): Usage {
   const u = noUsage()
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
   u.kitItems = list(design.kit?.items).length
@@ -275,7 +293,7 @@ function usageOf(design: Design): Usage {
   }
   const comps = list(design.components)
   u.components = comps.length
-  measure(u, comps.map(c => (isObj(c) ? c.root : undefined)))
+  layers(u, comps.map(c => (isObj(c) ? c.root : undefined)))
   for (const c of comps) if (isObj(c) && longName(c.name)) u.names++
   for (const a of list(design.artboards)) {
     if (!isObj(a)) continue
@@ -286,7 +304,7 @@ function usageOf(design: Design): Usage {
     if (Array.isArray(a.guides) && a.guides.length > MAX_GUIDES) u.guides++
     if (isObj(a.grid)) for (const t of [a.grid.columns, a.grid.rows]) if (isObj(t) && typeof t.count === 'number' && t.count > MAX_TRACKS) u.tracks++
     for (const d of list(a.diagrams)) if (isObj(d) && longName(d.name)) u.names++
-    if (Array.isArray(a.layers)) measure(u, a.layers)
+    if (Array.isArray(a.layers)) layers(u, a.layers)
   }
   const styles: Obj = isObj(design.styles) ? design.styles : {}
   for (const s of list(styles.colors)) if (isObj(s) && longName(s.name)) u.names++
@@ -296,6 +314,113 @@ function usageOf(design: Design): Usage {
     if (isObj(s.run) && manyStops(s.run.color)) u.stops++
   }
   return u
+}
+
+// ---------- usage kept with each layer and layer list ----------
+//
+// Design objects are never changed in place (an edit makes new ones for what it changes), so what a layer, with all it
+// holds, takes of the limits is measured once and kept with it; a layer list an edit made (draft DELTAS) is the list it
+// replaced, less what left and plus what joined. Depth is counted from the layer (or list) itself. Totals are exact;
+// the largest-one figures (depth, runs, text in one layer or override) never shrink when a layer goes, so they can only
+// come out too high, which sends pastLimitKept to the full walk.
+
+const KEPT = new WeakMap<object, Usage>()
+const SUMS = [
+  'layers', 'svg', 'text', 'bigSvg', 'names', 'labels', 'stops', 'dashes', 'points', 'wide', 'shadows', 'shapes', 'pressure', 'keyframes', 'connectors', 'texts'
+] as const
+const MOSTS = ['depth', 'runs', 'layerText', 'overrideText'] as const
+
+/** Adds `x` (a list's usage, `deeper` levels below `u`'s top) into `u`, or takes it out (`sign` -1; maxima stay). */
+function addUsage(u: Usage, x: Usage, deeper: number, sign = 1): void {
+  for (const k of SUMS) u[k] += sign * x[k]
+  if (sign < 0) return
+  if (x.depth && x.depth + deeper > u.depth) u.depth = x.depth + deeper
+  for (const k of MOSTS) if (k !== 'depth' && x[k] > u[k]) u[k] = x[k]
+}
+
+function layerUsage(l: unknown): Usage {
+  if (!isObj(l)) return noUsage()
+  const known = KEPT.get(l)
+  if (known) return known
+  const u = noUsage()
+  u.layers = 1
+  u.depth = 1
+  measureLayer(u, l)
+  if (l.type === 'group' && Array.isArray(l.children)) addUsage(u, listUsage(l.children), 1)
+  KEPT.set(l, u)
+  return u
+}
+
+function listUsage(list: readonly unknown[]): Usage {
+  const known = KEPT.get(list)
+  if (known) return known
+  const delta = DELTAS.get(list)
+  const base = delta?.base.deref()
+  let u: Usage
+  if (delta && base && KEPT.has(base)) {
+    u = { ...KEPT.get(base)! }
+    for (const x of delta.removed) addUsage(u, layerUsage(x), 0, -1)
+    for (const x of delta.added) addUsage(u, layerUsage(x), 0)
+  } else {
+    u = noUsage()
+    for (const x of list) addUsage(u, layerUsage(x), 0)
+  }
+  KEPT.set(list, u)
+  return u
+}
+
+/** usageOf from what's kept with each layer list and layer: what an edit didn't change isn't measured again. */
+function keptUsage(design: Design): Usage {
+  return usageWith(design, (u, roots) => {
+    const x = Array.isArray(roots) && (KEPT.has(roots) || DELTAS.has(roots)) ? listUsage(roots) : sumOf(roots)
+    addUsage(u, x, 0)
+  })
+}
+
+const sumOf = (roots: readonly unknown[]): Usage => {
+  const u = noUsage()
+  for (const x of roots) addUsage(u, layerUsage(x), 0)
+  return u
+}
+
+/**
+ * pastLimit(design, before) for a design an op made, without walking what the op didn't change: when the kept usage is
+ * within every limit, so is the design; otherwise (or past the layer or depth limits a walk stops at) pastLimit decides.
+ */
+export function pastLimitKept(design: Design, before?: Design | Limits): Past | null {
+  let now: Usage
+  try {
+    now = keptUsage(design)
+  } catch {
+    return pastLimit(design, before)
+  }
+  if (now.layers > MAX_LAYERS || now.depth > MAX_DEPTH) return pastLimit(design, before)
+  for (const c of CHECKS) if ((now[c.key] as number) > c.most) return pastLimit(design, before)
+  return null
+}
+
+/** How many layers a list holds with everything inside its groups (walk's count), from the kept usage. */
+export const layersIn = (list: readonly unknown[]): number => listUsage(list).layers
+
+/** layerCount from the kept usage where it's exact (within the layer and depth limits); else counted. */
+export function layerCountKept(design: Design, most = MAX_LAYERS): number {
+  try {
+    const u = keptUsage(design)
+    if (u.layers <= most && u.depth <= MAX_DEPTH) return u.layers
+  } catch {
+    // counted below
+  }
+  return layerCount(design, most)
+}
+
+/** How many connectors and text layers a design holds (on artboards and in components), from the kept usage. */
+export function heldIn(design: Design): { connectors: number; texts: number } {
+  try {
+    const u = keptUsage(design)
+    return { connectors: u.connectors, texts: u.texts }
+  } catch {
+    return { connectors: 1, texts: 1 }
+  }
 }
 
 /** What a design took of each limit at some point, to compare a later state with (pastLimit's `before`). */
@@ -393,11 +518,57 @@ export interface Stored {
   thumbnail?: number
 }
 
+/** The path form of a packed asset (what saving writes into assets/). */
+export const ASSET_PATH = /^assets\/[0-9a-f]{64}\.[a-z0-9]+$/
+
+/**
+ * Adds to `into` every string in a kept newer-release object (an unknown paint, or an unknown-kind brush) that is an
+ * asset path, so saving packs what it points to. Walked with a stack to the depth and size reading kept it within.
+ */
+function newerAssets(v: unknown, into: (path: string) => void): void {
+  const stack: unknown[] = [v]
+  while (stack.length) {
+    const x = stack.pop()
+    if (typeof x === 'string') {
+      if (ASSET_PATH.test(x)) into(x)
+    } else if (Array.isArray(x)) for (const k of x) stack.push(k)
+    else if (isObj(x)) for (const k of Object.keys(x)) stack.push(x[k])
+  }
+}
+
+/** The asset paths inside a paint kept from a newer release (a color paint holding `unknown`). */
+function paintAssets(p: unknown, into: (path: string) => void): void {
+  if (isObj(p) && p.type === 'color' && isObj(p.unknown)) newerAssets(p.unknown, into)
+}
+
+/** The asset paths a layer's own paints hold: its fill and stroke, its text runs' colors, its overrides' paints. */
+function layerPaintAssets(l: Obj, into: (path: string) => void): void {
+  paintAssets(l.fill, into)
+  paintAssets(l.stroke, into)
+  if (l.type === 'text' && Array.isArray(l.runs)) {
+    for (const r of l.runs) if (isObj(r)) paintAssets(r.color, into)
+  } else if (l.type === 'instance' && isObj(l.overrides)) {
+    for (const o of Object.values(l.overrides)) {
+      if (!isObj(o)) continue
+      paintAssets(o.fill, into)
+      paintAssets(o.stroke, into)
+    }
+  }
+}
+
+/** The asset paths in a design's board backgrounds, text styles and unknown-kind brushes (what no layer holds). */
+function designPaintAssets(design: Design, into: (path: string) => void): void {
+  for (const a of Array.isArray(design.artboards) ? design.artboards : []) if (isObj(a)) paintAssets(a.background, into)
+  const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
+  for (const s of styles) if (isObj(s) && isObj(s.run)) paintAssets(s.run.color, into)
+  for (const b of Array.isArray(design.brushes) ? design.brushes : []) if (isObj(b) && b.unknownKind === true) newerAssets(b, into)
+}
+
 /**
  * Every asset a design points to (what saving writes into assets/): images, packed fonts, instances' image overrides
  * and text styles' fonts. Walked with a stack, and never past MAX_LAYERS + 1 layers, so a group that holds itself ends it.
  */
-export function assetRefs(design: Design): Set<string> {
+export function assetRefs(design: Design, withNewer = true): Set<string> {
   const refs = new Set<string>()
   const stack: unknown[] = []
   for (const c of Array.isArray(design.components) ? design.components : []) if (isObj(c)) stack.push(c.root)
@@ -412,6 +583,7 @@ export function assetRefs(design: Design): Set<string> {
   for (let seen = 0; stack.length && seen <= MAX_LAYERS; seen++) {
     const l = stack.pop()
     if (!isObj(l)) continue
+    if (withNewer) layerPaintAssets(l, p => refs.add(p))
     if ((l.type === 'image' || l.type === 'paint') && typeof l.asset === 'string') refs.add(l.asset)
     else if (l.type === 'text' && Array.isArray(l.runs)) for (const r of l.runs) fontAsset(r)
     else if (l.type === 'instance' && isObj(l.overrides)) {
@@ -420,6 +592,7 @@ export function assetRefs(design: Design): Set<string> {
   }
   const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
   for (const s of styles) if (isObj(s)) fontAsset(s.run)
+  if (withNewer) designPaintAssets(design, p => refs.add(p))
   return refs
 }
 
@@ -442,6 +615,7 @@ function jsonBytes(design: Design): number {
 
 /** How many entries, and bytes uncompressed, a design's zip comes to. */
 function zipUsage(design: Design, stored: Stored, json: number | undefined, exact: boolean): { entries: number; bytes: number } {
+  zipWalks.count++
   const refs = assetRefs(design)
   let bytes = (stored.thumbnail ?? 0) + (json ?? jsonBytes(design))
   for (const r of refs) if (Object.prototype.hasOwnProperty.call(stored.assets, r)) bytes += stored.assets[r]?.byteLength ?? 0
@@ -473,6 +647,179 @@ export function pastZipLimit(design: Design, stored: Stored, opts: { json?: numb
     return { reason: TOO_LARGE_UNCOMPRESSED, svg: false, message: TOO_LARGE_UNCOMPRESSED, op: OP_TOO_LARGE.uncompressed }
   }
   return null
+}
+
+// ---------- the zip's totals kept with each layer and layer list ----------
+//
+// What a layer (with all it holds) adds to the zip, kept with it like its usage: the assets it points to (how many
+// times each) and its size in design.json. A layer list an edit made (draft DELTAS) is the list it replaced, less what
+// left and plus what joined. JSON's size adds up piece by piece: a list is its brackets, its items and a comma between
+// each two, and a group is itself with no children plus its children's list.
+
+/** How many times zipUsage measured a whole design, for tests that check an edit doesn't. */
+export const zipWalks = { count: 0 }
+
+interface ZipKept { refs: Map<string, number>; json: number }
+interface ListZip { refs: Map<string, number>; json: number; items: number }
+const NO_REFS: Map<string, number> = new Map()
+const KEPT_ZIP = new WeakMap<object, ZipKept | ListZip>()
+
+/** UTF-8 bytes of a JSON text, as jsonBytes counts them. */
+function utf8Json(json: string): number {
+  let bytes = json.length
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i)
+    if (c >= 0x80) bytes += c < 0x800 || (c >= 0xd800 && c <= 0xdfff) ? 1 : 2
+  }
+  return bytes
+}
+
+/** JSON's size of a value, in UTF-8 bytes (a value JSON leaves out, in a list, is written as null). */
+const sizeOf = (v: unknown): number => utf8Json(JSON.stringify(v) ?? 'null')
+
+function addRefs(into: Map<string, number>, from: Map<string, number>, sign: 1 | -1): void {
+  for (const [r, n] of from) {
+    const now = (into.get(r) ?? 0) + sign * n
+    if (now) into.set(r, now)
+    else into.delete(r)
+  }
+}
+
+function layerZip(l: unknown): ZipKept {
+  if (!isObj(l)) return { refs: NO_REFS, json: sizeOf(l) }
+  const known = KEPT_ZIP.get(l) as ZipKept | undefined
+  if (known) return known
+  const own = new Map<string, number>()
+  const ref = (r: unknown): void => {
+    if (typeof r === 'string') own.set(r, (own.get(r) ?? 0) + 1)
+  }
+  let json: number
+  layerPaintAssets(l, ref)
+  if ((l.type === 'image' || l.type === 'paint') && typeof l.asset === 'string') ref(l.asset)
+  else if (l.type === 'text' && Array.isArray(l.runs)) {
+    for (const r of l.runs) if (isObj(r) && isObj(r.font)) ref(r.font.asset)
+  } else if (l.type === 'instance' && isObj(l.overrides)) {
+    for (const o of Object.values(l.overrides)) if (isObj(o)) ref(o.asset)
+  }
+  if (l.type === 'group' && Array.isArray(l.children)) {
+    const kids = listZip(l.children)
+    addRefs(own, kids.refs, 1)
+    json = sizeOf({ ...l, children: [] }) - 2 + listJson(kids)
+  } else json = sizeOf(l)
+  const kept = { refs: own.size ? own : NO_REFS, json }
+  KEPT_ZIP.set(l, kept)
+  return kept
+}
+
+const listJson = (k: ListZip): number => 2 + k.json + Math.max(0, k.items - 1)
+
+function listZip(list: readonly unknown[]): ListZip {
+  const known = KEPT_ZIP.get(list) as ListZip | undefined
+  if (known) return known
+  const delta = DELTAS.get(list)
+  const base = delta?.base.deref()
+  const was = base && (KEPT_ZIP.get(base) as ListZip | undefined)
+  let k: ListZip
+  if (delta && was) {
+    const refs = new Map(was.refs)
+    let json = was.json
+    for (const x of delta.removed) {
+      const z = layerZip(x)
+      addRefs(refs, z.refs, -1)
+      json -= z.json
+    }
+    for (const x of delta.added) {
+      const z = layerZip(x)
+      addRefs(refs, z.refs, 1)
+      json += z.json
+    }
+    k = { refs: refs.size ? refs : NO_REFS, json, items: list.length }
+  } else {
+    const refs = new Map<string, number>()
+    let json = 0
+    for (const x of list) {
+      const z = layerZip(x)
+      addRefs(refs, z.refs, 1)
+      json += z.json
+    }
+    k = { refs: refs.size ? refs : NO_REFS, json, items: list.length }
+  }
+  KEPT_ZIP.set(list, k)
+  return k
+}
+
+/** The assets a design points to and design.json's size, from what's kept with its layers (zipUsage's walk, kept). */
+export function keptZip(design: Design): { refs: Set<string>; json: number } {
+  const refs = new Set<string>()
+  const take = (m: Map<string, number>): void => {
+    for (const r of m.keys()) refs.add(r)
+  }
+  const fontAsset = (r: unknown): void => {
+    if (isObj(r) && isObj(r.font) && typeof r.font.asset === 'string') refs.add(r.font.asset)
+  }
+  const top: Obj = { ...design }
+  let json = 0
+  if (Array.isArray(design.artboards)) {
+    top.artboards = []
+    let items = 0
+    for (const a of design.artboards) {
+      items++
+      if (!isObj(a) || !Array.isArray(a.layers)) {
+        json += sizeOf(a)
+        continue
+      }
+      if (isObj(a.reference) && typeof a.reference.asset === 'string') refs.add(a.reference.asset)
+      const layers = listZip(a.layers)
+      take(layers.refs)
+      json += sizeOf({ ...a, layers: [] }) - 2 + listJson(layers)
+    }
+    // the list's brackets are in `top`'s own size: its items and the commas between them
+    json += Math.max(0, items - 1)
+  }
+  if (Array.isArray(design.components)) {
+    top.components = []
+    let items = 0
+    for (const c of design.components) {
+      items++
+      if (!isObj(c) || !isObj(c.root)) {
+        json += sizeOf(c)
+        continue
+      }
+      const root = layerZip(c.root)
+      take(root.refs)
+      json += sizeOf({ ...c, root: null }) - 4 + root.json
+    }
+    // the list's brackets are in `top`'s own size: its items and the commas between them
+    json += Math.max(0, items - 1)
+  }
+  const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
+  for (const s of styles) if (isObj(s)) fontAsset(s.run)
+  designPaintAssets(design, p => refs.add(p))
+  json += sizeOf(top)
+  return { refs, json }
+}
+
+/**
+ * pastZipLimit(design, stored, { before }) for a design an op made, without walking what the op didn't change: when
+ * the kept totals are within both limits, so is the design; otherwise pastZipLimit decides, exactly as before.
+ */
+export function pastZipLimitKept(design: Design, stored: Stored, opts: { before?: { design: Design; stored: Stored } } = {}): Past | null {
+  const held = Object.keys(stored.assets)
+  let most = (stored.thumbnail ?? 0) + MAX_DESIGN_JSON
+  for (const k of held) most += stored.assets[k]?.byteLength ?? 0
+  if (held.length + 3 <= MAX_ENTRIES && most <= MAX_UNCOMPRESSED) return null
+  let kept: { refs: Set<string>; json: number }
+  try {
+    kept = keptZip(design)
+  } catch {
+    return pastZipLimit(design, stored, opts)
+  }
+  // as zipUsage counts for an op: design.json, the assets/ folder when there are assets, and a thumbnail either way
+  const entries = kept.refs.size + 1 + (kept.refs.size ? 1 : 0) + 1
+  let bytes = (stored.thumbnail ?? 0) + kept.json
+  for (const r of kept.refs) if (Object.prototype.hasOwnProperty.call(stored.assets, r)) bytes += stored.assets[r]?.byteLength ?? 0
+  if (entries <= MAX_ENTRIES && bytes <= MAX_UNCOMPRESSED) return null
+  return pastZipLimit(design, stored, opts)
 }
 
 /** The SVG markup some layers hold, with everything inside their groups, counted as reading counts it. */
@@ -556,6 +903,7 @@ const KNOWN: Record<string, Set<string>> = {
   kitItem: keys('itemId name kind local ids byName')
 }
 const NONE = new Set<string>()
+const NEWER_NOTE = "This design uses brushes or paints from a newer gauzzaDocs. They're drawn simply here and kept when you save."
 
 /**
  * A copy of what the file holds for an object of kind `kind`, so the checked fields can be set over it. Fields this
@@ -616,6 +964,15 @@ class Reader {
 
   constructor(size: number, private readonly rejectRepair?: (message: string) => never, readonly knownOnly = false) {
     this.size = size
+  }
+
+  private newer = false
+
+  /** The note for paints and brushes from a newer release: once per file, however many there are. */
+  noteNewer(): void {
+    if (this.newer) return
+    this.newer = true
+    this.note(NEWER_NOTE)
   }
 
   note(s: string): void {
@@ -842,9 +1199,14 @@ function follow(scope: Scope, raw: string): string | undefined {
  */
 function paint(v: unknown, r: Reader): Paint | undefined {
   if (!isObj(v)) return undefined
-  if (v.type === 'color') return isColor(v.color) ? ({ ...kept(v, 'colorPaint', r), type: 'color', color: v.color } as Paint) : undefined
+  if (v.type === 'color') {
+    if (!isColor(v.color)) return undefined
+    const out = { ...kept(v, 'colorPaint', r), type: 'color', color: v.color } as Obj
+    delete out.unknown // only reading a newer paint sets it
+    return out as unknown as Paint
+  }
   if (v.type === 'style') return typeof v.ref === 'string' && v.ref.length <= MAX_NAME ? ({ ...kept(v, 'stylePaint', r), type: 'style', ref: v.ref } as Paint) : undefined
-  if (v.type !== 'linear' && v.type !== 'radial') return undefined
+  if (v.type !== 'linear' && v.type !== 'radial') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
   const raw = Array.isArray(v.stops) ? v.stops : []
   const stops: Obj[] = []
   for (const s of raw) {
@@ -870,6 +1232,26 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     else out.angle = clamp(a, -MAX_COORD, MAX_COORD)
   }
   return out as unknown as Paint
+}
+
+/**
+ * A paint of a type a newer release wrote: drawn as a color (its first well-formed stop's, else its own `color`, else
+ * black), with the object as written kept in `unknown` for saving. Kept within the bounds unknown fields have; past
+ * them it's dropped like any paint that can't be read.
+ */
+function newerPaint(v: Obj, r: Reader): Paint | undefined {
+  if (!r.keepUnknown(v)) return undefined
+  r.noteNewer()
+  let color = isColor(v.color) ? v.color : '#000000'
+  if (Array.isArray(v.stops)) {
+    for (const s of v.stops) {
+      if (isObj(s) && isColor(s.color) && typeof s.offset === 'number' && Number.isFinite(s.offset)) {
+        color = s.color
+        break
+      }
+    }
+  }
+  return { type: 'color', color, unknown: v }
 }
 
 /** An optional paint field: null stays null (no paint), anything that isn't a paint is dropped. */
@@ -1379,6 +1761,14 @@ function readBrushStroke(out: Obj, r: Reader): void {
   delete out.pressure
 }
 
+const BRUSH_KINDS: readonly string[] = ['taper', 'calligraphic', 'art', 'pattern', 'bristle', 'soft-edge']
+
+/** A brush with a valid id and name whose kind is one this release doesn't know: kept as written, drawn as a plain stroke. */
+function newerBrush(raw: unknown): raw is Obj & { id: string } {
+  return isObj(raw) && isBrushId(raw.id) && typeof raw.name === 'string' && !!raw.name.trim() && raw.name.length <= 1000 &&
+    typeof raw.kind === 'string' && !!raw.kind && !BRUSH_KINDS.includes(raw.kind)
+}
+
 function readBrushes(design: Obj, r: Reader): void {
   if (design.brushes === undefined) return
   if (!Array.isArray(design.brushes)) {
@@ -1391,6 +1781,20 @@ function readBrushes(design: Obj, r: Reader): void {
   const brushes: Obj[] = []
   for (const raw of design.brushes.slice(0, MAX_BRUSHES)) {
     const brush = checkBrush(raw)
+    if (typeof brush === 'string' && newerBrush(raw)) {
+      const id = raw.id as string
+      if (seen.has(id)) {
+        r.note('a duplicate brush id (the first definition was kept)')
+        continue
+      }
+      if (!r.keepUnknown(raw)) continue
+      seen.add(id)
+      r.noteNewer()
+      const out: Obj = { ...raw, unknownKind: true }
+      delete out.__proto__
+      brushes.push(out)
+      continue
+    }
     if (typeof brush === 'string') {
       r.note(brush + ' The brush was dropped.')
       continue
@@ -1401,6 +1805,7 @@ function readBrushes(design: Obj, r: Reader): void {
     }
     seen.add(brush.id)
     const out = kept(raw, 'brush', r)
+    delete out.unknownKind // only reading sets it
     for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt']] as const) {
       if (brush[key]) out[key] = kept(raw[key], kind, r)
     }

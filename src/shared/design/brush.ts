@@ -324,7 +324,7 @@ export function strokeOutline(d: string, def: BrushDef, size: number, pressure?:
 /** Undefined uses the ordinary path stroke. An empty string is a brush that draws no ink. */
 export function pathBrushOutline(design: Design, layer: Extract<Layer, { type: 'path' }>, sweepBudget = MAX_SWEEP_GEOMETRY): string | undefined {
   const brush = layer.brush && design.brushes?.find(def => def.id === layer.brush)
-  if (!brush) return undefined
+  if (!brush || brush.unknownKind) return undefined
   if (!layer.stroke) return ''
   return outline(layer.d, brush, fin(layer.strokeWidth, 1), layer.pressure, sweepBudget) ?? undefined
 }

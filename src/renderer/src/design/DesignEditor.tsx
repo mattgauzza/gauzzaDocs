@@ -8,9 +8,11 @@ import { KIT_PREFIX, kitPanel } from '../../../shared/design/kit'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
-import { type Downgrade, designToSvg } from '../../../shared/design/render'
+import { type Downgrade, designToParts } from '../../../shared/design/render'
+import { LayerReuse } from '../../../shared/design/reuse'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
+import { layersIn } from '../../../shared/design/validate'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
 import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
@@ -30,15 +32,17 @@ import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
-import { rasterize, thumbnailSize } from './raster'
+import { thumbnailSize } from './raster'
+import { thumbnailSvg } from './thumbnail'
 import { Timeline, type TimingEdit } from './TimelinePanel'
 import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
-import { DesignSaves, DesignThumbs } from './saves'
+import { DesignSaves, DesignThumbs, LaterThumbs } from './saves'
+import { forgetInlined } from './bitmapTiles'
 import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
-import { type Placed, crumbs, deltaIn, placeAll, sameStyle, selectableInScope } from './selection'
+import { type Placed, crumbs, deltaIn, layersOn, placeTouched, placedOn, sameStyle, selectableInScope } from './selection'
 import './design.css'
 
 /**
@@ -85,7 +89,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100
 /** Every layer on every artboard, groups' children included. */
 function layerTotal(design: Design): number {
   let n = 0
-  for (const a of design.artboards) walk(a.layers, () => void n++)
+  for (const a of design.artboards) n += layersIn(a.layers)
   return n
 }
 
@@ -160,8 +164,12 @@ export default function DesignEditor(props: EditorProps) {
   const [panelSlot] = useState(() => previewSlot<PanelEdit>(setPanelEdit))
   /** What the file on disk holds: a save sends only the other assets. */
   const saves = useRef(new DesignSaves(loaded?.file.assets ?? {}))
-  /** The thumbnail saves carry: drawn anew when the file's doesn't show the design saved. */
+  /** The thumbnail saves carry: drawn after a save when the file's doesn't show the design saved. */
   const thumbs = useRef(new DesignThumbs(loaded?.file))
+  /** The saves whose thumbnail is drawn once they're written (they went out marked stale), with what they saved. */
+  const staleSaves = useRef(new WeakMap<FilePayload, DesignFile>())
+  /** Thumbnails of saved designs, drawn when the editor is idle; a newer save cancels an older one's. */
+  const laterThumbs = useRef<LaterThumbs<DesignFile> | null>(null)
   /** Ops, undo and redo, one at a time in the order asked for (so an undo comes after a text session's commit). */
   const enqueue = useRef(serial()).current
   const scroller = useRef<HTMLDivElement>(null)
@@ -508,8 +516,9 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     const board = file.design.artboards.find(a => a.id === s.board) ?? file.design.artboards[0]
     if (!board) return
-    const have = new Set<string>()
-    walk(board.layers, l => have.add(l.id))
+    // nothing selected on the artboard shown: nothing can have gone (and a large artboard isn't placed for nothing)
+    if (board.id === s.board && !s.ids.length && !s.scope) return
+    const have = placedOn(board)
     const ids = s.ids.filter(id => have.has(id))
     const scope = s.scope && have.has(s.scope) ? s.scope : null
     if (board.id !== s.board || ids.length !== s.ids.length || scope !== s.scope) select({ board: board.id, ids, scope })
@@ -577,7 +586,15 @@ export default function DesignEditor(props: EditorProps) {
       const r = await applyOp(op, { name: agent?.name || 'Agent', op: op.op })
       if (r.file) {
         const ids = touched(r.result)
-        if (ids.length) setFlash({ ids, n: Date.now() })
+        if (ids.length) {
+          // the flash places just what the op touched (an artboard of 10,000 layers isn't placed for 20 new strokes)
+          const now = fileRef.current.design
+          for (const b of now.artboards) {
+            const was = before.artboards.find(x => x.id === b.id)
+            if (was && was !== b) placeTouched(b, was, ids)
+          }
+          setFlash({ ids, n: Date.now() })
+        }
         // the text being edited changed or went: the session ends (the person's text goes in after this step)
         texts.agentChanged(before, fileRef.current.design)
       }
@@ -626,7 +643,7 @@ export default function DesignEditor(props: EditorProps) {
   const tops = (s = selRef.current): { board: string; layers: Placed[] } => {
     const b = boardOf(s.board)
     if (!b) return { board: s.board, layers: [] }
-    const placed = new Map(placeAll(b.layers, b).map(p => [p.layer.id, p]))
+    const placed = placedOn(b)
     const layers = s.ids.map(id => placed.get(id)).filter((p): p is Placed => !!p && !p.ancestors.some(a => s.ids.includes(a.id)))
     return { board: s.board, layers }
   }
@@ -915,9 +932,7 @@ export default function DesignEditor(props: EditorProps) {
       })
     }
     if (!target.ids.length) return [{ label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
-    const selected: Layer[] = []
-    const ids = new Set(target.ids)
-    walk(b.layers, layer => { if (ids.has(layer.id)) selected.push(layer) })
+    const selected = layersOn(b, target.ids)
     if (!selected.length) return []
     const effective = tops(target).layers
     const update = (submit: typeof applyUserOps, property: 'visible' | 'locked', value: boolean) => {
@@ -954,16 +969,14 @@ export default function DesignEditor(props: EditorProps) {
     const s = selRef.current
     if (!s.scope) return select({ ...s, ids: [] })
     const b = boardOf(s.board)
-    const up = b ? placeAll(b.layers, b).find(p => p.layer.id === s.scope)?.ancestors.at(-1)?.id ?? null : null
+    const up = b && s.scope ? placedOn(b).get(s.scope)?.ancestors.at(-1)?.id ?? null : null
     select({ board: s.board, ids: [s.scope], scope: up })
   }
   /** The selected layers on the current artboard, as they are now. */
   const chosen = (): Layer[] => {
     const s = selRef.current
     const b = boardOf(s.board)
-    const out: Layer[] = []
-    if (b) walk(b.layers, l => s.ids.includes(l.id) && out.push(l))
-    return out
+    return b ? layersOn(b, s.ids) : []
   }
   const samePaint = (key: 'fill' | 'stroke'): Layer | undefined => {
     const [layer] = selRef.current.ids.length === 1 ? chosen() : []
@@ -1096,7 +1109,7 @@ export default function DesignEditor(props: EditorProps) {
     let board = boards.find(b => b.id === a.artboard)
     let found: Placed | undefined
     for (const b of board ? [board, ...boards.filter(x => x !== board)] : boards) {
-      found = a.layer ? placeAll(b.layers, b).find(p => p.layer.id === a.layer) : undefined
+      found = a.layer ? placedOn(b).get(a.layer) : undefined
       if (found) {
         board = b
         break
@@ -1136,13 +1149,15 @@ export default function DesignEditor(props: EditorProps) {
   /**
    * How this editor's canvas draws: ids of its own, and pictures from blob: URLs made once per asset, so a drawing
    * never carries a photo as base64. URLs of assets the design no longer holds are let go after each change (an undo
-   * that brings one back makes it again), and all of them when the editor closes.
+   * that brings one back makes it again), and all of them when the editor closes. Each layer's drawing is kept (reuse)
+   * while it and what it reads are the same objects, so an edit redraws only what it changed; it's let go on close.
    */
   const blobs = useRef(new Map<Uint8Array, string>())
   const draw = useMemo(
     () => ({
       idPrefix: `e${++editors}-`,
       editorReference: true,
+      reuse: new LayerReuse(),
       imageUrl: (bytes: Uint8Array, mime: string): string => {
         let url = blobs.current.get(bytes)
         if (!url) blobs.current.set(bytes, (url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }))))
@@ -1156,13 +1171,20 @@ export default function DesignEditor(props: EditorProps) {
     for (const [bytes, url] of blobs.current) {
       if (held.has(bytes)) continue
       URL.revokeObjectURL(url)
+      forgetInlined(url)
       blobs.current.delete(bytes)
+      // a kept drawing may name the URL just let go: an undo bringing its layer back must draw it again
+      draw.reuse.clear()
     }
   }, [file])
   useEffect(
     () => () => {
-      for (const url of blobs.current.values()) URL.revokeObjectURL(url)
+      for (const url of blobs.current.values()) {
+        URL.revokeObjectURL(url)
+        forgetInlined(url)
+      }
       blobs.current.clear()
+      draw.reuse.clear()
     },
     []
   )
@@ -1177,9 +1199,9 @@ export default function DesignEditor(props: EditorProps) {
           const info = bytes && imageInfo(bytes)
           if (info) besideUrl = draw.imageUrl(bytes, `image/${info.type === 'jpg' ? 'jpeg' : info.type}`)
         }
-        return { a, besideUrl, svg: designToSvg(file.design, a.id, { ...draw, fonts, assets: file.assets, mode: 'raster', downgrades }) }
+        return { a, besideUrl, parts: designToParts(file.design, a.id, { ...draw, fonts, assets: file.assets, mode: 'raster', downgrades }) }
       } catch (e) {
-        return { a, svg: '', error: (e as Error).message }
+        return { a, parts: null, error: (e as Error).message }
       }
     })
     return { boards, downgrades }
@@ -1307,7 +1329,10 @@ export default function DesignEditor(props: EditorProps) {
     const a = f.design.artboards[0]
     if (!fonts || !a) throw new Error('There is nothing to draw a thumbnail with yet.')
     const size = thumbnailSize(a.width, a.height)
-    return rasterize(designToSvg(f.design, a.id, { fonts, assets: f.assets, mode: 'raster', size }), size.width, size.height)
+    // from the canvas's own layer drawings, its pictures as data: URLs (thumbnailSvg)
+    const svg = await thumbnailSvg(f.design, a.id, draw, { fonts, assets: f.assets, size })
+    // drawn in the hidden window, so a design that takes long to draw never holds up this one
+    return api.designRaster(svg, size.width, size.height)
   }
   /**
    * Each artboard on its own page, drawn as the canvas draws it and scaled to fit (File > Print). It waits for the
@@ -1459,13 +1484,26 @@ export default function DesignEditor(props: EditorProps) {
       else void enqueue(() => fetchKit(true))
     })
     const L = () => live.current
+    const later = (): LaterThumbs<DesignFile> =>
+      (laterThumbs.current ??= new LaterThumbs<DesignFile>(
+        run => requestIdleCallback(run, { timeout: 2000 }),
+        f => drawThumbnail(f),
+        (f, png, mtime) => {
+          if (gone) return
+          thumbs.current.drawn(f.design, png)
+          if (mtime !== undefined) void api.designThumbCache(propsRef.current.path, png, { mtime }).catch(() => {})
+        }
+      ))
     const handle: EditorHandle = {
       language: 'design',
       // Only the assets the file on disk doesn't hold yet go along: the worker copies the rest from the file. The first
       // artboard is drawn as a new thumbnail when the file's is out of date.
       getPayload: async (): Promise<FilePayload> => {
-        const { file: f, shows } = await thumbs.current.prepare(fileRef.current, drawThumbnail)
-        return thumbs.current.handOut(saves.current.partial(f), shows)
+        const file = fileRef.current
+        const { file: f, shows, stale } = await thumbs.current.prepare(file, 'later')
+        const p = thumbs.current.handOut(saves.current.partial(f), shows)
+        if (stale) staleSaves.current.set(p, file)
+        return p
       },
       // Everything: for a copy somewhere else (save as, a version kept before a restore, gdocs look), and for a save
       // again when a partial one failed (the file was replaced from outside). It never draws a thumbnail.
@@ -1473,9 +1511,12 @@ export default function DesignEditor(props: EditorProps) {
         const { file: f, shows } = await thumbs.current.prepare(fileRef.current, null)
         return thumbs.current.handOut(saves.current.full(f), shows)
       },
-      saved: p => {
+      saved: (p, mtime) => {
         saves.current.saved(p)
         thumbs.current.saved(p)
+        // written without a thumbnail that shows it: one is drawn now, kept for the Home card and the next save
+        const file = staleSaves.current.get(p)
+        if (file) later().ask(file, mtime)
       },
       getPrintHtml: () => L().printHtml(),
       textAsOutlines: () => fileRef.current.design.textAsOutlines === true,
@@ -1527,12 +1568,17 @@ export default function DesignEditor(props: EditorProps) {
       // in the home folder. Opening never writes the design file or adds a version.
       const opened = loaded?.file
       if (gone || failedRef.current || !opened || (opened.thumbnail && !opened.design.thumbnailStale)) return
-      // kept only while the file is still the one it was drawn from (loaded.opened)
-      return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
+      // kept only while the file is still the one it was drawn from (loaded.opened); one drawn after its last save in
+      // the app (the save went out stale) is kept already
+      return api.designThumbnail(propsRef.current.path).then(kept => {
+        if (kept || gone) return
+        return drawThumbnail(opened).then(png => api.designThumbCache(propsRef.current.path, png, loaded?.opened))
+      })
     }).catch(() => {})
     return () => {
       gone = true
       kitReady.current = false
+      laterThumbs.current?.stop()
       stopKit()
       props.setHandle(null)
     }
@@ -1546,11 +1592,7 @@ export default function DesignEditor(props: EditorProps) {
   const canRedo = future.current.length > 0
   const kitSource = kitRef.current?.file ?? null
   const brand = !isProjectKit() && (kitProject.current?.kit || file.design.kit) ? kitPanel(file.design, kitSource) : undefined
-  const picked = board ? (() => {
-    const out: Layer[] = []
-    walk(board.layers, l => sel.ids.includes(l.id) && out.push(l))
-    return out
-  })() : []
+  const picked = board ? layersOn(board, sel.ids) : []
   const trail = board && sel.scope ? crumbs(board, sel.scope) : []
   const groupable = board ? groupTargets(board, sel.ids).length : 0
   // the text a session on the one picked layer has selected, which the panel's text styles go on (Ruling 24)
@@ -1767,7 +1809,7 @@ export default function DesignEditor(props: EditorProps) {
             await flush()
             if (!propsRef.current.active || selRef.current.board !== board.id) return
             const current = boardOf(board.id)
-            const layer = current && placeAll(current.layers, current).find(p => p.layer.id === group)?.layer
+            const layer = current && placedOn(current).get(group)?.layer
             if (layer?.type === 'group' && layer.clip && layer.children[0]) {
               select({ board: board.id, ids: [layer.children[0].id], scope: group })
             }
@@ -1783,7 +1825,7 @@ export default function DesignEditor(props: EditorProps) {
             await flush()
             if (!propsRef.current.active || !canvas.current) return
             const current = boardOf(board.id)
-            const target = current && placeAll(current.layers, current).find(p => p.layer.id === id)
+            const target = current && placedOn(current).get(id)
             if (!target || target.locked) return
             const layer = target.layer
             if ((layer.type !== 'path' || layer.shape) && !(await convertToPath(board.id, [id]))) return

@@ -193,8 +193,8 @@ export default function Look() {
     })
     // PNG export: a design drawn in raster mode, to PNG bytes at its pixel size
     const offRaster = window.gd.serve('design-raster', (req: {
-      svg: string; width: number; height: number; region?: import('../../../shared/design/sample').SampleRegion
-    }) => rasterize(req.svg, req.width, req.height, req.region))
+      svg: string; width: number; height: number; region?: import('../../../shared/design/sample').SampleRegion; software?: boolean
+    }) => rasterize(req.svg, req.width, req.height, req.region, req.software === true))
     let video: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderVideo>) | undefined
     let startFrames: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderFrames>) | undefined
     let pngs: AsyncGenerator<Uint8Array, void, unknown> | undefined
