@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, MAX_BRUSH_ID, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
 import type { BrushDef } from '../../shared/design/types'
 import { HOME } from '../paths'
 
@@ -15,10 +15,24 @@ const canUseRawName = (id: string) => id === id.toLowerCase() && !/^(con|prn|aux
 
 // Worker jobs overlap. Keep a legacy filename check and its save or removal in the same mutation.
 let pendingMutation = Promise.resolve()
-function mutate(change: () => Promise<void>): Promise<void> {
+function mutate<T>(change: () => Promise<T>): Promise<T> {
   const next = pendingMutation.then(change)
-  pendingMutation = next.catch(() => {})
+  pendingMutation = next.then(() => {}, () => {})
   return next
+}
+
+/** Says which pack a library brush came from. The label sits in the brush's file beside `format` and `brushes`. */
+export type PackLabel = { id: string; name: string; version: string; source: 'marketplace' | 'local' }
+export type LibraryEntry = { def: BrushDef; pack?: PackLabel }
+type StoredEntry = LibraryEntry & { file: string }
+
+const packLabelOf = (value: unknown): PackLabel | undefined => {
+  const v = value as Partial<PackLabel> | null
+  if (!v || typeof v !== 'object') return
+  const { id, name, version, source } = v
+  if (typeof id !== 'string' || typeof name !== 'string' || typeof version !== 'string') return
+  if (!id || (source !== 'marketplace' && source !== 'local')) return
+  return { id, name, version, source }
 }
 
 /** Size and contents come from the same open file. A file that grows while open also has a bounded read. */
@@ -51,31 +65,47 @@ async function libraryEntries(): Promise<fs.Dirent[]> {
   }
 }
 
-async function libraryBrushIn(entry: fs.Dirent): Promise<BrushDef | undefined> {
+async function libraryEntryIn(entry: fs.Dirent): Promise<StoredEntry | undefined> {
   if (!entry.isFile()) return
   try {
     const { name } = entry
-    const { brushes, notes } = await parseBrushFile(name, await readBrushFile(path.join(dir, name)), {})
+    const text = await readBrushFile(path.join(dir, name))
+    const { brushes, notes } = await parseBrushFile(name, text, {})
     // Library files each own one brush by name. Import files can hold multiple and recover valid entries.
     if (notes.length || brushes.length !== 1) return
     const [def] = brushes
     const folded = name.toLowerCase()
-    if (folded === encodedBrushName(def.id) || folded === rawBrushName(def.id).toLowerCase()) return def
+    if (folded !== encodedBrushName(def.id) && folded !== rawBrushName(def.id).toLowerCase()) return
+    const pack = packLabelOf((JSON.parse(text.replace(/^﻿/, '')) as { pack?: unknown }).pack)
+    return pack ? { def, pack, file: name } : { def, file: name }
   } catch {
     // An unreadable slot never qualifies for overwrite or deletion.
   }
 }
 
-export async function listLibraryBrushes(): Promise<BrushDef[]> {
-  const brushes = new Map<string, { def: BrushDef; priority: number }>()
+async function libraryBrushIn(entry: fs.Dirent): Promise<BrushDef | undefined> {
+  return (await libraryEntryIn(entry))?.def
+}
+
+async function storedEntries(): Promise<StoredEntry[]> {
+  const brushes = new Map<string, { entry: StoredEntry; priority: number }>()
   const files = (await libraryEntries()).filter(e => path.extname(e.name).toLowerCase() === '.gbrush')
-  for (const entry of files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-    const def = await libraryBrushIn(entry)
-    if (!def) continue
-    const priority = entry.name.toLowerCase() === encodedBrushName(def.id) ? 2 : entry.name === rawBrushName(def.id) ? 1 : 0
-    if (priority > (brushes.get(def.id)?.priority ?? -1)) brushes.set(def.id, { def, priority })
+  for (const file of files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    const entry = await libraryEntryIn(file)
+    if (!entry) continue
+    const { def } = entry
+    const priority = file.name.toLowerCase() === encodedBrushName(def.id) ? 2 : file.name === rawBrushName(def.id) ? 1 : 0
+    if (priority > (brushes.get(def.id)?.priority ?? -1)) brushes.set(def.id, { entry, priority })
   }
-  return [...brushes.values()].map(entry => entry.def)
+  return [...brushes.values()].map(item => item.entry)
+}
+
+export async function listLibraryEntries(): Promise<LibraryEntry[]> {
+  return (await storedEntries()).map(({ def, pack }) => pack ? { def, pack } : { def })
+}
+
+export async function listLibraryBrushes(): Promise<BrushDef[]> {
+  return (await storedEntries()).map(entry => entry.def)
 }
 
 // Windows can report a sharing violation when another save or reader has the same file open.
@@ -111,22 +141,38 @@ async function nameForSave(id: string): Promise<string> {
   return encoded
 }
 
-async function writeLibraryBrush(brush: BrushDef): Promise<void> {
+type PreparedWrite = { temp: string; file: string }
+
+/** Writes the brush to a temporary file. `commitWrite` moves it into place. */
+async function prepareWrite(brush: BrushDef, pack?: PackLabel): Promise<PreparedWrite> {
   await fs.promises.mkdir(dir, { recursive: true })
   const file = path.join(dir, await nameForSave(brush.id))
   const temp = file + '.' + randomUUID() + '.tmp'
   const fd = await fs.promises.open(temp, 'wx')
   try {
     try {
-      await fd.writeFile(JSON.stringify({ format: 1, brushes: [brush] }))
+      await fd.writeFile(JSON.stringify(pack ? { format: 1, brushes: [brush], pack } : { format: 1, brushes: [brush] }))
     } finally {
       await fd.close()
     }
+  } catch (error) {
+    await fs.promises.unlink(temp).catch(() => {})
+    throw error
+  }
+  return { temp, file }
+}
+
+async function commitWrite({ temp, file }: PreparedWrite): Promise<void> {
+  try {
     await retryBrushFileChange(() => fs.promises.rename(temp, file))
   } catch (error) {
     await fs.promises.unlink(temp).catch(() => {})
     throw error
   }
+}
+
+async function writeLibraryBrush(brush: BrushDef): Promise<void> {
+  await commitWrite(await prepareWrite(brush))
 }
 
 export async function saveLibraryBrush(def: BrushDef): Promise<void> {
@@ -148,11 +194,96 @@ export async function removeLibraryBrush(id: string): Promise<void> {
   return mutate(async () => {
     const entries = await libraryEntries()
     // Delete verified legacy files first so a stale copy can't reappear if deletion fails.
+    const owned: StoredEntry[] = []
     for (const name of [rawBrushName(id).toLowerCase(), encodedBrushName(id)]) {
       for (const entry of entries.filter(e => e.name.toLowerCase() === name)) {
-        if ((await libraryBrushIn(entry))?.id === id) await unlinkBrushFile(entry.name)
+        const stored = await libraryEntryIn(entry)
+        if (stored?.def.id === id) owned.push(stored)
       }
     }
+    const packed = owned.find(entry => entry.pack)
+    if (packed?.pack) throw new Error(`${packed.def.name} came with the ${packed.pack.name} pack. Remove the pack instead.`)
+    for (const entry of owned) await unlinkBrushFile(entry.file)
+  })
+}
+
+export async function installedPacks(): Promise<PackLabel[]> {
+  const packs = new Map<string, PackLabel>()
+  for (const { pack } of await storedEntries()) if (pack && !packs.has(pack.id)) packs.set(pack.id, pack)
+  return [...packs.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+}
+
+export async function removePackBrushes(packId: string): Promise<string[]> {
+  return mutate(async () => {
+    const mine = (await storedEntries()).filter(entry => entry.pack?.id === packId)
+    for (const entry of mine) await unlinkBrushFile(entry.file)
+    return mine.map(entry => entry.def.id).sort()
+  })
+}
+
+/** An id that none of the taken ones use. */
+function freePackId(id: string, taken: (id: string) => boolean): string {
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`
+    const candidate = id.slice(0, MAX_BRUSH_ID - suffix.length) + suffix
+    if (!taken(candidate)) return candidate
+  }
+}
+
+export type PackInstall = { added: string[]; updated: string[]; removed: string[]; renamed: { from: string; to: string }[] }
+
+/**
+ * Puts a pack's brushes in the library, labeled with the pack. Every brush is checked and written to a temporary file
+ * before any brush file changes, so a bad brush leaves the library as it was.
+ */
+export async function installPackBrushes(pack: PackLabel, defs: BrushDef[]): Promise<PackInstall> {
+  const label = packLabelOf(pack)
+  if (!label) throw new Error('A pack needs an id, a name, a version and where it came from.')
+  const checked: BrushDef[] = []
+  for (const def of defs) {
+    const brush = checkBrush(def)
+    if (typeof brush === 'string') throw new Error(brush)
+    checked.push(brush)
+  }
+  return mutate(async () => {
+    const entries = await storedEntries()
+    const clash = entries.find(entry => entry.pack?.id === label.id && entry.pack.source !== label.source)
+    if (clash?.pack) {
+      const from = clash.pack.source === 'marketplace' ? 'the marketplace' : 'a folder'
+      throw new Error(`A pack called ${label.id} is already installed from ${from}. Remove it first or give your pack another id.`)
+    }
+    const mine = new Map(entries.filter(entry => entry.pack?.id === label.id).map(entry => [entry.def.id, entry]))
+    // The person's own brushes, other packs' brushes and stock brushes keep their ids.
+    const taken = new Set([...BUILTIN_BRUSHES.map(b => b.id), ...entries.filter(entry => !mine.has(entry.def.id)).map(entry => entry.def.id)])
+    const result: PackInstall = { added: [], updated: [], removed: [], renamed: [] }
+    const planned: BrushDef[] = []
+    for (const def of checked) {
+      const brush = taken.has(def.id) ? { ...def, id: freePackId(def.id, id => taken.has(id) || mine.has(id)) } : def
+      if (brush.id !== def.id) result.renamed.push({ from: def.id, to: brush.id })
+      taken.add(brush.id)
+      ;(mine.has(brush.id) ? result.updated : result.added).push(brush.id)
+      planned.push(brush)
+    }
+    const kept = new Set(planned.map(brush => brush.id))
+    result.removed = [...mine.keys()].filter(id => !kept.has(id))
+
+    const prepared: PreparedWrite[] = []
+    try {
+      for (const brush of planned) prepared.push(await prepareWrite(brush, label))
+    } catch (error) {
+      await Promise.all(prepared.map(item => fs.promises.unlink(item.temp).catch(() => {})))
+      throw error
+    }
+    for (const [i, item] of prepared.entries()) {
+      try {
+        await commitWrite(item)
+      } catch (error) {
+        await Promise.all(prepared.slice(i + 1).map(rest => fs.promises.unlink(rest.temp).catch(() => {})))
+        throw error
+      }
+    }
+    for (const id of result.removed) await unlinkBrushFile(mine.get(id)!.file)
+    return result
   })
 }
 
