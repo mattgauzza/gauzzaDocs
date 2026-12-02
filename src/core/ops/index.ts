@@ -17,7 +17,7 @@ import { layoutDiagram } from '../design/layout'
 import { fallbackFontBytes } from '../design/fallbackFont'
 import { kitOf } from '../design/kitStore'
 import { listLibraryBrushes } from '../design/brushLibrary'
-import { BUILTIN_BRUSHES } from '../../shared/design/brushes'
+import { needsLibraryRefresh } from '../../shared/ops/brushIds'
 import type { Design } from '../../shared/design/types'
 import { fontFaceBytes, installedFamilies } from '../systemFonts'
 import type { WriteContext } from '../history'
@@ -129,26 +129,14 @@ async function applyOffline(payload: FilePayload & { kind: 'design' }, op: Agent
   return r
 }
 
-/** Every brush id an op (or the ops in its batch) names, as `brush: "<id>"` on a stroke's properties. */
-function brushIdsIn(value: unknown, found = new Set<string>()): Set<string> {
-  if (Array.isArray(value)) for (const item of value) brushIdsIn(item, found)
-  else if (value && typeof value === 'object') {
-    for (const [key, item] of Object.entries(value)) {
-      if (key === 'brush' && typeof item === 'string') found.add(item)
-      else brushIdsIn(item, found)
-    }
-  }
-  return found
-}
-
 /**
  * The brush library for an op that names a brush the stock set and the design don't have, read once for this op. An op
  * that names none doesn't touch the library folder.
  */
 async function libraryServices(design: Design, op: AgentOp): Promise<Pick<OpServices, 'libraryBrush'>> {
-  const own = new Set([...BUILTIN_BRUSHES, ...(design.brushes ?? [])].map(brush => brush.id))
-  if (![...brushIdsIn(op)].some(id => !own.has(id) && id !== 'none')) return {}
-  const library = new Map((await listLibraryBrushes()).map(def => [def.id, def]))
+  if (!needsLibraryRefresh(design, op, [])) return {}
+  // a library that can't be read counts as empty: an unknown id then fails as it does with no library
+  const library = new Map((await listLibraryBrushes().catch(() => [])).map(def => [def.id, def]))
   return { libraryBrush: id => library.get(id) }
 }
 

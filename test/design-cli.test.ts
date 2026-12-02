@@ -630,6 +630,11 @@ test('design set with a library brush id copies it into the file; plain runs lea
     ok(['design', 'set', file, '--layer', 'Line', '--brush', 'taper'])
     const missing = gdocs(['design', 'set', file, '--layer', 'Line', '--brush', 'nowhere'])
     assert.notEqual(missing.code, 0)
+    assert.match(missing.stderr, /No brush "nowhere"/)
+    // a batch that adds its brush first still works with a library that can't be read
+    const batch = [{ op: 'brush', action: 'add', def: { ...oil, id: 'own-brush' } }, { op: 'set', layer: 'Line', props: { brush: 'own-brush' } }]
+    ok(['design', 'apply', file, JSON.stringify(batch)])
+    assert.ok((await readDesignZip(fs.readFileSync(file))).design.brushes?.some(b => b.id === 'own-brush'))
   } finally {
     fs.rmSync(brushes, { force: true })
   }

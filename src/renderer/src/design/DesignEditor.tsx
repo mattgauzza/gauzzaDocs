@@ -15,6 +15,7 @@ import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../
 import { layersIn } from '../../../shared/design/validate'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
+import { needsLibraryRefresh } from '../../../shared/ops/brushIds'
 import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
@@ -330,18 +331,31 @@ export default function DesignEditor(props: EditorProps) {
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
   }
-  const refreshBrushes = async () => {
+  /** The read in flight (or the last one): an op waits for it, so a brush the library has is found even in a tab not yet shown. */
+  const brushLoad = useRef<Promise<void>>(Promise.resolve())
+  const refreshBrushes = (): Promise<void> => {
     const read = ++brushRead.current
-    try {
-      const brushes = await api.brushes()
-      if (read === brushRead.current) setLibraryBrushes(brushes)
-    } catch (error) {
-      if (read === brushRead.current) say((error as Error)?.message || String(error))
-    }
+    const load = (async () => {
+      try {
+        const brushes = await api.brushes()
+        if (read === brushRead.current) {
+          libraryRef.current = brushes
+          setLibraryBrushes(brushes)
+        }
+      } catch (error) {
+        if (read === brushRead.current) say((error as Error)?.message || String(error))
+      }
+    })()
+    brushLoad.current = load
+    return load
   }
+  // read on mount (a design opened in the background, or a stream's first batch, may need a brush before the tab shows)
+  useEffect(() => {
+    void refreshBrushes()
+    return () => { brushRead.current++ }
+  }, [])
   useEffect(() => {
     if (props.active) void refreshBrushes()
-    return () => { brushRead.current++ }
   }, [props.active])
   const importBrush = async (file: File, pattern: boolean) => {
     try {
@@ -548,6 +562,7 @@ export default function DesignEditor(props: EditorProps) {
     merge?: string, preserveMaskOrder = false
   ): Promise<AppliedOp | null> {
     await firstFonts.current
+    await brushLoad.current
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
     if (!ready) throw new Error('The fonts for this design are still loading. Try again in a moment.')
@@ -555,6 +570,8 @@ export default function DesignEditor(props: EditorProps) {
       const before = fileRef.current
       const op = typeof action === 'function' ? action(before) : action
       if (!op) return null
+      // a brush no list has (a pack installed since the library was read): read the library again, only for such an id
+      if (needsLibraryRefresh(before.design, op, libraryRef.current.map(def => def.id))) await refreshBrushes()
       // the fonts this op measures with, and the design they were loaded for
       let { source: fonts, built } = fontsRef.current ?? ready
       const load = async (f: DesignFile) => {

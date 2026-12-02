@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { after, test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import type { BrushDef, DesignFile } from '../src/shared/design/types'
 import { designToSvg } from '../src/shared/design/render'
@@ -21,12 +21,9 @@ const filbert: BrushDef = {
   art: { d: 'M0 5L50 0L100 5L50 10Z', width: 100, height: 10, variants: [{ d: 'M0 5L50 1L100 5L50 9Z', width: 100, height: 10 }] }
 }
 const pack = { id: 'oil', name: 'Oil pack', version: '1.0.0', source: 'local' as const }
-const entries = async () => {
-  await installPackBrushes(pack, [filbert])
-  return listLibraryEntries()
-}
+before(() => installPackBrushes(pack, [filbert]))
 const servicesFrom = async (): Promise<OpServices> => {
-  const byId = new Map((await entries()).map(({ def }) => [def.id, def]))
+  const byId = new Map((await listLibraryEntries()).map(({ def }) => [def.id, def]))
   return { libraryBrush: id => byId.get(id) }
 }
 const fresh = (): DesignFile => ({ design: newDesign('instagram'), assets: {} })
@@ -70,4 +67,19 @@ test('an id that is nowhere still fails with the current message', async () => {
   const services = await servicesFrom()
   await assert.rejects(applyDesignOp(fresh(), stroke('nowhere'), services), /No brush "nowhere"\. Brushes: taper, /)
   await assert.rejects(applyDesignOp(fresh(), stroke('oil-filbert')), /No brush "oil-filbert"/)
+})
+
+test('needsLibraryRefresh asks for a read only for an id nobody has loaded', async () => {
+  const { needsLibraryRefresh, strokeBrushIds } = await import('../src/shared/ops/brushIds')
+  const design = newDesign('instagram')
+  design.brushes = [{ ...filbert, id: 'mine' }]
+  const set = (brush: string): AgentOp => ({ op: 'set', layer: 'a', props: { brush } })
+  assert.equal(needsLibraryRefresh(design, set('taper'), []), false, 'built in')
+  assert.equal(needsLibraryRefresh(design, set('mine'), []), false, 'in the design')
+  assert.equal(needsLibraryRefresh(design, set('none'), []), false, 'clearing a brush')
+  assert.equal(needsLibraryRefresh(design, set('oil-filbert'), ['oil-filbert']), false, 'already loaded')
+  assert.equal(needsLibraryRefresh(design, set('oil-filbert'), []), true, 'not loaded yet')
+  assert.equal(needsLibraryRefresh(design, { op: 'add', type: 'rect' }, []), false, 'no brush named')
+  assert.equal(needsLibraryRefresh(design, { op: 'apply', ops: [{ op: 'add', type: 'path', props: { brush: 'new-one' } }] }, []), true, 'inside a batch')
+  assert.deepEqual([...strokeBrushIds({ op: 'brush', action: 'add', def: { id: 'x', brush: 'y' } })], [], 'a brush op names no stroke brush')
 })

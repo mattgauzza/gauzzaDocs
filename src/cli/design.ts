@@ -649,7 +649,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     if (o.pattern && (typeof o.add !== 'string' || !/\.svg$/i.test(o.add))) throw new Error('--pattern goes with --add <file.svg>.')
     if ((o.name !== undefined) !== (o.rename !== undefined)) throw new Error('--rename needs --name <name>.')
     if (o.list) {
-      const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: boolean }[] }
+      const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: Omit<ListedBrush, 'source' | 'pack'>[] }
       // the brush library follows the design's own: a stroke can name any of these ids, and the design gets a copy
       const taken = new Set(r.brushes.map(b => b.id))
       const brushes: ListedBrush[] = r.brushes.map(b => ({ ...b, source: b.builtIn ? 'builtin' : 'design' }))
