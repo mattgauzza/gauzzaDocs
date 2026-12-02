@@ -591,6 +591,50 @@ test('design mask --mode luminance stores brightness mode', async () => {
   assert.equal(layer.maskMode, 'luminance')
 })
 
+/** Puts a brush in the CLI's own library the way an installed pack does: one file per brush, labeled with the pack. */
+function libraryBrush(def: { id: string; [key: string]: unknown }, pack?: object): void {
+  fs.mkdirSync(path.join(home, 'brushes'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'brushes', def.id + '.gbrush'), JSON.stringify({ format: 1, brushes: [def], ...(pack ? { pack } : {}) }))
+}
+const oil = { id: 'oil-filbert', name: 'Oil filbert', kind: 'art', art: { d: 'M0 5L50 0L100 5L50 10Z', width: 100, height: 10 } }
+
+test('design brush --list shows library and pack brushes', () => {
+  const file = newDesign('Library list')
+  libraryBrush(oil, { id: 'oil', name: 'Oil pack', version: '1.0.0', source: 'local' })
+  libraryBrush({ id: 'my-ink', name: 'My ink', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } })
+  const human = ok(['design', 'brush', file, '--list']).split('\n')
+  assert.ok(human.includes('  oil-filbert  Oil filbert (library, Oil pack 1.0.0)'), human.join('\n'))
+  assert.ok(human.includes('  my-ink  My ink (library)'))
+  assert.ok(human.indexOf('  oil-filbert  Oil filbert (library, Oil pack 1.0.0)') > human.findIndex(line => line.includes('(built-in)')))
+  const { brushes } = JSON.parse(ok(['design', 'brush', file, '--list', '--json']))
+  const entry = (id: string) => brushes.find((b: { id: string }) => b.id === id)
+  assert.equal(entry('taper').source, 'builtin')
+  assert.deepEqual(entry('oil-filbert').pack, { id: 'oil', name: 'Oil pack', version: '1.0.0', source: 'local' })
+  assert.equal(entry('oil-filbert').source, 'library')
+  assert.equal(entry('my-ink').pack, undefined)
+})
+
+test('design set with a library brush id copies it into the file; plain runs leave the library alone', async () => {
+  libraryBrush(oil)
+  const file = newDesign('Library use')
+  ok(['design', 'add', file, '--type', 'path', '--name', 'Line', '--props', '{"d":"M0 0L10 10"}'])
+  ok(['design', 'set', file, '--layer', 'Line', '--brush', 'oil-filbert'])
+  const design = (await readDesignZip(fs.readFileSync(file))).design
+  assert.equal(design.brushes?.[0].id, 'oil-filbert')
+  assert.deepEqual(design.brushes?.[0].art, oil.art)
+  // the library is only read when an id isn't a stock or design brush: an unreadable folder doesn't stop a plain run
+  const brushes = path.join(home, 'brushes')
+  fs.rmSync(brushes, { recursive: true, force: true })
+  fs.writeFileSync(brushes, 'not a folder')
+  try {
+    ok(['design', 'set', file, '--layer', 'Line', '--brush', 'taper'])
+    const missing = gdocs(['design', 'set', file, '--layer', 'Line', '--brush', 'nowhere'])
+    assert.notEqual(missing.code, 0)
+  } finally {
+    fs.rmSync(brushes, { force: true })
+  }
+})
+
 test('design brush imports SVG and design set applies and clears the brush', async () => {
   const file = newDesign('Brush demo')
   fs.writeFileSync(path.join(work, 'leaf.svg'), '<svg viewBox="0 0 100 20"><path d="M0 10L100 0L100 20Z"/></svg>')

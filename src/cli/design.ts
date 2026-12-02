@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { Command } from 'commander'
 import { registerDesignStream } from './designStream'
 import { type ExportOptions, type ExportResult, exportDesign } from '../core/design/export'
+import { listLibraryEntries, type PackLabel } from '../core/design/brushLibrary'
 import { setProjectKit } from '../core/design/kitStore'
 import { isArrangeDirection } from '../shared/design/arrange'
 import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
@@ -130,6 +131,11 @@ function diagramText(r: DiagramResult): string {
 }
 
 /** gdocs design ...: commands for designs (.gdesign). */
+type ListedBrush = {
+  id: string; name: string; kind: string; builtIn: boolean; unknownKind?: boolean
+  source: 'builtin' | 'design' | 'library'; pack?: PackLabel
+}
+
 export function registerDesignCommands(program: Command, ctx: Ctx) {
   const d = program
     .command('design')
@@ -629,7 +635,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   liveOptions(
     d.command('brush <file>')
       .description('list, import, rename or remove brushes')
-      .option('--list', 'list built-in and saved brushes')
+      .option('--list', 'list built-in, saved and library brushes')
       .option('--add <brushFile>', 'import an SVG or .gbrush file')
       .option('--pattern', 'import an SVG as a pattern brush')
       .option('--remove <id>', 'remove an unused brush')
@@ -644,9 +650,18 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     if ((o.name !== undefined) !== (o.rename !== undefined)) throw new Error('--rename needs --name <name>.')
     if (o.list) {
       const r = await ctx.run(file, { op: 'brush', action: 'list' }, o) as { brushes: { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: boolean }[] }
-      ctx.out(r, () => ['Brushes:', ...r.brushes.map(b => b.unknownKind
+      // the brush library follows the design's own: a stroke can name any of these ids, and the design gets a copy
+      const taken = new Set(r.brushes.map(b => b.id))
+      const brushes: ListedBrush[] = r.brushes.map(b => ({ ...b, source: b.builtIn ? 'builtin' : 'design' }))
+      for (const { def, pack } of await listLibraryEntries()) {
+        if (taken.has(def.id)) continue
+        brushes.push({ id: def.id, name: def.name, kind: def.kind, builtIn: false, source: 'library', ...(pack ? { pack } : {}) })
+      }
+      ctx.out({ ...r, brushes }, () => ['Brushes:', ...brushes.map(b => b.unknownKind
         ? `  ${b.id}  ${b.name}  needs a newer gauzzaDocs`
-        : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
+        : b.source === 'library'
+          ? `  ${b.id}  ${b.name} (library${b.pack ? `, ${b.pack.name} ${b.pack.version}` : ''})`
+          : `  ${b.id}  ${b.name}  ${b.kind}${b.builtIn ? ' (built-in)' : ''}`)].join('\n'))
     } else if (typeof o.add === 'string') {
       const { brushes, notes } = await parseBrushFile(o.add, readBrushFile(o.add), { pattern: o.pattern === true })
       if (!brushes.length) throw new Error(notes.join('\n') || 'The file has no brushes.')

@@ -1,6 +1,6 @@
 import type { FontSource } from '../design/fonts'
 import type { KitSource } from '../design/kit'
-import type { ElkGraph, FontRef } from '../design/types'
+import type { BrushDef, ElkGraph, FontRef } from '../design/types'
 import type { AgentOp, FilePayload } from '../types'
 
 /** Result of applying an op to a file's content: what to tell the caller, and the new content if it changed. */
@@ -29,6 +29,11 @@ export interface OpServices {
    * fontKey of every installed family, so a font that isn't packed is reported missing only when it isn't in here.
    */
   installed?: Set<string>
+  /**
+   * A brush saved in the brush library (installed packs included), by id. A stroke that names one the design doesn't
+   * have copies its definition into the design. Without it only built-in and the design's own brushes are found.
+   */
+  libraryBrush?: (id: string) => BrushDef | undefined
   /** The editor's arrange commands keep the active mask at the bottom of its group. */
   preserveMaskOrder?: boolean
 }

@@ -309,6 +309,9 @@ export default function DesignEditor(props: EditorProps) {
   const toolRef = useRef<Tool>('select')
   const [pencilSettings, setPencilSettings] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
   const [libraryBrushes, setLibraryBrushes] = useState<BrushDef[]>([])
+  // the library the panel already loaded: ops find a brush in it by id, and nothing reads the folder again
+  const libraryRef = useRef(libraryBrushes)
+  libraryRef.current = libraryBrushes
   const choices = useMemo(() => brushChoices(file.design, libraryBrushes), [file.design.brushes, libraryBrushes])
   const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes), [choices, libraryBrushes])
   const chosenBrush = pencilSettings.brush
@@ -561,7 +564,8 @@ export default function DesignEditor(props: EditorProps) {
       // fetchFace: the installed font files ops pack into the design (or outline), fetched once per face
       const services = (): OpServices => ({
         fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder,
-        kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined
+        kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined,
+        libraryBrush: id => libraryRef.current.find(def => def.id === id)
       })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
