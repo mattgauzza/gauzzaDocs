@@ -9,6 +9,7 @@ import type { BrushDef, DesignFile, ElkGraph, FontRef } from '../../shared/desig
 export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number; images?: CommentImage[] }
 export interface Thread extends Reply {
   quote?: string
+  before?: string
   anchor?: CommentAnchor
   resolved?: boolean
   replies: Reply[]
@@ -95,6 +96,7 @@ export const api = {
   commentReply: (path: string, id: string, text: string, images?: CommentImageInput[]) => window.gd.call('commentReply', path, id, text, images),
   commentImage: (path: string, id: string) => window.gd.call<CommentImageInput>('commentImage', path, id),
   commentResolve: (path: string, id: string, resolved: boolean) => window.gd.call('commentResolve', path, id, resolved),
+  commentRequote: (path: string, id: string, q: { quote: string; before?: string }) => window.gd.call<Thread>('commentRequote', path, id, q),
   commentDelete: (path: string, id: string) => window.gd.call('commentDelete', path, id),
   listeners: () => window.gd.call<Listener[]>('listeners'),
   listenerDisconnect: (id: number) => window.gd.call<boolean>('listenerDisconnect', id),

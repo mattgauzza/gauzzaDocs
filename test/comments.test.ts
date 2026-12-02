@@ -81,3 +81,28 @@ test('edit diffs: changed lines only, capped', () => {
   assert.equal(big.truncated, true)
   assert.equal(big.addedCount, 100)
 })
+
+test('requote changes what a thread is about and nothing else', async () => {
+  const c = await import('../src/core/comments')
+  const file = path.join(home, 'Quote.md')
+  const t = c.add(file, { text: 'Is this true?', quote: 'a long sentence', author: 'Claude', by: 'agent' })
+  c.reply(file, t.id, { text: 'Yes', author: 'Matt', by: 'user' })
+  c.requote(file, t.id, { quote: ' long ', before: 'x'.repeat(80) })
+  const [now] = c.list(file)
+  assert.equal(now.quote, 'long')
+  assert.equal(now.before!.length, 60)
+  assert.equal(now.text, 'Is this true?')
+  assert.equal(now.replies.length, 1)
+  assert.throws(() => c.requote(file, t.id, { quote: '  ' }))
+  assert.throws(() => c.requote(file, t.id, { quote: 'x'.repeat(10_001) }))
+  assert.throws(() => c.requote(file, 'nope', { quote: 'x' }))
+  assert.equal(c.list(file)[0].quote, 'long')
+})
+
+test('an agent pins a repeated quote with the words before it', async () => {
+  const c = await import('../src/core/comments')
+  const file = path.join(home, 'Twice.md')
+  const t = c.add(file, { text: 'This one', quote: 'the plan', before: 'Second, ', author: 'Claude', by: 'agent' })
+  assert.equal(t.before, 'Second, ')
+  assert.equal(c.add(file, { text: 'Whole file', before: 'ignored', author: 'Claude', by: 'agent' }).before, undefined)
+})

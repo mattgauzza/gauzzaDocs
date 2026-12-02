@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { scrollHeld } from '../shell/scrollHold'
 import { PDF_OPS_HELP, structuralEdits } from '../../../shared/ops/pdf'
 import { applyPdfEdits, checkEdits, parsePages } from '../../../shared/pdf/edits'
 import { sysFontBytes } from './sysfont'
@@ -239,7 +240,7 @@ export default function PdfEditor(props: EditorProps) {
 
   const flash = (pages: number[]) => {
     if (!pages.length) return
-    jump(pages[0])
+    if (!scrollHeld()) jump(pages[0]) // not while the person is looking elsewhere
     for (const n of new Set(pages)) {
       const el = pageEls.current.get(n)
       if (!el) continue

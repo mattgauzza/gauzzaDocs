@@ -528,6 +528,13 @@ mark.cmt {
   object-fit: cover;
 }
 
+.media.owl-clip {
+  width: min(100%, 25rem);
+  aspect-ratio: 4 / 5;
+  margin: 18px auto 28px;
+  scroll-margin-top: calc(var(--bar-h) + 16px);
+}
+
 .media .play {
   position: absolute;
   z-index: 3;

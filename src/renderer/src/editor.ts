@@ -20,6 +20,14 @@ export interface MenuItem {
 }
 export type MenuName = 'File' | 'Edit' | 'View' | 'Insert' | 'Format' | 'Object' | 'Select' | 'Tools'
 
+/** What a comment points at. The id is there when the person can drag its ends (an open thread). */
+export interface ShownQuote {
+  id?: string
+  quote: string
+  before?: string
+  color?: string // the commenting agent's; none for the person's own
+}
+
 export interface EditorHandle {
   /** Current content, for Save / autosave / export. */
   getPayload(): FilePayload | Promise<FilePayload>
@@ -59,6 +67,11 @@ export interface EditorHandle {
   commentAnchor?(): { anchor: CommentAnchor; quote: string } | null
   /** Shows what a comment points at: clicking a design comment selects its layer. */
   showAnchor?(anchor: CommentAnchor): void
+  /**
+   * Brings the text a comment quotes into view and makes it stand out (clicking a comment in the panel). Returns
+   * false when that text is no longer in the file.
+   */
+  showQuote?(q: ShownQuote): boolean
   /** Language id for plugins (text editor: from the extension; doc: 'html'; sheet: 'csv'). */
   language?: string
   /** Shared commands: 'undo' | 'redo' | 'find' | 'replace' | 'selectAll' | 'cut' | 'copy' | 'paste'. */

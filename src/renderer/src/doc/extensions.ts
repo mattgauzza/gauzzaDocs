@@ -1,7 +1,9 @@
 import { Extension, Node, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { searchDoc } from './live' // used only inside functions, so the import cycle with live.ts is harmless
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
+import type { ShownQuote } from '../editor'
+import { type QuoteDrag, quoteHandle } from '../shell/quoteHandle'
+import { findQuoteInDoc, quoteInDoc } from './live' // used only inside functions, so the import cycle with live.ts is harmless
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -135,49 +137,107 @@ export const AgentFlash = Extension.create({
 })
 
 // ---------- comment highlights: the text each open thread quotes ----------
-export const commentKey = new PluginKey<{ threads: { id: string; quote: string; color?: string }[]; deco: DecorationSet }>('commentMarks')
+type QuotedThread = ShownQuote & { id: string; needsYou?: boolean }
+/** The comment picked in the panel: its text stands out, with grips at its ends, until the person clicks elsewhere. */
+type ActiveQuote = ShownQuote & { n: number; drag?: { from: number; to: number } }
+interface MarksState { threads: QuotedThread[]; active: ActiveQuote | null; deco: DecorationSet }
+type SaveQuote = (id: string, q: { quote: string; before: string }) => Promise<unknown>
+export const commentKey = new PluginKey<MarksState>('commentMarks')
 
-/** Ranges for each quote: its first match in the document (the first line of a multi-line quote). */
-function commentDecos(doc: Parameters<typeof searchDoc>[0], threads: { id: string; quote: string; color?: string; needsYou?: boolean }[]) {
+/** Marks for each quote where it is in the document (its first line, when the rest isn't there). */
+function commentDecos(doc: Parameters<typeof findQuoteInDoc>[0], threads: QuotedThread[], active: ActiveQuote | null, save: SaveQuote) {
   const decos: Decoration[] = []
-  for (const t of threads) {
-    const q = t.quote.split('\n').map(s => s.trim()).find(Boolean)
-    if (!q) continue
-    const hit = searchDoc(doc, q.slice(0, 300))[0]
+  const mark = (t: ShownQuote, attrs: Record<string, string>, at?: { from: number; to: number }) => {
+    const hit: ReturnType<typeof findQuoteInDoc> = at ?? findQuoteInDoc(doc, t.quote, t.before)
+    if (t.id) attrs['data-thread'] = t.id
     // An agent's thread highlights in that agent's color; the person's own comments stay Google Docs yellow.
-    // A thread where an agent asked the person something glows until they answer it.
-    if (hit) decos.push(Decoration.inline(hit[0], hit[1], { class: t.needsYou ? 'comment-mark needs-you' : 'comment-mark', 'data-thread': t.id, ...(t.color ? { style: `--cmc: ${t.color}` } : {}) }))
+    if (t.color) attrs.style = `--cmc: ${t.color}`
+    if (hit) decos.push(hit.node ? Decoration.node(hit.from, hit.to, attrs) : Decoration.inline(hit.from, hit.to, attrs))
+    return hit
+  }
+  // A thread where an agent asked the person something glows until they answer it.
+  for (const t of threads) if (t.id !== active?.id) mark(t, { class: t.needsYou ? 'comment-mark needs-you' : 'comment-mark' })
+  if (active) {
+    // The changing number redraws the mark, so picking the same comment again pulses it again.
+    const hit = mark(active, { class: `${active.id ? 'comment-mark ' : ''}comment-active`, 'data-n': String(active.n) }, active.drag)
+    if (hit && !hit.node && active.id) {
+      for (const side of ['start', 'end'] as const) {
+        decos.push(Decoration.widget(side === 'start' ? hit.from : hit.to, view => quoteHandle(side, () => dragQuote(view, side, save), active.color), {
+          side: side === 'start' ? -1 : 1, key: `quote-${side}-${active.id}`, stopEvent: () => true, ignoreSelection: true
+        }))
+      }
+    }
   }
   return DecorationSet.create(doc, decos)
 }
 
+/** One drag of a grip: moves that end of the picked comment, and saves what it covers when let go. */
+function dragQuote(view: EditorView, side: 'start' | 'end', save: SaveQuote): QuoteDrag {
+  const set = (active: ActiveQuote | null) => view.isDestroyed || view.dispatch(view.state.tr.setMeta(commentKey, { active }).setMeta('addToHistory', false))
+  const now = () => commentKey.getState(view.state)?.active ?? null
+  const id = now()?.id
+  return {
+    scroller: view.dom.closest<HTMLElement>('.doc-canvas'),
+    posAt: (left, top) => view.posAtCoords({ left, top })?.pos ?? null,
+    move: pos => {
+      const a = now()
+      if (!a || a.id !== id) return
+      const at = a.drag ?? findQuoteInDoc(view.state.doc, a.quote, a.before)
+      if (!at) return
+      const drag = side === 'start' ? { from: Math.min(pos, at.to - 1), to: at.to } : { from: at.from, to: Math.max(pos, at.from + 1) }
+      // The grips sit against words: between blocks there is no line to sit on. An end that would leave no words
+      // in the comment stays where it was.
+      const q = quoteInDoc(view.state.doc, drag.from, drag.to)
+      if (q) set({ ...a, drag: { from: q.from, to: q.to } })
+    },
+    end: commit => {
+      const a = now()
+      if (!a?.drag || !a.id || a.id !== id) return
+      const { drag, ...was } = a
+      const q = commit ? quoteInDoc(view.state.doc, drag.from, drag.to) : null
+      if (!q) return void set(was)
+      const { quote, before } = q
+      set({ ...was, quote, before })
+      save(a.id, { quote, before }).catch(() => now()?.id === a.id && set(was))
+    }
+  }
+}
+
 /**
- * Soft yellow marks on text that open comment threads quote, like Google Docs. Set meta { threads } on commentKey;
+ * Soft yellow marks on text that open comment threads quote, like Google Docs. Set meta { threads } or { active } on commentKey;
  * marks follow edits and are found again when the text changes. Clicking one calls onOpen with the thread id.
  */
-export const CommentMarks = Extension.create<{ onOpen: (id: string) => void }>({
+export const CommentMarks = Extension.create<{ onOpen: (id: string) => void; onResize: SaveQuote }>({
   name: 'commentMarks',
-  addOptions: () => ({ onOpen: () => {} }),
+  addOptions: () => ({ onOpen: () => {}, onResize: async () => {} }),
   addProseMirrorPlugins() {
-    const onOpen = this.options.onOpen
+    const { onOpen, onResize } = this.options
     return [
-      new Plugin<{ threads: { id: string; quote: string }[]; deco: DecorationSet }>({
+      new Plugin<MarksState>({
         key: commentKey,
         state: {
-          init: () => ({ threads: [], deco: DecorationSet.empty }),
+          init: () => ({ threads: [], active: null, deco: DecorationSet.empty }),
           apply(tr, value) {
-            const meta = tr.getMeta(commentKey) as { threads: { id: string; quote: string }[] } | undefined
-            if (meta) return { threads: meta.threads, deco: commentDecos(tr.doc, meta.threads) }
-            if (!tr.docChanged || !value.threads.length) return value
-            return { threads: value.threads, deco: commentDecos(tr.doc, value.threads) }
+            const meta = tr.getMeta(commentKey) as Partial<Pick<MarksState, 'threads' | 'active'>> | undefined
+            if (!meta && (!tr.docChanged || (!value.threads.length && !value.active))) return value
+            const { threads, active: picked } = { ...value, ...meta }
+            const drag = picked?.drag && tr.docChanged ? { from: tr.mapping.map(picked.drag.from), to: tr.mapping.map(picked.drag.to) } : picked?.drag
+            const active = picked && { ...picked, drag: drag && drag.to > drag.from ? drag : undefined }
+            return { threads, active, deco: commentDecos(tr.doc, threads, active, onResize) }
           }
         },
         props: {
           decorations: state => commentKey.getState(state)?.deco,
-          handleClick: (_view, _pos, event) => {
+          handleClick: (view, _pos, event) => {
             const mark = (event.target as HTMLElement | null)?.closest?.('.comment-mark') as HTMLElement | null
             const id = mark?.getAttribute('data-thread')
             if (id) onOpen(id)
+            const marks = commentKey.getState(view.state)
+            const t = marks?.threads.find(x => x.id === id)
+            // Clicking marked text picks its comment; clicking anywhere else lets go of it.
+            if (marks && (t?.id ?? null) !== (marks.active?.id ?? null) || (marks?.active && !t)) {
+              view.dispatch(view.state.tr.setMeta(commentKey, { active: t ? { id: t.id, quote: t.quote, before: t.before, color: t.color, n: 0 } : null }).setMeta('addToHistory', false))
+            }
             return false
           }
         }

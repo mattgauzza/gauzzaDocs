@@ -7,6 +7,7 @@ import { Compartment, EditorState } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view'
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter } from '@codemirror/language'
+import { findQuote, quoteLine } from '../quote'
 import { FrontMatter } from './schema'
 import { propertiesHtml, renderMarkdown } from './markdown'
 
@@ -77,6 +78,8 @@ export interface SourceApi {
   find(): void
   focus(): void
   scrollToLine(line: number): void
+  /** Selects the text a comment quotes and scrolls to it; false when it isn't there. */
+  showQuote(quote: string): boolean
 }
 
 export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: string): void; onTopLine?(line: number): void; fontSize?: number }>(
@@ -166,6 +169,14 @@ export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: 
         const pos = v.state.doc.line(Math.max(1, Math.min(line + 1, v.state.doc.lines))).from
         v.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'start' }) })
         v.focus()
+      },
+      showQuote: quote => {
+        const v = view.current
+        const hit = v && findQuote(v.state.doc.toString(), quoteLine(quote))
+        if (!v || !hit) return false
+        v.dispatch({ selection: { anchor: hit[0], head: hit[1] }, effects: EditorView.scrollIntoView(hit[0], { y: 'center' }) })
+        v.focus()
+        return true
       }
     }))
 
@@ -179,6 +190,13 @@ export interface ReaderApi {
   /** Scrolls so the block holding this source line (0-based) is at the top. */
   scrollToLine(line: number, smooth?: boolean): void
   scrollToHeading(index: number): void
+  /** Highlights the text a comment quotes and scrolls to it; false when it isn't there. */
+  showQuote(quote: string): boolean
+}
+
+const clearShown = (el: HTMLElement | null) => {
+  CSS.highlights.delete('comment-active')
+  el?.querySelector('.comment-active')?.classList.remove('comment-active')
 }
 
 export const MdReader = forwardRef<ReaderApi, { markdown: string; wide?: boolean; zoom?: number }>(function MdReader(props, ref) {
@@ -203,11 +221,40 @@ export const MdReader = forwardRef<ReaderApi, { markdown: string; wide?: boolean
     scrollToHeading: i => {
       const h = body.current?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')[i]
       if (h && box.current) box.current.scrollTo({ top: h.offsetTop - 16, behavior: 'smooth' })
+    },
+    showQuote: quote => {
+      if (!body.current) return false
+      clearShown(body.current)
+      const q = quoteLine(quote)
+      const nodes: { node: Text; at: number }[] = []
+      let text = ''
+      const walk = document.createTreeWalker(body.current, NodeFilter.SHOW_TEXT)
+      while (walk.nextNode()) {
+        nodes.push({ node: walk.currentNode as Text, at: text.length })
+        text += walk.currentNode.nodeValue
+      }
+      const hit = findQuote(text, q)
+      if (!hit) {
+        const img = Array.from(body.current.querySelectorAll('img')).find(i => i.alt && findQuote(i.alt, q))
+        img?.classList.add('comment-active')
+        img?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        return !!img
+      }
+      const start = nodes.filter(n => n.at <= hit[0]).pop()!
+      const end = nodes.filter(n => n.at < hit[1]).pop()!
+      const range = document.createRange()
+      range.setStart(start.node, hit[0] - start.at)
+      range.setEnd(end.node, hit[1] - end.at)
+      CSS.highlights.set('comment-active', new Highlight(range))
+      start.node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return true
     }
   }))
+  useEffect(() => () => clearShown(null), [])
 
   // In-page anchors scroll the reader; other links open in the browser (the app routes them there).
   const onClick = (e: React.MouseEvent) => {
+    clearShown(body.current)
     const a = (e.target as HTMLElement).closest('a')
     if (!a) return
     const href = a.getAttribute('href') || ''

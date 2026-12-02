@@ -4,13 +4,17 @@ import { copyLineDown, indentWithTab, redo, selectAll, toggleComment, undo } fro
 import { LanguageDescription } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { gotoLine, openSearchPanel } from '@codemirror/search'
-import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, Facet, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
-import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { Decoration, type DecorationSet, EditorView, WidgetType, keymap, lineNumbers } from '@codemirror/view'
 import { baseName, extOf, languageOf } from '../../../shared/kinds'
 import { applyTextOp } from '../../../shared/ops/text'
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { countWords } from '../../../shared/ops/doc'
+import { type Fold, findExact, findFolded, foldText, quoteAt } from '../quote'
+import { quoteHandle } from '../shell/quoteHandle'
+import { scrollHeld } from '../shell/scrollHold'
+import { api } from '../lib'
 import { focusThread, useQuotedThreads } from '../shell/Comments'
 import './text.css'
 
@@ -39,15 +43,83 @@ const flashField = StateField.define<DecorationSet>({
 })
 
 // ---------- comment highlights: the text each open thread quotes ----------
-type Quoted = { id: string; quote: string; color?: string }
+type Quoted = { id: string; quote: string; before?: string; color?: string }
 const commentEffect = StateEffect.define<Quoted[]>()
+/** The comment picked in the panel: its text stands out, with grips at its ends, until the person clicks elsewhere. */
+type Active = { id?: string; from: number; to: number; color?: string; n: number }
+const activeEffect = StateEffect.define<Active | null>()
+const activeField = StateField.define<{ active: Active | null; deco: DecorationSet }>({
+  create: () => ({ active: null, deco: Decoration.none }),
+  update(value, tr) {
+    let { active } = value
+    if (active && tr.docChanged) active = { ...active, from: tr.changes.mapPos(active.from, 1), to: tr.changes.mapPos(active.to, -1) }
+    for (const e of tr.effects) if (e.is(activeEffect)) active = e.value
+    if (active === value.active) return value
+    if (!active || active.to <= active.from) return { active: null, deco: Decoration.none }
+    const { id, from, to, color, n } = active
+    // The changing number redraws the mark, so picking the same comment again pulses it again.
+    const attributes = { 'data-n': String(n), ...(id ? { 'data-thread': id } : {}), ...(color ? { style: `--cmc: ${color}` } : {}) }
+    const ranges = [Decoration.mark({ class: `${id ? 'cm-comment-mark ' : ''}comment-active`, attributes }).range(from, to)]
+    if (id) {
+      ranges.push(Decoration.widget({ widget: new Grip('start', id, color), side: -1 }).range(from))
+      ranges.push(Decoration.widget({ widget: new Grip('end', id, color), side: 1 }).range(to))
+    }
+    return { active, deco: Decoration.set(ranges, true) }
+  },
+  provide: f => EditorView.decorations.from(f, v => v.deco)
+})
+class Grip extends WidgetType {
+  constructor(readonly side: 'start' | 'end', readonly id: string, readonly color?: string) { super() }
+  eq(o: Grip) { return o.side === this.side && o.id === this.id && o.color === this.color }
+  ignoreEvent() { return true }
+  toDOM(view: EditorView) {
+    return quoteHandle(this.side, () => {
+      const now = () => view.state.field(activeField).active
+      const was = now()
+      const set = (a: Active | null) => view.dispatch({ effects: activeEffect.of(a) })
+      const text = view.state.doc.toString()
+      return {
+        scroller: view.scrollDOM,
+        posAt: (x, y) => view.posAtCoords({ x, y }),
+        move: pos => {
+          const a = now()
+          if (!a || a.id !== this.id) return
+          const next = this.side === 'start' ? { ...a, from: Math.min(pos, a.to - 1) } : { ...a, to: Math.max(pos, a.from + 1) }
+          // An end that would leave no words in the comment stays where it was.
+          if (view.state.sliceDoc(next.from, next.to).trim()) set(next)
+        },
+        end: commit => {
+          const a = now()
+          if (!a || !was || a.id !== this.id || (a.from === was.from && a.to === was.to)) return
+          const back = () => view.state.doc.toString() === text && now()?.id === this.id && set(was)
+          const q = commit ? quoteAt(view.state.doc.toString(), a.from, a.to) : null
+          if (!q) return void back()
+          set({ ...a, from: q.from, to: q.to }) // the words it saved, without the space around them
+          view.state.facet(saveQuote)[0]?.(this.id, { quote: q.quote, before: q.before }).catch(back)
+        }
+      }
+    }, this.color)
+  }
+}
+const saveQuote = Facet.define<(id: string, q: { quote: string; before: string }) => Promise<unknown>>()
+/** Where a quote is in the text. Files too long to fold on every keystroke pass loose: false. */
+function locate(text: string, t: { quote: string; before?: string }, fold: () => Fold | null): [number, number] | null {
+  const quote = t.quote.trim()
+  const at = findExact(text, quote, t.before)
+  if (at >= 0) return [at, at + quote.length]
+  const f = fold()
+  return f && findFolded(quote, f)
+}
 function commentDecos(doc: EditorState['doc'], threads: Quoted[]): DecorationSet {
   if (!threads.length || doc.length > 2_000_000) return Decoration.none
   const text = doc.toString()
+  let fold: Fold | undefined
+  // Every keystroke runs this, so the looser search is for files it is quick on. Picking the comment still finds it.
+  const folded = () => (text.length > 100_000 ? null : (fold ??= foldText(text)))
   const ranges = threads
     .map(t => {
-      const at = text.indexOf(t.quote)
-      return at < 0 ? null : Decoration.mark({ class: 'cm-comment-mark', attributes: { 'data-thread': t.id, ...(t.color ? { style: `--cmc: ${t.color}` } : {}) } }).range(at, at + t.quote.length)
+      const hit = locate(text, t, folded)
+      return !hit ? null : Decoration.mark({ class: 'cm-comment-mark', attributes: { 'data-thread': t.id, ...(t.color ? { style: `--cmc: ${t.color}` } : {}) } }).range(hit[0], hit[1])
     })
     .filter((r): r is NonNullable<typeof r> => !!r)
     .sort((a, b) => a.from - b.from)
@@ -60,7 +132,12 @@ const commentField = StateField.define<{ threads: Quoted[]; deco: DecorationSet 
     if (!tr.docChanged || !value.threads.length) return value
     return { threads: value.threads, deco: commentDecos(tr.state.doc, value.threads) }
   },
-  provide: f => EditorView.decorations.from(f, v => v.deco)
+  // The picked comment draws its own mark, which moves as its ends are dragged.
+  provide: f => EditorView.decorations.compute([f, activeField], s => {
+    const id = s.field(activeField).active?.id
+    const { deco } = s.field(f)
+    return id ? deco.update({ filter: (_a, _b, d) => d.spec.attributes['data-thread'] !== id }) : deco
+  })
 })
 
 /** Replaces the whole text with `next` as one minimal change (common prefix/suffix kept), so undo and cursors behave. */
@@ -73,15 +150,17 @@ function applyText(view: EditorView, next: string, flash = false) {
   let b = 0
   while (b < max - a && cur.charCodeAt(cur.length - 1 - b) === next.charCodeAt(next.length - 1 - b)) b++
   const insert = next.slice(a, next.length - b)
+  // While the person is looking elsewhere the change still flashes, but the page and their cursor stay put.
+  const follow = flash && !scrollHeld()
   view.dispatch({
     changes: { from: a, to: cur.length - b, insert },
     effects: flash ? flashEffect.of({ from: a, to: a + insert.length }) : [],
-    scrollIntoView: flash,
-    selection: flash ? EditorSelection.cursor(a + insert.length) : undefined,
+    scrollIntoView: follow,
+    selection: follow ? EditorSelection.cursor(a + insert.length) : undefined,
     userEvent: 'input.agent'
   })
   if (flash) {
-    view.dispatch({ effects: EditorView.scrollIntoView(a, { y: 'center' }) })
+    if (follow) view.dispatch({ effects: EditorView.scrollIntoView(a, { y: 'center' }) })
     setTimeout(() => view.dispatch({ effects: flashEffect.of(null) }), 1600)
   }
 }
@@ -150,6 +229,7 @@ export default function TextEditor(props: EditorProps) {
   const prose = language === 'markdown' || language === 'text'
   const pathRef = useRef(props.path)
   pathRef.current = props.path
+  const shownQuotes = useRef(0)
   const quoted = useQuotedThreads(props.path)
   useEffect(() => {
     viewRef.current?.dispatch({ effects: commentEffect.of(quoted) })
@@ -174,11 +254,21 @@ export default function TextEditor(props: EditorProps) {
       EditorState.allowMultipleSelections.of(true),
       flashField,
       commentField,
+      activeField,
+      saveQuote.of((id, q) => api.commentRequote(pathRef.current, id, q)),
       EditorView.contentAttributes.of({ spellcheck: prose ? 'true' : 'false', autocorrect: 'off', autocapitalize: 'off' }),
       EditorView.domEventHandlers({
-        mousedown: e => {
+        mousedown: (e, vw) => {
           const id = (e.target as HTMLElement | null)?.closest?.('.cm-comment-mark')?.getAttribute('data-thread')
           if (id) focusThread(pathRef.current, id)
+          // Clicking marked text picks its comment; clicking anywhere else lets go of it.
+          const { active } = vw.state.field(activeField)
+          if (active && active.id && active.id === id) return false
+          let next: Active | null = null
+          if (id) vw.state.field(commentField).deco.between(0, vw.state.doc.length, (from, to, d) => {
+            if (d.spec.attributes['data-thread'] === id) next = { id, from, to, color: vw.state.field(commentField).threads.find(t => t.id === id)?.color, n: 0 }
+          })
+          if (active || next) vw.dispatch({ effects: activeEffect.of(next) })
           return false
         }
       }),
@@ -277,6 +367,13 @@ export default function TextEditor(props: EditorProps) {
       getSelection: () => {
         const s = v().state
         return s.sliceDoc(s.selection.main.from, s.selection.main.to)
+      },
+      showQuote: q => {
+        const text = v().state.doc.toString()
+        const hit = locate(text, q, () => foldText(text))
+        if (!hit) return v().dispatch({ effects: activeEffect.of(null) }), false
+        v().dispatch({ effects: [activeEffect.of({ id: q.id, from: hit[0], to: hit[1], color: q.color, n: ++shownQuotes.current }), EditorView.scrollIntoView(EditorSelection.range(hit[0], hit[1]), { y: 'center' })] })
+        return true
       },
       replaceSelection: text => v().dispatch(v().state.replaceSelection(text)),
       focus: () => v().focus(),

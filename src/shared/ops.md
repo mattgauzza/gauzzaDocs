@@ -220,7 +220,9 @@ edit, or a whole `apply` batch, is one undo step.
   "op <n>: <message>" and changes nothing
 
 ## comments (any kind; through `gdocs comments | comment | reply | resolve | listen | comment-image`)
-Threads are `{ id, author, by: "user" | "agent", text, quote?, resolved?, replies: [...] }`. `gdocs listen <file>` streams
+Threads are `{ id, author, by: "user" | "agent", text, quote?, before?, resolved?, replies: [...] }`. `quote` is the text the
+thread is about and `before` the words just before it, telling it from the same words elsewhere. The person can drag
+a comment's ends to cover other words, which changes `quote` without an event: read it from the thread when you act. `gdocs listen <file>` streams
 the person's events as JSON lines with `--json`: `comment`, `reply`, `resolved`, `deleted`, and `edit` (`{ line, removed[], added[] }`).
 Comments and replies with screenshots include `images: [{ id, type, size }]`. Save a screenshot separately with
 `gdocs comment-image <file> <screenshot-id> --out <path>`.

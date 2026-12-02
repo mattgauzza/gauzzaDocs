@@ -242,7 +242,7 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
     case 'comments':
       return comments.list(file, { all: !!params.all })
     case 'comment': {
-      const t = comments.add(file, { text: String(params.text || ''), quote: params.quote as string, anchor: params.anchor as never, author: agent.name, by: 'agent' })
+      const t = comments.add(file, { text: String(params.text || ''), quote: params.quote as string, before: params.before as string, anchor: params.anchor as never, author: agent.name, by: 'agent' })
       commentsChanged(file, { type: 'comment', by: 'agent', author: agent.name, thread: t })
       flashIfAsked(t.text)
       return t
@@ -939,6 +939,12 @@ const api: Record<string, (...a: any[]) => unknown> = {
   commentResolve: (file: string, id: string, resolved: boolean) => {
     const t = comments.resolve(file, id, resolved)
     commentsChanged(file, { type: 'resolved', by: 'user', author: userName(), thread: t, resolved })
+    return t
+  },
+  commentRequote: (file: string, id: string, q: Parameters<typeof comments.requote>[2]) => {
+    const t = comments.requote(file, id, q)
+    // Redraws the window only: it asks nothing of an agent, so it wakes none. They read the new quote with the thread.
+    win?.webContents.send('comments-changed', path.resolve(file))
     return t
   },
   commentDelete: (file: string, id: string) => {

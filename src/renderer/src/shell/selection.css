@@ -10,5 +10,24 @@
 .comment-mark.needs-you { box-shadow: 0 0 0 1px rgba(26, 115, 232, .55); box-decoration-break: clone; -webkit-box-decoration-break: clone; animation: ask-mark 2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .comment-mark.needs-you { animation: none; } }
 
+/* A comment on a whole block (an image, the properties) outlines it: the block covers its own background */
+.comment-mark:is(img, div) { outline: 2px solid var(--cmc); outline-offset: 2px; }
+/* The comment picked in the panel: its text stands out, with one pulse so the eye finds it. Declared after
+   .comment-mark, whose color it shares when the thread is open. */
+@keyframes cm-active { from { box-shadow: 0 0 0 10px color-mix(in srgb, var(--cmc) 55%, transparent); } }
+.comment-active, .comment-mark.comment-active { --cmc: #fbbc04; background: color-mix(in srgb, var(--cmc) 55%, transparent); border-radius: 1px; box-shadow: 0 0 0 2px var(--cmc); box-decoration-break: clone; -webkit-box-decoration-break: clone; animation: cm-active 1s ease-out; }
+.comment-active:is(img, div) { outline: 3px solid var(--cmc); outline-offset: 2px; }
+/* The grips that change what it covers, one at each end. Plain empty inlines: a box would let words wrap at them. */
+.quote-handle { --cmc: #fbbc04; position: relative; user-select: none; touch-action: none; }
+.quote-handle::before { content: ''; position: absolute; top: -1px; bottom: -1px; left: -1px; width: 2px; background: var(--cmc); pointer-events: none; }
+.quote-handle::after { content: ''; position: absolute; left: -7px; width: 14px; height: 14px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; background: var(--cmc); box-shadow: 0 1px 3px rgba(0, 0, 0, .45); cursor: ew-resize; z-index: 5; }
+.quote-handle.start::after { top: -12px; }
+.quote-handle.end::after { bottom: -12px; }
+.quote-handle:hover::after { transform: scale(1.2); }
+body.quote-dragging, body.quote-dragging * { cursor: ew-resize !important; }
+body.quote-dragging .comment-active { animation: none !important; }
+::highlight(comment-active) { background-color: rgba(251, 188, 4, .55); }
+@media (prefers-reduced-motion: reduce) { .comment-active, .comment-mark.comment-active { animation: none; } }
+
 @keyframes cm-focus { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: var(--page-shadow); } }
 .cm-thread.focused { animation: cm-focus 1.6s ease-out; }

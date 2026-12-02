@@ -444,6 +444,11 @@ Comments and replies can include pasted screenshots. Get the screenshot ID from 
 \`gdocs listen <file>\` and save it with \`gdocs comment-image <file> <screenshot-id> --out screenshot.png\`.
 Use the extension for its listed image type.
 
+\`--quote\` takes the exact words the comment is about, and the app highlights them. Quote a phrase or a sentence
+rather than a whole section, and copy it from \`gdocs read\` (Markdown syntax in it is fine). If those words appear
+more than once, add \`--before\` with the few words just before them. The person can drag the ends of a highlight to
+cover different words, so read the thread's quote from \`gdocs comments <file>\` before acting on it.
+
 When they ask you to work on a doc with them, loop: \`listen --once\`, do what the comment asks with small edits,
 reply in the thread (resolve it when it is done), then listen again until they tell you to stop. Comments that start
 with "@agent:" (Rewrite, Make shorter, Fix grammar, Explain) are requests about the quoted text. Your own edits and

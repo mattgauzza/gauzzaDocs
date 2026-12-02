@@ -22,6 +22,7 @@ import { Onboarding } from './shell/Onboarding'
 import { Explorer } from './shell/Explorer'
 import { TabBoundary } from './shell/TabBoundary'
 import { CommentsForTab } from './shell/Comments'
+import { holdScroll } from './shell/scrollHold'
 import { HistoryPanel } from './shell/History'
 import { errorText, saveContext } from './shell/historyView'
 import { diffLines } from './shell/diff'
@@ -1268,7 +1269,13 @@ export default function App() {
           <CommentsForTab key={tab.id} path={tab.path} visible={commentsOpen && tab.id === active}
             start={commentStart?.tabId === tab.id ? commentStart : undefined} listeners={listeners}
             focusThread={focusedThread} onClose={() => setCommentsOpen(false)} onCount={setCommentCount}
-            onPick={t => t.anchor && handles.current.get(tab.id)?.showAnchor?.(t.anchor)} />
+            onPick={t => {
+              const h = handles.current.get(tab.id)
+              // Bring it into view first, then keep agents' edits from scrolling away from it for a while.
+              if (t.anchor) h?.showAnchor?.(t.anchor)
+              else if (t.quote && h?.showQuote?.({ id: t.resolved ? undefined : t.id, quote: t.quote, before: t.before, color: t.by === 'agent' ? agentColor(t.author) : undefined }) === false) say('The text this comment is about is no longer in the file')
+              if (t.anchor || t.quote) holdScroll()
+            }} />
         ))}
         {cur && historyOpen && active !== HOME && (
           <HistoryPanel key={cur.path} path={cur.path} dirty={cur.dirty} refreshKey={cur.mtime} onClose={() => setHistoryOpen(false)}
