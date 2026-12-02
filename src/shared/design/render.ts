@@ -8,6 +8,7 @@ import { artboardOf, instanceOverride, walk } from './model'
 import { IDENTITY, type Matrix, apply, firstSubpath, invert, mul, parsePath, parseTransform, pathBounds, pathToString, transformPath, translate } from './path'
 import { HEAD_LENGTH, trimPath, trimPoints } from './arrows'
 import { closedPath, cornerRadii, rectSegs, shapeSegs, uniform } from './shapes'
+import { type BoardParts, type LayerPart, CONNECTED, LayerReuse, TIMED } from './reuse'
 import { elementCount, escapedLength, shortKey } from './svgClean'
 import { type InlineCaches, cachedInline, inlineCaches, inlineSvg } from './svgFragment'
 import {
@@ -17,6 +18,7 @@ import {
 import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
 
 export { connectorPath } from './geometry'
+export type { BoardParts, LayerPart } from './reuse'
 
 // The one renderer. designToSvg is the only code that turns a design into SVG: the editor canvas, `gdocs look`,
 // thumbnails and every export call it. The same input always gives the same bytes: every id comes from a layer id.
@@ -79,6 +81,11 @@ export interface RenderOptions {
   viewBox?: Box
   /** Fit an isolated raster layer to its rendered ink. A null size declines the picture. */
   fitRaster?: (box: Box, at: Matrix) => { width: number; height: number } | null
+  /**
+   * Raster mode: keep each layer's drawing here and reuse it while the layer object and what its drawing reads stay the
+   * same. Each layer then writes its definitions inside its own group. Ignored in export mode, and with asImage or only.
+   */
+  reuse?: LayerReuse
 }
 
 /**
@@ -178,6 +185,15 @@ interface Ctx {
   glyphCosts: GlyphCosts
   /** put before every id written (RenderOptions.idPrefix) */
   idPrefix: string
+  /** RenderOptions.reuse when it's honored */
+  reuse?: LayerReuse
+  /** in reuse mode, what every layer's signature shares, and each scope's part of it by the scope */
+  reuseSig: string
+  scopeSigs: WeakMap<Scope, string>
+  /** in reuse mode, every downgrade met, listed already or not, so a layer drawn from the cache lists its own again */
+  downs?: Downgrade[]
+  /** in designToParts, where the layers drawn here put their parts */
+  parts?: LayerPart[]
 }
 
 /** Thrown while a layer is built once what it adds passes the budget: the layer is left out without finishing. */
@@ -280,13 +296,16 @@ const plain = (v: unknown): string => (typeof v === 'string' ? cleanText(v.slice
 
 /** Lists a layer as left out (once per layer and reason) and draws nothing for it. */
 function leftOut(ctx: Ctx, l: Layer, reason: string): string {
-  const id = plain(l?.id)
-  const key = `${id}\u0000${reason}`
+  note(ctx, { layer: plain(l?.id), name: plain(l?.name), reason })
+  return ''
+}
+function note(ctx: Ctx, d: Downgrade): void {
+  ctx.downs?.push(d)
+  const key = `${d.layer}\u0000${d.reason}`
   if (!ctx.listed.has(key)) {
     ctx.listed.add(key)
-    ctx.opts.downgrades?.push({ layer: id, name: plain(l?.name), reason })
+    ctx.opts.downgrades?.push({ ...d })
   }
-  return ''
 }
 
 /** How many characters base64 makes of `bytes` bytes. */
@@ -798,8 +817,112 @@ const layerAttrs = (ctx: Ctx, key: string, name: unknown): string => {
  * draws nothing and is listed, and takes back what it had added (definitions and budget). Once the budget is reached
  * every later layer is left out without being built, and a layer that didn't fit is left out at once when it comes
  * up again under the same overrides.
+ *
+ * In reuse mode a layer drawn before under the same signature (reuseSig) is taken from the cache with everything its
+ * drawing added (budget, counts, downgrades, extent), and each layer's definitions go in its own group, with gradients
+ * and ids of its own, so its markup never depends on what was drawn before it. In designToParts each layer drawn also
+ * gives its part.
  */
 function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
+  if (!ctx.parts && !ctx.reuse) return drawLayer(ctx, src, scope)
+  const reuse = ctx.reuse
+  const sig = reuse && !ctx.full && src && typeof src === 'object' && !ctx.failed.has(src) ? reuseSig(ctx, reuse, src, scope) : null
+  if (reuse && sig !== null) {
+    const kept = reuse.get(src, sig)
+    if (kept && ctx.used + kept.used <= MAX_RENDER_OUTPUT && ctx.instances + kept.instances <= MAX_INSTANCES) {
+      reuse.stats.hits++
+      ctx.used += kept.used
+      ctx.paintings += kept.paintings
+      ctx.fragmentElements += kept.fragmentElements
+      ctx.svgs += kept.svgs
+      ctx.instances += kept.instances
+      for (const d of kept.downgrades) note(ctx, d)
+      include(scope.extent, kept.extent)
+      if (kept.part) ctx.parts?.push(kept.part)
+      return kept.part?.html ?? ''
+    }
+    reuse.stats.misses++
+  }
+  const before = {
+    used: ctx.used, paintings: ctx.paintings, fragmentElements: ctx.fragmentElements, svgs: ctx.svgs, instances: ctx.instances,
+    downs: ctx.downs?.length ?? 0, defs: ctx.defs.length
+  }
+  const outer = { parts: ctx.parts, ids: ctx.ids, paints: ctx.paints, paintLog: ctx.paintLog }
+  const kids: LayerPart[] = []
+  if (ctx.parts) ctx.parts = kids
+  if (reuse) {
+    ctx.ids = new Map()
+    ctx.paints = new Map()
+    ctx.paintLog = []
+  }
+  // what this layer adds to its scope's extent, kept apart so a cached copy can add it again
+  const local: Extent | undefined = scope.extent ? {} : undefined
+  const drawn: { box: Box | null } = { box: null }
+  let html: string
+  try {
+    html = drawLayer(ctx, src, local ? { ...scope, extent: local } : scope, outer.parts ? drawn : undefined)
+  } finally {
+    Object.assign(ctx, outer)
+  }
+  include(scope.extent, local?.box)
+  if (reuse) {
+    const defs = ctx.defs.splice(before.defs)
+    if (html && defs.length) {
+      const at = html.indexOf('>') + 1
+      html = html.slice(0, at) + `<defs>${defs.join('')}</defs>` + html.slice(at)
+    }
+  }
+  const part: LayerPart | null = html
+    ? { key: safeId(scope.prefix + src.id), html, box: drawn.box, ...(src.type === 'group' ? { children: kids } : {}) }
+    : null
+  if (part) ctx.parts?.push(part)
+  if (reuse && sig !== null && !ctx.full) {
+    const downgrades = ctx.downs!.slice(before.downs)
+    // what didn't fit depends on the rest of the drawing: only a layer that met no limit is kept
+    if (!downgrades.some(d => d.reason === OVER_BUDGET || d.reason === TOO_MANY_INSTANCES)) {
+      reuse.set(src, sig, {
+        part, used: ctx.used - before.used, paintings: ctx.paintings - before.paintings,
+        fragmentElements: ctx.fragmentElements - before.fragmentElements, svgs: ctx.svgs - before.svgs,
+        instances: ctx.instances - before.instances, downgrades, extent: local?.box
+      })
+    }
+  }
+  return html
+}
+
+/**
+ * What a layer's cached drawing is kept under, besides the layer object: where and how it's drawn and everything else
+ * its markup reads. Null for a layer that never is (a connector, or a group or instance holding one: a connector's
+ * drawing depends on the layers it joins).
+ */
+function reuseSig(ctx: Ctx, reuse: LayerReuse, l: Layer, scope: Scope): string | null {
+  const kind = reuse.kindOf(l, ctx.design.components)
+  if (kind & CONNECTED) return null
+  let sig = ctx.scopeSigs.get(scope)
+  if (sig === undefined) {
+    sig = ctx.reuseSig + JSON.stringify([scope.prefix, scope.overrides.map(o => reuse.idOf(o)), scope.top, scope.comps, scope.at, !!scope.extent])
+    ctx.scopeSigs.set(scope, sig)
+  }
+  const { seconds } = ctx.opts
+  if (kind & TIMED && typeof seconds === 'number') {
+    const b = ctx.board
+    sig += JSON.stringify([seconds, b.width, b.height, b.animation?.duration])
+  }
+  return sig
+}
+
+/** The ink of a group's or instance's layers, from their parts, grown by its own effects; null when any is unknown. */
+function partsBox(parts: LayerPart[] | undefined, reach: number, m: Matrix): Box | null {
+  let box: Box | null = null
+  for (const p of parts ?? []) {
+    if (!p.box) return null
+    box = box ? union(box, p.box) : p.box
+  }
+  // the effects reach as far in artboard space as the transforms stretch them
+  return box && reach ? grow(box, reach * Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]))) : box
+}
+
+function drawLayer(ctx: Ctx, src: Layer, scope: Scope, drawn?: { box: Box | null }): string {
   if (ctx.full) return leftOut(ctx, src, OVER_BUDGET)
   const seen = src && typeof src === 'object' ? ctx.failed.get(src) : undefined
   let sig: string | null | undefined
@@ -839,6 +962,7 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
       const svg = pictureOf(ctx, l, a, scope, picture, out)
       const back = scope.extent && !hidden && svg ? invert(picture.at ?? scope.at) : null
       if (back) include(scope.extent, mappedBox(picture.box, back))
+      if (drawn && !hidden) drawn.box = picture.box
       return svg
     }
     const opacity = Math.min(1, Math.max(0, fin(l.opacity, 1) * (motion?.opacity ?? 1)))
@@ -856,7 +980,8 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
     const timed = typeof ctx.opts.seconds === 'number'
     const tracked: Extent | undefined = container && (scope.extent || ((soft || timed) && hasEffects(l))) ? {} : undefined
     const matrix = () => parseTransform(tf) ?? IDENTITY
-    const inside = l.type === 'group'
+    // (an instance's `at` is read only for its parts' boxes: nothing inside one is drawn as a picture)
+    const inside = container
       ? { ...scope, at: mul(scope.at, motion?.matrix ? matrix() : ownMatrix(l)) }
       : scope
     const revealExtent: Extent | undefined = l.type === 'text' && revealEffect(ctx, l) ? {} : undefined
@@ -884,6 +1009,19 @@ function renderLayer(ctx: Ctx, src: Layer, scope: Scope): string {
       const b = drawnExtent()
       // The rendered transform rounds its pivot, rotation and scale separately.
       if (b) include(scope.extent, mappedBox(fid ? grow(b, effectReach(l)) : b, matrix()))
+    }
+    if (drawn && !hidden && inner) {
+      const m = mul(scope.at, matrix())
+      if (container) drawn.box = partsBox(ctx.parts, fid ? effectReach(l) : 0, m)
+      else {
+        // a box that can't be measured is unknown; it never stops the layer drawing
+        try {
+          const b = drawnExtent()
+          drawn.box = b ? mappedBox(fid ? grow(b, effectReach(l)) : b, m) : null
+        } catch {
+          drawn.box = null
+        }
+      }
     }
     return `<g ${a}>${inner}</g>`
   } catch (e) {
@@ -1322,8 +1460,8 @@ function instanceSvg(ctx: Ctx, l: Layer & { type: 'instance' }, key: string, sco
     top: false,
     ends,
     comps: [...scope.comps, comp.id],
-    // (nothing inside an instance is drawn as a picture, so nothing here reads it)
-    at: scope.at,
+    // (nothing inside an instance is drawn as a picture: only its parts' boxes read it)
+    at: mul(scope.at, parseTransform(tf) ?? IDENTITY),
     extent: scope.extent ? {} : undefined
   }
   const body = renderLayer(ctx, comp.root, inner)
@@ -1413,10 +1551,21 @@ function labelParts(ctx: Ctx, key: string, label: string, [mx, my]: Point, hex: 
 }
 
 function newCtx(design: Design, board: Artboard, opts: RenderOptions): Ctx {
+  // a picture's placement and an isolated layer depend on more than a layer's signature holds: those draw afresh
+  const reuse = opts.mode === 'raster' && !opts.asImage && opts.only === undefined ? opts.reuse : undefined
+  const id = (o: unknown): number => reuse?.idOf(o) ?? 0
   return {
     design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
     svgCache: inlineCaches(), listed: new Set(), compEnds: new Map(), room: MAX_RENDER_OUTPUT, failed: new Map(),
-    escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts)
+    escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts),
+    reuse, downs: reuse ? [] : undefined, scopeSigs: new WeakMap(),
+    // everything a layer's markup reads beyond the layer and its scope (imageUrl names its pictures)
+    reuseSig: reuse
+      ? JSON.stringify([
+          id(design.styles), id(design.brushes), id(design.components), id(opts.fonts), id(opts.assets), id(opts.imageUrl), opts.mode,
+          opts.idPrefix ?? '', !!opts.editorReference, typeof opts.seconds === 'number', !!opts.counts
+        ])
+      : ''
   }
 }
 
@@ -1441,6 +1590,10 @@ function background(ctx: Ctx, board: Artboard, W: string, H: string): string {
  * read from a file safe to give it.)
  */
 export function designToSvg(design: Design, artboardId: string, opts: RenderOptions): string {
+  if (opts.mode === 'raster' && opts.reuse && opts.only === undefined) {
+    const p = designToParts(design, artboardId, opts)
+    return p.open + p.background + p.layers.map(l => l.html).join('') + p.close
+  }
   const board = artboardOf(design, artboardId)
   const ctx = newCtx(design, board, opts)
   const W = n(fin(board.width, 0))
@@ -1477,19 +1630,32 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
       }
     } else body = ''
   } else {
-    bg = background(ctx, board, W, H)
-    const ref = board.reference
-    if (opts.mode === 'raster' && opts.editorReference && ref?.placement === 'beneath') {
-      const bytes = opts.assets[ref.asset]
-      // The editor supplies short blob URLs. An embedded reference in a sampled SVG must fit before encoding it.
-      const fits = opts.imageUrl || (bytes && 4 * Math.ceil(bytes.length / 3) < MAX_RENDER_OUTPUT - ctx.used)
-      const image = fits && imageEl(ctx, ref.asset, 'contain', { x: 0, y: 0, w: board.width, h: board.height })
-      const underlay = image && `<g opacity="${n(ref.opacity)}">${image}</g>`
-      if (underlay && spend(ctx, underlay.length)) bg += underlay
-      else opts.downgrades?.push({ layer: board.id, name: board.name, reason: 'The reference image could not be drawn.' })
-    }
+    bg = boardBackground(ctx, board, W, H)
     body = board.layers.map(l => renderLayer(ctx, l, scope)).join('')
   }
+  return svgOpen(ctx, W, H, vb, size) + bg + body + '</svg>'
+}
+
+/** The artboard's background, and in the editor a reference placed beneath its layers. */
+function boardBackground(ctx: Ctx, board: Artboard, W: string, H: string): string {
+  const opts = ctx.opts
+  let bg = background(ctx, board, W, H)
+  const ref = board.reference
+  if (opts.mode === 'raster' && opts.editorReference && ref?.placement === 'beneath') {
+    const bytes = opts.assets[ref.asset]
+    // The editor supplies short blob URLs. An embedded reference in a sampled SVG must fit before encoding it.
+    const fits = opts.imageUrl || (bytes && 4 * Math.ceil(bytes.length / 3) < MAX_RENDER_OUTPUT - ctx.used)
+    const image = fits && imageEl(ctx, ref.asset, 'contain', { x: 0, y: 0, w: board.width, h: board.height })
+    const underlay = image && `<g opacity="${n(ref.opacity)}">${image}</g>`
+    if (underlay && spend(ctx, underlay.length)) bg += underlay
+    else opts.downgrades?.push({ layer: board.id, name: board.name, reason: 'The reference image could not be drawn.' })
+  }
+  return bg
+}
+
+/** The svg element's opening, with the drawing's definitions; it sets opts.counts, so it comes once all is drawn. */
+function svgOpen(ctx: Ctx, W: string, H: string, vb: Box | undefined, size: { width: number; height: number } | undefined): string {
+  const opts = ctx.opts
   if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
   const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
   const shown = size
@@ -1498,8 +1664,25 @@ export function designToSvg(design: Design, artboardId: string, opts: RenderOpti
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" ${shown} viewBox="${view}">` +
-    (ctx.defs.length ? `<defs>${ctx.defs.join('')}</defs>` : '') + bg + body + '</svg>'
+    (ctx.defs.length ? `<defs>${ctx.defs.join('')}</defs>` : '')
   )
+}
+
+/**
+ * The whole artboard (opts.only aside) as parts: the svg's opening with the definitions no layer holds, the background,
+ * each top layer's part, and the close. Joined they're the drawing designToSvg gives. With opts.reuse (raster), layers
+ * drawn before come from it and each layer's part holds its own definitions.
+ */
+export function designToParts(design: Design, artboardId: string, opts: RenderOptions): BoardParts {
+  const board = artboardOf(design, artboardId)
+  const ctx = newCtx(design, board, { ...opts, only: undefined })
+  const W = n(fin(board.width, 0))
+  const H = n(fin(board.height, 0))
+  const scope: Scope = { prefix: '', overrides: [], top: true, ends: { layers: board.layers }, comps: [], at: IDENTITY }
+  const background = boardBackground(ctx, board, W, H)
+  const layers: LayerPart[] = (ctx.parts = [])
+  for (const l of board.layers) renderLayer(ctx, l, scope)
+  return { open: svgOpen(ctx, W, H, opts.viewBox, opts.size), background, layers, close: '</svg>' }
 }
 
 /** The groups from the artboard down to the layer with this id, and the layer last; null when none has it. */
