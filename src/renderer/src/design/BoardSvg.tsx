@@ -15,6 +15,13 @@ interface Props {
   zoom?: number
 }
 
+declare global {
+  interface Window {
+    /** How many times a BoardSvg drew its whole artboard (the first drawing included), read by the paint benchmark. */
+    __gdBoardRebuilds?: number
+  }
+}
+
 /** Layers this far (half the view's larger side) beyond the view stay drawn, so a short scroll shows no gaps. */
 const marginOf = (v: Box): number => Math.max(v.w, v.h) / 2
 
@@ -60,6 +67,8 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
       }
     }
     el.innerHTML = next.open + next.background + next.layers.map(l => l.html).join('') + next.close
+    // counted for scripts/bench-design-paint.mjs: a patch that keeps failing shows up as many whole drawings
+    window.__gdBoardRebuilds = (window.__gdBoardRebuilds ?? 0) + 1
   }
 
   useLayoutEffect(() => {
