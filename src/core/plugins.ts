@@ -98,7 +98,7 @@ export function marketLocation(source: string) {
   return { base: path.dirname(p), file: p }
 }
 
-/** Reads a file or URL. `max` caps the size, checked on the bytes received as well as on content-length. */
+/** Reads a file or URL. `max` caps the size: checked on content-length, then on the bytes as they arrive (the download stops once it passes). */
 export async function fetchBytes(where: string, max = MAX_FILE): Promise<Buffer> {
   if (!isUrl(where)) {
     if (fs.statSync(where).size > max) throw new Error(`${where} is too large`)
@@ -108,12 +108,24 @@ export async function fetchBytes(where: string, max = MAX_FILE): Promise<Buffer>
   if (!res.ok) throw new Error(`${where}: HTTP ${res.status}`)
   const len = Number(res.headers.get('content-length') || 0)
   if (len > max) throw new Error(`${where} is too large`)
-  const body = Buffer.from(await res.arrayBuffer())
-  if (body.length > max) throw new Error(`${where} is too large`)
-  return body
+  if (!res.body) return Buffer.alloc(0)
+  const chunks: Buffer[] = []
+  let total = 0
+  const reader = res.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.length
+    if (total > max) {
+      await reader.cancel().catch(() => {})
+      throw new Error(`${where} is too large`)
+    }
+    chunks.push(Buffer.from(value))
+  }
+  return Buffer.concat(chunks)
 }
 export const join = (base: string, ...parts: string[]) =>
-  isUrl(base) ? base.replace(/\/?$/, '/') + parts.flatMap(p => p.split('/')).map(encodeURIComponent).join('/') : path.join(base, ...parts)
+  isUrl(base) ? base.replace(/\/?$/, '/') + parts.flatMap(p => p.split(/[\\/]/)).map(encodeURIComponent).join('/') : path.join(base, ...parts)
 
 export interface Market {
   source: string
@@ -156,6 +168,17 @@ export async function library(fallbackDir?: string): Promise<Market> {
 
 export const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex')
 
+/**
+ * Downloads one file of `owner` (a plugin or pack id) from `base`. When the marketplace lists it (`want`), its
+ * SHA-256 must match or the file is refused.
+ */
+export async function fetchVerified(base: string, file: string, want: MarketFile | undefined, max = MAX_FILE, owner = ''): Promise<Buffer> {
+  const body = await fetchBytes(join(base, ...file.split(/[\\/]/)), max)
+  if (want && sha256(body) !== want.sha256.toLowerCase())
+    throw new Error(`${owner}/${file} does not match the marketplace checksum; not installed (the file may have been changed or is still uploading)`)
+  return body
+}
+
 /** Installs (or updates) a plugin from the marketplace by id, or from a local folder holding plugin.json. */
 export async function install(idOrDir: string, fallbackDir?: string): Promise<InstalledPlugin> {
   let srcBase: string
@@ -187,10 +210,7 @@ export async function install(idOrDir: string, fallbackDir?: string): Promise<In
   fs.rmSync(tmp, { recursive: true, force: true })
   try {
     for (const f of files) {
-      const body = await fetchBytes(join(srcBase, ...f.split(/[\\/]/)))
-      const want = expected?.find(e => e.path === f)
-      if (want && sha256(body) !== want.sha256)
-        throw new Error(`${manifest.id}/${f} does not match the marketplace checksum; not installed (the file may have been changed or is still uploading)`)
+      const body = await fetchVerified(srcBase, f, expected?.find(e => e.path === f), MAX_FILE, manifest.id)
       fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true })
       fs.writeFileSync(path.join(tmp, f), body)
     }

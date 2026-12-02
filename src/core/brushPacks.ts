@@ -1,7 +1,7 @@
 import { MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import { APP_VERSION } from './appVersion'
 import { installPackBrushes, installedPacks, removePackBrushes, type PackInstall } from './design/brushLibrary'
-import { SAFE_FILE, SAFE_ID, compareVersions, fetchBytes, isUrl, join, marketLocation, readMarketplace, sha256, type MarketFile } from './plugins'
+import { SAFE_FILE, SAFE_ID, compareVersions, fetchVerified, isUrl, join, marketLocation, readMarketplace, type MarketFile } from './plugins'
 
 /**
  * Brush packs are listed in the `brushPacks` array of the plugin marketplace (plugins/marketplace.json), built from
@@ -34,12 +34,15 @@ export const MAX_PREVIEW_FILE = 512 * 1024
 
 const compatible = (minApp?: string) => !minApp || compareVersions(minApp, APP_VERSION) <= 0
 const needsNewer = (name: string) => `${name} needs a newer gauzzaDocs.`
+const unreadable = (name: string) => `${name} has a brush file this app can't read.`
+const isText = (v: unknown): v is string => typeof v === 'string' && v !== ''
 
 async function readPacks(fallbackDir?: string) {
   const { source, reg, offline } = await readMarketplace(fallbackDir)
   const have = new Map((await installedPacks()).map(p => [p.id, p.version]))
   const packs = (Array.isArray(reg.brushPacks) ? (reg.brushPacks as BrushPackEntry[]) : [])
-    .filter(p => p && SAFE_ID.test(p.id) && SAFE_FILE(p.path || p.id))
+    // One bad entry must not hide the others.
+    .filter(p => p && SAFE_ID.test(p.id) && SAFE_FILE(p.path || p.id) && isText(p.name) && isText(p.version) && isText(p.brushes) && (p.minApp === undefined || isText(p.minApp)))
     .map(p => {
       const installed = have.get(p.id)
       return { ...p, installed, update: !!installed && compareVersions(installed, p.version) < 0, compatible: compatible(p.minApp) }
@@ -55,12 +58,9 @@ export async function brushPackLibrary(fallbackDir?: string): Promise<{ packs: B
 
 /** Downloads one listed file, checks its size and SHA-256, and returns it. */
 async function download(base: string, entry: BrushPackEntry, file: string, max: number): Promise<Buffer> {
-  const want = entry.files?.find(f => f.path === file)
+  const want = Array.isArray(entry.files) ? entry.files.find(f => f.path === file) : undefined
   if (!want || !/^[0-9a-f]{64}$/i.test(want.sha256 || '')) throw new Error(`The marketplace entry for ${entry.id} has no checksum for ${file}; not installed.`)
-  const body = await fetchBytes(join(base, ...file.split(/[\/]/)), max)
-  if (sha256(body) !== want.sha256.toLowerCase())
-    throw new Error(`${entry.id}/${file} does not match the marketplace checksum; not installed (the file may have been changed or is still uploading)`)
-  return body
+  return fetchVerified(base, file, want, max, entry.id)
 }
 
 /**
@@ -81,7 +81,9 @@ export async function installBrushPack(id: string, fallbackDir?: string): Promis
   await download(base, entry, entry.preview, MAX_PREVIEW_FILE)
 
   const parsed = await parseBrushFile(entry.brushes, brushes.toString('utf8'), {})
-  if (parsed.notes.length) throw new Error(needsNewer(entry.name))
+  // A skipped brush means a kind or field this app does not know; anything else means the file itself is broken.
+  if (parsed.notes.some(n => /^Brush .* was skipped[.]/.test(n))) throw new Error(needsNewer(entry.name))
+  if (parsed.notes.length) throw new Error(unreadable(entry.name))
   return installPackBrushes({ id: entry.id, name: entry.name, version: entry.version, source: 'marketplace' }, parsed.brushes)
 }
 

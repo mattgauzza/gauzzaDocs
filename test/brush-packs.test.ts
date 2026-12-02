@@ -187,3 +187,67 @@ test('nothing is requested beyond the marketplace and the pack files', async t =
     'brush-packs/studio/pack.json', 'brush-packs/studio/studio.gbrush', 'brush-packs/studio/preview.svg'
   ])
 })
+
+/** Replaces a pack file in a market folder and updates its listed checksum, so only the content is wrong. */
+function rewrite(dir: string, file: string, text: string) {
+  fs.writeFileSync(path.join(dir, 'brush-packs', 'studio', file), text)
+  const reg = JSON.parse(fs.readFileSync(path.join(dir, 'marketplace.json'), 'utf8'))
+  const f = reg.brushPacks[0].files.find((x: { path: string }) => x.path === file)
+  f.sha256 = sha(text)
+  f.size = text.length
+  fs.writeFileSync(path.join(dir, 'marketplace.json'), JSON.stringify(reg))
+}
+
+test('a brush file that is broken is not blamed on an old app', async () => {
+  const dir = makeMarket()
+  await useRegistry(dir)
+  const many = Array.from({ length: 101 }, (_, i) => ({ ...ink, id: `ink-${i}` }))
+  for (const text of ['{', JSON.stringify({ format: 2, brushes: [ink] }), JSON.stringify({ format: 1, brushes: many })]) {
+    rewrite(dir, 'studio.gbrush', text)
+    await assert.rejects((await packs()).installBrushPack('studio'), /Studio has a brush file this app can't read\./)
+  }
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+})
+
+test('a download that never ends is cut off once it passes the limit', async t => {
+  const dir = makeMarket()
+  let sent = 0
+  let cancelled = false
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const rel = decodeURIComponent(String(url).replace('https://m.test/', ''))
+    if (rel.endsWith('studio.gbrush')) {
+      const chunk = new Uint8Array(256 * 1024)
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) { sent += chunk.length; controller.enqueue(chunk) },
+        cancel() { cancelled = true }
+      })
+      return new Response(body)
+    }
+    const file = path.join(dir, rel)
+    return fs.existsSync(file) ? new Response(new Uint8Array(fs.readFileSync(file))) : new Response('', { status: 404 })
+  })
+  await useRegistry('https://m.test/marketplace.json')
+  await assert.rejects((await packs()).installBrushPack('studio'), /too large/)
+  assert.equal(cancelled, true)
+  assert.ok(sent <= 4 * 1024 * 1024, `read ${sent} bytes`)
+  assert.deepEqual(await (await library()).listLibraryEntries(), [])
+})
+
+test('one bad pack entry does not hide the other packs', async () => {
+  const dir = makeMarket()
+  const file = path.join(dir, 'marketplace.json')
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const good = reg.brushPacks[0]
+  reg.brushPacks = [
+    { ...good, id: 'no-name', name: undefined },
+    { ...good, id: 'numeric-version', version: 2 },
+    { ...good, id: 'no-brushes', brushes: undefined },
+    { ...good, id: 'bad-min', minApp: 5 },
+    null,
+    good
+  ]
+  fs.writeFileSync(file, JSON.stringify(reg))
+  await useRegistry(dir)
+  const { packs: listed } = await (await packs()).brushPackLibrary()
+  assert.deepEqual(listed.map(p => p.id), ['studio'])
+})
