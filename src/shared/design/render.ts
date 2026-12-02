@@ -1766,11 +1766,12 @@ function newCtx(design: Design, board: Artboard, opts: RenderOptions): Ctx {
     svgCache: inlineCaches(), listed: new Set(), compEnds: new Map(), room: MAX_RENDER_OUTPUT, failed: new Map(),
     escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts),
     reuse, downs: reuse ? [] : undefined, scopeSigs: new WeakMap(),
-    // everything a layer's markup reads beyond the layer and its scope (imageUrl names its pictures)
+    // everything a layer's markup reads beyond the layer and its scope (imageUrl names its pictures); editorReference
+    // isn't: only the background reads it (boardBackground), so the thumbnail, drawn without it, keeps the canvas's layers
     reuseSig: reuse
       ? JSON.stringify([
           id(design.styles), id(design.brushes), id(design.components), id(opts.fonts), id(opts.assets), id(opts.imageUrl), opts.mode,
-          opts.idPrefix ?? '', !!opts.editorReference, typeof opts.seconds === 'number', !!opts.counts
+          opts.idPrefix ?? '', typeof opts.seconds === 'number', !!opts.counts
         ])
       : ''
   }

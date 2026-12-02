@@ -8,7 +8,7 @@ import { KIT_PREFIX, kitPanel } from '../../../shared/design/kit'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { describeOps } from '../../../shared/history/describe'
 import { designPrintHtml } from '../../../shared/design/print'
-import { type Downgrade, designToParts, designToSvg } from '../../../shared/design/render'
+import { type Downgrade, designToParts } from '../../../shared/design/render'
 import { LayerReuse } from '../../../shared/design/reuse'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
@@ -33,11 +33,13 @@ import { type AlignEdge, Props, type TextRange } from './Props'
 import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { thumbnailSize } from './raster'
+import { thumbnailSvg } from './thumbnail'
 import { Timeline, type TimingEdit } from './TimelinePanel'
 import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
 import { type LastChange, historyShortcut, joinsStep, previewSlot, serial, trimUndo, typing } from './undo'
 import { DesignSaves, DesignThumbs, LaterThumbs } from './saves'
+import { forgetInlined } from './bitmapTiles'
 import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
 import { type Placed, crumbs, deltaIn, layersOn, placeTouched, placedOn, sameStyle, selectableInScope } from './selection'
@@ -1169,6 +1171,7 @@ export default function DesignEditor(props: EditorProps) {
     for (const [bytes, url] of blobs.current) {
       if (held.has(bytes)) continue
       URL.revokeObjectURL(url)
+      forgetInlined(url)
       blobs.current.delete(bytes)
       // a kept drawing may name the URL just let go: an undo bringing its layer back must draw it again
       draw.reuse.clear()
@@ -1176,7 +1179,10 @@ export default function DesignEditor(props: EditorProps) {
   }, [file])
   useEffect(
     () => () => {
-      for (const url of blobs.current.values()) URL.revokeObjectURL(url)
+      for (const url of blobs.current.values()) {
+        URL.revokeObjectURL(url)
+        forgetInlined(url)
+      }
       blobs.current.clear()
       draw.reuse.clear()
     },
@@ -1323,10 +1329,8 @@ export default function DesignEditor(props: EditorProps) {
     const a = f.design.artboards[0]
     if (!fonts || !a) throw new Error('There is nothing to draw a thumbnail with yet.')
     const size = thumbnailSize(a.width, a.height)
-    // from the canvas's own layer drawings (what changed since it drew is all that's drawn now), unless that holds
-    // pictures: the canvas names them by blob URLs, which the window that draws thumbnails can't load
-    let svg = designToSvg(f.design, a.id, { ...draw, fonts, assets: f.assets, mode: 'raster', size })
-    if (svg.includes('blob:')) svg = designToSvg(f.design, a.id, { fonts, assets: f.assets, mode: 'raster', size })
+    // from the canvas's own layer drawings, its pictures as data: URLs (thumbnailSvg)
+    const svg = await thumbnailSvg(f.design, a.id, draw, { fonts, assets: f.assets, size })
     // drawn in the hidden window, so a design that takes long to draw never holds up this one
     return api.designRaster(svg, size.width, size.height)
   }

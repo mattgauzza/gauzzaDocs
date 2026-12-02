@@ -7,6 +7,7 @@ import {
   type DrawCounts, type Downgrade, type LayerPart, MAX_RENDER_OUTPUT, NOT_DRAWN, OVER_BUDGET, type RenderOptions, designToParts, designToSvg
 } from '../src/shared/design/render'
 import { LayerReuse, notedRun } from '../src/shared/design/reuse'
+import { thumbnailSvg } from '../src/renderer/src/design/thumbnail'
 import { closeOf, headOf, layerRun, runBounds } from '../src/renderer/src/design/cull'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { Design, Layer } from '../src/shared/design/types'
@@ -480,5 +481,99 @@ test('what a long group draws with (a connector, timing) follows its changes as 
   assert.notEqual(fresh(one), 0)
   for (const ks of [one, [path('front', 0), ...one], [path('front', 0), ...plain], [path('again', 0), path('front', 0), ...plain]]) {
     assert.equal(solo.kindOf(group('h', ks), undefined), fresh(ks))
+  }
+})
+
+test("a thumbnail of a design with pictures and a reference beneath reuses the canvas's layers and draws what a full drawing does", async () => {
+  const d = designWith(300)
+  d.artboards[0].layers.push(
+    { ...base, id: 'pic', name: 'pic', type: 'image', x: 10, y: 450, width: 30, height: 30, asset: PNG_NAME, fit: 'cover' } as Layer
+  )
+  d.artboards[0].reference = { asset: PNG_NAME, placement: 'beneath', opacity: 0.5 }
+  const { board, opts } = await setup(d)
+  const urls = new Map<string, string>()
+  const draw = {
+    idPrefix: 'e9-',
+    reuse: new LayerReuse(),
+    imageUrl: (_bytes: Uint8Array, mime: string): string => {
+      const url = `blob:app://x/${urls.size}`
+      urls.set(url, `data:${mime};base64,${Buffer.from(PNG).toString('base64')}`)
+      return url
+    }
+  }
+  // the canvas draws first, with the reference beneath
+  const canvas = designToSvg(d, board, { ...opts, ...draw, editorReference: true })
+  assert.ok(canvas.includes('blob:'))
+  draw.reuse.stats.hits = 0
+  draw.reuse.stats.misses = 0
+  const size = { width: 512, height: 512 }
+  let inlinedCalls = 0
+  const inline = async (svg: string): Promise<string> => {
+    inlinedCalls++
+    let out = svg
+    for (const [u, data] of urls) out = out.split(u).join(data)
+    return out
+  }
+  const thumb = await thumbnailSvg(d, board, draw, { fonts: opts.fonts, assets: opts.assets, size }, inline)
+  // no layer drawn again: every one came from the canvas's drawings
+  assert.equal(draw.reuse.stats.misses, 0)
+  assert.ok(draw.reuse.stats.hits >= 2)
+  assert.equal(inlinedCalls, 1)
+  assert.ok(!thumb.includes('blob:'))
+  // what a fresh full drawing without the reference gives, pictures as data: URLs
+  assert.equal(thumb, designToSvg(d, board, { ...opts, mode: 'raster', size, idPrefix: 'e9-' }))
+  // a picture whose URL can't be read: drawn again in full, so nothing names a blob: URL
+  const failed = await thumbnailSvg(d, board, draw, { fonts: opts.fonts, assets: opts.assets, size }, async svg => svg)
+  assert.equal(failed, designToSvg(d, board, { ...opts, mode: 'raster', size, idPrefix: 'e9-' }))
+})
+
+test("the canvas's drawing with a reference beneath and one without share each layer's drawing", async () => {
+  const d = designWith(50)
+  d.artboards[0].reference = { asset: PNG_NAME, placement: 'beneath', opacity: 0.5 }
+  const { board, opts } = await setup(d)
+  const reuse = new LayerReuse()
+  const withRef = designToParts(d, board, { ...opts, reuse, editorReference: true })
+  reuse.stats.misses = 0
+  const without = designToParts(d, board, { ...opts, reuse, editorReference: false })
+  assert.equal(reuse.stats.misses, 0)
+  // only the background differs
+  assert.deepEqual(without.layers, withRef.layers)
+  assert.notEqual(without.background, withRef.background)
+  assert.equal(joined(without), designToSvg(d, board, opts))
+  assert.equal(joined(withRef), designToSvg(d, board, { ...opts, editorReference: true }))
+})
+
+test('undo then redo (older design objects drawn again, then newer ones) draws what a fresh cache draws each time', async () => {
+  const d0 = newDesign('instagram')
+  d0.artboards[0].layers = [
+    rect('r'),
+    group('g', Array.from({ length: 300 }, (_, i) => path(`p${i}`, i))),
+    group('c', [rect('mask', 0, { width: 200, height: 200 }), ...Array.from({ length: 80 }, (_, i) => path(`c${i}`, i))], { clip: true })
+  ]
+  const { board, opts } = await setup(d0)
+  const kept = new LayerReuse()
+  const steps: unknown[][] = [
+    [{ op: 'add', type: 'path', parent: 'g', props: { name: 'n1', x: 5, y: 5, w: 9, h: 9, d: 'M0 0L9 9', stroke: '#123456' } }],
+    [{ op: 'delete', layer: 'p10' }, { op: 'set', layer: 'p20', props: { opacity: 0.5 } }],
+    [{ op: 'move', layer: 'p30', to: 'front' }, { op: 'set', layer: 'c5', props: { x: 300 } }],
+    [{ op: 'delete', layer: 'c7' }, { op: 'add', type: 'path', parent: 'c', props: { name: 'n2', x: 9, y: 9, w: 9, h: 9, d: 'M0 0L9 9', stroke: '#654321' } }]
+  ]
+  const history = [d0]
+  for (const ops of steps) history.push((await applyDesignOp({ design: history.at(-1)!, assets: {} }, { op: 'apply', ops } as never)).file!.design)
+  const check = (d: Design, label: string) => {
+    const downgrades: Downgrade[] = []
+    const fresh: Downgrade[] = []
+    const a = designToParts(d, board, { ...opts, reuse: kept, downgrades })
+    const b = designToParts(d, board, { ...opts, reuse: new LayerReuse(), downgrades: fresh })
+    assert.equal(joined(a), joined(b), label)
+    assert.deepEqual(downgrades, fresh, label)
+  }
+  // edit forward, undo all the way back, redo all the way, then undo and redo one step a few times
+  history.forEach((d, i) => check(d, `edit ${i}`))
+  for (let i = history.length - 2; i >= 0; i--) check(history[i], `undo to ${i}`)
+  for (let i = 1; i < history.length; i++) check(history[i], `redo to ${i}`)
+  for (let k = 0; k < 3; k++) {
+    check(history[history.length - 2], `undo ${k}`)
+    check(history[history.length - 1], `redo ${k}`)
   }
 })
