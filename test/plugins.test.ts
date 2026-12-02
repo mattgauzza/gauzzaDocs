@@ -106,7 +106,7 @@ test('every pack in plugins/brush-packs passes the pack check', async () => {
   const root = path.join(MARKET, 'brush-packs')
   const folders = fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort() : []
   // Pinned, so this cannot pass by checking nothing. Add a pack's folder here when its pull request adds it.
-  assert.deepEqual(folders, [])
+  assert.deepEqual(folders, ['oil'])
   for (const id of folders) assert.deepEqual((await checkPackFolder(path.join(root, id))).errors, [], `plugins/brush-packs/${id}`)
 })
 

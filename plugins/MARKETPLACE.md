@@ -49,3 +49,11 @@ To add your own, see [submitting a plugin](README.md#submitting-a-plugin) or [fi
 | | Plugin | Version | What it does | Works with |
 | --- | --- | --- | --- | --- |
 | ✍️ | [**Writing tools**](writing-tools/) `writing-tools` | 1.0.0 | Readability, long sentences, passive voice, adverbs and repeated words beside your document. | markdown, html, text |
+
+## Brush packs
+
+Install these from the brush library in the design editor, or with `gdocs brushes packs`.
+
+| | Pack | Version | What it has |
+| --- | --- | --- | --- |
+| 🖌 | [**Oil**](brush-packs/oil/) `oil` | 1.0.0 | Oil paint brushes with bristle texture, ridges and drag. |
