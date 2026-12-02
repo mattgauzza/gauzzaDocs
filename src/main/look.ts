@@ -84,6 +84,10 @@ export function closeLook() {
   clearTimeout(idle)
   if (w && !w.isDestroyed()) w.destroy()
   w = null
+  clearTimeout(painterIdle)
+  if (painter && !painter.isDestroyed()) painter.destroy()
+  painter = null
+  painterReady = null
 }
 
 /** The hidden window, made (or resized) to `size`; with no size, as it is (made at the default look size). */
@@ -191,6 +195,68 @@ export function rasterize(
   })
   queue = run.catch(() => undefined)
   return run
+}
+
+// ---------- the board painter: a large artboard's bitmap tiles for the editor (renderer/src/design/bitmapTiles.ts) ----------
+/** A second hidden window of its own, so a look, an export or a video in the look window never holds up the tiles. */
+let painter: BrowserWindow | null = null
+let painterReady: Promise<BrowserWindow> | null = null
+let painterIdle: NodeJS.Timeout | undefined
+/** Kept a while between edits: opening it again takes about half a second. */
+const PAINTER_IDLE_MS = 10 * 60_000
+
+function painterWindow(preload: string, load: (w: BrowserWindow) => Promise<void>): Promise<BrowserWindow> {
+  if (painter && !painter.isDestroyed() && painterReady) return painterReady
+  const win = new BrowserWindow({
+    show: false, width: 64, height: 64,
+    webPreferences: { preload, sandbox: false, offscreen: true, spellcheck: false, backgroundThrottling: false }
+  })
+  painter = win
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', e => e.preventDefault())
+  win.on('closed', () => {
+    if (painter !== win) return
+    painter = null
+    painterReady = null
+  })
+  const ready = (async () => {
+    await load(win)
+    for (let i = 0; i < 100 && !win.isDestroyed(); i++) {
+      if (await win.webContents.executeJavaScript('!!document.querySelector(".look-host")').catch(() => false)) break
+      await sleep(100)
+    }
+    return win
+  })()
+  painterReady = ready
+  ready.catch(() => {
+    if (painter === win) closePainter()
+  })
+  return ready
+}
+
+function closePainter() {
+  clearTimeout(painterIdle)
+  if (painter && !painter.isDestroyed()) painter.destroy()
+  painter = null
+  painterReady = null
+}
+
+/**
+ * One area of a large artboard (a raster-mode SVG of just that area) drawn to straight-alpha RGBA bytes, in software, in
+ * the painter window: never on the editor's thread or the GPU the editor composites on. Requests are answered in turn.
+ */
+export async function paintBoard(
+  svg: string, width: number, height: number, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+): Promise<Uint8Array> {
+  const win = await painterWindow(preload, load)
+  clearTimeout(painterIdle)
+  try {
+    const region = { x: 0, y: 0, width, height }
+    const bytes = (await ask(win.webContents, 'design-raster', { svg, width, height, region, software: true }, 120_000)) as Uint8Array
+    return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
+  } finally {
+    painterIdle = setTimeout(closePainter, PAINTER_IDLE_MS)
+  }
 }
 
 interface VideoSession {

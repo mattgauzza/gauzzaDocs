@@ -4,6 +4,7 @@ import type { BoardParts, LayerPart } from '../../../shared/design/render'
 import { type PatchStep, planPatch } from './boardPatch'
 import { cullParts, marginOf, viewMoved } from './cull'
 import { splitForDrag } from './dragLayers'
+import { BitmapTiles, type Paint } from './bitmapTiles'
 
 interface Props {
   parts: BoardParts
@@ -20,10 +21,26 @@ interface Props {
    * and only those layers are drawn again (see BoardSvg).
    */
   moving?: ReadonlySet<string> | null
+  /**
+   * Draws an area of the artboard to pixels off this window (lib boardPaint). Given, an artboard of DRAG_SPLIT_MIN layers
+   * or more is shown as bitmap tiles drawn with it (BitmapTiles), the live SVG kept hidden under them.
+   */
+  paint?: Paint
 }
 
-/** Below this many layers a drag patches the board as any edit does: it paints quickly enough. */
+/**
+ * Below this many layers a drag patches the board as any edit does, and the board shows as live SVG: it paints quickly
+ * enough. From it on, the board shows as bitmap tiles when it can (see paint).
+ */
 export const DRAG_SPLIT_MIN = 500
+
+/** The artboard's size from the drawing's opening (its viewBox from 0 0), or null. */
+function boardSize(open: string): { width: number; height: number } | null {
+  const m = /viewBox="0 0 ([0-9.eE+-]+) ([0-9.eE+-]+)"/.exec(open.slice(0, open.indexOf('>') + 1))
+  const width = m ? Number(m[1]) : NaN
+  const height = m ? Number(m[2]) : NaN
+  return width > 0 && height > 0 ? { width, height } : null
+}
 
 const countParts = (ps: LayerPart[]): number => ps.reduce((n, p) => n + 1 + (p.children ? countParts(p.children) : 0), 0)
 
@@ -43,6 +60,8 @@ interface Drag {
   url: string | null
   /** whether the moving layers' ids are changed in their sheet: they're still on the board too, where they were */
   rename: boolean
+  /** on a bitmap board: what lies under the moving layers and over them, as bitmaps (BitmapTiles.startDrag) */
+  bits?: HTMLElement[]
 }
 
 /** The moving layers' area on the artboard (where they draw, effects included); null when one's isn't known. */
@@ -73,12 +92,17 @@ declare global {
  * images. With a scroller, layers outside the view are placeholders, re-planned once scrolling or zooming has moved the
  * view by a quarter of the margin.
  */
-export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, zoom = 1, moving }: Props) {
+export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, zoom = 1, moving, paint }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const shown = useRef<BoardParts | null>(null)
   const latest = useRef(parts)
   const viewed = useRef<Box | null>(null)
   const drag = useRef<Drag | null>(null)
+  /** a bitmap board's tiles, and whether the live SVG was on screen before them */
+  const tiles = useRef<BitmapTiles | null>(null)
+  const liveShown = useRef(false)
+  /** a drag over a bitmap board that has ended, its sheets kept until the tiles show where it ended: their removal */
+  const ending = useRef<(() => void) | null>(null)
   latest.current = parts
 
   /** What the scroller shows, in this artboard's coordinates; null when it can't be told (then nothing is culled). */
@@ -99,7 +123,7 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     const prev = shown.current
     shown.current = next
     if (prev === next) return
-    const svg = el.firstElementChild
+    const svg = boardOf(el)
     if (prev && svg && prev.open === next.open && prev.background === next.background) {
       try {
         patch(svg, svg, planPatch(prev.layers, next.layers), idPrefix)
@@ -108,9 +132,48 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
         // not as the last drawing left it: drawn whole below
       }
     }
-    el.innerHTML = next.open + next.background + next.layers.map(l => l.html).join('') + next.close
+    // the board's own SVG only: a bitmap board's tiles and a drag's sheets beside it stay
+    const whole = next.open + next.background + next.layers.map(l => l.html).join('') + next.close
+    if (!svg && el.childElementCount === 0) el.innerHTML = whole
+    else {
+      parser ??= document.createElement('template')
+      parser.innerHTML = whole
+      const fresh = parser.content.firstElementChild!
+      if (svg) svg.replaceWith(fresh)
+      else el.prepend(fresh)
+    }
     // counted for scripts/bench-design-paint.mjs: a patch that keeps failing shows up as many whole drawings
     window.__gdBoardRebuilds = (window.__gdBoardRebuilds ?? 0) + 1
+  }
+
+  /**
+   * A large artboard (DRAG_SPLIT_MIN layers or more, with `paint`) shows as bitmap tiles: they're made, told of the
+   * drawing and the view, and the live SVG is hidden, at once on a first drawing, else once the tiles show the view (so
+   * the board never goes blank). A smaller one, or a new size, goes back to the live SVG (or to new tiles).
+   */
+  const bitmap = (raw: BoardParts, view: Box | null): void => {
+    const el = host.current
+    if (!el) return
+    const size = paint && countParts(raw.layers) >= DRAG_SPLIT_MIN ? boardSize(raw.open) : null
+    let t = tiles.current
+    if (t && (!size || t.board.width !== size.width || t.board.height !== size.height)) {
+      ending.current?.()
+      t.dispose()
+      tiles.current = t = null
+      el.classList.remove('de-bitmap')
+    }
+    if (size && paint) {
+      if (!t) {
+        const made: BitmapTiles = new BitmapTiles(size, raw, paint, () => {
+          if (tiles.current === made && !el.classList.contains('de-bitmap') && made.coverage().shown) el.classList.add('de-bitmap')
+        })
+        t = tiles.current = made
+        el.append(made.el)
+        if (!liveShown.current) el.classList.add('de-bitmap')
+      } else t.setParts(raw)
+      t.setView(view, zoom, window.devicePixelRatio || 1)
+    }
+    liveShown.current = !el.classList.contains('de-bitmap')
   }
 
   /**
@@ -121,10 +184,12 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
    * the board isn't as the last drawing left it.
    */
   const startDrag = (keys: ReadonlySet<string>): void => {
+    ending.current?.()
     const el = host.current
-    const svg = el?.firstElementChild
+    const svg = el && boardOf(el)
     const prev = shown.current
     if (!el || !svg || !prev || countParts(prev.layers) < DRAG_SPLIT_MIN) return
+    if (tiles.current) return startBitmapDrag(keys, svg, prev)
     const split = splitForDrag(prev.layers, keys)
     const under = underPicture(prev, split.below, movingArea(split.moving, keys))
     // with a picture of what's under them, the moving layers stay on the board, covered by it
@@ -178,6 +243,24 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
   }
 
   /**
+   * A drag over a bitmap board: nothing is taken off the board. Bitmaps of what lies under the moving layers and over
+   * them come from the tiles (BitmapTiles.startDrag), the moving layers draw live in a sheet between them.
+   */
+  const startBitmapDrag = (keys: ReadonlySet<string>, svg: Element, prev: BoardParts): void => {
+    const t = tiles.current!
+    const split = splitForDrag(t.drawing.layers, keys)
+    const bits = t.startDrag(split, movingArea(split.moving, keys))
+    parser ??= document.createElement('template')
+    parser.innerHTML = prev.open.slice(0, prev.open.indexOf('>') + 1) + '</svg>'
+    const over = parser.content.firstElementChild!
+    over.classList.add('de-drag')
+    over.setAttribute('aria-hidden', 'true')
+    // in drawing order, before the board (over it all the same): under them, the moving layers, over them
+    svg.before(bits.below, over, bits.above)
+    drag.current = { keys, zoom, lifted: [], over, drawn: '', above: null, under: null, url: null, rename: true, bits: [bits.below, bits.above] }
+  }
+
+  /**
    * What lies under the moving layers where they were, without them, as an SVG picture of just that area (the layers
    * outside it left out), at the screen's resolution: so the board itself needn't change at all when a drag starts
    * (painting even part of it again can take the browser long with many filtered strokes). Null when it can't stand in
@@ -213,25 +296,54 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     d.drawn = html
   }
 
-  /** The drag ends: the sheets go and the board's elements go back where they were, as the last drawing left them. */
+  /**
+   * The drag ends: the sheets go and the board's elements go back where they were, as the last drawing left them. Over
+   * a bitmap board the sheets stay until the tiles show the drawing the drag left (a new drag or a new board ends it sooner).
+   */
   const endDrag = (): void => {
     const d = drag.current
     if (!d) return
     drag.current = null
-    d.over.remove()
-    d.above?.remove()
-    d.under?.remove()
-    if (d.url) URL.revokeObjectURL(d.url)
-    for (const l of [...d.lifted].reverse()) l.parent.insertBefore(l.el, l.next)
+    const finish = (): void => {
+      d.over.remove()
+      d.above?.remove()
+      d.under?.remove()
+      for (const b of d.bits ?? []) b.remove()
+      if (d.url) URL.revokeObjectURL(d.url)
+      for (const l of [...d.lifted].reverse()) l.parent.insertBefore(l.el, l.next)
+    }
+    const t = tiles.current
+    if (!d.bits || !t) return finish()
+    const now = (): void => {
+      if (ending.current === now) ending.current = null
+      finish()
+      t.endDragNow()
+    }
+    ending.current = now
+    void t.endDrag().then(() => {
+      if (ending.current === now) now()
+    })
   }
 
   useLayoutEffect(() => {
     const d = drag.current
     if (d && (d.keys !== moving || d.zoom !== zoom)) endDrag()
     if (moving && !drag.current && moving !== d?.keys) startDrag(moving)
-    if (drag.current) drawMoving(parts)
-    else draw(parts, measure())
-  }, [parts, idPrefix, zoom, scroller, moving])
+    if (drag.current) {
+      drawMoving(parts)
+      tiles.current?.setParts(parts)
+    } else {
+      const v = measure()
+      draw(parts, v)
+      bitmap(parts, v)
+    }
+  }, [parts, idPrefix, zoom, scroller, moving, paint])
+
+  useLayoutEffect(() => () => {
+    ending.current?.()
+    tiles.current?.dispose()
+    tiles.current = null
+  }, [])
 
   useLayoutEffect(() => {
     const sc = scroller?.current
@@ -240,9 +352,11 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     const moved = (): void => {
       frame = 0
       const v = measure()
+      tiles.current?.setView(v, zoom, window.devicePixelRatio || 1)
       if (!viewMoved(v, viewed.current)) return
       const d = drag.current
-      if (!d) return draw(latest.current, v)
+      // over a bitmap board a drag takes nothing off the board: the hidden board is drawn for the new view as it is
+      if (!d || d.bits) return draw(latest.current, v)
       // in a drag: the board is drawn for the new view (its layers back first, then culled again with the drag's
       // latest drawing), and the drag split again over it, so layers scrolled into view show while it goes on
       const keys = d.keys
@@ -274,6 +388,9 @@ function walkWhole(p: LayerPart, keys: ReadonlySet<string>, f: (key: string) => 
   if (!keys.has(p.key) && p.children?.length) for (const k of p.children) walkWhole(k, keys, f)
   else f(p.key)
 }
+
+/** The board's own SVG in its host (a drag's sheets, also SVGs, come before it). */
+const boardOf = (host: Element): Element | null => host.querySelector(':scope > svg:not(.de-drag)')
 
 let parser: HTMLTemplateElement | null = null
 /** One layer's element from its markup, parsed inside an <svg> so it's an SVG element. */

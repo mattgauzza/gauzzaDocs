@@ -135,13 +135,70 @@ try {
     ${FRAMES}
     document.querySelector('.de-zoom')?.click()
     await frames(4)
-    const html = document.querySelector('.de-board').innerHTML
+    const html = document.querySelector('.de-board > svg:not(.de-drag)').outerHTML
     const prefix = /id="(e[0-9]+-)l-/.exec(html)?.[1]
     // only where an id starts or is referenced: a layer key can itself hold the prefix's letters (…k1e1-1)
     const out = prefix ? html.replace(new RegExp('(id="|#)' + prefix, 'g'), '$1P-') : html
     return { html: out, offscreen: document.querySelectorAll('.de-board [data-offscreen]').length }
   })()`)
   const rebuilds = () => evaluate('window.__gdBoardRebuilds ?? null')
+  /** In-page: the bitmap boards on screen (Task 5d; none below 500 layers). */
+  const BITS = 'const boards = () => [...(window.__gdBitmapBoards ?? [])];'
+  /** Waits (a frame at a time) until no bitmap board has a drawing waiting or under way; the ms it took. */
+  const bitmapIdle = (cap = 120000) => evaluate(`(async () => {
+    ${BITS}
+    const start = performance.now()
+    await new Promise(r => requestAnimationFrame(r))
+    while (boards().some(b => b.pending()) && performance.now() - start < ${cap}) await new Promise(r => requestAnimationFrame(r))
+    await new Promise(r => requestAnimationFrame(r))
+    return Math.round(performance.now() - start)
+  })()`, cap + 30000)
+  const bitmapCount = () => evaluate('(window.__gdBitmapBoards?.size ?? 0)')
+  // GPU raster idle (CDP tracing): the browser's raster work in a window of time, by event name
+  const traceEvents = []
+  let traceDone = null
+  socket.addEventListener('message', event => {
+    const msg = JSON.parse(event.data)
+    if (msg.method === 'Tracing.dataCollected') traceEvents.push(...msg.params.value)
+    else if (msg.method === 'Tracing.tracingComplete') traceDone?.()
+  })
+  const RASTER = /Raster|DrawLayers|PaintOp|SkiaOutputSurface|GpuImageDecode|ImageDecodeTask/
+  async function rasterIn(ms) {
+    traceEvents.length = 0
+    await cdp('Tracing.start', { categories: 'cc,gpu,viz,disabled-by-default-devtools.timeline', transferMode: 'ReportEvents' })
+    await delay(ms)
+    const done = new Promise(r => { traceDone = r })
+    await cdp('Tracing.end')
+    await done
+    const byName = new Map()
+    let total = 0
+    for (const e of traceEvents) {
+      if (e.ph !== 'X' || !RASTER.test(e.name)) continue
+      const d = (e.dur ?? 0) / 1000
+      total += d
+      byName.set(e.name, (byName.get(e.name) ?? 0) + d)
+    }
+    return { total, top: [...byName].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([n, d]) => `${n} ${d.toFixed(0)} ms`) }
+  }
+  /**
+   * Waits for the board to settle: the bitmap tiles drawn, then the browser's raster idle (under 15 ms of raster work in
+   * a 500 ms window, from a trace) and frames steady. The ms it took, and the last window's raster work.
+   */
+  async function settle(cap = 120000) {
+    const start = performance.now()
+    await bitmapIdle(cap)
+    let last = null
+    while (performance.now() - start < cap) {
+      last = await rasterIn(500)
+      const steady = await evaluate(`(async () => {
+        let prev = performance.now(), worst = 0
+        for (let i = 0; i < 10; i++) { const now = await new Promise(r => requestAnimationFrame(r)); worst = Math.max(worst, now - prev); prev = now }
+        return worst
+      })()`)
+      if (last.total < 15 && steady < 25) break
+    }
+    return { ms: Math.round(performance.now() - start), raster: last }
+  }
   async function visibleAfterPaint(index) {
     const selector = JSON.stringify(`.de-board [data-name="Stroke ${index}"]`)
     await until(() => evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -205,9 +262,15 @@ try {
     fs.writeFileSync(process.env.BENCH_PROFILE, JSON.stringify(profile))
     summarize(profile)
   }
+  const streamSettle = await settle()
+  console.log(`after the stream the board settled in ${streamSettle.ms} ms (raster in the last 500 ms: ${streamSettle.raster?.total.toFixed(0)} ms)`)
   const editStart = performance.now()
   await send({ op: 'set', layer: 'Strokes/Stroke 0', props: { stroke: '#123456' } })
   const editMs = Math.round(performance.now() - editStart)
+  // visible: the bitmap tiles drew it (their pixels are put on the next frame); a live board shows it with the ack
+  await bitmapIdle()
+  const editVisibleMs = Math.round(performance.now() - editStart)
+  const editRaster = await rasterIn(500)
   const saveStart = performance.now()
   await send({ op: 'save' })
   const saveMs = Math.round(performance.now() - saveStart)
@@ -222,6 +285,9 @@ try {
   await rpc('open', { path: target })
   await visibleAfterPaint(count - 1)
   const reopenMs = Math.round(performance.now() - reopenStart)
+  // first paint of a bitmap board: its tiles over the view drawn
+  await bitmapIdle()
+  const firstPaintMs = Math.round(performance.now() - reopenStart)
   const { result } = await rpc('op', { path: target, op: { op: 'info' } })
   assert.equal(result.layers, count + 1)
   const stroke = await evaluate(`document.querySelector('.de-board [data-name="Stroke 0"]').outerHTML`)
@@ -233,8 +299,11 @@ try {
     paths: count, brush, batchSize, batches: times.length,
     ackMedianMs: Math.round(times[Math.floor(times.length / 2)]),
     ackP95Ms: Math.round(times[Math.ceil(0.95 * times.length) - 1]),
-    editMs, saveMs, reopenMs, fileBytes: fs.statSync(target).size
+    editMs, editVisibleMs, saveMs, reopenMs, firstPaintMs, fileBytes: fs.statSync(target).size
   }))
+  const bitmapBoards = await bitmapCount()
+  console.log(`bitmap board: ${bitmapBoards ? 'yes' : 'no'}; edit acknowledged in ${editMs} ms, visible in ${editVisibleMs} ms ` +
+    `(raster in the 500 ms after: ${editRaster.total.toFixed(0)} ms)` + (bitmapBoards && brush === 'bristle' ? ': ' + verdict(editVisibleMs < 300) : ''))
   const firstMs = inOrder[0]
   const lastMs = inOrder.at(-1)
   const median = xs => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
@@ -262,77 +331,105 @@ try {
   console.log(`patched board vs full redraw: ${same ? 'MATCH' : 'MISMATCH'} (${live.html.length} vs ${fresh.html.length} chars; ` +
     `placeholders ${live.offscreen} live, ${fresh.offscreen} full)${where}`)
   if (!same || live.offscreen || fresh.offscreen) failed = true
+  // The bitmap tiles (fit to screen) against the whole artboard drawn at once at the same scale in the same painter.
+  // MATCH: at most 1 pixel in 10,000 more than TOLERANCE (2 of 255) off on any channel. Rounding (straight-alpha bytes
+  // through putImageData and back) stays within 2. Skia's software raster also antialiases a few isolated pixels of
+  // thin strokes differently by the size of the picture it draws into (the same layers drawn into a tile-sized picture
+  // and an artboard-sized one differ there, with no tiles involved): a few dozen single pixels at 10,000 strokes. A seam
+  // is a line of hundreds of pixels along a tile's edge, and a missed edit a patch: both fail.
+  const TOLERANCE = 2
+  if (await bitmapCount()) {
+    await bitmapIdle()
+    const cmp = await evaluate(`(async () => { ${BITS} return boards()[0].compareWithFull(${TOLERANCE}) })()`, 300000)
+    console.log(`bitmap tiles vs a full redraw at the same scale: ` + (cmp
+      ? `${cmp.differing} of ${cmp.pixels} pixels past ${TOLERANCE}, worst ${cmp.worst}, scale ${cmp.scale.toFixed(3)}: ` +
+        (cmp.differing <= cmp.pixels / 10000 ? 'MATCH' : 'MISMATCH') +
+        (cmp.differing ? ' ' + JSON.stringify({ nearTileEdges: cmp.seams, first: cmp.where }) : '')
+      : 'not comparable (tiles not all drawn): MISMATCH'))
+    if (!cmp || cmp.differing > cmp.pixels / 10000) failed = true
+  }
 
-  // A one-layer drag preview on the finished artboard: frames counted over requestAnimationFrame for 2 seconds
+  // One-layer drag previews on the finished artboard, frames counted over requestAnimationFrame for 2 seconds: the
+  // Handle on top of the stack, and Low at the very bottom (every stroke above it), pressed where nothing covers it
   await rpc('op', { path: target, op: { op: 'add', type: 'rect', props: { name: 'Handle', x: 270, y: 270, w: 60, h: 60, fill: '#22aa66' } } })
+  await rpc('op', { path: target, op: { op: 'add', type: 'rect', props: { name: 'Low', x: 270, y: 560, w: 60, h: 40, fill: '#6633cc' } } })
+  await rpc('op', { path: target, op: { op: 'move', layer: 'Low', to: 'back' } })
   // saved now, so the autosave (and its thumbnail) doesn't land inside the measured drag
   await rpc('op', { path: target, op: { op: 'save' } })
-  const at = await until(() => evaluate(`(async () => {
-    ${FRAMES}
-    const el = document.querySelector('.de-board [data-name="Handle"]')
-    if (!el) return null
-    await frames(2)
-    const r = el.getBoundingClientRect()
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
-  })()`))
-  // The board paints the new Handle first (the browser rasters the area again, filters and all): the drag is measured
-  // once frames come steadily (30 in a row under 25 ms), and how long that took is printed, as the edit's paint
-  const settleMs = await evaluate(`(async () => {
-    const start = performance.now()
-    let prev = start, steady = 0
-    await new Promise(done => {
-      const tick = now => {
-        steady = now - prev < 25 ? steady + 1 : 0
-        prev = now
-        if (steady >= 30 || now - start > 60000) done()
-        else requestAnimationFrame(tick)
-      }
-      requestAnimationFrame(tick)
-    })
-    return Math.round(performance.now() - start)
-  })()`, 90000)
-  console.log(`the board painted the added Handle in ${settleMs} ms (until 30 steady frames)`)
   const mouse = (type, x, y, extra = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, ...extra })
-  await mouse('mouseMoved', at.x, at.y, { button: 'none', buttons: 0 })
-  if (process.env.BENCH_PROFILE) {
-    await cdp('Profiler.enable')
-    await cdp('Profiler.start')
+  const dragResults = {}
+  // where each is pressed, in artboard units (a bitmap board's live SVG is hidden: its elements have no place on screen)
+  for (const [name, ax, ay] of [['Handle', 300, 300], ['Low', 300, 592]]) {
+    const sel = JSON.stringify(`.de-board > svg:not(.de-drag) [data-name="${name}"]`)
+    const at = await until(() => evaluate(`(async () => {
+      ${FRAMES}
+      if (!document.querySelector(${sel})) return null
+      await frames(2)
+      const zoom = parseFloat(document.querySelector('.de-zoom').textContent) / 100
+      const a = document.querySelector('.de-board').getBoundingClientRect()
+      return { x: a.left + ${ax} * zoom, y: a.top + ${ay} * zoom }
+    })()`))
+    // the board paints what was added first (bitmap tiles, then the browser's raster): the drag starts once it's done
+    const settled = await settle()
+    if (process.env.BENCH_TRACE) traceEvents.length = 0
+    if (process.env.BENCH_TRACE) await cdp('Tracing.start', { categories: 'cc,gpu,viz,benchmark,toplevel,disabled-by-default-devtools.timeline,blink', transferMode: 'ReportEvents' })
+    console.log(`before dragging ${name} the board settled in ${settled.ms} ms (raster in the last 500 ms: ${settled.raster?.total.toFixed(0)} ms` +
+      (settled.raster?.top.length ? '; ' + settled.raster.top.join(', ') : '') + ')')
+    await mouse('mouseMoved', at.x, at.y, { button: 'none', buttons: 0 })
+    if (process.env.BENCH_PROFILE) {
+      await cdp('Profiler.enable')
+      await cdp('Profiler.start')
+    }
+    await mouse('mousePressed', at.x, at.y, { clickCount: 1 })
+    let dragging = true
+    // the moving layer as drawn (the drag's sheet comes before the board, so it's found first)
+    const counting = evaluate(`(async () => {
+      const el = () => document.querySelector('.de-board [data-name="${name}"]')
+      let frames = 0, moved = 0, worst = 0, last = '', prev = performance.now()
+      const start = prev
+      await new Promise(done => {
+        const tick = now => {
+          frames++
+          worst = Math.max(worst, now - prev)
+          prev = now
+          const r = el()?.getBoundingClientRect()
+          const key = r ? r.left + ',' + r.top : ''
+          if (key !== last) { moved++; last = key }
+          if (now - start < 2000) requestAnimationFrame(tick)
+          else done()
+        }
+        requestAnimationFrame(tick)
+      })
+      return { seconds: (prev - start) / 1000, frames, moved, worst }
+    })()`, 60000).finally(() => { dragging = false })
+    // moves as fast as the page takes them (a timer would cap them at Windows' 15.6 ms tick, below the frame rate)
+    for (let k = 1; dragging; k++) await mouse('mouseMoved', at.x + 40 * Math.sin(k / 6), at.y - 30 + 30 * Math.cos(k / 9))
+    const drag = await counting
+    if (process.env.BENCH_TRACE) {
+      const done = new Promise(r => { traceDone = r })
+      await cdp('Tracing.end')
+      await done
+      fs.writeFileSync(process.env.BENCH_TRACE + `-${name}.json`, JSON.stringify(traceEvents))
+      const long = traceEvents.filter(e => e.ph === 'X' && e.dur > 40000).sort((a, b) => b.dur - a.dur).slice(0, 25)
+      console.log(`long trace events in the drag of ${name}:\n` + long.map(e => `  ${(e.dur / 1000).toFixed(0)} ms ${e.name} pid ${e.pid} tid ${e.tid}`).join('\n'))
+    }
+    // back where it was pressed before letting go, so the layer ends where it started
+    await mouse('mouseMoved', at.x, at.y)
+    await mouse('mouseReleased', at.x, at.y, { buttons: 0, clickCount: 1 })
+    if (process.env.BENCH_PROFILE) {
+      const { profile } = await cdp('Profiler.stop', {}, 120000)
+      fs.writeFileSync(process.env.BENCH_PROFILE.replace(/(\.cpuprofile)?$/, `-drag-${name}.cpuprofile`), JSON.stringify(profile))
+      console.log(`drag of ${name}:`)
+      summarize(profile)
+    }
+    const fps = drag.frames / drag.seconds
+    const previewFps = drag.moved / drag.seconds
+    dragResults[name] = { fps, previewFps }
+    console.log(`drag preview of ${name}: ${fps.toFixed(1)} fps, the layer moved on ${previewFps.toFixed(1)} frames a second, worst frame ` +
+      `${Math.round(drag.worst)} ms: ` + verdict(fps >= TARGET_FPS && previewFps >= TARGET_FPS))
+    const after = await bitmapIdle()
+    console.log(`after the drag of ${name} the tiles were drawn again in ${after} ms`)
   }
-  await mouse('mousePressed', at.x, at.y, { clickCount: 1 })
-  let dragging = true
-  const counting = evaluate(`(async () => {
-    const el = () => document.querySelector('.de-board [data-name="Handle"]')
-    let frames = 0, moved = 0, worst = 0, last = '', prev = performance.now()
-    const start = prev
-    await new Promise(done => {
-      const tick = now => {
-        frames++
-        worst = Math.max(worst, now - prev)
-        prev = now
-        const r = el()?.getBoundingClientRect()
-        const key = r ? r.left + ',' + r.top : ''
-        if (key !== last) { moved++; last = key }
-        if (now - start < 2000) requestAnimationFrame(tick)
-        else done()
-      }
-      requestAnimationFrame(tick)
-    })
-    return { seconds: (prev - start) / 1000, frames, moved, worst }
-  })()`, 60000).finally(() => { dragging = false })
-  // moves as fast as the page takes them (a timer would cap them at Windows' 15.6 ms tick, below the frame rate)
-  for (let k = 1; dragging; k++) await mouse('mouseMoved', at.x + 40 * Math.sin(k / 6), at.y + 30 * Math.cos(k / 9))
-  const drag = await counting
-  await mouse('mouseReleased', at.x, at.y, { buttons: 0, clickCount: 1 })
-  if (process.env.BENCH_PROFILE) {
-    const { profile } = await cdp('Profiler.stop', {}, 120000)
-    fs.writeFileSync(process.env.BENCH_PROFILE.replace(/(\.cpuprofile)?$/, '-drag.cpuprofile'), JSON.stringify(profile))
-    console.log('drag:')
-    summarize(profile)
-  }
-  const fps = drag.frames / drag.seconds
-  const previewFps = drag.moved / drag.seconds
-  console.log(`drag preview: ${fps.toFixed(1)} fps, the layer moved on ${previewFps.toFixed(1)} frames a second, worst frame ` +
-    `${Math.round(drag.worst)} ms: ` + verdict(fps >= TARGET_FPS && previewFps >= TARGET_FPS))
 
   // Zoom to 400% on a corner and scroll across the artboard: no placeholder may be left inside the visible rectangle
   const sweep = await evaluate(`(async () => {
@@ -357,9 +454,22 @@ try {
     ys.forEach((y, row) => (row % 2 ? [...xs].reverse() : xs).forEach(x => stops.push([x, y])))
     stops.push([xs.at(-1), ys.at(-1)], [xs[0], ys[0]], [xs.at(-1), ys[0]], [xs[0], ys.at(-1)])
     let checked = 0, missing = 0, firstGap = null, drawnMax = 0, placeholdersMin = Infinity
+    const board = [...(window.__gdBitmapBoards ?? [])][0]
+    const exactMs = []
+    let blank = 0
+    // the zoom's own tiles drawn for the first view (the zoom changed above)
+    if (board) { const t = performance.now(); while (!board.coverage().exact && performance.now() - t < 30000) await frames(1); exactMs.push(performance.now() - t) }
     for (const [x, y] of stops) {
       sc.scrollLeft = x
       sc.scrollTop = y
+      if (board) {
+        // a frame after the scroll the view shows from tiles (the base's at least), then the zoom's own come
+        const t = performance.now()
+        await frames(2)
+        if (!board.coverage().shown) blank++
+        while (!board.coverage().exact && performance.now() - t < 30000) await frames(1)
+        exactMs.push(performance.now() - t)
+      }
       await frames(3)
       const a = host().getBoundingClientRect(), s = sc.getBoundingClientRect()
       const v = { x: (s.left - a.left) / zoom, y: (s.top - a.top) / zoom, w: sc.clientWidth / zoom, h: sc.clientHeight / zoom }
@@ -375,22 +485,29 @@ try {
       }
       if (here && !firstGap) firstGap = { view: v, missing: here }
     }
-    return { zoom, stops: stops.length, checked, missing, firstGap, drawnMax, placeholdersMin }
-  })()`, 300000)
+    exactMs.sort((a, b) => a - b)
+    return { zoom, stops: stops.length, checked, missing, firstGap, drawnMax, placeholdersMin, bitmap: !!board, blank,
+      exactMedian: Math.round(exactMs[Math.floor(exactMs.length / 2)] ?? 0), exactMax: Math.round(exactMs.at(-1) ?? 0), zoomExact: Math.round(exactMs[0] ?? 0) }
+  })()`, 600000)
   console.log(`zoom ${Math.round(sweep.zoom * 100)}%, ${sweep.stops} scroll stops, ${sweep.checked} in-view stroke checks, ` +
     `${sweep.missing} missing (at most ${sweep.drawnMax} layers drawn, at least ${sweep.placeholdersMin} placeholders): ` +
     verdict(sweep.zoom === 4 && sweep.missing === 0 && sweep.checked > 0) + (sweep.firstGap ? ', first gap ' + JSON.stringify(sweep.firstGap) : ''))
+  if (sweep.bitmap) {
+    console.log(`bitmap at 400%: ${sweep.blank} of ${sweep.stops} stops not shown from tiles a frame after scrolling; the zoom's own tiles ` +
+      `took ${sweep.zoomExact} ms after zooming, then ${sweep.exactMedian} ms median, ${sweep.exactMax} ms worst after a scroll: ` + verdict(sweep.blank === 0))
+  }
   // Scroll while dragging (at 400%): the board is split for the drag, and layers scrolled into view must still show
   const handleAt = await evaluate(`(async () => {
     ${FRAMES}
     const sc = document.querySelector('.de-canvas')
-    const el = document.querySelector('.de-board [data-name="Handle"]')
-    const r = el.getBoundingClientRect(), s = sc.getBoundingClientRect()
-    sc.scrollLeft += r.left + r.width / 2 - (s.left + sc.clientWidth / 2)
-    sc.scrollTop += r.top + r.height / 2 - (s.top + sc.clientHeight / 2)
+    // the artboard's middle (the Handle's) to the view's middle first: a layer outside the view is a placeholder
+    const zoom = parseFloat(document.querySelector('.de-zoom').textContent) / 100
+    const a = document.querySelector('.de-board').getBoundingClientRect(), s = sc.getBoundingClientRect()
+    sc.scrollLeft += a.left + 300 * zoom - (s.left + sc.clientWidth / 2)
+    sc.scrollTop += a.top + 300 * zoom - (s.top + sc.clientHeight / 2)
     await frames(5)
-    const q = el.getBoundingClientRect()
-    return { x: q.left + q.width / 2, y: q.top + q.height / 2 }
+    const q = document.querySelector('.de-board').getBoundingClientRect()
+    return { x: q.left + 300 * zoom, y: q.top + 300 * zoom }
   })()`)
   await mouse('mouseMoved', handleAt.x, handleAt.y, { button: 'none', buttons: 0 })
   await mouse('mousePressed', handleAt.x, handleAt.y, { clickCount: 1 })

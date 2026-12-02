@@ -152,6 +152,8 @@ export const api = {
     window.gd.call<void>('designThumbCache', path, png, opened),
   /** A raster-mode SVG drawn to PNG bytes in the hidden window, off the editor's own thread (a design's thumbnail). */
   designRaster: (svg: string, width: number, height: number) => window.gd.call<Uint8Array>('designRaster', svg, width, height),
+  /** One area of a large artboard (a raster-mode SVG) to straight-alpha RGBA bytes in the painter window (bitmapTiles.ts). */
+  boardPaint: (svg: string, width: number, height: number) => window.gd.call<Uint8Array>('boardPaint', svg, width, height),
   /** A design's artboards, from its open tab when it's open (Insert > Design). */
   designArtboards: (path: string) => window.gd.call<DesignArtboard[]>('designArtboards', path),
   /**

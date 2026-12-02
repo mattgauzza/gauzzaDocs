@@ -22,7 +22,7 @@ import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
-import { LOOK_MAX, closeLook, look, rasterize, withVideo } from './look'
+import { LOOK_MAX, closeLook, look, paintBoard, rasterize, withVideo } from './look'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions, type VideoSnapshot } from '../core/design/export'
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { setProjectKit } from '../core/design/kitStore'
@@ -712,6 +712,12 @@ const api: Record<string, (...a: any[]) => unknown> = {
     const side = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 4096
     if (typeof svg !== 'string' || !side(width) || !side(height)) throw new Error('A thumbnail needs an SVG and a size.')
     return rasterize(svg, width, height, askWeb, lookPreload, loadLook, undefined, true)
+  },
+  /** One area of a large artboard to RGBA bytes in the painter window, for the editor's bitmap tiles. */
+  boardPaint: (svg: string, width: number, height: number) => {
+    const side = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) <= 4096
+    if (typeof svg !== 'string' || !side(width) || !side(height)) throw new Error('A board area needs an SVG and a size.')
+    return paintBoard(svg, width, height, askWeb, lookPreload, loadLook)
   },
   // ---------- a design into a document (Insert > Design): read-only ops, live when the design is open ----------
   /** A design's artboards, [{ id, name, width, height }]. */

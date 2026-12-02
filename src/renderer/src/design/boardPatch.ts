@@ -84,7 +84,7 @@ function layersOf(p: LayerPart): { shell: string; run: LayerPart[] } | null {
 }
 
 /** The indexes (into `from`) of a longest run whose values (>= 0) increase: the layers that can stay where they are. */
-function increasingRun(from: number[]): number[] {
+export function increasingRun(from: number[]): number[] {
   // patience sorting: tails[k] ends the best run of length k + 1 found so far
   const tails: number[] = []
   const back = new Array<number>(from.length).fill(-1)

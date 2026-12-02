@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { brushTexture, type BrushTexture } from '../../../shared/design/brushTexture'
 import { BrushTexturePreview } from './BrushTexturePreview'
 import { BoardSvg } from './BoardSvg'
+import { api } from '../lib'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, grow, layerIndex } from '../../../shared/design/geometry'
@@ -1922,7 +1923,7 @@ export function Canvas(p: Props) {
               {error || !parts ? (
                 <div className="de-board de-board-error">{error}</div>
               ) : (
-                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} scroller={p.scroller} zoom={z}
+                <BoardSvg parts={parts} className={`de-board${a.background ? '' : ' clear'}`} artboard={a.id} idPrefix={p.draw.idPrefix} scroller={p.scroller} zoom={z} paint={api.boardPaint}
                   moving={previewBoard === a.id && renderedPreviews?.get(a.id)?.parts === parts ? shown?.moving : undefined} />
               )}
               <svg className="de-over" width={w} height={h} aria-hidden>

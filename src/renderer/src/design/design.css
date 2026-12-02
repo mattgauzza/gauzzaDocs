@@ -29,6 +29,10 @@
 .de-board > svg { display: block; width: 100%; height: 100%; will-change: transform; }
 /* a large artboard's drag (BoardSvg): what's under the moving layers, they, and those above them, over the board */
 .de-board > .de-drag { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; }
+/* a large artboard as bitmap tiles (bitmapTiles.ts): the live SVG stays, hidden, under them */
+.de-board.de-bitmap > svg:not(.de-drag) { display: none; }
+.de-tiles, .de-tile-sheet { position: absolute; inset: 0; pointer-events: none; }
+.de-tiles canvas, .de-drag-bits canvas { position: absolute; display: block; }
 /* an artboard with no background is see-through: a checkerboard shows it */
 .de-board.clear { --check: #e3e3e3; background: repeating-conic-gradient(var(--check) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px; }
 :root[data-theme='dark'] .de-board.clear { --check: #2d2f33; }
