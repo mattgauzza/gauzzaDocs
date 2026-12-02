@@ -518,11 +518,57 @@ export interface Stored {
   thumbnail?: number
 }
 
+/** The path form of a packed asset (what saving writes into assets/). */
+export const ASSET_PATH = /^assets\/[0-9a-f]{64}\.[a-z0-9]+$/
+
+/**
+ * Adds to `into` every string in a kept newer-release object (an unknown paint, or an unknown-kind brush) that is an
+ * asset path, so saving packs what it points to. Walked with a stack to the depth and size reading kept it within.
+ */
+function newerAssets(v: unknown, into: (path: string) => void): void {
+  const stack: unknown[] = [v]
+  while (stack.length) {
+    const x = stack.pop()
+    if (typeof x === 'string') {
+      if (ASSET_PATH.test(x)) into(x)
+    } else if (Array.isArray(x)) for (const k of x) stack.push(k)
+    else if (isObj(x)) for (const k of Object.keys(x)) stack.push(x[k])
+  }
+}
+
+/** The asset paths inside a paint kept from a newer release (a color paint holding `unknown`). */
+function paintAssets(p: unknown, into: (path: string) => void): void {
+  if (isObj(p) && p.type === 'color' && isObj(p.unknown)) newerAssets(p.unknown, into)
+}
+
+/** The asset paths a layer's own paints hold: its fill and stroke, its text runs' colors, its overrides' paints. */
+function layerPaintAssets(l: Obj, into: (path: string) => void): void {
+  paintAssets(l.fill, into)
+  paintAssets(l.stroke, into)
+  if (l.type === 'text' && Array.isArray(l.runs)) {
+    for (const r of l.runs) if (isObj(r)) paintAssets(r.color, into)
+  } else if (l.type === 'instance' && isObj(l.overrides)) {
+    for (const o of Object.values(l.overrides)) {
+      if (!isObj(o)) continue
+      paintAssets(o.fill, into)
+      paintAssets(o.stroke, into)
+    }
+  }
+}
+
+/** The asset paths in a design's board backgrounds, text styles and unknown-kind brushes (what no layer holds). */
+function designPaintAssets(design: Design, into: (path: string) => void): void {
+  for (const a of Array.isArray(design.artboards) ? design.artboards : []) if (isObj(a)) paintAssets(a.background, into)
+  const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
+  for (const s of styles) if (isObj(s) && isObj(s.run)) paintAssets(s.run.color, into)
+  for (const b of Array.isArray(design.brushes) ? design.brushes : []) if (isObj(b) && b.unknownKind === true) newerAssets(b, into)
+}
+
 /**
  * Every asset a design points to (what saving writes into assets/): images, packed fonts, instances' image overrides
  * and text styles' fonts. Walked with a stack, and never past MAX_LAYERS + 1 layers, so a group that holds itself ends it.
  */
-export function assetRefs(design: Design): Set<string> {
+export function assetRefs(design: Design, withNewer = true): Set<string> {
   const refs = new Set<string>()
   const stack: unknown[] = []
   for (const c of Array.isArray(design.components) ? design.components : []) if (isObj(c)) stack.push(c.root)
@@ -537,6 +583,7 @@ export function assetRefs(design: Design): Set<string> {
   for (let seen = 0; stack.length && seen <= MAX_LAYERS; seen++) {
     const l = stack.pop()
     if (!isObj(l)) continue
+    if (withNewer) layerPaintAssets(l, p => refs.add(p))
     if ((l.type === 'image' || l.type === 'paint') && typeof l.asset === 'string') refs.add(l.asset)
     else if (l.type === 'text' && Array.isArray(l.runs)) for (const r of l.runs) fontAsset(r)
     else if (l.type === 'instance' && isObj(l.overrides)) {
@@ -545,6 +592,7 @@ export function assetRefs(design: Design): Set<string> {
   }
   const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
   for (const s of styles) if (isObj(s)) fontAsset(s.run)
+  if (withNewer) designPaintAssets(design, p => refs.add(p))
   return refs
 }
 
@@ -646,6 +694,7 @@ function layerZip(l: unknown): ZipKept {
     if (typeof r === 'string') own.set(r, (own.get(r) ?? 0) + 1)
   }
   let json: number
+  layerPaintAssets(l, ref)
   if ((l.type === 'image' || l.type === 'paint') && typeof l.asset === 'string') ref(l.asset)
   else if (l.type === 'text' && Array.isArray(l.runs)) {
     for (const r of l.runs) if (isObj(r) && isObj(r.font)) ref(r.font.asset)
@@ -745,6 +794,7 @@ export function keptZip(design: Design): { refs: Set<string>; json: number } {
   }
   const styles = isObj(design.styles) && Array.isArray(design.styles.text) ? design.styles.text : []
   for (const s of styles) if (isObj(s)) fontAsset(s.run)
+  designPaintAssets(design, p => refs.add(p))
   json += sizeOf(top)
   return { refs, json }
 }
@@ -1149,7 +1199,12 @@ function follow(scope: Scope, raw: string): string | undefined {
  */
 function paint(v: unknown, r: Reader): Paint | undefined {
   if (!isObj(v)) return undefined
-  if (v.type === 'color') return isColor(v.color) ? ({ ...kept(v, 'colorPaint', r), type: 'color', color: v.color } as Paint) : undefined
+  if (v.type === 'color') {
+    if (!isColor(v.color)) return undefined
+    const out = { ...kept(v, 'colorPaint', r), type: 'color', color: v.color } as Obj
+    delete out.unknown // only reading a newer paint sets it
+    return out as unknown as Paint
+  }
   if (v.type === 'style') return typeof v.ref === 'string' && v.ref.length <= MAX_NAME ? ({ ...kept(v, 'stylePaint', r), type: 'style', ref: v.ref } as Paint) : undefined
   if (v.type !== 'linear' && v.type !== 'radial') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
   const raw = Array.isArray(v.stops) ? v.stops : []

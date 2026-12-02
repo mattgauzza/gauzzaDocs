@@ -116,3 +116,47 @@ test('known paints and brushes are unaffected', async () => {
   const file = await readDesignZip(await zipOf(input))
   assert.equal(JSON.stringify(await saved(await designZipBytes(file))), JSON.stringify(input))
 })
+
+const ASSET = 'assets/' + 'ab'.repeat(32) + '.png'
+const ASSET2 = 'assets/' + 'cd'.repeat(32) + '.png'
+
+async function zipWith(design: unknown, assets: Record<string, string>): Promise<Uint8Array> {
+  const zip = new JSZip()
+  zip.file('design.json', JSON.stringify(design))
+  for (const [name, text] of Object.entries(assets)) zip.file(name, text)
+  return zip.generateAsync({ type: 'uint8array' })
+}
+
+test('an asset only a kept unknown paint points to is saved with it', async () => {
+  const input = raw({ type: 'pattern', image: { src: ASSET, tile: 4 } })
+  const file = await readDesignZip(await zipWith(input, { [ASSET]: 'pixels' }))
+  assert.ok(file.assets[ASSET])
+  const bytes = await designZipBytes(file)
+  const zip = await JSZip.loadAsync(bytes)
+  assert.equal(await zip.files[ASSET]?.async('string'), 'pixels')
+  assert.equal(JSON.stringify(await saved(bytes)), JSON.stringify(input))
+})
+
+test('an asset only a kept unknown-kind brush points to is saved with it', async () => {
+  const input = raw({ type: 'color', color: '#000000' })
+  input.brushes = [{ ...futureBrush, texture: { file: ASSET2 } }]
+  const file = await readDesignZip(await zipWith(input, { [ASSET2]: 'brushpixels' }))
+  const zip = await JSZip.loadAsync(await designZipBytes(file))
+  assert.equal(await zip.files[ASSET2]?.async('string'), 'brushpixels')
+})
+
+test('an asset path in a newer paint with no asset in the file does not stop saving', async () => {
+  const input = raw({ type: 'pattern', image: { src: ASSET } })
+  const file = await readDesignZip(await zipOf(input))
+  const bytes = await designZipBytes(file)
+  assert.equal(JSON.stringify(await saved(bytes)), JSON.stringify(input))
+})
+
+test('a known color paint read with an unknown field does not keep it as a newer paint', async () => {
+  const input = raw({ type: 'color', color: '#123456', unknown: { type: 'along', stops: [] } })
+  const file = await readDesignZip(await zipOf(input))
+  const stroke = (file.design.artboards[0].layers[0] as { stroke: Record<string, unknown> }).stroke
+  assert.equal(stroke.unknown, undefined)
+  const out = await saved(await designZipBytes(file)) as ReturnType<typeof raw>
+  assert.deepEqual(out.artboards[0].layers[0].stroke, { type: 'color', color: '#123456' })
+})

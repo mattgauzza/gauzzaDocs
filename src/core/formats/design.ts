@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { inflateRaw } from 'node:zlib'
 import type { Design, DesignFile, Layer } from '../../shared/design/types'
 import {
-  MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, assetRefs, checkTimingForSave, pastLimit, pastZipLimit, validateDesign
+  MAX_DESIGN_JSON, MAX_ENTRIES, MAX_UNCOMPRESSED, TOO_LARGE_UNCOMPRESSED, TOO_MANY_ENTRIES, ASSET_PATH, assetRefs, checkTimingForSave, pastLimit, pastZipLimit, validateDesign
 } from '../../shared/design/validate'
 
 type JSZipT = InstanceType<typeof import('jszip')>
@@ -19,7 +19,7 @@ const newZip = async (): Promise<JSZipT> => new (await import('jszip')).default(
 
 // the zip's limits live with the rest in validate.ts, so the ops and saving check exactly what reading checks
 export { MAX_ENTRIES, MAX_UNCOMPRESSED }
-const ASSET_RE = /^assets\/[0-9a-f]{64}\.[a-z0-9]+$/
+const ASSET_RE = ASSET_PATH
 const DESIGN ='design.json'
 const THUMB = 'thumbnail.png'
 
@@ -467,6 +467,8 @@ export async function readDesignThumbnail(bytes: Uint8Array): Promise<Uint8Array
 export async function designZipBytes(f: DesignFile, base?: Uint8Array): Promise<Uint8Array> {
   const json = designJson(f.design)
   const refs = assetRefs(f.design)
+  // a path found only inside a newer release's paint or brush is packed when held, never required
+  const required = assetRefs(f.design, false)
   const baseZip = base ? await openChecked(base) : null
   const budget: Budget = { left: MAX_UNCOMPRESSED }
   const assets: Record<string, Uint8Array> = {}
@@ -476,7 +478,11 @@ export async function designZipBytes(f: DesignFile, base?: Uint8Array): Promise<
       const e = baseZip?.files[name]
       if (e && !e.dir) data = await readEntry(e, name, MAX_UNCOMPRESSED, budget)
     }
-    if (!data) throw new Error(`Asset ${name} is missing.`)
+    if (!data) {
+      if (required.has(name)) throw new Error(`Asset ${name} is missing.`)
+      refs.delete(name)
+      continue
+    }
     assets[name] = data
   }
   let thumb = f.thumbnail
