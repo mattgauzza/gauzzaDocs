@@ -1,6 +1,6 @@
 # Fast canvas and brush upgrades
 
-Date: 2026-12-01. Status: draft for Matt's approval.
+Date: 2026-12-01. Status: approved by Matt on 2026-12-01.
 
 ## Why
 
