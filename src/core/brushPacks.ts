@@ -1,5 +1,9 @@
-import { MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
+import fs from 'node:fs'
+import path from 'node:path'
+import { MAX_BRUSH_FILE, isBrushId, parseBrushFile } from '../shared/design/brushes'
+import type { BrushDef } from '../shared/design/types'
 import { APP_VERSION } from './appVersion'
+import { brushPreviewSvg } from './brushPreview'
 import { installPackBrushes, installedPacks, removePackBrushes, type PackInstall } from './design/brushLibrary'
 import { SAFE_FILE, SAFE_ID, compareVersions, fetchVerified, isUrl, join, marketLocation, readMarketplace, type MarketFile } from './plugins'
 
@@ -91,4 +95,153 @@ export async function installBrushPack(id: string, fallbackDir?: string): Promis
 /** Removes every brush that came from the pack. Returns the ids removed. */
 export function removeBrushPack(id: string): Promise<string[]> {
   return removePackBrushes(id)
+}
+
+const VERSION = /^\d+\.\d+\.\d+$/
+const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+
+/**
+ * What a pack's preview picture must not hold: scripts, event attributes (onload=...), and anything that points
+ * outside the picture (an href, xlink:href or url(...) that is not #something in the same file). Only real tags and
+ * attributes count, so a brush named with such words (written as text) is fine. One message for each kind of problem.
+ */
+export function checkPreviewText(svg: string): string[] {
+  const errors: string[] = []
+  if (/<script/i.test(svg)) errors.push('The preview has a script in it.')
+  let event = false
+  let outside = /@import/i.test(svg)
+  const local = (v: string) => v.trim().startsWith('#')
+  const urls = (v: string) => [...v.matchAll(/url\(\s*['"]?\s*([^)]*)/gi)].some(m => !local(m[1]))
+  for (const [, tag] of svg.matchAll(/<([a-z][^\s>/]*(?:"[^"]*"|'[^']*'|[^>"'])*)>/gi)) {
+    for (const m of tag.matchAll(/([^\s=/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      const name = m[1].toLowerCase()
+      const value = m[2] ?? m[3] ?? m[4]
+      if (name.startsWith('on')) event = true
+      if ((name === 'href' || name === 'xlink:href') && !local(value)) outside = true
+      if (urls(value)) outside = true
+    }
+  }
+  for (const [, css] of svg.matchAll(/<style[^>]*>([^]*?)<\/style>/gi)) if (urls(css)) outside = true
+  if (event) errors.push('The preview has an event attribute (like onload).')
+  if (outside) errors.push('The preview points outside itself (a link or url that is not #something in the same file).')
+  return errors
+}
+
+/** Reads a file in the pack folder, or says why it can't. */
+function packFile(dir: string, name: unknown, key: string, ext: string, max: number, errors: string[]): Buffer | null {
+  if (!text(name)) return null // the missing field is already named
+  if (!SAFE_FILE(name)) {
+    errors.push(`"${key}" must be a file inside the pack folder.`)
+    return null
+  }
+  if (path.extname(name).toLowerCase() !== ext) {
+    errors.push(`"${key}" must be a ${ext} file.`)
+    return null
+  }
+  const file = path.join(dir, name)
+  let size = -1
+  try {
+    const stat = fs.statSync(file)
+    if (stat.isFile()) size = stat.size
+  } catch { /* reported below */ }
+  if (size < 0) {
+    errors.push(`${name} is missing.`)
+    return null
+  }
+  if (size > max) {
+    errors.push(`${name} is over ${max >= 1024 * 1024 ? '1 MB' : '512 KB'}.`)
+    return null
+  }
+  return fs.readFileSync(file)
+}
+
+/**
+ * The one check for a brush pack folder, run wherever a pack is made, installed, or listed in a pull request. It
+ * reports every problem it finds, not just the first. With errors, `pack` and `brushes` hold whatever could be read
+ * and must not be installed.
+ */
+export async function checkPackFolder(dir: string): Promise<{ pack: PackJson; brushes: BrushDef[]; errors: string[] }> {
+  const errors: string[] = []
+  const folder = path.resolve(dir)
+  const done = (pack: Partial<PackJson>, brushes: BrushDef[] = []) => ({ pack: pack as PackJson, brushes, errors })
+  if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
+    errors.push(`No folder at ${folder}.`)
+    return done({})
+  }
+  let pack: Partial<PackJson>
+  try {
+    const value = JSON.parse(fs.readFileSync(path.join(folder, 'pack.json'), 'utf8').replace(/^﻿/, ''))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object')
+    pack = value
+  } catch (e) {
+    errors.push((e as NodeJS.ErrnoException).code === 'ENOENT' ? 'pack.json is missing.' : 'pack.json is not valid JSON.')
+    return done({})
+  }
+
+  const name = path.basename(folder)
+  if (!isBrushId(pack.id)) errors.push('The pack id must be 1 to 64 letters, digits, - or _.')
+  else if (pack.id !== name) errors.push(`The pack id "${pack.id}" must be the name of its folder ("${name}").`)
+  if (!text(pack.version) || !VERSION.test(pack.version)) errors.push(`The version${text(pack.version) ? ` "${pack.version}"` : ''} must look like 1.2.3.`)
+  if (pack.minApp !== undefined && !(text(pack.minApp) && VERSION.test(pack.minApp))) errors.push('minApp must look like 1.2.3.')
+  for (const [key, label] of [['name', 'a name'], ['description', 'a description'], ['author', 'an author'], ['icon', 'an icon']] as const) {
+    if (!text(pack[key])) errors.push(`pack.json needs ${label}.`)
+  }
+  if (!Array.isArray(pack.tags) || !pack.tags.every(t => typeof t === 'string')) errors.push('pack.json needs "tags" as a list of words (it can be empty).')
+  if (!text(pack.brushes)) errors.push('pack.json needs the name of its .gbrush file ("brushes").')
+  if (!text(pack.preview)) errors.push('pack.json needs the name of its preview picture ("preview").')
+
+  let brushes: BrushDef[] = []
+  const file = packFile(folder, pack.brushes, 'brushes', '.gbrush', MAX_BRUSH_FILE, errors)
+  if (file) {
+    // Strict, like brushes add: any note (a skipped brush, a file cut short) is a problem.
+    const parsed = await parseBrushFile(pack.brushes!, file.toString('utf8'), {})
+    errors.push(...parsed.notes)
+    brushes = parsed.brushes
+    if (!parsed.notes.length && !brushes.length) errors.push(`${pack.brushes} has no brushes.`)
+    const seen = new Set<string>()
+    for (const b of brushes) {
+      if (seen.has(b.id)) errors.push(`The brush id ${b.id} is used more than once.`)
+      seen.add(b.id)
+    }
+  }
+  const preview = packFile(folder, pack.preview, 'preview', '.svg', MAX_PREVIEW_FILE, errors)
+  if (preview) errors.push(...checkPreviewText(preview.toString('utf8')))
+  return done(pack, brushes)
+}
+
+/** Installs a pack from a folder on this computer: checked first, nothing downloaded or hashed, labeled as local. */
+export async function installPackFolder(dir: string): Promise<PackInstall & { pack: string }> {
+  const { pack, brushes, errors } = await checkPackFolder(dir)
+  if (errors.length) throw new Error(`${path.resolve(dir)} is not a brush pack I can install:\n- ${errors.join('\n- ')}`)
+  if (!compatible(pack.minApp)) throw new Error(needsNewer(pack.name))
+  return { pack: pack.id, ...(await installPackBrushes({ id: pack.id, name: pack.name, version: pack.version, source: 'local' }, brushes)) }
+}
+
+export type PackMeta = { id: string; name: string; version: string; description: string; author: string; tags: string[]; minApp?: string }
+
+/**
+ * Writes pack.json, <id>.gbrush and preview.svg into `dir`, then runs the pack check and returns what it found. It
+ * never deletes anything, and refuses a folder that holds a different pack, or a file of someone else's that it
+ * would write over. Writing again over the same pack id updates it.
+ */
+export async function writeBrushPack(dir: string, meta: PackMeta, brushes: BrushDef[]): Promise<{ folder: string; files: string[]; errors: string[] }> {
+  const folder = path.resolve(dir)
+  const files = ['pack.json', `${meta.id}.gbrush`, 'preview.svg']
+  if (fs.existsSync(path.join(folder, 'pack.json'))) {
+    let have: unknown
+    try { have = JSON.parse(fs.readFileSync(path.join(folder, 'pack.json'), 'utf8')).id } catch { /* not a pack file */ }
+    if (have !== meta.id) throw new Error(`${folder} already has a different pack${typeof have === 'string' ? ` (${have})` : ''}. Use an empty folder.`)
+  } else {
+    const taken = files.filter(f => fs.existsSync(path.join(folder, f)))
+    if (taken.length) throw new Error(`${folder} already has ${taken.join(' and ')}. Use an empty folder.`)
+  }
+  const pack: PackJson = {
+    id: meta.id, name: meta.name, version: meta.version, description: meta.description, author: meta.author, tags: meta.tags, icon: '🖌',
+    ...(meta.minApp ? { minApp: meta.minApp } : {}), brushes: files[1], preview: files[2]
+  }
+  fs.mkdirSync(folder, { recursive: true })
+  fs.writeFileSync(path.join(folder, files[0]), JSON.stringify(pack, null, 2) + '\n')
+  fs.writeFileSync(path.join(folder, files[1]), JSON.stringify({ format: 1, brushes }))
+  fs.writeFileSync(path.join(folder, files[2]), brushPreviewSvg(brushes))
+  return { folder, files, errors: (await checkPackFolder(folder)).errors }
 }

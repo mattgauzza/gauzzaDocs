@@ -1,9 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
-import { brushPackLibrary, installBrushPack, removeBrushPack } from '../core/brushPacks'
+import { brushPackLibrary, installBrushPack, installPackFolder, removeBrushPack, writeBrushPack } from '../core/brushPacks'
 import { importBrushFile, importBrushText, listLibraryEntries, removeLibraryBrush, type BrushAdd } from '../core/design/brushLibrary'
-import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE } from '../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import type { Ctx } from './common'
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -86,9 +86,51 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
     ].join('\n') || 'No brush packs.')
   })
 
-  group.command('get <packs...>').description('install brush packs from the marketplace by id, or update them (checksums verified)').action(async (ids: string[]) => {
+  group.command('pack <folder>')
+    .description('make a brush pack in a folder (pack.json, <id>.gbrush, preview.svg), ready to install or to submit (see plugins/brush-packs/README.md)')
+    .requiredOption('--id <id>', 'the pack id: letters, digits, - and _; it must be the name of the folder')
+    .requiredOption('--name <name>', 'the pack name people see')
+    .requiredOption('--version <x.y.z>', 'the pack version, like 1.0.0')
+    .requiredOption('--description <text>', 'one line about the pack')
+    .requiredOption('--author <name>', 'who made the pack')
+    .option('--brushes <ids>', 'library brush ids to put in the pack, separated by commas')
+    .option('--from <file>', 'a .gbrush file to make the pack from')
+    .option('--tags <words>', 'words people can search for, separated by commas')
+    .option('--min-app <x.y.z>', 'the oldest gauzzaDocs that can use the pack')
+    .action(async (folder: string, o: { id: string; name: string; version: string; description: string; author: string; brushes?: string; from?: string; tags?: string; minApp?: string }) => {
+      if (!o.brushes === !o.from) throw new Error('Give the brushes with either --brushes <ids> or --from <file.gbrush>.')
+      let brushes
+      if (o.from) {
+        const file = path.resolve(o.from)
+        if (path.extname(file).toLowerCase() !== '.gbrush') throw new Error('--from needs a .gbrush file.')
+        if (fs.statSync(file).size > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
+        // Strict, like brushes add: a brush with a mistake refuses the whole file and nothing is written.
+        const parsed = await parseBrushFile(file, fs.readFileSync(file, 'utf8'), {})
+        if (parsed.notes.length) throw new Error(parsed.notes.join('\n'))
+        brushes = parsed.brushes
+      } else {
+        const have = new Map((await listLibraryEntries()).map(e => [e.def.id, e.def]))
+        brushes = [...new Set(o.brushes!.split(',').map(id => id.trim()).filter(Boolean))].map(id => {
+          const def = have.get(id)
+          if (!def) throw new Error(`No brush "${id}" in your library. See gdocs brushes list.`)
+          return def
+        })
+      }
+      const tags = (o.tags ?? '').split(',').map(t => t.trim()).filter(Boolean)
+      const r = await writeBrushPack(folder, { id: o.id, name: o.name, version: o.version, description: o.description, author: o.author, tags, ...(o.minApp ? { minApp: o.minApp } : {}) }, brushes)
+      if (r.errors.length) throw new Error(`The pack was written to ${r.folder}, but it has problems:\n- ${r.errors.join('\n- ')}`)
+      out({ id: o.id, path: r.folder, files: r.files, brushes: brushes.map(b => b.id) }, () =>
+        `wrote the ${o.id} pack (${brushes.length} brush${brushes.length === 1 ? '' : 'es'}) to ${r.folder}\n` +
+        `install it with: gdocs brushes get ${folder}\nsubmit it: see plugins/brush-packs/README.md`)
+    })
+
+  // A folder is anything with a path separator, starting with a dot, or an existing folder; the rest are marketplace ids.
+  const isFolder = (arg: string) => /[\\/]/.test(arg) || arg.startsWith('.') || (fs.existsSync(arg) && fs.statSync(arg).isDirectory())
+  group.command('get <packs...>').description('install brush packs from the marketplace by id, or update them (checksums verified); a folder installs the pack in it (checked first, no download)').action(async (ids: string[]) => {
     const done: (Awaited<ReturnType<typeof installBrushPack>> & { pack: string })[] = []
-    for (const id of ids) done.push({ pack: id, ...(await installBrushPack(id, fallbackDir)) })
+    for (const id of ids) {
+      done.push(isFolder(id) ? await installPackFolder(path.resolve(id)) : { pack: id, ...(await installBrushPack(id, fallbackDir)) })
+    }
     out(done, () => done.map(d => [
       `${d.pack} ${d.updated.length ? 'updated' : 'installed'}.`,
       ...(['added', 'updated', 'removed'] as const).filter(k => d[k].length).map(k => `  ${k}: ${d[k].join(', ')}`),
