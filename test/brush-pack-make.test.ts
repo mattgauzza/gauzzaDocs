@@ -224,7 +224,7 @@ test('the pack check names each problem', async () => {
   assert.match(errors, /needs an author/)
   assert.match(errors, /needs an icon/)
   assert.match(errors, /tags/)
-  assert.match(errors, /Brush bad-1 was skipped/)
+  assert.match(errors, /Brush bad-1 has a problem./)
   assert.match(errors, /ink-1.*more than once/)
   assert.match(errors, /preview\.svg is missing/)
 

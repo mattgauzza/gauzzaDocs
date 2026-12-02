@@ -52,7 +52,7 @@ To add your own, see [submitting a plugin](README.md#submitting-a-plugin) or [fi
 
 ## Brush packs
 
-Install these from the brush library in the design editor, or with `gdocs brushes packs`.
+Install these from the brush library in the design editor, or with `gdocs brushes get <id>`. List them with `gdocs brushes packs`.
 
 | | Pack | Version | What it has |
 | --- | --- | --- | --- |

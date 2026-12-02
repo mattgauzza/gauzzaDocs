@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { MAX_BRUSH_FILE, isBrushId, parseBrushFile } from '../shared/design/brushes'
+import { MAX_BRUSH_FILE, brushProblem, isBrushId, parseBrushFile } from '../shared/design/brushes'
 import type { BrushDef } from '../shared/design/types'
 import { APP_VERSION } from './appVersion'
 import { brushPreviewSvg } from './brushPreview'
@@ -204,7 +204,7 @@ export async function checkPackFolder(dir: string, opts: { preview?: 'exact' | '
   if (file) {
     // Strict, like brushes add: any note (a skipped brush, a file cut short) is a problem.
     const parsed = await parseBrushFile(pack.brushes!, file.toString('utf8'), {})
-    errors.push(...parsed.notes)
+    errors.push(...parsed.notes.map(brushProblem))
     brushes = parsed.brushes
     if (!parsed.notes.length && !brushes.length) errors.push(`${pack.brushes} has no brushes.`)
     const seen = new Set<string>()

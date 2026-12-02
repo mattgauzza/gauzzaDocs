@@ -290,6 +290,30 @@ test('saving your own brush under a pack brush id gives it a free id and leaves 
   assert.equal((await lib.saveLibraryBrush({ ...ink, id: 'free-1' })).id, 'free-1')
 })
 
+test('adding or importing a brush identical to a pack brush keeps the pack label and gives the copy a free id', async () => {
+  await useRegistry(makeMarket())
+  await (await packs()).installBrushPack('studio')
+  const lib = await library()
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-same-')), 'ink.gbrush')
+  assert.deepEqual(await lib.exportLibraryBrushes(['ink-1'], file), ['ink-1'])
+  for (const add of [
+    () => lib.importBrushText('ink.gbrush', fs.readFileSync(file, 'utf8'), { strict: true }),
+    () => lib.importBrushFile(file, { pattern: false })
+  ]) {
+    const result = await add()
+    assert.equal(result.renamed.length, 1)
+    assert.equal(result.renamed[0].from, 'ink-1')
+    assert.notEqual(result.renamed[0].to, 'ink-1')
+    const entries = await lib.listLibraryEntries()
+    assert.equal(entries.find(e => e.def.id === 'ink-1')!.pack?.id, 'studio')
+    assert.equal(entries.find(e => e.def.id === result.brushes[0].id)!.pack, undefined)
+  }
+  // the person's copies survive removing the pack, and the pack brush is gone with it
+  await lib.removePackBrushes('studio')
+  const left = (await lib.listLibraryEntries()).map(e => e.def.id)
+  assert.ok(!left.includes('ink-1') && left.length === 2, left.join(','))
+})
+
 test('exporting library brushes writes a .gbrush file with exactly those brushes', async () => {
   const lib = await library()
   await lib.saveLibraryBrush(ink)

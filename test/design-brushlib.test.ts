@@ -403,7 +403,7 @@ test("a failed pack install leaves the person's brushes alone", async () => {
 test("a pack brush can't be deleted on its own", async () => {
   const { installPackBrushes, listLibraryBrushes, removeLibraryBrush } = await library()
   await installPackBrushes(packA, [packBrush('a', { name: 'Fine ink' })])
-  await assert.rejects(removeLibraryBrush('a'), new Error('Fine ink came with the Ink Pack pack. Remove the pack instead.'))
+  await assert.rejects(removeLibraryBrush('a'), new Error('Fine ink came with the Ink Pack pack. Remove the pack instead: gdocs brushes remove inks'))
   assert.equal((await listLibraryBrushes()).length, 1)
 })
 

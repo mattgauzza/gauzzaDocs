@@ -105,6 +105,11 @@ export function sameBrush(a: BrushDef, b: BrushDef): boolean {
   return JSON.stringify(checkBrush(a)) === JSON.stringify(checkBrush(b))
 }
 
+/** The wording for a brush note when the caller refuses the whole input: a skipped brush "has a problem". */
+export function brushProblem(note: string): string {
+  return note.replace(/^(Brush .*) was skipped[.] /, '$1 has a problem. ')
+}
+
 export interface BrushImportOptions { pattern?: boolean; replace?: boolean }
 
 /** Keep a conflicting definition under its own ID, reusing an identical copy if already present. */

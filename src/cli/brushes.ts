@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { Command } from 'commander'
 import { brushPackLibrary, installBrushPack, installPackFolder, removeBrushPack, writeBrushPack } from '../core/brushPacks'
 import { exportLibraryBrushes, importBrushFile, importBrushText, listLibraryEntries, removeLibraryBrush, type BrushAdd } from '../core/design/brushLibrary'
-import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, brushProblem, parseBrushFile } from '../shared/design/brushes'
 import type { Ctx } from './common'
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -73,7 +73,7 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
     out({ packs, offline: lib.offline }, () => [
       ...(lib.offline ? ['(the online marketplace could not be reached; showing the copy bundled with the app)'] : []),
       ...packs.map(p => `${p.update ? '↑' : p.installed ? '✓' : ' '} ${p.id.padEnd(24)} ${p.version.padEnd(7)} ${p.description || ''}` +
-        (p.installed ? ` (installed ${p.installed})` : '') + (p.compatible ? '' : ' (needs a newer gauzzaDocs)'))
+        (p.installed ? ` (installed ${p.installed})` : p.fromFolder ? ' (installed from a folder)' : '') + (p.compatible ? '' : ' (needs a newer gauzzaDocs)'))
     ].join('\n') || 'No brush packs.')
   })
 
@@ -97,7 +97,7 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
         if (fs.statSync(file).size > MAX_BRUSH_FILE) throw new Error(BRUSH_FILE_TOO_LARGE)
         // Strict, like brushes add: a brush with a mistake refuses the whole file and nothing is written.
         const parsed = await parseBrushFile(file, fs.readFileSync(file, 'utf8'), {})
-        if (parsed.notes.length) throw new Error(parsed.notes.join('\n'))
+        if (parsed.notes.length) throw new Error(parsed.notes.map(brushProblem).join('\n'))
         brushes = parsed.brushes
       } else {
         const have = new Map((await listLibraryEntries()).map(e => [e.def.id, e.def]))
@@ -112,7 +112,7 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
       if (r.errors.length) throw new Error(`The pack was written to ${r.folder}, but it has problems:\n- ${r.errors.join('\n- ')}`)
       out({ id: o.id, path: r.folder, files: r.files, brushes: brushes.map(b => b.id) }, () =>
         `wrote the ${o.id} pack (${brushes.length} brush${brushes.length === 1 ? '' : 'es'}) to ${r.folder}\n` +
-        `install it with: gdocs brushes get ${folder}\nsubmit it: see plugins/brush-packs/README.md`)
+        `install it with: gdocs brushes get ${folder} (then gdocs brushes remove ${o.id} before you install the marketplace copy)\nsubmit it: see plugins/brush-packs/README.md`)
     })
 
   // A folder is anything with a path separator, starting with a dot, or an existing folder; the rest are marketplace ids.

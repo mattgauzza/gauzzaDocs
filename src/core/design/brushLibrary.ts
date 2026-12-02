@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, MAX_BRUSH_ID, brushLabel, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
+import { BRUSH_FILE_TOO_LARGE, BUILTIN_BRUSHES, MAX_BRUSH_FILE, MAX_BRUSH_ID, brushLabel, brushProblem, brushWithFreeId, checkBrush, isBrushId, parseBrushFile, type BrushImportOptions } from '../../shared/design/brushes'
 import type { BrushDef } from '../../shared/design/types'
 import { HOME } from '../paths'
 
@@ -231,7 +231,7 @@ export async function removeLibraryBrush(id: string): Promise<void> {
       }
     }
     const packed = owned.find(entry => entry.pack)
-    if (packed?.pack) throw new Error(`${packed.def.name} came with the ${packed.pack.name} pack. Remove the pack instead.`)
+    if (packed?.pack) throw new Error(`${packed.def.name} came with the ${packed.pack.name} pack. Remove the pack instead: gdocs brushes remove ${packed.pack.id}`)
     for (const entry of owned) await unlinkBrushFile(entry.file)
   })
 }
@@ -341,16 +341,23 @@ async function saveBrushes(result: { brushes: BrushDef[]; notes: string[] }, opt
   const saved: BrushAdd = { brushes: [], notes: result.notes, renamed: [] }
   if (!result.brushes.length) return saved
   await mutate(async () => {
-    const stored = opts.replace ? [] : await listLibraryBrushes()
+    const entries = await storedEntries()
+    const stored = opts.replace ? [] : entries.map(entry => entry.def)
+    // A pack's brush is never written over, even by an identical copy: that would drop its pack label.
+    const packIds = new Set(entries.filter(entry => entry.pack).map(entry => entry.def.id))
     // Reserve stock IDs when available, but a legacy app copy owns the file and must be preserved.
     const occupied = new Map([...BUILTIN_BRUSHES, ...stored].map(brush => [brush.id, brush]))
-    for (const brush of result.brushes) {
+    for (const original of result.brushes) {
+      let brush = original
+      if (packIds.has(brush.id)) {
+        brush = { ...brush, id: freePackId(brush.id, id => occupied.has(id) || packIds.has(id) || entries.some(entry => entry.def.id === id)) }
+      }
       const candidate = opts.replace ? brush : brushWithFreeId(brush, id => occupied.get(id), nameVariant)
       try {
         await writeLibraryBrush(candidate)
         occupied.set(candidate.id, candidate)
         saved.brushes.push(candidate)
-        if (candidate.id !== brush.id) saved.renamed.push({ from: brush.id, to: candidate.id })
+        if (candidate.id !== original.id) saved.renamed.push({ from: original.id, to: candidate.id })
       } catch (error) {
         saved.notes.push(`Could not save brush "${candidate.id}". ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -380,7 +387,7 @@ export type BrushTextOptions = BrushImportOptions & BrushRename & { strict?: boo
 export async function importBrushText(name: string, text: string, opts: BrushTextOptions = {}): Promise<BrushAdd> {
   const result = await parseBrushFile(name, text, opts)
   if (opts.strict) {
-    if (result.notes.length) throw new Error(result.notes.map(note => note.replace(/^(Brush .*) was skipped[.] /, '$1 has a problem. ')).join('\n'))
+    if (result.notes.length) throw new Error(result.notes.map(brushProblem).join('\n'))
     if (!result.brushes.length) throw new Error('There are no brushes to add.')
   }
   const brushes = renamed(result.brushes, opts)

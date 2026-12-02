@@ -17,7 +17,7 @@ Use `--from my-brushes.gbrush` instead of `--brushes` to make the pack from a fi
 id. This writes `pack.json`, `<id>.gbrush` and a `preview.svg` drawn from your brushes, then checks the pack and tells
 you about any problems. It checks the id, folder name and versions before it writes anything. Run it again to update the pack; it never deletes your other files.
 
-Try it first with `gdocs brushes get plugins/brush-packs/<id>`.
+Try it first with `gdocs brushes get plugins/brush-packs/<id>`, then `gdocs brushes remove <id>` so the marketplace copy can install later.
 
 ## What the check requires
 
