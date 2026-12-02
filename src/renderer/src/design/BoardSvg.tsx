@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { type Box, union } from '../../../shared/design/geometry'
 import type { BoardParts, LayerPart } from '../../../shared/design/render'
 import { type PatchStep, planPatch } from './boardPatch'
-import { cullParts } from './cull'
+import { cullParts, marginOf, viewMoved } from './cull'
 import { splitForDrag } from './dragLayers'
 
 interface Props {
@@ -65,9 +65,6 @@ declare global {
     __gdBoardRebuilds?: number
   }
 }
-
-/** Layers this far (half the view's larger side) beyond the view stay drawn, so a short scroll shows no gaps. */
-const marginOf = (v: Box): number => Math.max(v.w, v.h) / 2
 
 /**
  * One artboard's drawing, kept as one <svg> whose changed layers alone are swapped (planPatch), so an edit costs about
@@ -242,13 +239,17 @@ export function BoardSvg({ parts, className, idPrefix = '', artboard, scroller, 
     let frame = 0
     const moved = (): void => {
       frame = 0
-      // a drag keeps the board as it was; the view is looked at again when it ends
-      if (drag.current) return
       const v = measure()
-      const w = viewed.current
-      if (!v || !w) return void (v !== w && draw(latest.current, v))
-      const q = marginOf(v) / 4
-      if (Math.abs(v.x - w.x) > q || Math.abs(v.y - w.y) > q || Math.abs(v.w - w.w) > q || Math.abs(v.h - w.h) > q) draw(latest.current, v)
+      if (!viewMoved(v, viewed.current)) return
+      const d = drag.current
+      if (!d) return draw(latest.current, v)
+      // in a drag: the board is drawn for the new view (its layers back first, then culled again with the drag's
+      // latest drawing), and the drag split again over it, so layers scrolled into view show while it goes on
+      const keys = d.keys
+      endDrag()
+      draw(latest.current, v)
+      startDrag(keys)
+      if (drag.current) drawMoving(latest.current)
     }
     const ask = (): void => {
       if (!frame) frame = requestAnimationFrame(moved)

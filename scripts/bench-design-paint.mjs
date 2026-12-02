@@ -380,6 +380,53 @@ try {
   console.log(`zoom ${Math.round(sweep.zoom * 100)}%, ${sweep.stops} scroll stops, ${sweep.checked} in-view stroke checks, ` +
     `${sweep.missing} missing (at most ${sweep.drawnMax} layers drawn, at least ${sweep.placeholdersMin} placeholders): ` +
     verdict(sweep.zoom === 4 && sweep.missing === 0 && sweep.checked > 0) + (sweep.firstGap ? ', first gap ' + JSON.stringify(sweep.firstGap) : ''))
+  // Scroll while dragging (at 400%): the board is split for the drag, and layers scrolled into view must still show
+  const handleAt = await evaluate(`(async () => {
+    ${FRAMES}
+    const sc = document.querySelector('.de-canvas')
+    const el = document.querySelector('.de-board [data-name="Handle"]')
+    const r = el.getBoundingClientRect(), s = sc.getBoundingClientRect()
+    sc.scrollLeft += r.left + r.width / 2 - (s.left + sc.clientWidth / 2)
+    sc.scrollTop += r.top + r.height / 2 - (s.top + sc.clientHeight / 2)
+    await frames(5)
+    const q = el.getBoundingClientRect()
+    return { x: q.left + q.width / 2, y: q.top + q.height / 2 }
+  })()`)
+  await mouse('mouseMoved', handleAt.x, handleAt.y, { button: 'none', buttons: 0 })
+  await mouse('mousePressed', handleAt.x, handleAt.y, { clickCount: 1 })
+  for (let k = 1; k <= 6; k++) await mouse('mouseMoved', handleAt.x + 3 * k, handleAt.y + 2 * k)
+  const scrolled = await evaluate(`(async () => {
+    ${FRAMES}
+    const zoom = parseFloat(document.querySelector('.de-zoom').textContent) / 100
+    const sc = document.querySelector('.de-canvas')
+    const host = () => document.querySelector('.de-board')
+    await frames(3)
+    const split = !!host().querySelector(':scope > .de-drag')
+    let checked = 0, missing = 0, stops = 0, splitAll = true
+    // steps of 0.7 views each way, so every stop brings in layers the drag's first drawing left as placeholders
+    for (const [dx, dy] of [[1, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [-1, -1]]) {
+      sc.scrollLeft += dx * sc.clientWidth * 0.7
+      sc.scrollTop += dy * sc.clientHeight * 0.7
+      await frames(3)
+      stops++
+      splitAll &&= !!host().querySelector(':scope > .de-drag')
+      const a = host().getBoundingClientRect(), s = sc.getBoundingClientRect()
+      const v = { x: (s.left - a.left) / zoom, y: (s.top - a.top) / zoom, w: sc.clientWidth / zoom, h: sc.clientHeight / zoom }
+      const drawn = new Set([...host().querySelectorAll('[data-name]')].map(e => e.dataset.name))
+      for (let i = 0; i < ${count}; i++) {
+        const bx = (i * 37) % 575, by = (i * 61) % 575
+        if (bx > v.x + v.w || bx + 18 < v.x || by > v.y + v.h || by + 10 < v.y) continue
+        checked++
+        if (!drawn.has('Stroke ' + i)) missing++
+      }
+    }
+    return { split, splitAll, stops, checked, missing }
+  })()`, 120000)
+  await mouse('mouseReleased', handleAt.x, handleAt.y, { buttons: 0, clickCount: 1 })
+  // let go where it was pressed, so the Handle ends where it started
+  console.log(`scroll during a drag: ${scrolled.stops} stops, ${scrolled.checked} in-view stroke checks, ${scrolled.missing} missing ` +
+    `(split for the drag: ${scrolled.split ? 'yes' : 'no'}, still split at every stop: ${scrolled.splitAll ? 'yes' : 'no'}): ` +
+    verdict(scrolled.missing === 0 && scrolled.checked > 0 && (count < 500 || scrolled.splitAll)))
   console.log(`board rebuilds in all (run, reopen, drag, zoom and scroll): ${await rebuilds() ?? 'not counted'}`)
   // Compare a crop including antialiased ink to the same native pixels in the exported PNG.
   const area = { x: 0, y: 0, width: 20, height: 12 }

@@ -14,6 +14,20 @@ const placeholder = (p: LayerPart, prefix: string): LayerPart => ({
   key: p.key, html: `<g id="${prefix}l-${p.key}" data-offscreen=""></g>`, box: p.box
 })
 
+/** Layers this far (half the view's larger side) beyond the view stay drawn, so a short scroll shows no gaps. */
+export const marginOf = (v: Box): number => Math.max(v.w, v.h) / 2
+
+/**
+ * Whether the view `now` has moved (or grown, or shrunk) far enough from `was`, the view last culled for, to cull
+ * again: by a quarter of the margin, so layers come in before the margin's edge reaches the view; or one of them can't
+ * be told.
+ */
+export function viewMoved(now: Box | null, was: Box | null): boolean {
+  if (!now || !was) return now !== was
+  const q = marginOf(now) / 4
+  return Math.abs(now.x - was.x) > q || Math.abs(now.y - was.y) > q || Math.abs(now.w - was.w) > q || Math.abs(now.h - was.h) > q
+}
+
 /**
  * `parts` with each one lying wholly outside `view` grown by `margin` swapped for a placeholder in the same place.
  * Unknown boxes stay. A group is culled whole, or when it straddles the edge keeps its own wrapper with its layers

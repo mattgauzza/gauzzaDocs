@@ -84,3 +84,21 @@ test('moving the view back restores the original html', () => {
   const full = planPatch(first, cullParts(parts, { x: 0, y: 0, w: 2000, h: 100 }, 0))
   assert.equal(full.find(s => s.key === 'b')!.html, parts[1].html)
 })
+
+test('the view is culled again once it has moved or grown by a quarter of the margin, whether or not a drag is on', async () => {
+  const { marginOf, viewMoved } = await import('../src/renderer/src/design/cull')
+  const was = { x: 100, y: 100, w: 400, h: 300 }
+  // the margin is half the larger side (200), so a quarter of it is 50
+  assert.equal(marginOf(was), 200)
+  assert.equal(viewMoved(was, was), false)
+  assert.equal(viewMoved({ ...was, x: 150 }, was), false)
+  assert.equal(viewMoved({ ...was, x: 151 }, was), true)
+  assert.equal(viewMoved({ ...was, y: 49 }, was), true)
+  // grown: the margin is the new view's (at 460 wide, 230, a quarter of it 57.5)
+  assert.equal(viewMoved({ ...was, w: 457 }, was), false)
+  assert.equal(viewMoved({ ...was, w: 460 }, was), true)
+  // a view first told, or no longer told, is drawn for
+  assert.equal(viewMoved(was, null), true)
+  assert.equal(viewMoved(null, was), true)
+  assert.equal(viewMoved(null, null), false)
+})

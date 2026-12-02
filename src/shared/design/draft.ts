@@ -536,6 +536,17 @@ export function isFit(group: object): boolean {
   return s.fit ?? FITTED.has(s.base)
 }
 
+/**
+ * Whether `v`, read from a list inside `owner` (a draft), is a layer of the design the op started from as it was: not a
+ * draft, nor anything the op made or put in. Such a value is never written again (writes go to drafts' copies), so the
+ * same object later has the same numbers.
+ */
+export function settledIn(owner: unknown, v: unknown): boolean {
+  if (!isDraft(owner) || isDraft(v) || !v || typeof v !== 'object') return false
+  const s = stateOf(owner)
+  return !s.fresh && !s.scope.assigned.has(v)
+}
+
 /** Notes that a group's box was just fitted to its children. */
 export function markFit(group: object): void {
   if (isDraft(group)) stateOf(group).fit = true

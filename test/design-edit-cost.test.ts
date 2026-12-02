@@ -59,27 +59,32 @@ test('adding to a 10,000-child group does not re-measure its children', async ()
   assert.equal(group(file).children.length, 10_022)
 })
 
-/** The median time of `runs` 20-add batches, each applied to the last one's result, after two warm-up batches. */
-async function medianBatch(n: number, runs = 5): Promise<number> {
-  let file = strokes(n)
-  for (let w = 0; w < 2; w++) file = await apply(file, batch(1000 + w * 20))
-  const times: number[] = []
-  for (let r = 0; r < runs; r++) {
-    const op = batch(2000 + r * 20)
+/**
+ * The time of the fastest of 11 batches, each `op(r)` applied to the last one's result, after 4 warm-up batches. The
+ * fastest run is what the edit costs; a slower one only says what else the machine was doing (a test file running
+ * beside it), so comparing fastest with fastest holds under load where a median doesn't.
+ */
+async function fastest(file: DesignFile, op: (r: number) => AgentOp): Promise<{ ms: number; file: DesignFile }> {
+  for (let w = 0; w < 4; w++) file = await apply(file, op(w))
+  let ms = Infinity
+  for (let r = 4; r < 15; r++) {
+    const o = op(r)
     const t = performance.now()
-    file = await apply(file, op)
-    times.push(performance.now() - t)
+    file = await apply(file, o)
+    ms = Math.min(ms, performance.now() - t)
   }
-  return times.sort((a, b) => a - b)[Math.floor(runs / 2)]
+  return { ms, file }
 }
 
+/** The fastest 20-add batch into a group of `n`. */
+const addBatch = async (n: number): Promise<number> => (await fastest(strokes(n), r => batch(1000 + r * 20))).ms
+
 test('a 20-add apply batch on 10,000 layers is within 3x of the same batch on 100 layers', async t => {
-  await medianBatch(100) // warm up the JIT
-  const small = await medianBatch(100)
-  const large = await medianBatch(10_000)
-  t.diagnostic(`median 20-add batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
-  // a floor of 2 ms keeps timer noise on a tiny batch from deciding it
-  assert.ok(large <= 3 * Math.max(small, 2), `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
+  await addBatch(100) // warm up the JIT
+  const small = await addBatch(100)
+  const large = await addBatch(10_000)
+  t.diagnostic(`fastest 20-add batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
+  assert.ok(large <= 3 * small, `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
 })
 
 test('a group box after add equals a full refit', async () => {
@@ -266,25 +271,15 @@ test('a 20-op batch of sets and moves builds the board index at most once', asyn
   }
 })
 
-async function medianShuffle(n: number, runs = 5): Promise<number> {
-  let file = loose(n)
-  for (let w = 0; w < 2; w++) file = await apply(file, shuffle(w, n))
-  const times: number[] = []
-  for (let r = 0; r < runs; r++) {
-    const op = shuffle(2 + r, n)
-    const t = performance.now()
-    file = await apply(file, op)
-    times.push(performance.now() - t)
-  }
-  return times.sort((a, b) => a - b)[Math.floor(runs / 2)]
-}
+/** The fastest 20-op set/move batch on `n` layers at the top of the artboard. */
+const looseShuffle = async (n: number): Promise<number> => (await fastest(loose(n), r => shuffle(r, n))).ms
 
 test('a 20-op batch of sets and moves on 10,000 layers is within 3x of the same batch on 100 layers', async t => {
-  await medianShuffle(100) // warm up the JIT
-  const small = await medianShuffle(100)
-  const large = await medianShuffle(10_000)
-  t.diagnostic(`median 20-op set/move batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
-  assert.ok(large <= 3 * Math.max(small, 2), `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
+  await looseShuffle(100) // warm up the JIT
+  const small = await looseShuffle(100)
+  const large = await looseShuffle(10_000)
+  t.diagnostic(`fastest 20-op set/move batch: ${small.toFixed(2)} ms on 100 layers, ${large.toFixed(2)} ms on 10,000`)
+  assert.ok(large <= 3 * small, `10,000 layers: ${large.toFixed(2)} ms; 100 layers: ${small.toFixed(2)} ms`)
 })
 
 test("past the zip limits' quick check, an edit is measured by what it changed, and refused as before", async () => {
@@ -325,36 +320,34 @@ test("past the zip limits' quick check, an edit is measured by what it changed, 
   await assert.rejects(applyDesignOp(large, { op: 'duplicate', layer: 'Long' }), { message: UNCOMPRESSED })
 })
 
-/** The median time of `runs` 20-op set/move batches on the children of one group of `n`, after two warm-up batches. */
-async function medianGroupShuffle(n: number, runs = 11): Promise<{ ms: number; file: DesignFile }> {
-  let file = strokes(n)
-  for (let w = 0; w < 4; w++) file = await apply(file, shuffle(w, n))
-  const times: number[] = []
-  for (let r = 0; r < runs; r++) {
-    const op = shuffle(4 + r, n)
-    const t = performance.now()
-    file = await apply(file, op)
-    times.push(performance.now() - t)
-  }
-  return { ms: times.sort((a, b) => a - b)[Math.floor(runs / 2)], file }
-}
+/** The fastest 20-op set/move batch on the children of one group of `n`, and the file it left. */
+const groupShuffle = (n: number): Promise<{ ms: number; file: DesignFile }> => fastest(strokes(n), r => shuffle(r, n))
 
 test('a 20-op batch of sets and moves on the children of a 10,000-child group refits it once, and exactly', async t => {
-  await medianGroupShuffle(100) // warm up the JIT
-  const small = await medianGroupShuffle(100)
-  const large = await medianGroupShuffle(10_000)
-  t.diagnostic(`median 20-op set/move batch in one group: ${small.ms.toFixed(2)} ms of 100 children, ${large.ms.toFixed(2)} ms of 10,000`)
-  assert.ok(large.ms <= 3 * Math.max(small.ms, 2), `10,000 children: ${large.ms.toFixed(2)} ms; 100 children: ${small.ms.toFixed(2)} ms`)
+  await groupShuffle(100) // warm up the JIT
+  const small = await groupShuffle(100)
+  const large = await groupShuffle(10_000)
+  t.diagnostic(`fastest 20-op set/move batch in one group: ${small.ms.toFixed(2)} ms of 100 children, ${large.ms.toFixed(2)} ms of 10,000`)
+  assert.ok(large.ms <= 3 * small.ms, `10,000 children: ${large.ms.toFixed(2)} ms; 100 children: ${small.ms.toFixed(2)} ms`)
   for (const { file } of [small, large]) {
     // the moves take strokes out of the group, to the top of the artboard
     const g = file.design.artboards[0].layers.find(l => l.id === 'G') as GroupLayer
     const b = boundsOfLayers(g.children)
     assert.deepEqual(box(g), { x: b.x, y: b.y, w: b.w, h: b.h })
   }
-  // one batch measures the group's children about once, not once per op
-  measured.boundsOf = 0
-  await apply(large.file, shuffle(9, 10_000))
-  assert.ok(measured.boundsOf <= 2 * 10_000, `a 20-op batch measured ${measured.boundsOf} layers`)
+  // the work, counted (what the timing stands for): the same batches on twice the children measure as many layers to
+  // fit the group and look at as many places to find the layers they name; none of it grows with the group
+  const work = async (n: number): Promise<{ boundsOf: number; scanned: number }> => {
+    const { file } = await groupShuffle(n)
+    measured.boundsOf = 0
+    measured.scanned = 0
+    await apply(file, shuffle(15, n))
+    return { ...measured }
+  }
+  const [ten, twenty] = [await work(10_000), await work(20_000)]
+  t.diagnostic(`a batch on 10,000 children measured ${ten.boundsOf} layers and looked at ${ten.scanned} places`)
+  assert.deepEqual(twenty, ten)
+  assert.ok(ten.boundsOf < 10_000 / 4, `a 20-op batch measured ${ten.boundsOf} layers of 10,000`)
 })
 
 test('a batch that sets a child and then deletes the last child leaves the group box as one op at a time would', async () => {
@@ -393,5 +386,52 @@ test("boundsOfLayers is the union fold of every layer's turned and scaled box, t
     const want = fold(ls.slice(0, n))
     const got = boundsOfLayers(ls.slice(0, n))
     for (const k of ['x', 'y', 'w', 'h'] as const) assert.ok(Object.is(got[k], want[k]), `${n} layers, ${k}: ${got[k]} vs ${want[k]}`)
+  }
+})
+
+test('a group fitted again after edits anywhere in its children has the box the whole fold gives, to the bit', async () => {
+  // a fit folds only from where the children changed until it meets the last fit's fold; the box must be the same as
+  // folding them all, whatever the numbers (fractions, turned, flipped, scaled) and wherever the edits land
+  let seed = 7
+  const rnd = (): number => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646
+  const odd = (i: number): Layer => ({
+    ...stroke(i), x: rnd() * 900 - 100.3, y: rnd() * 700 + 0.1, width: rnd() < 0.1 ? -7.7 : 3 + rnd() * 40, height: 1 + rnd() * 9.3,
+    rotation: rnd() < 0.2 ? rnd() * 360 : 0, scaleX: rnd() < 0.1 ? 1.5 : 1
+  })
+  const design = newDesign('instagram')
+  const children = Array.from({ length: 3000 }, (_, i) => odd(i))
+  const inner: Layer = { ...at, id: 'H', name: 'Inner', type: 'group', x: 0, y: 0, width: 1, height: 1, children: Array.from({ length: 300 }, (_, i) => odd(5000 + i)) } as Layer
+  children.splice(1500, 0, inner)
+  design.artboards[0].layers = [{ ...at, id: 'G', name: 'Strokes', type: 'group', x: 0, y: 0, width: 1, height: 1, children }]
+  let file: DesignFile = { design, assets: {} }
+  const find = (id: string, ls = file.design.artboards[0].layers): Layer | undefined => {
+    for (const l of ls) {
+      if (l.id === id) return l
+      const hit = l.type === 'group' ? find(id, l.children) : undefined
+      if (hit) return hit
+    }
+  }
+  const kidIds = (g: string): string[] => (find(g) as GroupLayer).children.filter(l => l.type !== 'group').map(l => l.id)
+  let added = 0
+  for (let r = 0; r < 60; r++) {
+    const ops: AgentOp[] = []
+    for (let k = 0; k < 8; k++) {
+      const g = rnd() < 0.25 ? 'H' : 'G'
+      const ids = kidIds(g)
+      const id = ids[Math.floor(rnd() * ids.length)]
+      if (!id || ops.some(o => o.layer === id)) continue
+      const pick = rnd()
+      if (pick < 0.4) ops.push({ op: 'set', layer: id, props: { x: rnd() * 1200 - 300.7, y: rnd() * 900 - 50.1, rotation: rnd() < 0.3 ? rnd() * 90 : 0 } })
+      else if (pick < 0.55) ops.push({ op: 'move', layer: id, to: { index: 0 } })
+      else if (pick < 0.7) ops.push({ op: 'delete', layer: id })
+      else if (pick < 0.85) ops.push({ op: 'move', layer: id, to: { parent: g === 'G' ? 'Inner' : 'Strokes', index: Math.floor(rnd() * 50) } })
+      else ops.push({ op: 'add', type: 'path', parent: g === 'G' ? 'Strokes' : 'Inner', props: { name: `Added ${added++}`, x: rnd() * 1000 - 200.9, y: rnd() * 800 + 0.3, w: 5.5, h: 3.3, d: 'M0 0L5 3' } })
+    }
+    file = await apply(file, { op: 'apply', ops })
+    for (const g of ['H', 'G']) {
+      const l = find(g) as GroupLayer
+      const b = boundsOfLayers(l.children)
+      assert.deepEqual(box(l), { x: b.x, y: b.y, w: b.w, h: b.h }, `${g} after batch ${r}`)
+    }
   }
 })
