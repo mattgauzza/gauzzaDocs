@@ -446,5 +446,41 @@
         }
       ]
     }
+  ],
+  "brushPacks": [
+    {
+      "id": "oil",
+      "name": "Oil",
+      "version": "1.0.0",
+      "description": "Oil paint brushes with bristle texture, ridges and drag.",
+      "author": "gauzzaDocs",
+      "tags": [
+        "oil",
+        "paint",
+        "texture"
+      ],
+      "icon": "🖌",
+      "brushes": "oil.gbrush",
+      "preview": "preview.svg",
+      "path": "brush-packs/oil",
+      "size": 62321,
+      "files": [
+        {
+          "path": "pack.json",
+          "sha256": "06c6e56699846033deef300933041779ae8de77e41891c52c7ad01fddd7ce1c8",
+          "size": 288
+        },
+        {
+          "path": "oil.gbrush",
+          "sha256": "a5018a64326fdbe0d93ef6eb915558664a1671bc215f303257ff2858c6040b28",
+          "size": 27515
+        },
+        {
+          "path": "preview.svg",
+          "sha256": "43ac04fae6ac639f601b634ce79df4e40fb822f5dacd936493431ca0003ff2f0",
+          "size": 34518
+        }
+      ]
+    }
   ]
 }

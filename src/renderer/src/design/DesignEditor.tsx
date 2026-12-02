@@ -15,12 +15,13 @@ import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../
 import { layersIn } from '../../../shared/design/validate'
 import { stem } from '../../../shared/kinds'
 import { applyDesignOp } from '../../../shared/ops/design'
+import { needsLibraryRefresh } from '../../../shared/ops/brushIds'
 import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/designLayers'
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName, StatusItem } from '../editor'
-import { api, type DesignKitResult, type Project } from '../lib'
+import { BRUSHES_CHANGED, OPEN_BRUSH_PACKS, api, type DesignKitResult, type Project } from '../lib'
 import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
@@ -309,8 +310,12 @@ export default function DesignEditor(props: EditorProps) {
   const toolRef = useRef<Tool>('select')
   const [pencilSettings, setPencilSettings] = useState<PencilSettings>({ size: 2, smoothing: 'medium' })
   const [libraryBrushes, setLibraryBrushes] = useState<BrushDef[]>([])
+  // the library the panel already loaded: ops find a brush in it by id, and nothing reads the folder again
+  const libraryRef = useRef(libraryBrushes)
+  libraryRef.current = libraryBrushes
+  const [brushPacks, setBrushPacks] = useState<ReadonlyMap<string, string>>(new Map())
   const choices = useMemo(() => brushChoices(file.design, libraryBrushes), [file.design.brushes, libraryBrushes])
-  const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes), [choices, libraryBrushes])
+  const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes, brushPacks), [choices, libraryBrushes, brushPacks])
   const chosenBrush = pencilSettings.brush
   const pencil = {
     ...pencilSettings,
@@ -327,19 +332,55 @@ export default function DesignEditor(props: EditorProps) {
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
   }
-  const refreshBrushes = async () => {
+  /** The read in flight (or the last one): an op waits for it, so a brush the library has is found even in a tab not yet shown. */
+  const brushLoad = useRef<Promise<void>>(Promise.resolve())
+  const refreshBrushes = (): Promise<void> => {
     const read = ++brushRead.current
+    const load = (async () => {
+      try {
+        const entries = await api.brushes()
+        if (read === brushRead.current) {
+          const brushes = entries.map(entry => entry.def)
+          libraryRef.current = brushes
+          setLibraryBrushes(brushes)
+          setBrushPacks(new Map(entries.flatMap(entry => entry.pack ? [[entry.def.id, entry.pack.name] as const] : [])))
+        }
+      } catch (error) {
+        if (read === brushRead.current) say((error as Error)?.message || String(error))
+      }
+    })()
+    brushLoad.current = load
+    return load
+  }
+  /** Waits for the newest read: one started while this waited (a tab shown, a brush imported) is the one that counts. */
+  const brushesSettled = async () => {
+    let load: Promise<void>
+    do await (load = brushLoad.current)
+    while (load !== brushLoad.current)
+  }
+  // read on mount even when not shown (a design opened in the background, or a stream's first batch, may need a brush
+  // before the tab shows), and again each time the tab is shown; mounting shown is one read
+  const brushesRead = useRef(false)
+  useEffect(() => {
+    if (!props.active && brushesRead.current) return
+    brushesRead.current = true
+    void refreshBrushes()
+  }, [props.active])
+  useEffect(() => () => { brushRead.current++ }, [])
+  // a pack installed or removed in the marketplace window: every open editor reads the library again
+  useEffect(() => {
+    const changed = () => void refreshBrushes()
+    window.addEventListener(BRUSHES_CHANGED, changed)
+    return () => window.removeEventListener(BRUSHES_CHANGED, changed)
+  }, [])
+  const exportBrush = async (def: BrushDef) => {
     try {
-      const brushes = await api.brushes()
-      if (read === brushRead.current) setLibraryBrushes(brushes)
+      const saved = await api.exportBrush(def.id, def.name)
+      if (saved) say(`Saved ${def.name} to ${saved}.`)
     } catch (error) {
-      if (read === brushRead.current) say((error as Error)?.message || String(error))
+      say((error as Error)?.message || String(error))
     }
   }
-  useEffect(() => {
-    if (props.active) void refreshBrushes()
-    return () => { brushRead.current++ }
-  }, [props.active])
   const importBrush = async (file: File, pattern: boolean) => {
     try {
       const path = window.gd.pathFor(file)
@@ -545,13 +586,22 @@ export default function DesignEditor(props: EditorProps) {
     merge?: string, preserveMaskOrder = false
   ): Promise<AppliedOp | null> {
     await firstFonts.current
+    await brushesSettled()
     if (failedRef.current) throw new Error(failedRef.current)
     const ready = fontsRef.current
     if (!ready) throw new Error('The fonts for this design are still loading. Try again in a moment.')
+    // the library is read again at most once per op, however often the op is worked out again
+    let libraryChecked = false
     for (let tries = 0; ; tries++) {
       const before = fileRef.current
       const op = typeof action === 'function' ? action(before) : action
       if (!op) return null
+      // a brush no list has (a pack installed since the library was read): read the library again, only for such an id
+      if (!libraryChecked && needsLibraryRefresh(before.design, op, libraryRef.current.map(def => def.id))) {
+        libraryChecked = true
+        void refreshBrushes()
+        await brushesSettled()
+      }
       // the fonts this op measures with, and the design they were loaded for
       let { source: fonts, built } = fontsRef.current ?? ready
       const load = async (f: DesignFile) => {
@@ -561,7 +611,8 @@ export default function DesignEditor(props: EditorProps) {
       // fetchFace: the installed font files ops pack into the design (or outline), fetched once per face
       const services = (): OpServices => ({
         fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder,
-        kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined
+        kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined,
+        libraryBrush: id => libraryRef.current.find(def => def.id === id)
       })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
@@ -1853,6 +1904,8 @@ export default function DesignEditor(props: EditorProps) {
             pencilBrush={pencil.brush}
             onBrush={chooseBrush}
             onImportBrush={(file, pattern) => void importBrush(file, pattern)}
+            onExportBrush={def => void exportBrush(def)}
+            onMoreBrushes={() => window.dispatchEvent(new Event(OPEN_BRUSH_PACKS))}
             onDeleteBrush={id => void deleteBrush(id)}
             run={ops => {
               void texts.end()

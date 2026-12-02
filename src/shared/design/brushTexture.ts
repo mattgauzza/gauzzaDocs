@@ -15,6 +15,13 @@ export function textureExtent(ink: Box, kind: BrushTexture, size: number): Box {
   return grow(ink, kind === 'soft-edge' ? 3 * softness(size) : edgeDisplacement(size) / 2)
 }
 
+/** A stable unsigned number from a key: what a layer's id picks its grain and its art variant with. */
+export function seedOf(key: string): number {
+  let seed = 17
+  for (let i = 0; i < key.length; i++) seed = (Math.imul(seed, 31) + key.charCodeAt(i)) >>> 0
+  return seed
+}
+
 /** A filter over the stroke ink only, in the editable path's own coordinates. */
 export function brushTextureFilter(kind: BrushTexture, size: number, ink: Box, seedKey: string, id: string): string {
   const box = textureExtent(ink, kind, size)
@@ -29,8 +36,7 @@ export function brushTextureFilter(kind: BrushTexture, size: number, ink: Box, s
     const along = num(1 / (tooth * 5), 4)
     const across = num(1 / (tooth * 1.45), 4)
     const frequency = ink.w >= ink.h ? `${along} ${across}` : `${across} ${along}`
-    let seed = 17
-    for (let i = 0; i < seedKey.length; i++) seed = (Math.imul(seed, 31) + seedKey.charCodeAt(i)) >>> 0
+    const seed = seedOf(seedKey)
     body = `<feTurbulence type="fractalNoise" baseFrequency="${frequency}" numOctaves="2" seed="${seed % 65521}" result="grain"/>`
       + `<feDisplacementMap in="SourceGraphic" in2="grain" scale="${num(edgeDisplacement(size), 4)}" xChannelSelector="R" yChannelSelector="G" result="ink"/>`
       + '<feComponentTransfer in="grain" result="coverage"><feFuncA type="linear" slope="3.5" intercept="-0.96"/></feComponentTransfer>'

@@ -81,6 +81,7 @@ test('import saves every valid brush and returns parser notes', async () => {
   const result = await importBrushFile(input, {})
   assert.deepEqual(result.brushes, [other, brush])
   assert.match(result.notes[0], /Brush 2 was skipped/)
+  assert.match(result.notes[0], /^Brush .* was skipped[.]/) // brushPacks.ts tells skipped brushes from a broken file by this wording
   assert.deepEqual(await listLibraryBrushes(), [other, brush])
 })
 
@@ -289,4 +290,145 @@ test('an occupied encoded slot preserves an invalid library file', async () => {
   await removeLibraryBrush(candidate.id)
   await assert.rejects(saveLibraryBrush(candidate), /library file/)
   assert.equal(await fs.promises.readFile(file, 'utf8'), replaced)
+})
+
+const packA = { id: 'inks', name: 'Ink Pack', version: '1.0.0', source: 'marketplace' as const }
+const packBrush = (id: string, more: Partial<BrushDef> = {}): BrushDef => ({ ...brush, id, name: id, ...more })
+
+test('installing a pack labels its brushes and lists them with the pack', async () => {
+  const { installPackBrushes, installedPacks, listLibraryBrushes, listLibraryEntries, saveLibraryBrush } = await library()
+  await saveLibraryBrush(brush)
+  const result = await installPackBrushes(packA, [packBrush('a'), packBrush('b')])
+  assert.deepEqual(result, { added: ['a', 'b'], updated: [], removed: [], renamed: [] })
+  const entries = await listLibraryEntries()
+  assert.deepEqual(entries.find(e => e.def.id === 'a'), { def: packBrush('a'), pack: packA })
+  assert.deepEqual(entries.find(e => e.def.id === brush.id), { def: brush })
+  assert.equal('pack' in entries.find(e => e.def.id === brush.id)!, false)
+  assert.deepEqual((await listLibraryBrushes()).map(b => b.id).sort(), ['a', 'b', brush.id])
+  assert.deepEqual(await installedPacks(), [packA])
+  const file = JSON.parse(await fs.promises.readFile(path.join(dir, 'a.gbrush'), 'utf8'))
+  assert.deepEqual(file, { format: 1, brushes: [packBrush('a')], pack: packA })
+})
+
+test("a pack never overwrites the person's own brush with the same id", async () => {
+  const { installPackBrushes, listLibraryEntries, saveLibraryBrush } = await library()
+  const own = packBrush('oil-filbert', { name: 'My filbert' })
+  await saveLibraryBrush(own)
+  const before = await fs.promises.readFile(path.join(dir, 'oil-filbert.gbrush'))
+  const theirs = packBrush('oil-filbert', { name: 'Pack filbert' })
+  const result = await installPackBrushes(packA, [theirs])
+  assert.deepEqual(result.renamed, [{ from: 'oil-filbert', to: 'oil-filbert-2' }])
+  assert.deepEqual(result.added, ['oil-filbert-2'])
+  assert.deepEqual(await fs.promises.readFile(path.join(dir, 'oil-filbert.gbrush')), before)
+  const entries = await listLibraryEntries()
+  assert.equal(entries.find(e => e.def.id === 'oil-filbert-2')?.pack?.id, 'inks')
+  assert.equal(entries.find(e => e.def.id === 'oil-filbert')?.pack, undefined)
+})
+
+test('updating a pack replaces its brushes and removes ones the new version dropped', async () => {
+  const { installPackBrushes, listLibraryEntries, installedPacks } = await library()
+  await installPackBrushes(packA, [packBrush('a'), packBrush('b')])
+  const v2 = { ...packA, version: '2.0.0' }
+  const result = await installPackBrushes(v2, [packBrush('a', { name: 'A two' }), packBrush('c')])
+  assert.deepEqual(result, { added: ['c'], updated: ['a'], removed: ['b'], renamed: [] })
+  const entries = await listLibraryEntries()
+  assert.deepEqual(entries.map(e => e.def.id).sort(), ['a', 'c'])
+  assert.equal(entries.find(e => e.def.id === 'a')!.def.name, 'A two')
+  assert.deepEqual(await installedPacks(), [v2])
+})
+
+test('removing a pack removes only its brushes', async () => {
+  const { installPackBrushes, listLibraryBrushes, removePackBrushes, saveLibraryBrush, installedPacks } = await library()
+  await saveLibraryBrush(brush)
+  await installPackBrushes(packA, [packBrush('a'), packBrush('b')])
+  await installPackBrushes({ ...packA, id: 'other' }, [packBrush('z')])
+  assert.deepEqual((await removePackBrushes('inks')).sort(), ['a', 'b'])
+  assert.deepEqual((await listLibraryBrushes()).map(b => b.id).sort(), [brush.id, 'z'])
+  assert.deepEqual((await installedPacks()).map(p => p.id), ['other'])
+  assert.deepEqual(await removePackBrushes('inks'), [])
+})
+
+test('a design that used a pack brush draws the same after the pack updates', async () => {
+  const { designToSvg } = await import('../src/shared/design/render')
+  const { newDesign } = await import('../src/shared/design/model')
+  const { designZipBytes, readDesignZip } = await import('../src/core/formats/design')
+  const { installPackBrushes, listLibraryBrushes } = await library()
+  const art = (d: string): BrushDef => ({ id: 'stamp', name: 'Stamp', kind: 'art', art: { d, width: 10, height: 10 } })
+  await installPackBrushes(packA, [art('M0 0H10V10H0Z')])
+  const design = newDesign('instagram')
+  design.brushes = [(await listLibraryBrushes())[0]]
+  design.artboards[0].layers = [{
+    id: 'l', name: 'l', type: 'path', d: 'M0 0H100', x: 0, y: 0, width: 100, height: 0, visible: true, locked: false, opacity: 1,
+    blend: 'normal', rotation: 0, scaleX: 1, scaleY: 1, stroke: { type: 'color', color: '#000000' }, strokeWidth: 10, brush: 'stamp'
+  } as never]
+  const draw = (d: typeof design) => designToSvg(d, d.artboards[0].id, { mode: 'export', assets: {}, fonts: {} as never })
+  const file = path.join(home, 'uses-pack-brush.gdesign')
+  await fs.promises.writeFile(file, await designZipBytes({ design, assets: {} }))
+  const before = draw((await readDesignZip(await fs.promises.readFile(file))).design)
+  assert.equal(before, draw(design))
+  await installPackBrushes({ ...packA, version: '2.0.0' }, [art('M0 0L10 5L0 10Z')])
+  const after = (await readDesignZip(await fs.promises.readFile(file))).design
+  assert.equal(draw(after), before)
+  await fs.promises.unlink(file)
+})
+
+test('library files without a pack label still read as before', async () => {
+  const { listLibraryEntries, installedPacks } = await library()
+  await fs.promises.mkdir(dir, { recursive: true })
+  await fs.promises.writeFile(path.join(dir, brush.id + '.gbrush'), JSON.stringify({ format: 1, brushes: [brush] }))
+  assert.deepEqual(await listLibraryEntries(), [{ def: brush }])
+  assert.deepEqual(await installedPacks(), [])
+})
+
+test('a local pack with the id of a marketplace pack is refused, and the other way round', async () => {
+  const { installPackBrushes, listLibraryBrushes } = await library()
+  await installPackBrushes(packA, [packBrush('a')])
+  await assert.rejects(installPackBrushes({ ...packA, source: 'local' }, [packBrush('x')]),
+    new Error('A pack called inks is already installed from the marketplace. Remove it first or give your pack another id.'))
+  await installPackBrushes({ ...packA, id: 'mine', source: 'local' }, [packBrush('m')])
+  await assert.rejects(installPackBrushes({ ...packA, id: 'mine' }, [packBrush('x')]),
+    new Error('A pack called mine is already installed from a folder. Remove it first or give your pack another id.'))
+  assert.deepEqual((await listLibraryBrushes()).map(b => b.id).sort(), ['a', 'm'])
+})
+
+test("a failed pack install leaves the person's brushes alone", async () => {
+  const { installPackBrushes, listLibraryEntries, saveLibraryBrush } = await library()
+  await saveLibraryBrush(brush)
+  await installPackBrushes(packA, [packBrush('a')])
+  const before = await listLibraryEntries()
+  await assert.rejects(installPackBrushes({ ...packA, version: '2.0.0' }, [packBrush('b'), { ...packBrush('c'), nib: { angle: 1, roundness: 9 } }]), /roundness/)
+  assert.deepEqual(await listLibraryEntries(), before)
+})
+
+test("a pack brush can't be deleted on its own", async () => {
+  const { installPackBrushes, listLibraryBrushes, removeLibraryBrush } = await library()
+  await installPackBrushes(packA, [packBrush('a', { name: 'Fine ink' })])
+  await assert.rejects(removeLibraryBrush('a'), new Error('Fine ink came with the Ink Pack pack. Remove the pack instead: gdocs brushes remove inks'))
+  assert.equal((await listLibraryBrushes()).length, 1)
+})
+
+test('a renamed pack brush keeps its id when the pack updates', async () => {
+  const { installPackBrushes, saveLibraryBrush } = await library()
+  await saveLibraryBrush(packBrush('oil-filbert', { name: 'My filbert' }))
+  await installPackBrushes(packA, [packBrush('oil-filbert')])
+  for (const version of ['2.0.0', '3.0.0']) {
+    const result = await installPackBrushes({ ...packA, version }, [packBrush('oil-filbert')])
+    assert.deepEqual(result, { added: [], updated: ['oil-filbert-2'], removed: [], renamed: [{ from: 'oil-filbert', to: 'oil-filbert-2' }] })
+  }
+})
+
+test('a pack with no brushes is refused and the installed one stays', async () => {
+  const { installPackBrushes, listLibraryBrushes } = await library()
+  await installPackBrushes(packA, [packBrush('a')])
+  await assert.rejects(installPackBrushes({ ...packA, version: '2.0.0' }, []), new Error('Ink Pack has no brushes.'))
+  assert.deepEqual((await listLibraryBrushes()).map(b => b.id), ['a'])
+})
+
+test('the installed pack shows its highest version', async () => {
+  const { installedPacks } = await library()
+  await fs.promises.mkdir(dir, { recursive: true })
+  for (const [id, version] of [['a', '1.9.0'], ['b', '1.10.0'], ['c', '1.2.0']]) {
+    await fs.promises.writeFile(path.join(dir, id + '.gbrush'), JSON.stringify({ format: 1, brushes: [packBrush(id)], pack: { ...packA, version } }))
+  }
+  assert.deepEqual(await installedPacks(), [{ ...packA, version: '1.10.0' }])
 })

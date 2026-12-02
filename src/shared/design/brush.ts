@@ -1,3 +1,4 @@
+import { seedOf } from './brushTexture'
 import { fin } from './geometry'
 import { measureSubpath, parsePath, withoutArcs, type PathMeasure, type PathPoint, type Seg } from './path'
 import { num } from './text'
@@ -316,34 +317,44 @@ function artOutline(
   return result
 }
 
+/** The shape a layer draws an art brush with: the base art, or one of its variants, picked by the layer's id. */
+export function artVariant(def: BrushDef, layerId: string): { d: string; width: number; height: number } {
+  const art = def.art!
+  if (!art.variants?.length) return art
+  const shapes = [art, ...art.variants]
+  return shapes[seedOf(layerId) % shapes.length]
+}
+
 /** A brush stroke as closed contours for nonzero fill. */
 export function strokeOutline(d: string, def: BrushDef, size: number, pressure?: number[]): string {
   return outline(d, def, size, pressure) ?? ''
 }
 
 /** Undefined uses the ordinary path stroke. An empty string is a brush that draws no ink. */
-export function pathBrushOutline(design: Design, layer: Extract<Layer, { type: 'path' }>, sweepBudget = MAX_SWEEP_GEOMETRY): string | undefined {
+export function pathBrushOutline(
+  design: Design, layer: Extract<Layer, { type: 'path' }>, sweepBudget = MAX_SWEEP_GEOMETRY, variantKey = layer.id
+): string | undefined {
   const brush = layer.brush && design.brushes?.find(def => def.id === layer.brush)
   if (!brush || brush.unknownKind) return undefined
   if (!layer.stroke) return ''
-  return outline(layer.d, brush, fin(layer.strokeWidth, 1), layer.pressure, sweepBudget) ?? undefined
+  return outline(layer.d, brush, fin(layer.strokeWidth, 1), layer.pressure, sweepBudget, variantKey) ?? undefined
 }
 
 /** Null means generating the outline would exceed its geometry budget. */
-function outline(d: string, def: BrushDef, size: number, pressure?: number[], sweepBudget = MAX_SWEEP_GEOMETRY): string | null {
+function outline(d: string, def: BrushDef, size: number, pressure?: number[], sweepBudget = MAX_SWEEP_GEOMETRY, variantKey?: string): string | null {
   try {
-    return generateOutline(d, def, size, pressure, sweepBudget)
+    return generateOutline(d, def, size, pressure, sweepBudget, variantKey)
   } catch (error) {
     if (error instanceof SweepBudgetExceeded) return null
     throw error
   }
 }
 
-function generateOutline(d: string, def: BrushDef, size: number, pressure: number[] | undefined, sweepBudget: number): string | null {
+function generateOutline(d: string, def: BrushDef, size: number, pressure: number[] | undefined, sweepBudget: number, variantKey?: string): string | null {
   if (!(size > 0 && Number.isFinite(size))) return ''
   const samples = def.pressure ? pressure ?? [] : []
   if (samples.length && samples.every(p => p === 0)) return ''
-  const art = def.kind === 'art' || def.kind === 'pattern' ? def.art : undefined
+  const art = def.kind === 'art' || def.kind === 'pattern' ? (def.art && variantKey !== undefined ? artVariant(def, variantKey) : def.art) : undefined
   const contours = art ? artContours(art) : []
   // Each contour needs a start, a mapped endpoint for every edge and a closing command.
   const tileCost = contours.reduce((sum, points) => sum + points.length + 2, 0)

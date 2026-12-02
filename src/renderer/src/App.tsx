@@ -3,11 +3,11 @@ import { type Kind, baseName, extOf, kindOf, lossy, stem } from '../../shared/ki
 import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVersion, Settings } from '../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
 import type { DesignChange } from './design/change'
-import { type Listener, api, dirOf } from './lib'
+import { type Listener, OPEN_BRUSH_PACKS, api, dirOf } from './lib'
 import { FFMPEG_HELP_URL, NO_MP4 } from '../../shared/design/videoExport'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
 import { confirmSlot } from './shell/confirmSlot'
-import { AgentDialog, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
+import { AgentDialog, BRUSH_PACKS_VIEW, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
 import { Home } from './shell/Home'
 import { EDITORS } from './editors'
 import { StatusBar } from './shell/StatusBar'
@@ -69,6 +69,7 @@ export default function App() {
   const [homeDir, setHomeDir] = useState('')
   const [plugins, setPlugins] = useState<LoadedPlugins | null>(null)
   const [dialog, setDialog] = useState<null | 'plugins' | 'settings' | 'agent' | 'shortcuts' | 'instructions' | 'donate'>(null)
+  const [marketView, setMarketView] = useState('all')
   const [confirm, setConfirm] = useState<null | { title: string; text: string; buttons: { label: string; primary?: boolean; run(): void }[] }>(null)
   // close, quit and an editor's questions share the dialog: one that replaces another answers it no (confirmSlot)
   const slot = useRef(confirmSlot(setConfirm)).current
@@ -103,6 +104,12 @@ export default function App() {
   const [hasInstructions, setHasInstructions] = useState(false)
   // The list of agents connected to this file (click the listening chip, or Manage in the comments panel).
   const [connOpen, setConnOpen] = useState(false)
+  // the brush library's "Get more brushes" opens the marketplace on the Brush packs view
+  useEffect(() => {
+    const open = () => { setMarketView(BRUSH_PACKS_VIEW); setDialog('plugins') }
+    window.addEventListener(OPEN_BRUSH_PACKS, open)
+    return () => window.removeEventListener(OPEN_BRUSH_PACKS, open)
+  }, [])
   useEffect(() => {
     const show = () => setConnOpen(true)
     window.addEventListener('gd-show-connections', show)
@@ -1319,7 +1326,7 @@ export default function App() {
       <ToolbarOverflow />
       {connOpen && cur && active !== HOME && <Connections path={cur.path} listeners={listeners} onClose={() => setConnOpen(false)} />}
       {toast && <div className="toast">{toast}</div>}
-      {dialog === 'plugins' && <PluginsDialog onClose={() => setDialog(null)} onReload={reloadPlugins} />}
+      {dialog === 'plugins' && <PluginsDialog initialView={marketView} onClose={() => { setDialog(null); setMarketView('all') }} onReload={reloadPlugins} />}
       {dialog === 'settings' && <SettingsDialog settings={settings} onClose={() => setDialog(null)} onSave={saveSettings} />}
       {dialog === 'agent' && <AgentDialog onClose={() => setDialog(null)} onInstructions={() => setDialog('instructions')} />}
       {dialog === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}

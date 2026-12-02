@@ -1820,7 +1820,7 @@ function brushOp(d: Draft, op: AgentOp): unknown {
     const def = checkBrush(op.def)
     if (typeof def === 'string') throw new OpError(def)
     const before = saved.length
-    const id = brushIdFor(d.design, def)
+    const id = brushIdFor(d.design, def, d.services)
     if (d.design.brushes!.length !== before) d.changes.push({ verb: `added brush ${named(def.name)}`, names: [] })
     return { id }
   }

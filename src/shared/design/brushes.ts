@@ -7,9 +7,11 @@ export const MAX_BRUSHES = 1000
 export const MAX_BRUSH_FILE = 1024 * 1024
 export const BRUSH_FILE_TOO_LARGE = 'A brush file can be at most 1 MB.'
 const MAX_FILE_BRUSHES = 100
-const MAX_BRUSH_ID = 64
+export const MAX_BRUSH_ID = 64
 export const MAX_PRESSURE = 256
 export const MAX_BRUSH_PATH = 100_000
+export const MAX_ART_VARIANTS = 8
+export const BRUSH_VARIANTS_TOO_MANY = `A brush can have at most ${MAX_ART_VARIANTS} variants.`
 export const BRUSH_PATH_TOO_LONG = 'Brush art needs valid SVG path data of at most 100,000 characters.'
 
 const TAPER = { start: 0.2, end: 0.2, min: 0.1 }
@@ -31,6 +33,16 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const inRange = (v: unknown, min: number, max: number): v is number => finite(v) && v >= min && v <= max
 
 export const isBrushId = (v: unknown): v is string => typeof v === 'string' && v !== NO_BRUSH && v.length >= 1 && v.length <= MAX_BRUSH_ID && !/[^A-Za-z0-9_-]/.test(v)
+
+/** Names a brush in a message: its id, or its position (counting from 1) when the id is missing, empty, too long or has odd characters. */
+export function brushLabel(value: unknown, index: number): string {
+  const id = object(value) ? value.id : undefined
+  if (typeof id !== 'string') return String(index + 1)
+  if (id === NO_BRUSH || isBrushId(id)) return id
+  // Echo what was written so the person can find it (an empty id has nothing to echo).
+  const written: string = id
+  return written ? `${index + 1} (id ${JSON.stringify(written.length > 40 ? written.slice(0, 40) + '...' : written)})` : String(index + 1)
+}
 
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
@@ -56,13 +68,31 @@ export function checkBrush(v: unknown): BrushDef | string {
     brush.nib = { angle: nib.angle, roundness: nib.roundness }
   }
   if (kind === 'art' || kind === 'pattern' || art !== undefined) {
-    if (!object(art) || !finite(art.width) || art.width <= 0 || !finite(art.height) || art.height <= 0) {
-      return 'Brush art needs a positive width and height.'
+    const shape = (s: unknown): { d: string; width: number; height: number } | string => {
+      if (!object(s) || !finite(s.width) || s.width <= 0 || !finite(s.height) || s.height <= 0) {
+        return 'Brush art needs a positive width and height.'
+      }
+      if (typeof s.d !== 'string' || s.d.length > MAX_BRUSH_PATH || !validDrawingPath(s.d)) return BRUSH_PATH_TOO_LONG
+      return { d: s.d, width: s.width, height: s.height }
     }
-    if (typeof art.d !== 'string' || art.d.length > MAX_BRUSH_PATH || !validDrawingPath(art.d)) {
-      return BRUSH_PATH_TOO_LONG
+    const base = shape(art)
+    if (typeof base === 'string') return base
+    const variants = object(art) ? art.variants : undefined
+    if (variants !== undefined) {
+      if (!Array.isArray(variants)) return 'Brush variants must be a list of shapes.'
+      if (variants.length > MAX_ART_VARIANTS) return BRUSH_VARIANTS_TOO_MANY
+      const checked: { d: string; width: number; height: number }[] = []
+      let length = base.d.length
+      for (const variant of variants) {
+        const s = shape(variant)
+        if (typeof s === 'string') return s
+        length += s.d.length
+        if (length > MAX_BRUSH_PATH) return BRUSH_PATH_TOO_LONG
+        checked.push(s)
+      }
+      if (checked.length) brush.art = { ...base, variants: checked }
     }
-    brush.art = { d: art.d, width: art.width, height: art.height }
+    brush.art ??= base
   }
   if (pressure !== undefined) {
     if (typeof pressure !== 'boolean') return 'A brush pressure setting must be true or false.'
@@ -73,6 +103,11 @@ export function checkBrush(v: unknown): BrushDef | string {
 
 export function sameBrush(a: BrushDef, b: BrushDef): boolean {
   return JSON.stringify(checkBrush(a)) === JSON.stringify(checkBrush(b))
+}
+
+/** The wording for a brush note when the caller refuses the whole input: a skipped brush "has a problem". */
+export function brushProblem(note: string): string {
+  return note.replace(/^(Brush .*) was skipped[.] /, '$1 has a problem. ')
 }
 
 export interface BrushImportOptions { pattern?: boolean; replace?: boolean }
@@ -133,7 +168,9 @@ export async function parseBrushFile(name: string, text: string, opts: { pattern
     if (value.brushes.length > MAX_FILE_BRUSHES) result.notes.push('Only the first 100 brushes in the file were read.')
     for (const [i, valueOfBrush] of value.brushes.slice(0, MAX_FILE_BRUSHES).entries()) {
       const def = checkBrush(valueOfBrush)
-      if (typeof def === 'string') result.notes.push(`Brush ${i + 1} was skipped. ${def}`)
+      if (typeof def === 'string') {
+        result.notes.push(`Brush ${brushLabel(valueOfBrush, i)} was skipped. ${def}`)
+      }
       else result.brushes.push(def)
     }
     return result

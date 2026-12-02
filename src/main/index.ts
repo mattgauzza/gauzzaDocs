@@ -698,6 +698,17 @@ const api: Record<string, (...a: any[]) => unknown> = {
     if (project) kitChanged(project.path)
   },
   brushes: () => work('brushes'),
+  /** Asks where to save one library brush as a .gbrush file; null when the person cancels. */
+  exportBrush: async (id: string, name: string) => {
+    const r = await dialog.showSaveDialog(win!, {
+      title: 'Export brush',
+      defaultPath: (name.replace(/[\\/:*?"<>|]/g, '').trim() || id) + '.gbrush',
+      filters: [{ name: 'Brush', extensions: ['gbrush'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    await work('exportBrush', [id, r.filePath])
+    return r.filePath
+  },
   saveBrush: (def: BrushDef) => work('saveBrush', [def]),
   removeBrush: (id: string) => work('removeBrush', [id]),
   importBrush: (file: string, opts?: BrushImportOptions) => work('importBrush', [file, opts]),
@@ -922,6 +933,17 @@ const api: Record<string, (...a: any[]) => unknown> = {
   pluginsInstall: (id: string) => work('pluginsInstall', [id, BUNDLED_PLUGINS]),
   pluginsUpdateAll: () => work('pluginsUpdateAll', [BUNDLED_PLUGINS]),
   pluginsRemove: (id: string) => work('pluginsRemove', [id]),
+  brushPacksLibrary: () => work('brushPacksLibrary', [BUNDLED_PLUGINS]),
+  brushPacksInstall: (id: string) => work('brushPacksInstall', [id, BUNDLED_PLUGINS]),
+  brushPacksRemove: (id: string) => work('brushPacksRemove', [id]),
+  /** The packs' preview pictures by id as data: URLs, downloaded and checked here (never a remote address); a pack with none is left out. */
+  brushPacksPreviews: (ids: string[]) => work<Record<string, string>>('brushPacksPreviews', [ids, BUNDLED_PLUGINS]),
+  brushPacksInstalled: () => work('brushPacksInstalled'),
+  /** Asks for a folder holding a pack someone shared and installs it; null when the person cancels. */
+  brushPacksInstallFolder: async () => {
+    const r = await dialog.showOpenDialog(win!, { title: 'Choose a brush pack folder', properties: ['openDirectory'] })
+    return r.canceled || !r.filePaths[0] ? null : work('brushPacksInstallFolder', [r.filePaths[0]])
+  },
   pluginsSetEnabled: (id: string, on: boolean) => work('pluginsSetEnabled', [id, on]),
   // Comments made in the window are the person's.
   commentsList: (file: string, all?: boolean) => comments.list(file, { all }),

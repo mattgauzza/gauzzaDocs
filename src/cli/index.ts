@@ -25,6 +25,7 @@ import { registerPdfCommands } from './pdf'
 import { registerSheetCommands } from './sheet'
 import { registerSlidesCommands } from './slides' // slides
 import { registerDesignCommands } from './design'
+import { registerBrushCommands } from './brushes'
 import { registerHistoryCommands } from './history'
 import { flushHistory, listHistoryPaths } from '../core/history'
 
@@ -409,6 +410,8 @@ pl.command('remove <id>').action((id: string) => {
 })
 pl.command('enable <id>').action((id: string) => out(plugins.setEnabled(id, true), () => `enabled ${id}`))
 pl.command('disable <id>').action((id: string) => out(plugins.setEnabled(id, false), () => `disabled ${id}`))
+
+registerBrushCommands(program, ctx, bundledPlugins())
 
 /** The plugin marketplace shipped beside the CLI (dist/../plugins), used when GitHub cannot be reached. */
 function bundledPlugins() {

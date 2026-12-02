@@ -38,8 +38,8 @@ export interface LibraryEntry {
 /** Plugin API version this build provides (see renderer/src/shell/plugins.ts). */
 export const PLUGIN_API = 1
 
-const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i
-const SAFE_FILE = (f: string) => !path.isAbsolute(f) && !f.split(/[\\/]/).includes('..')
+export const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i
+export const SAFE_FILE = (f: string) => !path.isAbsolute(f) && !f.split(/[\\/]/).includes('..')
 const MAX_FILE = 10 * 1024 * 1024
 
 /** -1 / 0 / 1 for x.y.z versions. */
@@ -85,10 +85,10 @@ export function remove(id: string) {
   fs.rmSync(p.dir, { recursive: true, force: true })
 }
 
-const isUrl = (s: string) => /^https?:\/\//i.test(s)
+export const isUrl = (s: string) => /^https?:\/\//i.test(s)
 
 /** The marketplace location as a base (folder or URL) plus the marketplace file itself. */
-function marketLocation(source: string) {
+export function marketLocation(source: string) {
   if (isUrl(source)) return { base: source.replace(/[^/]*$/, ''), file: source }
   const p = path.resolve(source)
   if (fs.existsSync(p) && fs.statSync(p).isDirectory()) {
@@ -98,16 +98,34 @@ function marketLocation(source: string) {
   return { base: path.dirname(p), file: p }
 }
 
-async function fetchBytes(where: string): Promise<Buffer> {
-  if (!isUrl(where)) return fs.readFileSync(where)
+/** Reads a file or URL. `max` caps the size: checked on content-length, then on the bytes as they arrive (the download stops once it passes). */
+export async function fetchBytes(where: string, max = MAX_FILE): Promise<Buffer> {
+  if (!isUrl(where)) {
+    if (fs.statSync(where).size > max) throw new Error(`${where} is too large`)
+    return fs.readFileSync(where)
+  }
   const res = await fetch(where, { headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(20_000) })
   if (!res.ok) throw new Error(`${where}: HTTP ${res.status}`)
   const len = Number(res.headers.get('content-length') || 0)
-  if (len > MAX_FILE) throw new Error(`${where} is too large`)
-  return Buffer.from(await res.arrayBuffer())
+  if (len > max) throw new Error(`${where} is too large`)
+  if (!res.body) return Buffer.alloc(0)
+  const chunks: Buffer[] = []
+  let total = 0
+  const reader = res.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.length
+    if (total > max) {
+      await reader.cancel().catch(() => {})
+      throw new Error(`${where} is too large`)
+    }
+    chunks.push(Buffer.from(value))
+  }
+  return Buffer.concat(chunks)
 }
-const join = (base: string, ...parts: string[]) =>
-  isUrl(base) ? base.replace(/\/?$/, '/') + parts.flatMap(p => p.split('/')).map(encodeURIComponent).join('/') : path.join(base, ...parts)
+export const join = (base: string, ...parts: string[]) =>
+  isUrl(base) ? base.replace(/\/?$/, '/') + parts.flatMap(p => p.split(/[\\/]/)).map(encodeURIComponent).join('/') : path.join(base, ...parts)
 
 export interface Market {
   source: string
@@ -117,23 +135,16 @@ export interface Market {
   offline?: string // why the online marketplace was not used
 }
 
-/** Plugins on offer. Falls back to `fallbackDir` (the copy bundled with the app) when the marketplace cannot be reached. */
-export async function library(fallbackDir?: string): Promise<Market> {
+type Registry = { name?: string; categories?: string[]; plugins: LibraryEntry[]; brushPacks?: unknown }
+
+/** Reads marketplace.json from the registry setting, falling back to `fallbackDir` (the copy bundled with the app). */
+export async function readMarketplace(fallbackDir?: string): Promise<{ source: string; reg: Registry; offline?: string }> {
   const sources = [getSettings().registry, ...(fallbackDir ? [fallbackDir] : [])]
   let lastErr = ''
   for (const src of sources) {
     try {
-      const { file } = marketLocation(src)
-      const reg = JSON.parse((await fetchBytes(file)).toString('utf8')) as { name?: string; categories?: string[]; plugins: LibraryEntry[] }
-      const have = new Map(installed().map(p => [p.id, p.version]))
-      const plugins = (reg.plugins || [])
-        .filter(p => SAFE_ID.test(p.id) && SAFE_FILE(p.path || p.id))
-        .map(p => {
-          const inst = have.get(p.id)
-          return { ...p, installed: inst, update: !!inst && compareVersions(inst, p.version) < 0, compatible: (p.minApi || 1) <= PLUGIN_API }
-        })
-      const categories = reg.categories || [...new Set(plugins.map(p => p.category || 'Other'))].sort()
-      return { source: src, name: reg.name, categories, plugins, ...(src !== sources[0] ? { offline: lastErr } : {}) }
+      const reg = JSON.parse((await fetchBytes(marketLocation(src).file)).toString('utf8')) as Registry
+      return { source: src, reg, ...(src !== sources[0] ? { offline: lastErr } : {}) }
     } catch (e) {
       lastErr = (e as Error).message
     }
@@ -141,7 +152,32 @@ export async function library(fallbackDir?: string): Promise<Market> {
   throw new Error(`Could not read the plugin marketplace: ${lastErr}`)
 }
 
-const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex')
+/** Plugins on offer. Falls back to `fallbackDir` (the copy bundled with the app) when the marketplace cannot be reached. */
+export async function library(fallbackDir?: string): Promise<Market> {
+  const { source, reg, offline } = await readMarketplace(fallbackDir)
+  const have = new Map(installed().map(p => [p.id, p.version]))
+  const plugins = (reg.plugins || [])
+    .filter(p => SAFE_ID.test(p.id) && SAFE_FILE(p.path || p.id))
+    .map(p => {
+      const inst = have.get(p.id)
+      return { ...p, installed: inst, update: !!inst && compareVersions(inst, p.version) < 0, compatible: (p.minApi || 1) <= PLUGIN_API }
+    })
+  const categories = reg.categories || [...new Set(plugins.map(p => p.category || 'Other'))].sort()
+  return { source, name: reg.name, categories, plugins, ...(offline !== undefined ? { offline } : {}) }
+}
+
+export const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex')
+
+/**
+ * Downloads one file of `owner` (a plugin or pack id) from `base`. When the marketplace lists it (`want`), its
+ * SHA-256 must match or the file is refused.
+ */
+export async function fetchVerified(base: string, file: string, want: MarketFile | undefined, max = MAX_FILE, owner = ''): Promise<Buffer> {
+  const body = await fetchBytes(join(base, ...file.split(/[\\/]/)), max)
+  if (want && !(typeof want.sha256 === 'string' && sha256(body) === want.sha256.toLowerCase()))
+    throw new Error(`${owner}/${file} does not match the marketplace checksum; not installed (the file may have been changed or is still uploading)`)
+  return body
+}
 
 /** Installs (or updates) a plugin from the marketplace by id, or from a local folder holding plugin.json. */
 export async function install(idOrDir: string, fallbackDir?: string): Promise<InstalledPlugin> {
@@ -174,10 +210,7 @@ export async function install(idOrDir: string, fallbackDir?: string): Promise<In
   fs.rmSync(tmp, { recursive: true, force: true })
   try {
     for (const f of files) {
-      const body = await fetchBytes(join(srcBase, ...f.split(/[\\/]/)))
-      const want = expected?.find(e => e.path === f)
-      if (want && sha256(body) !== want.sha256)
-        throw new Error(`${manifest.id}/${f} does not match the marketplace checksum; not installed (the file may have been changed or is still uploading)`)
+      const body = await fetchVerified(srcBase, f, expected?.find(e => e.path === f), MAX_FILE, manifest.id)
       fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true })
       fs.writeFileSync(path.join(tmp, f), body)
     }

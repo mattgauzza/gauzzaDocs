@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -99,4 +99,30 @@ test('plugin helpers: writing review, log insights, dev utils, tables', () => {
   const md = toMarkdownTable('Item,Cost\nLaptop,1200\n"Desk, oak",300')
   assert.equal(md, '| Item      | Cost |\n| --------- | ---: |\n| Laptop    | 1200 |\n| Desk, oak |  300 |\n')
   assert.equal(toCsv(md), 'Item,Cost\nLaptop,1200\n"Desk, oak",300\n')
+})
+
+test('every pack in plugins/brush-packs passes the pack check', async () => {
+  const { checkPackFolder } = await import('../src/core/brushPacks')
+  const root = path.join(MARKET, 'brush-packs')
+  const folders = fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort() : []
+  // The list is the folders on disk, so a new pack is checked without editing this test; it must not be empty.
+  const onDisk = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()
+  assert.deepEqual(folders, onDisk)
+  assert.ok(folders.length > 0 && folders.includes('oil'), 'plugins/brush-packs has packs')
+  for (const id of folders) assert.deepEqual((await checkPackFolder(path.join(root, id))).errors, [], `plugins/brush-packs/${id}`)
+})
+
+test('the marketplace build refuses a pack folder with missing fields or missing files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-pl-pack-'))
+  fs.mkdirSync(path.join(dir, 'plugins', 'brush-packs', 'half'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'plugins', 'external.json'), '[]')
+  fs.writeFileSync(path.join(dir, 'plugins', 'brush-packs', 'half', 'pack.json'), JSON.stringify({ id: 'half', name: 'Half', version: '1.0.0', brushes: 'half.gbrush', preview: 'preview.svg', tags: [] }))
+  const run = () => spawnSync(process.execPath, [path.resolve('scripts', 'build-marketplace.mjs'), '--check'], { cwd: dir, encoding: 'utf8' })
+  const r = run()
+  assert.notEqual(r.status, 0)
+  assert.match(r.stderr, /plugins\/brush-packs\/half/)
+  for (const need of ['description', 'author', 'icon']) assert.match(r.stderr, new RegExp(`needs "${need}"`))
+  assert.match(r.stderr, /half\.gbrush is missing/)
+  assert.match(r.stderr, /preview\.svg is missing/)
+  fs.rmSync(dir, { recursive: true, force: true })
 })

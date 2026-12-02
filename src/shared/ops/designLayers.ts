@@ -1042,7 +1042,7 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   }
   if (w !== undefined || h !== undefined) resize(l, Math.min(MAX_SIZE, w ?? fin(l.width, 0)), Math.min(MAX_SIZE, h ?? fin(l.height, 0)))
   if (props.shape !== undefined) writeShape(l, props.shape)
-  if (l.type === 'path') writeBrushStroke(doc.design, l, props)
+  if (l.type === 'path') writeBrushStroke(doc.design, l, props, doc.services)
   // a path left open has no inside or outside, and reading would drop the border alignment: it goes now (R15)
   if (l.type === 'path' && l.strokeAlign && !closedPath(l.d)) delete l.strokeAlign
   shift(l, dx, dy)
@@ -1050,7 +1050,7 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
   return Object.keys(props)
 }
 
-function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>, props: Record<string, unknown>): void {
+function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>, props: Record<string, unknown>, services: OpServices): void {
   const { brush, pressure } = props
   let samples: number[] | undefined
   if (pressure !== undefined) {
@@ -1067,19 +1067,25 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
     delete path.pressure
     return
   }
-  if (brush !== undefined) path.brush = brushIdFor(design, brush)
+  if (brush !== undefined) path.brush = brushIdFor(design, brush, services)
   if (samples) path.pressure = samples
 }
 
-export function brushIdFor(design: Design, value: unknown): string {
+/**
+ * The id of the brush a stroke uses, putting its definition in the design when it isn't there yet. An id is looked up
+ * in the built-in brushes, then the design's own, then the library (services.libraryBrush); the library's copy is a
+ * plain object made here, never anything a draft holds.
+ */
+export function brushIdFor(design: Design, value: unknown, services: OpServices = {}): string {
   const saved = design.brushes ?? []
   const ids = new Set([...saved, ...BUILTIN_BRUSHES].map(brush => brush.id))
   let def: BrushDef | string
   if (typeof value === 'string') {
     if (saved.some(brush => brush.id === value)) return value
     const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === value)
-    if (!builtIn) throw new OpError(`No brush "${value}". Brushes: ${[...ids].join(', ')}`)
-    def = checkBrush(builtIn)
+    const found = builtIn ?? services.libraryBrush?.(value)
+    if (!found) throw new OpError(`No brush "${value}". Brushes: ${[...ids].join(', ')}`)
+    def = checkBrush(found)
   } else def = checkBrush(value)
   if (typeof def === 'string') throw new OpError(def)
   const existing = saved.find(brush => brush.id === def.id)

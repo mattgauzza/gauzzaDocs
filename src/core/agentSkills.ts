@@ -208,15 +208,32 @@ A path takes a saved brush id, a built-in id or an inline definition in \`brush\
 
 Choose a brush with \`gdocs design set post.gdesign --layer Line --brush calligraphy\`.
 Use \`gdocs design brush post.gdesign --list\` to find brush ids, --add leaf.svg to make an art brush from filled
-shapes or --add brushes.gbrush to import a set of definitions. Add --pattern with an SVG to repeat the art along the
+shapes or --add brushes.gbrush to import a set of definitions into one design. Add --pattern with an SVG to repeat the art along the
 stroke. Copying a path's style carries its brush.
 
-To define your own brushes, write a .gbrush file and import it with --add. Art runs left to right along the stroke and
-is as tall as the stroke is wide. Use filled, closed shapes:
+Brushes live in a library you keep. \`gdocs brushes packs\` lists the packs in the marketplace and \`gdocs brushes get oil\`
+installs the Oil pack, which adds \`oil-filbert\`, \`oil-ridges\`, \`oil-drag\` and \`oil-scumble\`. \`gdocs brushes list\` shows every
+brush you can use. A library brush works by id in any design, and the design keeps its own copy.
+
+To paint live with the oil set, name the brush on each path in \`gdocs design stream\`:
 
 \`\`\`
-{"format":1,"brushes":[{"id":"oil-ridges","name":"Oil ridges","kind":"art","art":{"width":200,"height":100,"d":"M5 12L180 8L190 11L8 16ZM20 44L170 40L185 43L22 50ZM0 80L150 76L160 79L4 86Z"}}]}
+{"op":"add","type":"path","props":{"name":"Body stroke","points":[[20,60],[60,48],[110,52]],"brush":"oil-filbert","stroke":"#8a4b2d","strokeWidth":14,"fill":"none"}}
 \`\`\`
+
+A brush can carry up to 8 art variants, and gauzzaDocs picks one for each stroke by itself. You do not choose.
+
+To make your own brush and keep it, send one definition to \`gdocs brushes add -\`. Art runs left to right along the
+stroke and is as tall as the stroke is wide. Use filled, closed shapes. A brush with a mistake saves nothing, and the
+error names the brush and the field:
+
+\`\`\`
+echo '{"id":"my-ridges","name":"My ridges","kind":"art","art":{"width":200,"height":100,"d":"M5 12L180 8L190 11L8 16ZM20 44L170 40L185 43L22 50Z","variants":[{"width":200,"height":100,"d":"M0 20L170 14L190 19L6 26ZM10 60L160 55L180 60L12 68Z"},{"width":200,"height":100,"d":"M8 30L175 26L188 32L10 38Z"}]}}' | gdocs brushes add -
+\`\`\`
+
+To share brushes, write them to a .gbrush file with \`gdocs brushes export my-ridges --out my.gbrush\`, then make a pack with
+\`gdocs brushes pack my-pack --id my-pack --name "My pack" --version 1.0.0 --description "Ridged brushes" --author "Me" --from my.gbrush\`.
+\`plugins/brush-packs/README.md\` says how to submit the pack to the marketplace.
 
 For an oil-painted look, make several variants of a ragged body, separate bristle ridges, broken dry-brush trails and
 pebbly scumble, and pick between them at random. Lay a body stroke, then ridges a little lighter and a little darker

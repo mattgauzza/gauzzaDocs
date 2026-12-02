@@ -16,6 +16,9 @@ import { referenceFileOp } from '../design/imageFile'
 import { layoutDiagram } from '../design/layout'
 import { fallbackFontBytes } from '../design/fallbackFont'
 import { kitOf } from '../design/kitStore'
+import { listLibraryBrushes } from '../design/brushLibrary'
+import { needsLibraryRefresh } from '../../shared/ops/brushIds'
+import type { Design } from '../../shared/design/types'
 import { fontFaceBytes, installedFamilies } from '../systemFonts'
 import type { WriteContext } from '../history'
 import { findInFile, indexFile, isLarge, readLines } from '../large'
@@ -90,7 +93,7 @@ async function watchedFonts(payload: FilePayload & { kind: 'design' }, touched: 
  * (keepFonts), or failed after using one, it's worked out again with the installed fonts, and once more when that
  * brings in a font the file didn't use (a font it packed, say), so its text is measured in it.
  */
-async function applyOffline(payload: FilePayload & { kind: 'design' }, op: AgentOp, p: string, kitServices: Pick<OpServices, 'kit' | 'kitNotes'>): Promise<OpResult> {
+async function applyOffline(payload: FilePayload & { kind: 'design' }, op: AgentOp, p: string, kitServices: Pick<OpServices, 'kit' | 'kitNotes' | 'libraryBrush'>): Promise<OpResult> {
   if (op.op === 'info' || (op.op === 'kit' && op.action === 'list')) {
     return designOps(payload, op, { path: p, services: { ...kitServices, layout: layoutDiagram } })
   }
@@ -127,6 +130,17 @@ async function applyOffline(payload: FilePayload & { kind: 'design' }, op: Agent
 }
 
 /**
+ * The brush library for an op that names a brush the stock set and the design don't have, read once for this op. An op
+ * that names none doesn't touch the library folder.
+ */
+async function libraryServices(design: Design, op: AgentOp): Promise<Pick<OpServices, 'libraryBrush'>> {
+  if (!needsLibraryRefresh(design, op, [])) return {}
+  // a library that can't be read counts as empty: an unknown id then fails as it does with no library
+  const library = new Map((await listLibraryBrushes().catch(() => [])).map(def => [def.id, def]))
+  return { libraryBrush: id => library.get(id) }
+}
+
+/**
  * An op on a design that isn't open in the app. Every op but those that only look (isReadOp) holds the file's
  * lock from loading to saving, so two writers take turns instead of losing an op, and the save stops with "Changed by
  * someone else; reload to see it" when the file's size or modified time moved since it was loaded (a writer that
@@ -140,7 +154,9 @@ async function runDesignOffline(file: string, op: AgentOp, ctx?: WriteContext): 
     const payload = designPayload(await readDesignZip(loaded.bytes))
     const kit = (await kitOf(p))?.file ?? null
     const refreshed = refreshKitForUse(payload.file, kit)
-    const r = await applyOffline({ ...payload, file: refreshed.file }, op, p, { kit, kitNotes: refreshed.notes })
+    const r = await applyOffline({ ...payload, file: refreshed.file }, op, p, {
+      kit, kitNotes: refreshed.notes, ...await libraryServices(refreshed.file.design, op)
+    })
     if (!r.payload || r.payload.kind !== 'design' || op.dryRun) return r.result
     await offlineHooks.beforeSave?.(p)
     const now = await fs.promises.stat(p)

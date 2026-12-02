@@ -184,6 +184,9 @@ interface LibraryProps {
   onBrush(def: BrushDef): void
   onImportBrush(file: File, pattern: boolean): void
   onDeleteBrush(id: string): void
+  onExportBrush(def: BrushDef): void
+  /** Opens the marketplace on its Brush packs view. */
+  onMoreBrushes(): void
   /** the selected layers */
   layers: Layer[]
   /** Runs ops on the current artboard as one undo step (a refusal shows as a message). */
@@ -291,8 +294,8 @@ export function Library(p: LibraryProps) {
         <details className="de-brush-library">
           <summary>Brush library</summary>
           <div className="de-brush-library-body">
-            {p.brushes.map(({ def, removable, shadowed }) => (
-              <div className="de-lib-row" key={`${def.id}:${shadowed}`}>
+            {p.brushes.map(({ def, removable, shadowed, pack }) => (
+              <div className={`de-lib-row${removable ? ' wrap de-own' : ''}`} key={`${def.id}:${shadowed}`}>
                 <button
                   type="button"
                   className="de-lib-name de-brush-choice"
@@ -301,8 +304,13 @@ export function Library(p: LibraryProps) {
                   onClick={() => p.onBrush(def)}
                 >
                   <BrushPreview def={def} />
-                  <span>{def.name}{shadowed ? ' (library)' : ''}</span>
+                  <span>{def.name}{shadowed ? ' (library)' : ''}{pack ? <span className="muted"> &middot; {pack}</span> : null}</span>
                 </button>
+                {removable && (
+                  <button type="button" className="de-x de-export" aria-label={`Export ${def.name}`} title="Save this brush as a .gbrush file" onClick={() => p.onExportBrush(def)}>
+                    Export...
+                  </button>
+                )}
                 {removable && (
                   <button type="button" className="de-x" aria-label={`Delete ${def.name} from the brush library`} title="Delete from the brush library"
                     onClick={() => p.onDeleteBrush(def.id)}>
@@ -316,6 +324,7 @@ export function Library(p: LibraryProps) {
               Import SVG as a pattern
             </label>
             <button type="button" className="btn sm" onClick={() => brushInput.current?.click()}>Import brush...</button>
+            <button type="button" className="btn sm" onClick={p.onMoreBrushes}>Get more brushes</button>
             <input
               ref={brushInput}
               type="file"

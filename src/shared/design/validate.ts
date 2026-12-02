@@ -1,4 +1,4 @@
-import { BRUSH_PATH_TOO_LONG, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
+import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
@@ -289,7 +289,11 @@ function usageWith(design: Design, layers: (u: Usage, roots: readonly unknown[])
   const brushList = list(design.brushes)
   u.brushes = brushList.length
   for (const brush of brushList.slice(0, MAX_BRUSHES)) {
-    if (isObj(brush) && isObj(brush.art) && typeof brush.art.d === 'string' && brush.art.d.length > MAX_BRUSH_PATH) u.brushPaths++
+    if (isObj(brush) && isObj(brush.art) && typeof brush.art.d === 'string') {
+      const variants = Array.isArray(brush.art.variants) ? brush.art.variants.slice(0, MAX_ART_VARIANTS + 1) : []
+      const length = variants.reduce<number>((sum, v) => sum + (isObj(v) && typeof v.d === 'string' ? v.d.length : 0), brush.art.d.length)
+      if (length > MAX_BRUSH_PATH) u.brushPaths++
+    }
   }
   const comps = list(design.components)
   u.components = comps.length

@@ -55,7 +55,11 @@ export interface BrushDef {
   id: string; name: string; kind: 'taper' | 'calligraphic' | 'art' | 'pattern' | 'bristle' | 'soft-edge'
   taper?: { start: number; end: number; min: number }
   nib?: { angle: number; roundness: number }
-  art?: { d: string; width: number; height: number }
+  /**
+   * Pattern brushes pick from `variants` too. `variants` are more shapes of the same brush (at most 8). The art above is variant 0; each layer draws with the one its
+   * id picks (artVariant, brush.ts), so strokes of one brush differ from each other.
+   */
+  art?: { d: string; width: number; height: number; variants?: { d: string; width: number; height: number }[] }
   pressure?: boolean
   /**
    * A brush of a kind a newer release wrote (`kind` is then that kind, whatever it is), kept as written: drawn as an

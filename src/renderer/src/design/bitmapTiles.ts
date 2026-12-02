@@ -21,7 +21,6 @@ const MAX_SHEET = 4096
 /** Failed drawings in a row after which the bitmap is given up (BitmapTiles options.failed). */
 const MAX_FAILURES = 3
 /** The longest a drag's pictures stay after it's let go, ms, while edits keep tiles dirty (BitmapTiles.endDrag). */
-const RELEASE_MS = 1000
 /** How far around the moving layers (css px) a drag's cells are drawn first (their edges, their effects). */
 const AROUND = 4
 /** The cells ahead of moving layers: as far as this many more steps like their last one go, at most LEAD_MOST css px. */
@@ -142,19 +141,18 @@ export class BitmapTiles {
   readonly stats = { drawings: 0, pixels: 0, lastDrawnAt: 0 }
   /** for the benchmark: when the last drag started, and when its stacking first showed right around it and over the view */
   dragStats: DragStats | null = null
-  private opts: { drawn: () => void; failed: () => void; retryMs: number; releaseMs: number }
+  private opts: { drawn: () => void; failed: () => void; retryMs: number }
 
   constructor(
     readonly board: { width: number; height: number }, parts: BoardParts, private paint: Paint,
     /**
      * drawn: told after each drawing lands; failed: told when MAX_FAILURES drawings in a row failed (the painter is gone or
-     * hung: the board should show its live SVG); retryMs: the pause after a failed drawing; releaseMs: the longest a
-     * drag's pictures stay after it's let go (endDrag).
+     * hung: the board should show its live SVG); retryMs: the pause after a failed drawing.
      */
-    opts: { drawn?: () => void; failed?: () => void; retryMs?: number; releaseMs?: number } = {}
+    opts: { drawn?: () => void; failed?: () => void; retryMs?: number } = {}
   ) {
     this.opts = {
-      drawn: opts.drawn ?? (() => {}), failed: opts.failed ?? (() => {}), retryMs: opts.retryMs ?? 1000, releaseMs: opts.releaseMs ?? RELEASE_MS
+      drawn: opts.drawn ?? (() => {}), failed: opts.failed ?? (() => {}), retryMs: opts.retryMs ?? 1000
     }
     this.parts = this.from = parts
     this.view = { x: 0, y: 0, w: board.width, h: board.height }
@@ -294,8 +292,8 @@ export class BitmapTiles {
   /**
    * The drag ends: no more of its cells are drawn (one under way isn't shown), and the tiles take the parts given since
    * (old and new places of what moved are drawn again) at once. Resolves once the tiles in view that waited then are
-   * drawn, when the drag's sheets can go (until then they show the same as the tiles will), or after releaseMs at most:
-   * edits that keep coming (an agent streaming strokes) keep tiles dirty, and the sheets would hide them all along.
+   * drawn, when the drag's sheets can go (until then they show the same as the tiles will, however long that takes: only a
+   * painter that's gone ends the wait early). Tiles dirtied by later edits (an agent streaming strokes) don't hold it up.
    */
   endDrag(): Promise<void> {
     this.frozen = false
@@ -312,7 +310,7 @@ export class BitmapTiles {
     }
     this.setParts(this.parts)
     const upTo = edits
-    return this.wait(() => this.viewWaits(upTo), this.opts.releaseMs)
+    return this.wait(() => this.viewWaits(upTo))
   }
 
   /** The drag's bitmaps go now. */
@@ -415,26 +413,11 @@ export class BitmapTiles {
     return this.wait(() => this.viewWaits())
   }
 
-  /** Resolves once `waits` says no (checked after each drawing), the bitmap is given up, or after `most` ms. */
-  private wait(waits: () => boolean, most?: number): Promise<void> {
+  /** Resolves once `waits` says no (checked after each drawing), or the bitmap is given up. */
+  private wait(waits: () => boolean): Promise<void> {
     if (!waits() || this.failures >= MAX_FAILURES || this.gone) return Promise.resolve()
     return new Promise(done => {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const w = {
-        waits,
-        done: () => {
-          if (timer !== undefined) clearTimeout(timer)
-          done()
-        }
-      }
-      this.waiters.push(w)
-      if (most !== undefined) {
-        timer = setTimeout(() => {
-          const i = this.waiters.indexOf(w)
-          if (i >= 0) this.waiters.splice(i, 1)
-          done()
-        }, most)
-      }
+      this.waiters.push({ waits, done })
     })
   }
 
@@ -638,6 +621,7 @@ export class BitmapTiles {
   private tileJob(sheet: Sheet, t: Tile): () => Promise<void> {
     const rects = t.drawn ? t.dirty : [t.px]
     const wasDrawn = t.drawn
+    const since = t.since
     setDirty(t, [])
     t.drawn = true
     const scale = sheet.scale
@@ -652,7 +636,11 @@ export class BitmapTiles {
         bytes = await this.paint(await inlineBlobs(svg), bound.w, bound.h)
       } catch (e) {
         if (!wasDrawn) t.drawn = false
-        else for (const r of rects) addDirty(t, r)
+        else {
+          for (const r of rects) addDirty(t, r)
+          // still waiting since it first went dirty, not since now (a release counts tiles dirty by its edit count)
+          t.since = since
+        }
         throw e
       }
       if (this.gone || sheet.tiles.get(t.key) !== t) return
