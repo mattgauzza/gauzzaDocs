@@ -68,6 +68,22 @@ async function download(base: string, entry: BrushPackEntry, file: string, max: 
 }
 
 /**
+ * A listed pack's preview as a data: URL, from the same checked download an install uses, so the window never asks
+ * for a remote picture. Null when it can't be fetched (offline) or fails its checksum: the pack shows without it.
+ */
+export async function brushPackPreview(id: string, fallbackDir?: string): Promise<string | null> {
+  try {
+    const { source, packs } = await readPacks(fallbackDir)
+    const entry = packs.find(p => p.id === id)
+    if (!entry || !SAFE_FILE(entry.preview) || path.extname(entry.preview).toLowerCase() !== '.svg') return null
+    const base = isUrl(entry.path) ? entry.path : join(marketLocation(source).base, entry.path)
+    return 'data:image/svg+xml;base64,' + (await download(base, entry, entry.preview, MAX_PREVIEW_FILE)).toString('base64')
+  } catch {
+    return null
+  }
+}
+
+/**
  * Installs (or updates) a pack from the marketplace. Everything is downloaded and checked in memory first, so a bad
  * download changes nothing.
  */

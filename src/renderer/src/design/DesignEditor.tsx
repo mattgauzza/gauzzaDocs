@@ -21,7 +21,7 @@ import { type DesignDoc, locate, nextName, paintOf } from '../../../shared/ops/d
 import type { OpServices } from '../../../shared/ops/types'
 import type { AgentInfo, AgentOp, CommentAnchor, FilePayload } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName, StatusItem } from '../editor'
-import { api, type DesignKitResult, type Project } from '../lib'
+import { BRUSHES_CHANGED, OPEN_BRUSH_PACKS, api, type DesignKitResult, type Project } from '../lib'
 import { ContextMenu } from '../shell/Projects'
 import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
@@ -313,8 +313,9 @@ export default function DesignEditor(props: EditorProps) {
   // the library the panel already loaded: ops find a brush in it by id, and nothing reads the folder again
   const libraryRef = useRef(libraryBrushes)
   libraryRef.current = libraryBrushes
+  const [brushPacks, setBrushPacks] = useState<ReadonlyMap<string, string>>(new Map())
   const choices = useMemo(() => brushChoices(file.design, libraryBrushes), [file.design.brushes, libraryBrushes])
-  const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes), [choices, libraryBrushes])
+  const brushRows = useMemo(() => brushLibraryRows(choices, libraryBrushes, brushPacks), [choices, libraryBrushes, brushPacks])
   const chosenBrush = pencilSettings.brush
   const pencil = {
     ...pencilSettings,
@@ -337,10 +338,12 @@ export default function DesignEditor(props: EditorProps) {
     const read = ++brushRead.current
     const load = (async () => {
       try {
-        const brushes = await api.brushes()
+        const entries = await api.brushes()
         if (read === brushRead.current) {
+          const brushes = entries.map(entry => entry.def)
           libraryRef.current = brushes
           setLibraryBrushes(brushes)
+          setBrushPacks(new Map(entries.flatMap(entry => entry.pack ? [[entry.def.id, entry.pack.name] as const] : [])))
         }
       } catch (error) {
         if (read === brushRead.current) say((error as Error)?.message || String(error))
@@ -364,6 +367,20 @@ export default function DesignEditor(props: EditorProps) {
     void refreshBrushes()
   }, [props.active])
   useEffect(() => () => { brushRead.current++ }, [])
+  // a pack installed or removed in the marketplace window: every open editor reads the library again
+  useEffect(() => {
+    const changed = () => void refreshBrushes()
+    window.addEventListener(BRUSHES_CHANGED, changed)
+    return () => window.removeEventListener(BRUSHES_CHANGED, changed)
+  }, [])
+  const exportBrush = async (def: BrushDef) => {
+    try {
+      const saved = await api.exportBrush(def.id, def.name)
+      if (saved) say(`Saved ${def.name} to ${saved}.`)
+    } catch (error) {
+      say((error as Error)?.message || String(error))
+    }
+  }
   const importBrush = async (file: File, pattern: boolean) => {
     try {
       const path = window.gd.pathFor(file)
@@ -1887,6 +1904,8 @@ export default function DesignEditor(props: EditorProps) {
             pencilBrush={pencil.brush}
             onBrush={chooseBrush}
             onImportBrush={(file, pattern) => void importBrush(file, pattern)}
+            onExportBrush={def => void exportBrush(def)}
+            onMoreBrushes={() => window.dispatchEvent(new Event(OPEN_BRUSH_PACKS))}
             onDeleteBrush={id => void deleteBrush(id)}
             run={ops => {
               void texts.end()

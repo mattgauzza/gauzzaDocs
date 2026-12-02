@@ -24,6 +24,12 @@ export interface BrushPack {
   id: string; name: string; version: string; description: string; author: string; tags: string[]; icon: string; minApp?: string
   brushes: string; preview: string; path: string; size: number; installed?: string; update?: boolean; compatible: boolean
 }
+/** Window events: a brush pack was installed or removed (open design editors read the library again), and a request to open the marketplace on its Brush packs view. */
+export const BRUSHES_CHANGED = 'gd-brushes-changed'
+export const OPEN_BRUSH_PACKS = 'gd-open-brush-packs'
+/** Mirrors core/design/brushLibrary.ts PackLabel and LibraryEntry. */
+export interface BrushPackLabel { id: string; name: string; version: string; source: 'marketplace' | 'local' }
+export interface LibraryBrush { def: BrushDef; pack?: BrushPackLabel }
 export interface BrushPackInstall { added: string[]; updated: string[]; removed: string[]; renamed: { from: string; to: string }[] }
 export interface Market { source: string; name?: string; categories: string[]; plugins: MarketPlugin[]; offline?: string }
 /** Mirrors core/projects.ts. */
@@ -131,6 +137,10 @@ export const api = {
   brushPacksLibrary: () => window.gd.call<{ packs: BrushPack[]; offline: boolean }>('brushPacksLibrary'),
   brushPacksInstall: (id: string) => window.gd.call<BrushPackInstall>('brushPacksInstall', id),
   brushPacksRemove: (id: string) => window.gd.call<string[]>('brushPacksRemove', id),
+  brushPacksPreview: (id: string) => window.gd.call<string | null>('brushPacksPreview', id),
+  brushPacksInstalled: () => window.gd.call<BrushPackLabel[]>('brushPacksInstalled'),
+  /** Asks for a pack folder and installs it; null when cancelled. */
+  brushPacksInstallFolder: () => window.gd.call<(BrushPackInstall & { pack: string }) | null>('brushPacksInstallFolder'),
   pluginsSetEnabled: (id: string, on: boolean) => window.gd.call('pluginsSetEnabled', id, on),
   cliInfo: () => window.gd.call<{ port?: number; cli: string; home: string }>('cliInfo'),
   largeIndex: (path: string) => window.gd.call<{ lines: number; size: number; crlf: boolean }>('largeIndex', path),
@@ -149,8 +159,12 @@ export const api = {
   designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),
   markDesignKit: (path: string, on: boolean) => window.gd.call<void>('markDesignKit', path, on),
   onKitChanged: (callback: (change: { project: string }) => void) => window.gd.on('kit-changed', callback),
-  brushes: () => window.gd.call<BrushDef[]>('brushes'),
-  saveBrush: (def: BrushDef) => window.gd.call<void>('saveBrush', def),
+  /** Every library brush, with the pack it came with (none for the person's own). */
+  brushes: () => window.gd.call<LibraryBrush[]>('brushes'),
+  /** Saves one of the person's own brushes; an id a pack brush has gets a free one, returned here. */
+  saveBrush: (def: BrushDef) => window.gd.call<BrushDef>('saveBrush', def),
+  /** Asks where to save a brush as a .gbrush file; the path, or null when cancelled. */
+  exportBrush: (id: string, name: string) => window.gd.call<string | null>('exportBrush', id, name),
   removeBrush: (id: string) => window.gd.call<void>('removeBrush', id),
   importBrush: (path: string, opts?: BrushImportOptions) =>
     window.gd.call<{ brushes: BrushDef[]; notes: string[] }>('importBrush', path, opts),

@@ -525,3 +525,4 @@ html.look .ProseMirror { caret-color: transparent; }
 .form textarea.hv-patterns { min-height: 96px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font: 13px/1.5 var(--mono); resize: vertical; }
 .hv-settings p { margin: 0; }
 .hv-settings { display: flex; flex-direction: column; gap: 10px; }
+.mk-preview { width: 100%; height: auto; max-height: 220px; object-fit: contain; border-radius: 8px; border: 1px solid var(--line-soft); }

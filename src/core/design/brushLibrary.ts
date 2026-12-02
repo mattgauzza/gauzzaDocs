@@ -175,10 +175,39 @@ async function writeLibraryBrush(brush: BrushDef): Promise<void> {
   await commitWrite(await prepareWrite(brush))
 }
 
-export async function saveLibraryBrush(def: BrushDef): Promise<void> {
-  const brush = checkBrush(def)
-  if (typeof brush === 'string') throw new Error(brush)
-  return mutate(() => writeLibraryBrush(brush))
+/**
+ * Saves one of the person's own brushes and returns what was saved. A brush that came with a pack is never written
+ * over (that would relabel it as the person's): a brush with a pack brush's id is saved under a free id instead.
+ */
+export async function saveLibraryBrush(def: BrushDef): Promise<BrushDef> {
+  const checked = checkBrush(def)
+  if (typeof checked === 'string') throw new Error(checked)
+  return mutate(async () => {
+    const entries = await storedEntries()
+    let brush = checked
+    if (entries.some(entry => entry.pack && entry.def.id === brush.id)) {
+      brush = { ...brush, id: freePackId(brush.id, id => entries.some(entry => entry.def.id === id) || BUILTIN_BRUSHES.some(b => b.id === id)) }
+    }
+    await writeLibraryBrush(brush)
+    return brush
+  })
+}
+
+/** Writes library brushes (the person's own or a pack's) to a .gbrush file. Refuses an existing file unless `overwrite`. */
+export async function exportLibraryBrushes(ids: string[], file: string, opts: { overwrite?: boolean } = {}): Promise<string[]> {
+  const have = new Map((await listLibraryEntries()).map(e => [e.def.id, e.def]))
+  const brushes = ids.map(id => {
+    const def = have.get(id)
+    if (!def) throw new Error(`No brush "${id}" in your library. See gdocs brushes list.`)
+    return def
+  })
+  try {
+    await fs.promises.writeFile(file, JSON.stringify({ format: 1, brushes }), { flag: opts.overwrite ? 'w' : 'wx' })
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${file} already exists.`)
+    throw e
+  }
+  return brushes.map(b => b.id)
 }
 
 async function unlinkBrushFile(name: string): Promise<void> {

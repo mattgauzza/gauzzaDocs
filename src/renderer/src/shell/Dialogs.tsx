@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { InstalledPlugin, Settings } from '../../../shared/types'
 import { type HistoryStats, type Market, type MarketPlugin, api } from '../lib'
 import { mb, sizeText } from './historyView'
+import { BrushPacks } from './BrushPacks'
 import { Icon } from './icons'
 import { DONATE } from '../../../shared/links'
 
@@ -65,11 +66,12 @@ export function DonateDialog({ onClose }: { onClose(): void }) {
 
 // ---------- plugin marketplace ----------
 type View = 'all' | 'installed' | 'updates' | string // string = a category
+export const BRUSH_PACKS_VIEW = '~brush-packs'
 
-export function PluginsDialog({ onClose, onReload }: { onClose(): void; onReload(): void }) {
+export function PluginsDialog({ onClose, onReload, initialView = 'all' }: { onClose(): void; onReload(): void; initialView?: View }) {
   const [market, setMarket] = useState<Market | null>(null)
   const [installed, setInstalled] = useState<InstalledPlugin[]>([])
-  const [view, setView] = useState<View>('all')
+  const [view, setView] = useState<View>(initialView)
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
@@ -113,10 +115,12 @@ export function PluginsDialog({ onClose, onReload }: { onClose(): void; onReload
           {nav('all', 'All plugins', all.length)}
           {nav('installed', 'Installed', installed.length)}
           {nav('updates', 'Updates', updates.length)}
+          {nav(BRUSH_PACKS_VIEW, 'Brush packs')}
           <div className="mk-sep" />
           {market?.categories.map(c => nav(c, c, all.filter(p => p.category === c).length))}
         </nav>
         <div className="mk-main">
+          {view === BRUSH_PACKS_VIEW ? <BrushPacks /> : <>
           <div className="mk-top">
             <label className="home-search sm grow"><Icon name="search" size={18} /><input autoFocus placeholder="Search plugins, tags, languages" value={q} onChange={e => setQ(e.target.value)} /></label>
             {updates.length > 0 && (
@@ -167,6 +171,7 @@ export function PluginsDialog({ onClose, onReload }: { onClose(): void; onReload
             From {market?.source || '…'}. Every download is checked against the SHA-256 in the marketplace file. Plugins run with the
             app's access, like Notepad++ plugins, so install ones you trust. To publish one, see plugins/README.md.
           </p>
+          </>}
         </div>
       </div>
     </Modal>

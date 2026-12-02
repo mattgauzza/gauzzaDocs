@@ -1,7 +1,7 @@
 import { parentPort } from 'node:worker_threads'
 import { createFile, designThumbCache, designThumbnail, loadFile, saveFile } from '../core/files'
 import { fontFaceBytes, listFontFaces, systemFontBytes } from '../core/systemFonts'
-import { importBrushFile, listLibraryBrushes, removeLibraryBrush, saveLibraryBrush } from '../core/design/brushLibrary'
+import { exportLibraryBrushes, importBrushFile, installedPacks, listLibraryEntries, removeLibraryBrush, saveLibraryBrush } from '../core/design/brushLibrary'
 import { fallbackFontBytes } from '../core/design/fallbackFont'
 import { layoutDiagram } from '../core/design/layout'
 import { designIdOf, findKit, kitOf } from '../core/design/kitStore'
@@ -63,7 +63,8 @@ const fns: Record<string, Fn> = {
   designThumbnail: ([file]) => designThumbnail(file),
   // The thumbnail the editor drew for a design whose own was stale, kept under the home folder (never in the file).
   designThumbCache: ([file, png, opened]) => designThumbCache(file, png, opened),
-  brushes: () => listLibraryBrushes(),
+  brushes: () => listLibraryEntries(),
+  exportBrush: ([id, file]) => exportLibraryBrushes([id], file, { overwrite: true }),
   saveBrush: ([def]) => saveLibraryBrush(def),
   removeBrush: ([id]) => removeLibraryBrush(id),
   importBrush: ([file, opts]) => importBrushFile(file, opts),
@@ -94,6 +95,9 @@ const fns: Record<string, Fn> = {
   brushPacksLibrary: ([fallback]) => brushPacks.brushPackLibrary(fallback),
   brushPacksInstall: ([id, fallback]) => brushPacks.installBrushPack(id, fallback),
   brushPacksRemove: ([id]) => brushPacks.removeBrushPack(id),
+  brushPacksPreview: ([id, fallback]) => brushPacks.brushPackPreview(id, fallback),
+  brushPacksInstalled: () => installedPacks(),
+  brushPacksInstallFolder: ([dir]) => brushPacks.installPackFolder(dir),
   pluginsSetEnabled: ([id, on]) => plugins.setEnabled(id, on),
   // Projects (folders on the home screen and in the explorer). Listing and search never block the window.
   projectsList: () => projects.listProjects(),

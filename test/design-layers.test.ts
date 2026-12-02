@@ -373,3 +373,16 @@ test('context hits can find locked objects and selected members outside the curr
   assert.equal(hitTest(board, [5, 5])?.id, 'group')
   assert.equal(hitTest(board, [5, 5], { preferred: [layer.id] })?.id, layer.id)
 })
+
+test('brush library rows name the pack of a pack brush and leave it without a Delete or Export', () => {
+  const taper = BUILTIN_BRUSHES.find(brush => brush.id === 'taper')!
+  const inked = { ...taper, id: 'ink-1', name: 'Ink' }
+  const mine = { ...taper, id: 'mine', name: 'Mine' }
+  const design = newDesign('logo')
+  const rows = brushLibraryRows(brushChoices(design, [inked, mine]), [inked, mine], new Map([['ink-1', 'Studio']]))
+  assert.deepEqual(rows.filter(row => ['ink-1', 'mine', 'taper'].includes(row.def.id)), [
+    { def: taper, removable: false, shadowed: false },
+    { def: inked, removable: false, shadowed: false, pack: 'Studio' },
+    { def: mine, removable: true, shadowed: false }
+  ])
+})

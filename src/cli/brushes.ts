@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import { brushPackLibrary, installBrushPack, installPackFolder, removeBrushPack, writeBrushPack } from '../core/brushPacks'
-import { importBrushFile, importBrushText, listLibraryEntries, removeLibraryBrush, type BrushAdd } from '../core/design/brushLibrary'
+import { exportLibraryBrushes, importBrushFile, importBrushText, listLibraryEntries, removeLibraryBrush, type BrushAdd } from '../core/design/brushLibrary'
 import { BRUSH_FILE_TOO_LARGE, MAX_BRUSH_FILE, parseBrushFile } from '../shared/design/brushes'
 import type { Ctx } from './common'
 
@@ -62,17 +62,8 @@ export function registerBrushCommands(program: Command, ctx: Ctx, fallbackDir: s
     .action(async (ids: string[], o: { out: string }) => {
       const file = path.resolve(o.out)
       if (path.extname(file).toLowerCase() !== '.gbrush') throw new Error('The file name must end in .gbrush.')
-      const have = new Map((await listLibraryEntries()).map(e => [e.def.id, e.def]))
-      const brushes = ids.map(id => {
-        const def = have.get(id)
-        if (!def) throw new Error(`No brush "${id}" in your library. See gdocs brushes list.`)
-        return def
-      })
-      try { fs.writeFileSync(file, JSON.stringify({ format: 1, brushes }), { flag: 'wx' }) } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${file} already exists.`)
-        throw e
-      }
-      out({ path: file, brushes: brushes.map(b => b.id) }, () => `wrote ${brushes.length} brush${brushes.length === 1 ? '' : 'es'} to ${file}`)
+      const exported = await exportLibraryBrushes(ids, file)
+      out({ path: file, brushes: exported }, () => `wrote ${exported.length} brush${exported.length === 1 ? '' : 'es'} to ${file}`)
     })
 
   group.command('packs [query]').alias('marketplace').description('brush packs in the marketplace (✓ installed, ↑ update available)').action(async (query: string | undefined) => {

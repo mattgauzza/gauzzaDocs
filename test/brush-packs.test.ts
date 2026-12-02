@@ -269,3 +269,44 @@ test('a checksum item with no SHA-256 gets the checksum error, for a pack and fo
   assert.deepEqual(await (await library()).listLibraryEntries(), [])
   await assert.rejects((await import('../src/core/plugins')).install('tool'), /tool\/plugin\.json does not match the marketplace checksum/)
 })
+
+test('saving your own brush under a pack brush id gives it a free id and leaves the pack brush alone', async () => {
+  await useRegistry(makeMarket())
+  await (await packs()).installBrushPack('studio')
+  const lib = await library()
+  const saved = await lib.saveLibraryBrush({ ...ink, name: 'My ink' })
+  assert.notEqual(saved.id, 'ink-1')
+  assert.equal(saved.name, 'My ink')
+  const entries = await lib.listLibraryEntries()
+  const pack = entries.find(e => e.def.id === 'ink-1')!
+  assert.equal(pack.def.name, 'Ink')
+  assert.equal(pack.pack?.id, 'studio')
+  const mine = entries.find(e => e.def.id === saved.id)!
+  assert.equal(mine.pack, undefined)
+  // saving that brush again updates it in place
+  assert.equal((await lib.saveLibraryBrush({ ...saved, name: 'My ink 2' })).id, saved.id)
+  assert.equal((await lib.listLibraryEntries()).length, 3)
+  // a brush with a free id keeps it
+  assert.equal((await lib.saveLibraryBrush({ ...ink, id: 'free-1' })).id, 'free-1')
+})
+
+test('exporting library brushes writes a .gbrush file with exactly those brushes', async () => {
+  const lib = await library()
+  await lib.saveLibraryBrush(ink)
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gd-bp-out-')), 'ink.gbrush')
+  assert.deepEqual(await lib.exportLibraryBrushes(['ink-1'], file), ['ink-1'])
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { format: 1, brushes: [ink] })
+  await assert.rejects(lib.exportLibraryBrushes(['ink-1'], file), /already exists/)
+  await lib.exportLibraryBrushes(['ink-1'], file, { overwrite: true })
+  await assert.rejects(lib.exportLibraryBrushes(['nope'], file + '2.gbrush'), /No brush "nope"/)
+})
+
+test('a pack preview is read from the marketplace with its checksum, or is missing', async () => {
+  const dir = makeMarket()
+  await useRegistry(dir)
+  const p = await packs()
+  assert.equal(await p.brushPackPreview('studio'), 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64'))
+  assert.equal(await p.brushPackPreview('nope'), null)
+  fs.appendFileSync(path.join(dir, 'brush-packs', 'studio', 'preview.svg'), ' ')
+  assert.equal(await p.brushPackPreview('studio'), null)
+})

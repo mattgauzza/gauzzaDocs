@@ -21,16 +21,25 @@ export function brushChoices(design: Design, library: BrushDef[]): BrushChoice[]
   return [...choices.values()]
 }
 
-/** Keep an app brush with a conflicting definition visible so its preview and Delete target agree. */
-export function brushLibraryRows(choices: BrushChoice[], library: BrushDef[]): { def: BrushDef; removable: boolean; shadowed: boolean }[] {
+export type BrushRow = { def: BrushDef; removable: boolean; shadowed: boolean; pack?: string }
+
+/**
+ * Keep an app brush with a conflicting definition visible so its preview and Delete target agree. `packs` maps a
+ * library brush id to the name of the pack it came with: that row says so and is never removable (the pack is).
+ */
+export function brushLibraryRows(choices: BrushChoice[], library: BrushDef[], packs: ReadonlyMap<string, string> = new Map()): BrushRow[] {
   const byId = new Map(library.map(def => [def.id, def]))
+  const row = (def: BrushDef, removable: boolean, shadowed: boolean): BrushRow => {
+    const pack = removable ? packs.get(def.id) : undefined
+    return { def, removable: removable && !pack, shadowed, ...(pack ? { pack } : {}) }
+  }
   const rows = choices.map(({ def }) => {
     const stored = byId.get(def.id)
-    const removable = !!stored && (def === stored || sameBrush(def, stored))
-    if (removable) byId.delete(def.id)
-    return { def, removable, shadowed: false }
+    const stock = !!stored && (def === stored || sameBrush(def, stored))
+    if (stock) byId.delete(def.id)
+    return row(def, stock, false)
   })
-  for (const def of byId.values()) rows.push({ def, removable: true, shadowed: true })
+  for (const def of byId.values()) rows.push(row(def, true, true))
   return rows
 }
 
