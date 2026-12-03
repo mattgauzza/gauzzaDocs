@@ -116,3 +116,12 @@ export function applySnap(s: Snap, cur: Workbook): Workbook {
     })
   }
 }
+
+/**
+ * The cell a pointer is over, from the cells under it, topmost first. A text cell that spills over its empty
+ * neighbours is drawn on top of them, so past its own column the cell beneath it is the one meant.
+ */
+export function cellUnder(hits: { r: number; c: number; spills: boolean }[]): { r: number; c: number } | null {
+  const hit = hits[0]?.spills && hits[1] ? hits[1] : hits[0]
+  return hit ? { r: hit.r, c: hit.c } : null
+}
