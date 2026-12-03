@@ -63,7 +63,7 @@ test('skill and ops: the loaded brush runs through brushes add -', async () => {
     const json = object(text, at)
     const r = await importBrushText('standard-input.gbrush', JSON.stringify({ format: 1, brushes: [JSON.parse(json)] }), { strict: true })
     assert.equal(r.brushes.length, 1)
-    assert.deepEqual(r.brushes[0].load, { ridges: 0.4, grooves: 0.3 })
+    assert.deepEqual(r.brushes[0].load, { ridges: 0.25, grooves: 0.2 })
   }
 })
 
