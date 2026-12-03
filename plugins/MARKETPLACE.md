@@ -56,4 +56,4 @@ Install these from the brush library in the design editor, or with `gdocs brushe
 
 | | Pack | Version | What it has |
 | --- | --- | --- | --- |
-| 🖌 | [**Oil**](brush-packs/oil/) `oil` | 1.0.0 | Oil paint brushes with bristle texture, ridges and drag. |
+| 🖌 | [**Oil**](brush-packs/oil/) `oil` | 2.0.0 | Oil paint brushes with bristle texture, ridges, drag, and loaded paint. |

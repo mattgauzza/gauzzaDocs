@@ -1,8 +1,8 @@
 {
   "id": "oil",
   "name": "Oil",
-  "version": "1.0.0",
-  "description": "Oil paint brushes with bristle texture, ridges and drag.",
+  "version": "2.0.0",
+  "description": "Oil paint brushes with bristle texture, ridges, drag, and loaded paint.",
   "author": "gauzzaDocs",
   "tags": [
     "oil",
@@ -10,6 +10,7 @@
     "texture"
   ],
   "icon": "🖌",
+  "minApp": "0.5.0",
   "brushes": "oil.gbrush",
   "preview": "preview.svg"
 }

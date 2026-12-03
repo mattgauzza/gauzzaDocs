@@ -43,6 +43,14 @@ export const KIND_FIELDS: Record<'bristle' | 'load', { kinds: readonly BrushDef[
   }
 }
 
+/** The first release that can draw bristle-curve brushes and loaded brushes. */
+export const BRUSH_ENGINE_VERSION = '0.5.0'
+
+/** The oldest app that can draw this brush as made, or undefined when any app that reads it can. */
+export function brushNeedsApp(def: BrushDef): string | undefined {
+  return def.kind === 'bristle-curve' || def.load !== undefined ? BRUSH_ENGINE_VERSION : undefined
+}
+
 /** A brush's load when its kind takes one (a file can keep one on another kind, which draws without it). */
 export function brushLoad(def: BrushDef | undefined): BrushDef['load'] {
   return def?.load && KIND_FIELDS.load.kinds.includes(def.kind) ? def.load : undefined

@@ -451,8 +451,8 @@
     {
       "id": "oil",
       "name": "Oil",
-      "version": "1.0.0",
-      "description": "Oil paint brushes with bristle texture, ridges and drag.",
+      "version": "2.0.0",
+      "description": "Oil paint brushes with bristle texture, ridges, drag, and loaded paint.",
       "author": "gauzzaDocs",
       "tags": [
         "oil",
@@ -460,25 +460,26 @@
         "texture"
       ],
       "icon": "🖌",
+      "minApp": "0.5.0",
       "brushes": "oil.gbrush",
       "preview": "preview.svg",
       "path": "brush-packs/oil",
-      "size": 62321,
+      "size": 82783,
       "files": [
         {
           "path": "pack.json",
-          "sha256": "06c6e56699846033deef300933041779ae8de77e41891c52c7ad01fddd7ce1c8",
-          "size": 288
+          "sha256": "db6fca4ffbf69b054c9f5c56bea70240540505d2128bd9d0d24ec2cfadb213ce",
+          "size": 324
         },
         {
           "path": "oil.gbrush",
-          "sha256": "a5018a64326fdbe0d93ef6eb915558664a1671bc215f303257ff2858c6040b28",
-          "size": 27515
+          "sha256": "67fc8ea3f4b912eaeae5a76e6172e3b60b3cc416f80cad128efa454538f525f8",
+          "size": 30263
         },
         {
           "path": "preview.svg",
-          "sha256": "43ac04fae6ac639f601b634ce79df4e40fb822f5dacd936493431ca0003ff2f0",
-          "size": 34518
+          "sha256": "70fcefd2e7f3e897dd6c44f3ff55b20111131a43b45906767df13d379edab071",
+          "size": 52196
         }
       ]
     }
