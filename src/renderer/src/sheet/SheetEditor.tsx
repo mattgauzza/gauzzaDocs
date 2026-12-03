@@ -8,7 +8,7 @@ import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../../../shared/
 import { type MergeMode, type SheetChart, chartData, chartSvg, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
 import type { EditorHandle, EditorProps, MenuItem } from '../editor'
 import { CfPanel, ChartBox, ChartPanel } from './Panels'
-import { CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
+import { CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
 import './sheet.css'
 import { SHEET_ZOOMS, stepZoom } from '../shell/zoom'
 
@@ -730,8 +730,11 @@ export default function SheetEditor(props: EditorProps) {
     }
   }
   function cellFromEvent(e: { clientX: number; clientY: number }): Pos | null {
-    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-r]') as HTMLElement | null
-    return el ? { r: Number(el.dataset.r), c: Number(el.dataset.c) } : null
+    // Only when a cell is topmost (not a chart or panel over the grid), then the cells under the pointer, topmost first.
+    const under = document.elementsFromPoint(e.clientX, e.clientY).map(el => el.closest('[data-r]') as HTMLElement | null)
+    if (!under[0]) return null
+    const cells = under.filter((el, i, all): el is HTMLElement => !!el && all.indexOf(el) === i)
+    return cellUnder(cells.map(el => ({ r: Number(el.dataset.r), c: Number(el.dataset.c), spills: el.classList.contains('ovf') })))
   }
   function onMouseDown(e: React.MouseEvent) {
     if (e.button === 2) return

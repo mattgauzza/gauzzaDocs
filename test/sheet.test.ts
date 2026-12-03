@@ -9,6 +9,7 @@ import { parseCsv, writeCsv } from '../src/shared/sheet/csv'
 import { formatNumber, parseInput } from '../src/shared/sheet/format'
 import { recalc, shiftFormula } from '../src/shared/sheet/formula'
 import type { Workbook } from '../src/shared/types'
+import { cellUnder } from '../src/renderer/src/sheet/layout'
 
 const wb = (cells: Record<string, unknown>, extra: Workbook['sheets'] = []): Workbook => {
   const r = applySheetOp({ sheets: [{ name: 'Sheet1', cells: {} }, ...extra] }, { op: 'set', cells: { Z99: null, ...cells } })
@@ -175,4 +176,13 @@ test('undo steps store diffs and restore exactly', async () => {
   const back = applySnap(snap, b)
   assert.deepEqual(back.sheets[0].cells, a.sheets[0].cells)
   assert.deepEqual(back.sheets[1].cells, a.sheets[1].cells)
+})
+
+test('a click past a text cell that spills over its empty neighbours lands on the neighbour under the pointer', () => {
+  // elementsFromPoint order: topmost first. The spilling cell A1 sits over the empty B1.
+  assert.deepEqual(cellUnder([{ r: 0, c: 0, spills: true }, { r: 0, c: 1, spills: false }]), { r: 0, c: 1 })
+  // A click on the text cell's own column has nothing beneath it, so it stays on the text cell.
+  assert.deepEqual(cellUnder([{ r: 0, c: 0, spills: true }]), { r: 0, c: 0 })
+  assert.deepEqual(cellUnder([{ r: 2, c: 3, spills: false }]), { r: 2, c: 3 })
+  assert.equal(cellUnder([]), null)
 })
