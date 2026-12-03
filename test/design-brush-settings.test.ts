@@ -93,3 +93,70 @@ test('the Library preview of a loaded brush draws its ridges and grooves, in the
   assert.ok(!/stroke="#ffffff"/.test(unloaded))
   assert.ok(loaded.includes('currentColor') && !loaded.includes('#000001'))
 })
+
+test('pencilBrush: keeps a listed brush or its edited copy, drops one no row has', async () => {
+  const { pencilBrush } = await import('../src/renderer/src/design/layerRows')
+  const rows = BUILTIN_BRUSHES.map(def => ({ def }))
+  const listed = builtin('bristle-curve')
+  assert.equal(pencilBrush(undefined, rows), undefined)
+  assert.equal(pencilBrush({ ...listed }, rows), listed)
+  const edited = editedBrush(listed, { bristle: { density: 1.4 } })
+  assert.equal(pencilBrush(edited, rows), edited)
+  const loaded = editedBrush(builtin('ribbon'), { load: { ridges: 0.5, grooves: 0 } })
+  assert.equal(pencilBrush(loaded, rows), loaded)
+  const gone = { ...listed, id: 'gone', name: 'Gone' }
+  assert.equal(pencilBrush(gone, rows), undefined)
+})
+
+const B = { rotation: 0, scaleX: 1, scaleY: 1, visible: true, locked: false, opacity: 1, blend: 'normal' as const }
+async function board() {
+  const { newDesign } = await import('../src/shared/design/model')
+  const d = newDesign('instagram')
+  const stroke = { type: 'color', color: '#112233' }
+  const path = (id: string) => ({ ...B, type: 'path', id, name: id, d: 'M0 0L100 0', x: 0, y: 0, width: 100, height: 10, fill: null, stroke, strokeWidth: 8 })
+  d.artboards[0].layers = [path('a'), path('b')] as any
+  return { design: d, assets: {} } as any
+}
+
+test('Pencil strokes with one edited copy share one brush carrying the edit', async () => {
+  const { applyDesignOp } = await import('../src/shared/ops/design')
+  const { brushForDesign } = await import('../src/renderer/src/design/layerRows')
+  let file = await board()
+  const edited = editedBrush(builtin('bristle-curve'), { bristle: { density: 1.4 } })
+  for (let i = 0; i < 2; i++) {
+    const def = brushForDesign(file.design, edited)
+    const r = await applyDesignOp(file, { op: 'add', type: 'path', props: { d: 'M0 0L50 50', stroke: { type: 'color', color: '#000000' }, strokeWidth: 6, brush: def } } as any, {})
+    file = r.file ?? file
+  }
+  assert.equal(file.design.brushes.length, 1)
+  assert.deepEqual(file.design.brushes[0].bristle, { density: 1.4 })
+  const paths = file.design.artboards[0].layers.filter((l: any) => l.type === 'path' && l.brush)
+  assert.equal(paths.length, 2)
+  assert.ok(paths.every((l: any) => l.brush === file.design.brushes[0].id))
+})
+
+test('layer slider releases edit an unshared brush in place, and copy a shared one once', async () => {
+  const { applyDesignOp } = await import('../src/shared/ops/design')
+  let file = await board()
+  const set = async (layer: string, brush: unknown) => { file = (await applyDesignOp(file, { op: 'set', layer, props: { brush } } as any, {})).file ?? file }
+  await set('a', 'bristle-curve')
+  const brushes = () => file.design.brushes as any[]
+  const layer = (id: string) => file.design.artboards[0].layers.find((l: any) => l.id === id) as any
+  // the built-in's own id gets one copy; then the layer has a brush of its own
+  const first = editedBrush(brushes()[0], { bristle: { density: 1.1 } })
+  await set('a', first)
+  const own = layer('a').brush
+  const count = brushes().length
+  for (const density of [1.2, 1.3, 1.4]) await set('a', editedBrush(brushes().find(b => b.id === own), { bristle: { density } }))
+  assert.equal(brushes().length, count)
+  assert.equal(layer('a').brush, own)
+  assert.equal(brushes().find(b => b.id === own).bristle.density, 1.4)
+  // another layer now shares it: an edit copies, and the other layer keeps the original
+  await set('b', own)
+  await set('a', editedBrush(brushes().find(b => b.id === own), { bristle: { density: 1.8 } }))
+  assert.equal(brushes().length, count + 1)
+  assert.equal(layer('b').brush, own)
+  assert.notEqual(layer('a').brush, own)
+  assert.equal(brushes().find(b => b.id === own).bristle.density, 1.4)
+  assert.equal(brushes().find(b => b.id === layer('a').brush).bristle.density, 1.8)
+})

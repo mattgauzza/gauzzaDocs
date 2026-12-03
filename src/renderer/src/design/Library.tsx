@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { strokeOutline } from '../../../shared/design/brush'
 import { bristleMarks } from '../../../shared/design/bristleMarks'
 import { brushTexture } from '../../../shared/design/brushTexture'
@@ -167,11 +167,12 @@ function Named(p: { value: string; label: string; onCommit(v: string): void; onC
 const PREVIEW_PATH = 'M7 12C36 -1 83 25 113 12'
 
 function BrushPreview({ def }: { def: BrushDef }) {
+  const unique = useId()
   const d = useMemo(() => def.kind === 'bristle-curve' ? '' : strokeOutline(PREVIEW_PATH, def, 10), [def])
   const marks = useMemo(() => def.kind === 'bristle-curve' ? bristleMarks(PREVIEW_PATH, def, 10, undefined, def.id) : null, [def])
   const kind = brushTexture(def.kind)
   // a loaded brush: drawn by the shared renderer, so its ridges and grooves show as they do on the canvas
-  const loaded = useMemo(() => isLoaded(def) ? loadedPreviewSvg(def, PREVIEW_PATH, 10, 120, 24) : null, [def])
+  const loaded = useMemo(() => isLoaded(def) ? loadedPreviewSvg(def, PREVIEW_PATH, 10, 120, 24, unique) : null, [def])
   if (loaded) return <span className="de-brush-preview" aria-hidden="true" dangerouslySetInnerHTML={{ __html: loaded }} />
   if (marks) {
     return (

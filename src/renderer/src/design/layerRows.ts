@@ -43,6 +43,17 @@ export function brushLibraryRows(choices: BrushChoice[], library: BrushDef[], pa
   return rows
 }
 
+/**
+ * The brush the Pencil keeps: the listed brush it holds (so the picker shows it pressed), or its own edited copy of a
+ * listed brush (same id, other settings, from the sliders). A brush no row has by id any more is dropped.
+ */
+export function pencilBrush(chosen: BrushDef | undefined, rows: { def: BrushDef }[]): BrushDef | undefined {
+  if (!chosen) return undefined
+  const same = rows.find(({ def }) => def.id === chosen.id && (def === chosen || sameBrush(def, chosen)))
+  if (same) return same.def
+  return rows.some(({ def }) => def.id === chosen.id) ? chosen : undefined
+}
+
 export function brushForDesign(design: Design, def: BrushDef): BrushDef {
   const saved = new Map([...(design.brushes ?? [])].map(brush => [brush.id, brush]))
   return brushWithFreeId(def, id => saved.get(id) ?? BUILTIN_BRUSHES.find(brush => brush.id === id))

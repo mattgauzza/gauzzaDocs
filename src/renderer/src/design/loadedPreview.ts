@@ -16,7 +16,7 @@ export const isLoaded = (def: BrushDef): boolean => {
  * A loaded brush's preview stroke as an SVG, drawn by the shared renderer as the canvas draws it (its body, then its
  * ridges and grooves), in the page's text color. The drawing is one stroke of `d`, `width` px wide, in a w by h box.
  */
-export function loadedPreviewSvg(def: BrushDef, d: string, width: number, w: number, h: number): string {
+export function loadedPreviewSvg(def: BrushDef, d: string, width: number, w: number, h: number, unique = ''): string {
   const layer = {
     type: 'path', id: 'preview', name: 'preview', visible: true, locked: false, opacity: 1, blend: 'normal', x: 0, y: 0, width: w, height: h,
     rotation: 0, scaleX: 1, scaleY: 1, d, fill: null, stroke: { type: 'color', color: INK }, strokeWidth: width, brush: def.id
@@ -25,7 +25,7 @@ export function loadedPreviewSvg(def: BrushDef, d: string, width: number, w: num
     format: 1, id: 'preview', artboards: [{ id: 'preview', name: 'preview', width: w, height: h, background: null, layers: [layer] }],
     components: [], styles: { colors: [], text: [] }, brushes: [def]
   }
-  const svg = designToSvg(design, 'preview', { fonts: {} as FontSource, assets: {}, mode: 'raster', size: { width: w, height: h }, editorReference: false, idPrefix: `bp${safe(def.id)}-` })
+  const svg = designToSvg(design, 'preview', { fonts: {} as FontSource, assets: {}, mode: 'raster', size: { width: w, height: h }, editorReference: false, idPrefix: `bp${safe(def.id)}${safe(unique)}-` })
   return svg.split(INK).join('currentColor')
 }
 const safe = (s: string) => s.replace(/[^\w-]/g, '')

@@ -1080,8 +1080,40 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
     delete path.pressure
     return
   }
-  if (brush !== undefined) path.brush = brushIdFor(design, brush, services)
+  if (brush !== undefined) path.brush = editedInPlace(design, path, brush) ?? brushIdFor(design, brush, services)
   if (samples) path.pressure = samples
+}
+
+/** Whether a layer other than `except` (on any artboard, or in a component) draws with the brush `id`. */
+export function brushSharedWith(design: Design, id: string, except: Layer): boolean {
+  let shared = false
+  const look = (l: Layer) => {
+    if (l !== except && l.type === 'path' && l.brush === id) shared = true
+  }
+  for (const board of design.artboards) walk(board.layers, look)
+  for (const comp of design.components ?? []) walk([comp.root], look)
+  return shared
+}
+
+/**
+ * An edited copy of the brush a layer already draws with (same id, only its bristle or load settings different), when no other layer uses
+ * that brush and it isn't a built-in's id: the design's brush is changed where it is and its id returned, so tuning a
+ * brush's settings again and again doesn't fill the design with copies. Otherwise undefined, and brushIdFor makes the
+ * copy (once: the layer then has a brush of its own).
+ */
+function editedInPlace(design: Design, path: Extract<Layer, { type: 'path' }>, value: unknown): string | undefined {
+  if (typeof value === 'string' || !value || typeof value !== 'object' || !path.brush) return undefined
+  if ((value as { id?: unknown }).id !== path.brush || BUILTIN_BRUSHES.some(b => b.id === path.brush)) return undefined
+  const index = (design.brushes ?? []).findIndex(b => b.id === path.brush)
+  if (index < 0 || brushSharedWith(design, path.brush, path)) return undefined
+  const def = checkBrush(value)
+  if (typeof def === 'string') throw new OpError(def)
+  const list = design.brushes!
+  // only the settings the sliders change (bristle, load): any other difference is a different brush, which gets its own id
+  const rest = (b: BrushDef): BrushDef => ({ ...b, bristle: undefined, load: undefined })
+  if (!sameBrush(rest(list[index]), rest(def))) return undefined
+  if (!sameBrush(list[index], def)) list[index] = def
+  return def.id
 }
 
 /**
