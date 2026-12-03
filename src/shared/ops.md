@@ -89,6 +89,12 @@ edit, or a whole `apply` batch, is one undo step.
   first used. The id "none" is reserved. Set `brush` to "none" to clear it and its pressure. A path's `pressure` takes up to 256 numbers evenly
   spaced along the path and clamps them to 0 through 1. Saving in 0.2.0 keeps the brush fields within that release's
   cumulative 8 MiB budget for all unknown fields in the design.
+  A stroke can be an along paint, a color that changes along the path: `"stroke":{"type":"along","stops":[{"offset":0,"color":"#1b2a4a"},{"offset":1,"color":"#8fb3e0"}]}`.
+  It works only on the stroke of a path, line, rect or ellipse; elsewhere it is refused with `ALONG_ONLY_STROKES`.
+  Arrowheads take the color at their end and dashes follow it. The built-in brush `bristle-curve` ("Bristle (follows the
+  curve)") takes optional `bristle: { density 0.1-2 (0.5), length 0-1 (0.6), coverage 0-1 (0.6), edge 0-1 (0.3) }`, which
+  can be given inline (an inline definition needs an `id` and a `name`): `"brush":{"id":"my-bristle","name":"My bristle","kind":"bristle-curve","bristle":{"density":0.8},"pressure":true}`. `load: { ridges 0-1, grooves 0-1 }`
+  makes a taper, calligraphic, art, pattern or bristle-curve brush loaded; bristle and soft-edge refuse it.
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part
 - `set { layerIds: string[], props: { opacity?, blend?, visible?, locked? } }` -> `{ ids }`: set those properties on
@@ -132,7 +138,10 @@ edit, or a whole `apply` batch, is one undo step.
   paths to include them. Use the returned id if an imported definition needed a different id.
   Brushes you keep for every design live in the library: `gdocs brushes list|add|get|pack` (for example `gdocs brushes get oil`
   installs the Oil pack, and `echo '<brush JSON>' | gdocs brushes add -` saves your own). An art brush can have up to 8 `variants`
-  and one is picked per stroke.
+  and one is picked per stroke. A loaded brush: `echo '{"id":"my-loaded","name":"My loaded","kind":"bristle-curve","load":{"ridges":0.4,"grooves":0.3},"pressure":true}' | gdocs brushes add -`.
+  To paint live with Oil 2.0 (`gdocs brushes get oil`, needs gauzzaDocs 0.5.0), add one path per stroke with `brush` set to `oil-flat` or
+  `oil-filbert-loaded`. Loaded brushes give a painted look without stacking layers. `brush list` also shows each brush's
+  `load` and, for bristle-curve, its `bristle` settings.
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
   Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.

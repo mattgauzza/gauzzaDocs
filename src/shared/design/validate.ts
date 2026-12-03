@@ -1,4 +1,4 @@
-import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure } from './brushes'
+import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure, misplacedFields, withoutMisplaced } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
 import { MAX_SVG_BYTES, SVG_TOO_LARGE, cleanSvg } from './svgClean'
@@ -852,7 +852,9 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
 const KNOWN: Record<string, Set<string>> = {
   // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
   design: keys('format id artboards components styles kit thumbnailStale textAsOutlines brushes'),
-  brush: keys('id name kind taper nib art pressure'),
+  brush: keys('id name kind taper nib art pressure bristle load'),
+  brushBristle: keys('density length coverage edge'),
+  brushLoad: keys('ridges grooves'),
   brushTaper: keys('start end min'),
   brushNib: keys('angle roundness'),
   brushArt: keys('d width height'),
@@ -1210,7 +1212,7 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     return out as unknown as Paint
   }
   if (v.type === 'style') return typeof v.ref === 'string' && v.ref.length <= MAX_NAME ? ({ ...kept(v, 'stylePaint', r), type: 'style', ref: v.ref } as Paint) : undefined
-  if (v.type !== 'linear' && v.type !== 'radial') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
+  if (v.type !== 'linear' && v.type !== 'radial' && v.type !== 'along') return typeof v.type === 'string' && v.type ? newerPaint(v, r) : undefined
   const raw = Array.isArray(v.stops) ? v.stops : []
   const stops: Obj[] = []
   for (const s of raw) {
@@ -1230,7 +1232,9 @@ function paint(v: unknown, r: Reader): Paint | undefined {
     return { type: 'color', color: (stops[0]?.color as string | undefined) ?? '#000000' }
   }
   const out: Obj = { ...kept(v, 'gradient', r), type: v.type, stops }
-  if (out.angle !== undefined) {
+  // an along paint has no angle: a hand-written one is dropped rather than kept outside the unknown-field budget
+  if (v.type === 'along') delete out.angle
+  else if (out.angle !== undefined) {
     const a = r.number(out.angle, 'a gradient angle')
     if (a === undefined || !Number.isFinite(a)) delete out.angle
     else out.angle = clamp(a, -MAX_COORD, MAX_COORD)
@@ -1765,7 +1769,7 @@ function readBrushStroke(out: Obj, r: Reader): void {
   delete out.pressure
 }
 
-const BRUSH_KINDS: readonly string[] = ['taper', 'calligraphic', 'art', 'pattern', 'bristle', 'soft-edge']
+const BRUSH_KINDS: readonly string[] = ['taper', 'calligraphic', 'art', 'pattern', 'bristle', 'bristle-curve', 'soft-edge']
 
 /** A brush with a valid id and name whose kind is one this release doesn't know: kept as written, drawn as a plain stroke. */
 function newerBrush(raw: unknown): raw is Obj & { id: string } {
@@ -1784,7 +1788,9 @@ function readBrushes(design: Obj, r: Reader): void {
   const seen = new Set<string>()
   const brushes: Obj[] = []
   for (const raw of design.brushes.slice(0, MAX_BRUSHES)) {
-    const brush = checkBrush(raw)
+    // a field this brush's kind doesn't take is read as an unknown field, not a reason to drop the brush
+    const misplaced = misplacedFields(raw)
+    const brush = checkBrush(withoutMisplaced(raw))
     if (typeof brush === 'string' && newerBrush(raw)) {
       const id = raw.id as string
       if (seen.has(id)) {
@@ -1810,7 +1816,8 @@ function readBrushes(design: Obj, r: Reader): void {
     seen.add(brush.id)
     const out = kept(raw, 'brush', r)
     delete out.unknownKind // only reading sets it
-    for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt']] as const) {
+    for (const key of misplaced) if (!r.knownOnly && !r.keepUnknown(raw[key], key.length + 4)) delete out[key]
+    for (const [key, kind] of [['taper', 'brushTaper'], ['nib', 'brushNib'], ['art', 'brushArt'], ['bristle', 'brushBristle'], ['load', 'brushLoad']] as const) {
       if (brush[key]) out[key] = kept(raw[key], kind, r)
     }
     brushes.push(out)

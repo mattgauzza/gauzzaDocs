@@ -27,7 +27,7 @@ import { stepZoom } from '../shell/zoom'
 import { Canvas, type CanvasHandle, type CanvasOps, type Drawn, type PanelEdit, type Sel } from './Canvas'
 import { Layers } from './Layers'
 import { kitRefresh, refreshKitWhileEditing } from './kitRefresh'
-import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, scopeAfterDuplicate } from './layerRows'
+import { ARRANGE_KEYS, brushChoices, brushForDesign, brushLibraryRows, drawTarget, duplicateOps, groupTargets, layerDropOps, layerMenu, moveRowOps, pencilBrush, scopeAfterDuplicate } from './layerRows'
 import { Library } from './Library'
 import { importMessage, svgSize } from './svgFile'
 import { type AlignEdge, Props, type TextRange } from './Props'
@@ -319,7 +319,7 @@ export default function DesignEditor(props: EditorProps) {
   const chosenBrush = pencilSettings.brush
   const pencil = {
     ...pencilSettings,
-    brush: chosenBrush && brushRows.find(({ def }) => def.id === chosenBrush.id && (def === chosenBrush || sameBrush(def, chosenBrush)))?.def
+    brush: pencilBrush(chosenBrush, brushRows)
   }
   const brushRead = useRef(0)
   const pictureInput = useRef<HTMLInputElement>(null)

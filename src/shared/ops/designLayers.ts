@@ -1,4 +1,5 @@
-import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
+import { isAlongTarget } from '../design/along'
+import { BUILTIN_BRUSHES, MAX_BRUSHES, brushWithFreeId, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, pressureAlong, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
@@ -396,8 +397,12 @@ function styleRef(doc: DesignDoc, name: string, key: string, explicitKit = false
   )
 }
 
-/** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. */
-export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
+export const ALONG_ONLY_STROKES = 'Along-stroke color works on the strokes of paths, lines, rectangles and ellipses.'
+
+export { isAlongTarget }
+
+/** A paint from what an op says: #hex, style:<name>, none (or null), or a paint object. `allowAlong` lets an along paint through. */
+export function paintOf(doc: DesignDoc, key: string, v: unknown, allowAlong = false): Paint | null {
   const bad = () => new OpError(`${key} must be a color like #rrggbb, style:<name>, none or a paint ({ type: "color", color })`)
   if (v === null || v === 'none') return null
   if (typeof v === 'string') {
@@ -413,7 +418,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
       } catch {
         throw new OpError(`${key}: that JSON doesn't parse.`)
       }
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return paintOf(doc, key, parsed, allowAlong)
     }
     throw bad()
   }
@@ -425,7 +430,8 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
     return { type: 'color', color: c }
   }
   if (p.type === 'style') return styleRef(doc, typeof p.ref === 'string' ? p.ref : '', key)
-  if (p.type === 'linear' || p.type === 'radial') {
+  if (p.type === 'along' && !allowAlong) throw new OpError(ALONG_ONLY_STROKES)
+  if (p.type === 'linear' || p.type === 'radial' || p.type === 'along') {
     if (!Array.isArray(p.stops) || p.stops.length < 2) throw new OpError(`${key}: a gradient needs at least two stops`)
     if (p.stops.length > MAX_STOPS) throw new OpError(TOO_LONG.stops)
     const n = p.stops.length
@@ -435,6 +441,7 @@ export function paintOf(doc: DesignDoc, key: string, v: unknown): Paint | null {
       if (!color) throw new OpError(`${key}: stop ${i + 1} needs a color like #rrggbb`)
       return { offset: number(`${key} stop ${i + 1} offset`, o.offset ?? i / (n - 1), 0, 1), color }
     })
+    if (p.type === 'along') return { type: 'along', stops }
     const out: Paint = { type: p.type, stops }
     if (p.angle !== undefined) out.angle = within(`${key} angle`, p.angle, MAX_COORD)
     return out
@@ -597,7 +604,7 @@ export function overrideOf(doc: DesignDoc, props: Record<string, unknown>, o: Ov
       out.d = v.trim()
     } else if (k === 'text') out.text = text('text', v)
     else if (k === 'fill' || k === 'stroke') {
-      const p = paintOf(doc, k, v)
+      const p = paintOf(doc, k, v, k === 'stroke' && !!part && isAlongTarget(part, 'stroke'))
       if (p) out[k] = p
       else delete out[k]
     } else if (k === 'visible') out.visible = bool('visible', v)
@@ -684,12 +691,18 @@ export function styleKeysFor(type: string): string[] {
   return STYLE_KEYS.filter(k => takes.has(k) && (PAINTED.has(type) || !PAINT_STYLE.has(k)))
 }
 
+/** Whether a pasted value is an along-stroke paint. */
+export function isAlongPaint(v: unknown): boolean {
+  return !!v && typeof v === 'object' && (v as { type?: unknown }).type === 'along'
+}
+
 /**
  * Whether a layer takes a pasted style's `value` for `key` (R21): an arrow is for lines and open paths, so a closed
  * path takes only none (which clears one it has), and a connector has no start. Every other key goes to any layer that
  * has it. Pasting decides this per layer, so the value rules live here and nowhere else.
  */
 export function styleTakes(l: Layer, key: string, value: unknown): boolean {
+  if ((key === 'fill' || key === 'stroke') && isAlongPaint(value) && !isAlongTarget(l, key)) return false
   // an open path has no inside or outside for a border to sit on
   if (key === 'strokeAlign') return !(l.type === 'path' && !closedPath(l.d) && value !== 'center')
   if (key !== 'arrow') return true
@@ -846,7 +859,7 @@ export function writeProps(doc: DesignDoc, board: Artboard, l: Layer, props: Rec
         break
       case 'fill':
       case 'stroke':
-        L[key] = paintOf(doc, key, v)
+        L[key] = paintOf(doc, key, v, isAlongTarget(l, key))
         // a run's own color draws over the layer's fill, so a new fill on text takes their place
         if (key === 'fill') runs(r => delete r.color)
         break
@@ -1067,8 +1080,42 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
     delete path.pressure
     return
   }
-  if (brush !== undefined) path.brush = brushIdFor(design, brush, services)
+  if (brush !== undefined) path.brush = editedInPlace(design, path, brush) ?? brushIdFor(design, brush, services, !!path.brush && !!brush && typeof brush === 'object' && (brush as { id?: unknown }).id === path.brush)
   if (samples) path.pressure = samples
+}
+
+/** Whether a layer other than `except` (on any artboard, or in a component) draws with the brush `id`. */
+export function brushSharedWith(design: Design, id: string, except: Layer): boolean {
+  let shared = false
+  const look = (l: Layer) => {
+    if (l !== except && l.type === 'path' && l.brush === id) shared = true
+  }
+  for (const board of design.artboards) walk(board.layers, look)
+  for (const comp of design.components ?? []) walk([comp.root], look)
+  return shared
+}
+
+/**
+ * An edited copy of the brush a layer already draws with (same id, only its bristle or load settings different), when no other layer uses
+ * that brush and it isn't a built-in's id: the design's brush is changed where it is and its id returned, so tuning a
+ * brush's settings again and again doesn't fill the design with copies. Otherwise undefined, and brushIdFor makes the
+ * copy (once: the layer then has a brush of its own).
+ */
+/** A brush without the settings the editor's sliders change. */
+const withoutSettings = (b: BrushDef): BrushDef => ({ ...b, bristle: undefined, load: undefined })
+
+function editedInPlace(design: Design, path: Extract<Layer, { type: 'path' }>, value: unknown): string | undefined {
+  if (typeof value === 'string' || !value || typeof value !== 'object' || !path.brush) return undefined
+  if ((value as { id?: unknown }).id !== path.brush || BUILTIN_BRUSHES.some(b => b.id === path.brush)) return undefined
+  const index = (design.brushes ?? []).findIndex(b => b.id === path.brush)
+  if (index < 0 || brushSharedWith(design, path.brush, path)) return undefined
+  const def = checkBrush(value)
+  if (typeof def === 'string') throw new OpError(def)
+  const list = design.brushes!
+  // only the settings the sliders change (bristle, load): any other difference is a different brush, which gets its own id
+  if (!sameBrush(withoutSettings(list[index]), withoutSettings(def))) return undefined
+  if (!sameBrush(list[index], def)) list[index] = def
+  return def.id
 }
 
 /**
@@ -1076,7 +1123,7 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
  * in the built-in brushes, then the design's own, then the library (services.libraryBrush); the library's copy is a
  * plain object made here, never anything a draft holds.
  */
-export function brushIdFor(design: Design, value: unknown, services: OpServices = {}): string {
+export function brushIdFor(design: Design, value: unknown, services: OpServices = {}, editedCopy = false): string {
   const saved = design.brushes ?? []
   const ids = new Set([...saved, ...BUILTIN_BRUSHES].map(brush => brush.id))
   let def: BrushDef | string
@@ -1088,11 +1135,18 @@ export function brushIdFor(design: Design, value: unknown, services: OpServices 
     def = checkBrush(found)
   } else def = checkBrush(value)
   if (typeof def === 'string') throw new OpError(def)
-  const existing = saved.find(brush => brush.id === def.id)
-  if (existing && sameBrush(existing, def)) return def.id
-  const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === def.id)
+  const checked: BrushDef = def
+  const existing = saved.find(brush => brush.id === checked.id)
+  if (existing && sameBrush(existing, checked)) return checked.id
+  const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === checked.id)
   if (saved.length >= MAX_BRUSHES) throw new OpError(TOO_LONG.brushes)
-  if (existing || (builtIn && !sameBrush(builtIn, def))) def.id = newId(ids)
+  if (existing || (builtIn && !sameBrush(builtIn, def))) {
+    // an edited copy of a brush also gets a name of its own, so the picker doesn't list two of the same
+    const was = existing ?? builtIn
+    const settingsOnly = editedCopy && !!was && sameBrush(withoutSettings(was), withoutSettings(checked))
+    const named = settingsOnly ? brushWithFreeId(checked, id => saved.find(b => b.id === id) ?? BUILTIN_BRUSHES.find(b => b.id === id), true).name : checked.name
+    def = { ...checked, name: named, id: newId(ids) }
+  } else def = checked
   const list = design.brushes ??= []
   list.push(def)
   return def.id

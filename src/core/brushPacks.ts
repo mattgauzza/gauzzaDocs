@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { MAX_BRUSH_FILE, brushProblem, isBrushId, parseBrushFile } from '../shared/design/brushes'
+import { MAX_BRUSH_FILE, brushNeedsApp, brushProblem, isBrushId, parseBrushFile } from '../shared/design/brushes'
 import type { BrushDef } from '../shared/design/types'
 import { APP_VERSION } from './appVersion'
 import { brushPreviewSvg } from './brushPreview'
@@ -38,7 +38,7 @@ export type BrushPackEntry = PackJson & {
 
 export const MAX_PREVIEW_FILE = 512 * 1024
 
-const compatible = (minApp?: string) => !minApp || compareVersions(minApp, APP_VERSION) <= 0
+export const compatible = (minApp?: string, app: string = APP_VERSION) => !minApp || compareVersions(minApp, app) <= 0
 const needsNewer = (name: string) => `${name} needs a newer gauzzaDocs.`
 const unreadable = (name: string) => `${name} has a brush file this app can't read.`
 const isText = (v: unknown): v is string => typeof v === 'string' && v !== ''
@@ -213,6 +213,12 @@ export async function checkPackFolder(dir: string, opts: { preview?: 'exact' | '
       seen.add(b.id)
     }
   }
+  if (pack.minApp === undefined || (text(pack.minApp) && VERSION.test(pack.minApp))) {
+    for (const b of brushes) {
+      const need = brushNeedsApp(b)
+      if (need && (pack.minApp === undefined || compareVersions(pack.minApp, need) < 0)) errors.push(`${b.name} needs minApp ${need} or later.`)
+    }
+  }
   const preview = packFile(folder, pack.preview, 'preview', '.svg', MAX_PREVIEW_FILE, errors)
   // The preview is drawn by this app from the brushes, so a pack to publish must hold exactly that picture (nothing
   // else can carry a script or an outside link). A folder install never shows the preview, so it skips this.
@@ -245,6 +251,9 @@ export async function writeBrushPack(dir: string, meta: PackMeta, brushes: Brush
   if (meta.id !== path.basename(folder)) throw new Error(`The pack id "${meta.id}" must be the name of the folder ("${path.basename(folder)}").`)
   if (!VERSION.test(meta.version)) throw new Error(`The version "${meta.version}" must look like 1.2.3.`)
   if (meta.minApp !== undefined && !VERSION.test(meta.minApp)) throw new Error(`minApp "${meta.minApp}" must look like 1.2.3.`)
+  // The pack names the newest app any of its brushes needs, unless the caller already asked for a later one.
+  const needed = brushes.map(brushNeedsApp).filter((v): v is string => !!v).reduce<string | undefined>((a, v) => (!a || compareVersions(a, v) < 0 ? v : a), undefined)
+  const minApp = needed && (!meta.minApp || compareVersions(meta.minApp, needed) < 0) ? needed : meta.minApp
   const preview = brushPreviewSvg(brushes)
   if (Buffer.byteLength(preview) > MAX_PREVIEW_FILE) throw new Error('The preview picture for these brushes would be over 512 KB. Use fewer or simpler brushes.')
   if (fs.existsSync(path.join(folder, 'pack.json'))) {
@@ -257,7 +266,7 @@ export async function writeBrushPack(dir: string, meta: PackMeta, brushes: Brush
   }
   const pack: PackJson = {
     id: meta.id, name: meta.name, version: meta.version, description: meta.description, author: meta.author, tags: meta.tags, icon: '🖌',
-    ...(meta.minApp ? { minApp: meta.minApp } : {}), brushes: files[1], preview: files[2]
+    ...(minApp ? { minApp } : {}), brushes: files[1], preview: files[2]
   }
   fs.mkdirSync(folder, { recursive: true })
   fs.writeFileSync(path.join(folder, files[0]), JSON.stringify(pack, null, 2) + '\n')

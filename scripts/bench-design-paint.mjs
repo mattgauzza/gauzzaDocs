@@ -14,7 +14,7 @@ const batchSize = Number(process.argv[3] ?? 20)
 assert(Number.isSafeInteger(count) && count > 0 && count <= 10000)
 assert(Number.isSafeInteger(batchSize) && batchSize > 0 && batchSize <= 250)
 const brush = process.argv[4] ?? 'plain'
-assert(['plain', 'bristle', 'soft-edge', 'art'].includes(brush))
+assert(['plain', 'bristle', 'bristle-curve', 'soft-edge', 'art', 'loaded'].includes(brush))
 // The target: the last batch acknowledged no slower than 1.5 times the first, and under 150 ms; a drag at 55 fps or more.
 const TARGET_RATIO = 1.5
 const TARGET_LAST_MS = 150
@@ -225,8 +225,9 @@ run: {
     return ack.result
   }
   let brushId = brush
-  if (brush === 'art') {
-    const def = { id: 'bench-filbert', name: 'Bench filbert', kind: 'art', art: filbert() }
+  if (brush === 'art' || brush === 'loaded') {
+    // loaded: the same art brush with ridges and grooves
+    const def = { id: 'bench-filbert', name: 'Bench filbert', kind: 'art', art: filbert(), ...(brush === 'loaded' ? { load: { ridges: 0.4, grooves: 0.3 } } : {}) }
     brushId = (await send({ op: 'brush', action: 'add', def }))?.id ?? def.id
   }
   await send({ op: 'add', type: 'group', props: { name: 'Strokes' } })

@@ -261,3 +261,38 @@ test('the pack check names each problem', async () => {
   const big = writePack('s', { 'pack.json': goodPack('s'), 's.gbrush': ' '.repeat(1024 * 1024 + 1), 'preview.svg': good })
   assert.match((await checkPackFolder(big)).errors.join('\n'), /1 MB/)
 })
+
+test('a pack using bristle-curve or load needs minApp 0.5.0', async () => {
+  const { checkPackFolder } = await import('../src/core/brushPacks')
+  const { brushNeedsApp } = await import('../src/shared/design/brushes')
+  const { brushPreviewSvg } = await import('../src/core/brushPreview')
+  const flat: BrushDef = { id: 'flat-1', name: 'Flat', kind: 'bristle-curve', bristle: { density: 0.7 } }
+  const loaded: BrushDef = { ...chalk, id: 'loaded-1', name: 'Loaded chalk', load: { ridges: 0.4, grooves: 0.3 } }
+  assert.equal(brushNeedsApp(flat), '0.5.0')
+  assert.equal(brushNeedsApp(loaded), '0.5.0')
+  assert.equal(brushNeedsApp(chalk), undefined)
+
+  // a hand-made pack that leaves minApp out, or names an older one, is refused with the brush named
+  const folder = (minApp?: string) => writePack('p', {
+    'pack.json': { ...goodPack('p'), ...(minApp ? { minApp } : {}) }, 'p.gbrush': { format: 1, brushes: [chalk, flat, loaded] }, 'preview.svg': brushPreviewSvg([chalk, flat, loaded])
+  })
+  assert.deepEqual((await checkPackFolder(folder())).errors, ['Flat needs minApp 0.5.0 or later.', 'Loaded chalk needs minApp 0.5.0 or later.'])
+  assert.deepEqual((await checkPackFolder(folder('0.4.0'))).errors, ['Flat needs minApp 0.5.0 or later.', 'Loaded chalk needs minApp 0.5.0 or later.'])
+  assert.deepEqual((await checkPackFolder(folder('0.5.0'))).errors, [])
+  assert.deepEqual((await checkPackFolder(folder('0.6.0'))).errors, [])
+
+  // brushes pack fills minApp, and keeps a higher one
+  ok(['brushes', 'add', '-'], JSON.stringify({ format: 1, brushes: [chalk, flat] }))
+  const made = (min?: string) => {
+    const dir = folderOf('studio')
+    ok(['brushes', 'pack', dir, ...meta('studio'), '--brushes', 'chalk-1,flat-1', ...(min ? ['--min-app', min] : [])])
+    return JSON.parse(fs.readFileSync(path.join(dir, 'pack.json'), 'utf8')).minApp
+  }
+  assert.equal(made(), '0.5.0')
+  assert.equal(made('0.9.0'), '0.9.0')
+  assert.equal(made('0.1.0'), '0.5.0')
+  // a pack of plain brushes still names no app
+  const plain = folderOf('plain')
+  ok(['brushes', 'pack', plain, ...meta('plain'), '--brushes', 'chalk-1'])
+  assert.equal('minApp' in JSON.parse(fs.readFileSync(path.join(plain, 'pack.json'), 'utf8')), false)
+})

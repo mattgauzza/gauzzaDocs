@@ -1,5 +1,6 @@
 import { parsePath, pathToString, transformPath, translate, validDrawingPath, withoutArcs, type Seg } from './path'
 import { num } from './text'
+import { BRISTLE_RANGES } from './bristleMarks'
 import type { BrushDef, Layer, Paint } from './types'
 
 export const NO_BRUSH = 'none'
@@ -25,8 +26,52 @@ export const BUILTIN_BRUSHES: BrushDef[] = [
     d: 'M0 3L54 0L60 2L12 6ZM4 10L60 7L53 12L0 13ZM0 18L48 14L60 17L22 20Z', width: 60, height: 20
   } },
   { id: 'bristle', name: 'Bristle', kind: 'bristle', pressure: true },
+  { id: 'bristle-curve', name: 'Bristle (follows the curve)', kind: 'bristle-curve', pressure: true },
   { id: 'soft-edge', name: 'Soft edge', kind: 'soft-edge', pressure: true }
 ]
+
+/**
+ * Fields only some kinds take, with what checkBrush says when another kind has one. Ops and brush imports refuse a
+ * misplaced one; a file's reader keeps it as an unknown field instead (a newer release may write it on that kind), and
+ * drawing ignores it. A later field of this sort is listed here too.
+ */
+export const KIND_FIELDS: Record<'bristle' | 'load', { kinds: readonly BrushDef['kind'][]; refusal: string }> = {
+  bristle: { kinds: ['bristle-curve'], refusal: 'Bristle settings work only on a bristle-curve brush.' },
+  load: {
+    kinds: ['taper', 'calligraphic', 'art', 'pattern', 'bristle-curve'],
+    refusal: "A loaded brush can't be bristle or soft-edge. Use bristle-curve."
+  }
+}
+
+/** The first release that can draw bristle-curve brushes and loaded brushes. */
+export const BRUSH_ENGINE_VERSION = '0.5.0'
+
+/** The oldest app that can draw this brush as made, or undefined when any app that reads it can. */
+export function brushNeedsApp(def: BrushDef): string | undefined {
+  return def.kind === 'bristle-curve' || def.load !== undefined ? BRUSH_ENGINE_VERSION : undefined
+}
+
+/** A brush's load when its kind takes one (a file can keep one on another kind, which draws without it). */
+export function brushLoad(def: BrushDef | undefined): BrushDef['load'] {
+  return def?.load && KIND_FIELDS.load.kinds.includes(def.kind) ? def.load : undefined
+}
+
+/** The fields of a brush that its kind doesn't take (KIND_FIELDS). */
+export function misplacedFields(v: unknown): string[] {
+  if (!object(v)) return []
+  return Object.entries(KIND_FIELDS)
+    .filter(([key, { kinds }]) => v[key] !== undefined && !(kinds as readonly unknown[]).includes(v.kind))
+    .map(([key]) => key)
+}
+
+/** A copy of a brush without the fields its kind doesn't take, or the brush itself when it has none. */
+export function withoutMisplaced<T>(v: T): T {
+  const misplaced = misplacedFields(v)
+  if (!misplaced.length) return v
+  const copy = { ...(v as Record<string, unknown>) }
+  for (const key of misplaced) delete copy[key]
+  return copy as T
+}
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -47,12 +92,15 @@ export function brushLabel(value: unknown, index: number): string {
 /** Checks a definition shared by the reader and ops, returning a copy of its recognized fields. */
 export function checkBrush(v: unknown): BrushDef | string {
   if (!object(v)) return 'A brush must be an object.'
-  const { id, name, kind, taper, nib, art, pressure } = v
+  const { id, name, kind, taper, nib, art, pressure, bristle, load } = v
   if (id === NO_BRUSH) return 'The brush id "none" is reserved for clearing a brush.'
   if (!isBrushId(id)) return 'A brush needs an id of up to 64 letters, digits, underscores or hyphens.'
   if (typeof name !== 'string' || !name.trim() || name.length > 1000) return 'A brush needs a name of up to 1,000 characters.'
-  if (kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern' && kind !== 'bristle' && kind !== 'soft-edge') {
-    return 'A brush kind must be taper, calligraphic, art, pattern, bristle or soft-edge.'
+  if (
+    kind !== 'taper' && kind !== 'calligraphic' && kind !== 'art' && kind !== 'pattern' && kind !== 'bristle' &&
+    kind !== 'bristle-curve' && kind !== 'soft-edge'
+  ) {
+    return 'A brush kind must be taper, calligraphic, art, pattern, bristle, bristle-curve or soft-edge.'
   }
   const brush: BrushDef = { id, name, kind }
   if (kind === 'taper' || taper !== undefined) {
@@ -94,6 +142,26 @@ export function checkBrush(v: unknown): BrushDef | string {
     }
     brush.art ??= base
   }
+  if (bristle !== undefined) {
+    if (!KIND_FIELDS.bristle.kinds.includes(kind)) return KIND_FIELDS.bristle.refusal
+    if (!object(bristle)) return 'Bristle settings must be an object of density, length, coverage and edge.'
+    const settings: NonNullable<BrushDef['bristle']> = {}
+    for (const [key, [min, max]] of Object.entries(BRISTLE_RANGES) as [keyof typeof BRISTLE_RANGES, [number, number]][]) {
+      const value = bristle[key]
+      if (value === undefined) continue
+      if (!inRange(value, min, max)) return `Bristle ${key} must be a number from ${min} to ${max}.`
+      settings[key] = value
+    }
+    brush.bristle = settings
+  }
+  if (load !== undefined) {
+    if (!KIND_FIELDS.load.kinds.includes(kind)) return KIND_FIELDS.load.refusal
+    if (!object(load)) return 'A brush load must be an object of ridges and grooves.'
+    for (const key of ['ridges', 'grooves'] as const) {
+      if (!inRange(load[key], 0, 1)) return `Load ${key} must be a number from 0 to 1.`
+    }
+    brush.load = { ridges: load.ridges as number, grooves: load.grooves as number }
+  }
   if (pressure !== undefined) {
     if (typeof pressure !== 'boolean') return 'A brush pressure setting must be true or false.'
     brush.pressure = pressure
@@ -102,7 +170,7 @@ export function checkBrush(v: unknown): BrushDef | string {
 }
 
 export function sameBrush(a: BrushDef, b: BrushDef): boolean {
-  return JSON.stringify(checkBrush(a)) === JSON.stringify(checkBrush(b))
+  return JSON.stringify(checkBrush(withoutMisplaced(a))) === JSON.stringify(checkBrush(withoutMisplaced(b)))
 }
 
 /** The wording for a brush note when the caller refuses the whole input: a skipped brush "has a problem". */

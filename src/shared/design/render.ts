@@ -1,6 +1,9 @@
+import { alongBrushReach, alongCenterline, alongColor, alongLength, alongPieces, alongSlab, isAlongTarget } from './along'
 import { layerAt, swapWord, unitState, type Motion } from './animate'
 import { pathBrushOutline } from './brush'
-import { brushTexture, brushTextureFilter, textureExtent, type BrushTexture } from './brushTexture'
+import { bristleMarks, type BristleInk } from './bristleMarks'
+import { brushLoad, withoutMisplaced } from './brushes'
+import { brushTexture, brushTextureFilter, textureExtent, textureMargin, type BrushTexture } from './brushTexture'
 import { effectReach, hasEffects, shadowsOf } from './effects'
 import type { FontSource } from './fonts'
 import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, grow, intersectBoxes, layerIndex, midpoint, transformedBounds, union } from './geometry'
@@ -18,7 +21,7 @@ import {
   type GlyphCosts, OutlinesTooLong, cleanText, layoutText, num as n, decorations, onPathOf, outlineEstimate, pathInk, runSize, shownText,
   textPaths, textRuns, textUnits, type TextUnit
 } from './text'
-import type { Artboard, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
+import type { Artboard, BrushDef, Component, Design, FontRef, Layer, Override, Paint, TextEffect, TextLayer, TextRun } from './types'
 
 export { connectorPath } from './geometry'
 export type { BoardParts, LayerPart } from './reuse'
@@ -96,7 +99,11 @@ export interface RenderOptions {
  * inlined (export mode) and how many elements their fragments come to, and how many times its own markers and clip
  * paths are painted (counted as cleanSvg counts them: once for each use, each holding one element).
  */
-export interface DrawCounts { svg: number; fragmentElements: number; paints: number }
+export interface DrawCounts {
+  svg: number; fragmentElements: number; paints: number
+  /** elements its own <use> elements draw again (an along stroke's pieces), when there are any */
+  uses?: number
+}
 
 /**
  * Most characters one drawing may write, over every part (shapes, text, images, names, instances and svg layers) in
@@ -141,8 +148,19 @@ interface BrushInk {
   outline?: string
   uniformWidth?: number
   texture?: BrushTexture
+  /** a bristle-curve stroke's core and marks */
+  bristle?: BristleInk
+  /** a loaded brush's ridges and grooves, over the ink above (loadedEls) */
+  load?: LoadInk
   bounds?: Box | null
 }
+/**
+ * A loaded brush's marks over its body: ridges and grooves as compound paths of open polylines (each left out at an
+ * amount of 0), stroked `markWidth` wide, drawn at 0.6 times their amounts.
+ */
+interface LoadInk { ridges?: string; grooves?: string; markWidth: number; ridgeOpacity: number; grooveOpacity: number }
+/** How strongly a loaded brush's ridges and grooves show at an amount of 1. */
+const LOAD_OPACITY = 0.6
 interface Ctx {
   design: Design; board: Artboard; opts: RenderOptions; defs: string[]; ids: Map<string, number>
   /** gradients written so far, by the shortKey of their signature (checked against the signature itself) */
@@ -158,6 +176,8 @@ interface Ctx {
    */
   fragmentElements: number
   paintings: number
+  /** elements the drawing's own <use> elements draw again (along strokes' pieces): DrawCounts.uses */
+  useElements: number
   /** characters written so far, and whether MAX_RENDER_OUTPUT has been reached (after which nothing more is drawn) */
   used: number
   full: boolean
@@ -505,7 +525,7 @@ function color(c: unknown): { hex: string; alpha: number } {
   return { hex: '#' + h.slice(0, 6), alpha: h.length === 8 ? parseInt(h.slice(6), 16) / 255 : 1 }
 }
 
-/** A paint as one color: a style through design.styles.colors (unknown is black), a gradient by its first stop. */
+/** A paint as one color: a style through design.styles.colors (unknown is black), a gradient or along-stroke paint by its first stop. */
 function solid(ctx: Ctx, p: Paint): { hex: string; alpha: number } {
   if (p.type === 'color') return color(p.color)
   if (p.type === 'style') return color((Array.isArray(ctx.design.styles?.colors) ? ctx.design.styles.colors : []).find(c => c?.name === p.ref)?.color)
@@ -520,7 +540,7 @@ function paintAttr(ctx: Ctx, p: Paint | null | undefined, attr: 'fill' | 'stroke
   return ` ${attr}="${c.hex}"` + (c.alpha < 1 ? ` ${attr}-opacity="${n(c.alpha, 3)}"` : '')
 }
 
-function gradient(ctx: Ctx, p: Extract<Paint, { stops: unknown }>, key: string, b: Box): string {
+function gradient(ctx: Ctx, p: Extract<Paint, { type: 'linear' | 'radial' }>, key: string, b: Box): string {
   // the stops as written: at most 256, each a color at an offset (anything else in the paint can't change the output)
   const stops = (Array.isArray(p.stops) ? p.stops.slice(0, MAX_STOPS) : [])
     .map(s => {
@@ -560,14 +580,17 @@ function gradient(ctx: Ctx, p: Extract<Paint, { stops: unknown }>, key: string, 
   return id
 }
 
+/** What an along stroke's ink is painted: the color each of its pieces gives it. */
+const CURRENT = 'currentColor'
+
 /**
- * A stroke's attributes: its paint, width (times `times`: an aligned border draws at twice its width), dash, and caps
+ * A stroke's attributes: its paint (or currentColor), width (times `times`: an aligned border draws at twice its width), dash, and caps
  * and joins when they're set and not SVG's defaults (R20). Empty when nothing strokes.
  */
-function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | null | undefined, width = 1, times = 1): string {
+function strokeAttr(ctx: Ctx, l: Layer, key: string, b: Box, p: Paint | typeof CURRENT | null | undefined, width = 1, times = 1): string {
   const w = fin(l.strokeWidth, width)
   if (!p || w <= 0) return ''
-  let s = paintAttr(ctx, p, 'stroke', key, b) + ` stroke-width="${n(w * times)}"`
+  let s = (p === CURRENT ? ` stroke="${CURRENT}"` : paintAttr(ctx, p, 'stroke', key, b)) + ` stroke-width="${n(w * times)}"`
   if (Array.isArray(l.dash) && l.dash.length) s += ` stroke-dasharray="${l.dash.map(d => n(Math.max(0, fin(d, 0)))).join(' ')}"`
   if (l.cap === 'round' || l.cap === 'square') s += ` stroke-linecap="${l.cap}"`
   if (l.join === 'round' || l.join === 'bevel') s += ` stroke-linejoin="${l.join}"`
@@ -692,16 +715,60 @@ function brushInk(ctx: Ctx, l: Layer, prefix: string, drawn?: string): BrushInk 
     // costs one centerline per stroke instead of thousands of generated vertices.
     const width = fin(l.strokeWidth, 1) * (pressure?.[0] ?? 1)
     ink = l.stroke && width > 0 ? { texture, uniformWidth: width } : { outline: '' }
+  } else if (def?.kind === 'bristle-curve') {
+    const width = fin(l.strokeWidth, 1)
+    const load = loadOf(def)
+    const marks = l.stroke && width > 0 ? bristleMarks(l.d, def, width, pressure, key, load ? { tones: true } : undefined) : { marks: [], markWidth: 0 }
+    // too many marks to draw: a plain round stroke
+    if (!marks) ink = { uniformWidth: width }
+    else if (!marks.core && !marks.marks.length) ink = { outline: '' }
+    else if (load) {
+      // the body is the whole brush, every mark in the stroke's color; its ridges and grooves go over it
+      const all = marks.marks.map(m => m.d).join('')
+      const body: BristleInk = { ...marks, marks: all ? [{ d: all, tone: 'body' }] : [] }
+      ink = { bristle: body, load: loadInk(marks, load) }
+    } else ink = { bristle: marks }
   } else if (def) {
     const outline = pathBrushOutline(ctx.design, l, undefined, key)
-    if (outline !== undefined) ink = { outline, texture }
+    if (outline !== undefined) {
+      ink = { outline, texture }
+      const load = loadOf(def)
+      if (outline && load) {
+        // marks the outline clips (its own bristle settings only when it's a bristle-curve); past their budget, none
+        const marks = bristleMarks(l.d, withoutMisplaced(def), fin(l.strokeWidth, 1), pressure, key, { core: false, tones: true })
+        if (marks?.marks.length) ink.load = loadInk(marks, load)
+      }
+    }
   }
   ctx.lastBrush = { layer: l, key, ink }
   return ink
 }
 
+/** A brush's load when it draws one: its kind takes it, and it has ridges or grooves to show. */
+function loadOf(def: BrushDef): { ridges: number; grooves: number } | undefined {
+  const load = brushLoad(def)
+  return load && (load.ridges > 0 || load.grooves > 0) ? load : undefined
+}
+
+function loadInk(marks: BristleInk, load: { ridges: number; grooves: number }): LoadInk {
+  const of = (tone: 'ridge' | 'groove', amount: number) => (amount > 0 ? marks.marks.find(m => m.tone === tone)?.d : undefined)
+  return {
+    ridges: of('ridge', load.ridges), grooves: of('groove', load.grooves), markWidth: marks.markWidth,
+    ridgeOpacity: load.ridges * LOAD_OPACITY, grooveOpacity: load.grooves * LOAD_OPACITY
+  }
+}
+
 function brushBounds(brush: BrushInk, l: Extract<Layer, { type: 'path' }>): Box | null {
   if (brush.bounds !== undefined) return brush.bounds
+  if (brush.bristle) {
+    const { core, marks, markWidth } = brush.bristle
+    let b: Box | null = core ? pathBounds(parsePath(core)) : null
+    for (const m of marks) {
+      const mb = pathBounds(parsePath(m.d))
+      if (mb) b = b ? union(b, grow(mb, markWidth / 2)) : grow(mb, markWidth / 2)
+    }
+    return brush.bounds = b
+  }
   const b = pathBounds(parsePath(brush.outline ?? l.d))
   return brush.bounds = b && brush.uniformWidth ? grow(b, brush.uniformWidth / 2) : b
 }
@@ -1323,9 +1390,33 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     return ''
   }
   const brush = paint ? brushInk(ctx, l, '', key) : undefined
+  if (paint && l.stroke?.type === 'along' && isAlongTarget(l, 'stroke')) {
+    const along = alongEl(ctx, l, key, el, b, pb, brush)
+    if (along !== null) return along
+  }
   if (brush && l.type === 'path') {
     const fill = l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
     if (brush.outline === '') return fill
+    if (brush.load) {
+      const s = l.stroke
+      if (s && s.type !== 'linear' && s.type !== 'radial') {
+        // one group in the stroke's color: everything in it is painted currentColor, white or black
+        const c = solid(ctx, s)
+        const ink = loadedEls(ctx, key, brush, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
+        return fill + `<g color="${c.hex}"${c.alpha < 1 ? ` opacity="${n(c.alpha, 3)}"` : ''}>${ink}</g>`
+      }
+      return fill + `<g>${loadedEls(ctx, key, brush, el, paintAttr(ctx, s, 'fill', key, pb), paintAttr(ctx, s, 'stroke', key, pb))}</g>`
+    }
+    if (brush.bristle) {
+      const s = l.stroke
+      if (s && s.type !== 'linear' && s.type !== 'radial') {
+        // a see-through color is applied once to the whole ink, so marks over the core don't darken it
+        const c = solid(ctx, s)
+        const marks = bristleEls(brush.bristle, el, ` fill="${c.hex}"`, ` stroke="${c.hex}"`)
+        return fill + (c.alpha < 1 ? `<g opacity="${n(c.alpha, 3)}">${marks}</g>` : marks)
+      }
+      return fill + bristleEls(brush.bristle, el, paintAttr(ctx, s, 'fill', key, pb), paintAttr(ctx, s, 'stroke', key, pb))
+    }
     let attrs = brush.uniformWidth !== undefined
       ? ` fill="none"${paintAttr(ctx, l.stroke, 'stroke', key, pb)} stroke-width="${n(brush.uniformWidth)}" stroke-linecap="round" stroke-linejoin="round"`
       : `${paintAttr(ctx, l.stroke, 'fill', key, pb)} fill-rule="nonzero"`
@@ -1382,6 +1473,187 @@ function shapeEl(ctx: Ctx, l: Layer, key: string, paint: boolean, tf = ''): stri
     }
   }
   return ''
+}
+
+/**
+ * A loaded brush's ink: its body (its outline, or a bristle-curve's core and marks) painted with `fill` and `stroke`; its
+ * ridges stroked with `stroke` and again in white; its grooves in black. The white and black are at the load's
+ * opacities. When the body is an outline, it's lb-<key>-<n>, and the ridges and grooves are drawn in one group clipped
+ * to it (lc-<key>-<n> in defs, which uses the outline rather than writing it again).
+ */
+function loadedEls(
+  ctx: Ctx, key: string, brush: BrushInk, el: (attrs: string, pathData?: string) => string, fill: string, stroke: string
+): string {
+  const load = brush.load!
+  const attrs = (paint: string) => ` fill="none"${paint} stroke-width="${n(load.markWidth, 3)}" stroke-linecap="round" stroke-linejoin="round"`
+  let marks = ''
+  if (load.ridges) {
+    marks += el(attrs(stroke), load.ridges)
+    marks += el(attrs(` stroke="#ffffff" stroke-opacity="${n(load.ridgeOpacity, 3)}"`), load.ridges)
+  }
+  if (load.grooves) marks += el(attrs(` stroke="#000000" stroke-opacity="${n(load.grooveOpacity, 3)}"`), load.grooves)
+  // a bristle-curve's marks stay inside its width on their own
+  if (brush.bristle) return bristleEls(brush.bristle, el, fill, stroke) + marks
+  const body = nextId(ctx, 'lb', key)
+  const clip = nextId(ctx, 'lc', key)
+  // (the clip's content is in the group's space, as the outline's own element is: it carries the outline's transform)
+  addDef(ctx, `<clipPath id="${clip}"><use xlink:href="#${body}"/></clipPath>`)
+  ctx.paintings++ // painted once, for the one group that uses it
+  return el(` id="${body}"${fill} fill-rule="nonzero"`, brush.outline) + `<g clip-path="url(#${clip})">${marks}</g>`
+}
+
+/** The clip paths in a loaded brush's ink: one when its marks are clipped to its outline (it has one). */
+const loadClips = (brush: BrushInk): number => (brush.bristle ? 0 : 1)
+
+/**
+ * A bristle-curve stroke's ink: its core filled with `fill`, then one compound path of marks per tone, stroked with
+ * `stroke` at the marks' width with round caps and joins.
+ */
+function bristleEls(ink: BristleInk, el: (attrs: string, pathData?: string) => string, fill: string, stroke: string): string {
+  let out = ink.core ? el(`${fill} fill-rule="nonzero"`, ink.core) : ''
+  for (const m of ink.marks) {
+    out += el(` fill="none"${stroke} stroke-width="${n(ink.markWidth, 3)}" stroke-linecap="round" stroke-linejoin="round"`, m.d)
+  }
+  return out
+}
+
+/**
+ * A shape whose stroke changes color along its length (an along paint): its fill on its own, then the stroke's ink (a
+ * plain stroke, an aligned border or a brush outline) once in defs as ai-<key>-<n>, painted currentColor, placed once
+ * per piece (alongPieces) in that piece's color, clipped to its slab (alongSlab, ac-<key>-<n>). Arrowheads are drawn by
+ * unpainted copies of the line: one carrying only marker-start, in the color at the start, and one carrying only
+ * marker-end, in the color at the end. Null when the stroke draws nothing, so the shape is drawn as any other.
+ */
+function alongEl(
+  ctx: Ctx, l: Layer, key: string, el: (attrs: string, pathData?: string) => string, b: Box, pb: Box, brush: BrushInk | undefined
+): string | null {
+  const stops = (l.stroke as Extract<Paint, { type: 'along' }>).stops
+  const center = alongCenterline(l)
+  if (center === null) return null
+  const w = fin(l.strokeWidth, 1)
+  const fill = l.type !== 'line' && l.fill ? el(paintAttr(ctx, l.fill, 'fill', key, pb)) : ''
+  let ink: string
+  /** how far the ink reaches from the centerline */
+  let reach: number
+  /** clip paths inside the ink, which every piece paints again */
+  let clips = 0
+  /** an unpainted copy of the line carrying these marker attributes, when it has arrowheads */
+  let copy: ((markers: string) => string) | null = null
+  let seated = { start: false, end: false }
+  const align = offCenter(l)
+  if (brush?.load && l.type === 'path') {
+    // body, ridges and grooves in one ink, so each piece tones them from its own color
+    ink = loadedEls(ctx, key, brush, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
+    clips = loadClips(brush)
+    reach = alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+  } else if (brush?.bristle && l.type === 'path') {
+    ink = bristleEls(brush.bristle, el, ` fill="${CURRENT}"`, ` stroke="${CURRENT}"`)
+    reach = alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+  } else if (brush && l.type === 'path') {
+    if (brush.outline === '') return fill
+    let attrs = brush.uniformWidth !== undefined
+      ? ` fill="none" stroke="${CURRENT}" stroke-width="${n(brush.uniformWidth)}" stroke-linecap="round" stroke-linejoin="round"`
+      : ` fill="${CURRENT}" fill-rule="nonzero"`
+    if (brush.texture) {
+      const box = brushBounds(brush, l)
+      if (box) {
+        const id = nextId(ctx, 'bt', key)
+        addDef(ctx, brushTextureFilter(brush.texture, w, box, l.id, id))
+        attrs += ` filter="url(#${id})"`
+      }
+    }
+    ink = el(attrs, brush.outline)
+    reach = brush.uniformWidth !== undefined
+      ? brush.uniformWidth / 2
+      : alongBrushReach(ctx.design.brushes?.find(d => d.id === l.brush), w, l.pressure)
+    // a texture draws past the ink (a soft edge's fade, bristles' rough edge): every piece keeps all of it, out to
+    // where the texture's filter region ends
+    if (brush.texture) reach += textureMargin(brush.texture, w)
+  } else if (align) {
+    const clip = borderClip(ctx, l, key, align, pb)
+    clips = 1
+    ink = el(` fill="none"${strokeAttr(ctx, l, key, pb, CURRENT, 1, 2)} clip-path="url(#${clip})"`)
+    reach = alignedReach(l)
+    if (hasArrow(l)) copy = m => el(` fill="none" stroke-width="${n(w)}"${m}`)
+  } else {
+    const s = strokeAttr(ctx, l, key, l.type === 'line' ? b : pb, CURRENT)
+    if (!s) return null
+    // a centered stroke's widest reach: a miter's tip (SVG's limit of 4 takes it to twice the width), else a square cap's corner
+    reach = !l.join || l.join === 'miter' ? 2 * w : l.cap === 'square' ? w * Math.SQRT1_2 : w / 2
+    if (l.type === 'line') {
+      const x = fin(l.x, 0)
+      const y = fin(l.y, 0)
+      let pts: Point[] = [[x, y], [x + fin(l.width, 0), y + fin(l.height, 0)]]
+      if (hasArrow(l)) {
+        const ends = arrowEnds(l.arrow)
+        const cut = trimPoints(pts, HEAD_LENGTH * w, ends.start, ends.end)
+        pts = cut.shape
+        seated = cut
+      }
+      const line = (attrs: string): string => `<line x1="${n(pts[0][0])}" y1="${n(pts[0][1])}" x2="${n(pts[1][0])}" y2="${n(pts[1][1])}"${attrs}/>`
+      ink = line(s)
+      if (hasArrow(l)) copy = m => line(` stroke-width="${n(w)}"${m}`)
+    } else {
+      // an open path stops where its heads begin (arrows.ts); a closed one has no ends to cut
+      let cut: ReturnType<typeof trimPath> | null = null
+      if (l.type === 'path' && hasArrow(l)) {
+        const ends = arrowEnds(l.arrow)
+        cut = closedPath(l.d) ? null : trimPath(l.d, HEAD_LENGTH * w, ends.start, ends.end)
+        if (cut) seated = cut
+      }
+      ink = el(` fill="none"${s}`, cut?.shape)
+      if (hasArrow(l)) copy = m => el(` fill="none" stroke-width="${n(w)}"${m}`, cut?.shape)
+    }
+  }
+  if (copy) reach += HEAD_LENGTH * w
+  let out = fill + alongPlaced(ctx, key, ink, center, reach, clips, stops)
+  if (copy && hasArrow(l)) {
+    const ends = arrowEnds(l.arrow)
+    if (ends.start) out += copy(markerAttrs(ctx, key, color(alongColor(stops, 0)).hex, 'start', seated))
+    if (ends.end) out += copy(markerAttrs(ctx, key, color(alongColor(stops, 1)).hex, 'end', seated))
+  }
+  return out
+}
+
+/**
+ * How far an opaque piece's clip runs on past its end, under the next piece (drawn over it): two clips meeting on one
+ * edge each soften it, which would leave a faint line across the stroke. A see-through piece doesn't, as the overlap
+ * would show.
+ */
+const ALONG_OVERLAP = 1
+
+/** An along stroke's ink, once in defs, placed once per piece in that piece's color and clipped to its slab. */
+function alongPlaced(
+  ctx: Ctx, key: string, ink: string, center: string, reach: number, clips: number, stops: Extract<Paint, { type: 'along' }>['stops']
+): string {
+  const id = nextId(ctx, 'ai', key)
+  const def = `<g id="${id}">${ink}</g>`
+  addDef(ctx, def)
+  const inkElements = elementCount(def)
+  const length = alongLength(center)
+  const pieces = alongPieces(stops, length)
+  let out = ''
+  pieces.forEach((p, i) => {
+    const c = color(p.color)
+    let attrs = ` color="${c.hex}"` + (c.alpha < 1 ? ` opacity="${n(c.alpha, 3)}"` : '')
+    // one piece is the whole stroke: it needs no clip
+    if (pieces.length > 1) {
+      const to = i === pieces.length - 1 || c.alpha < 1 ? p.to : Math.min(length, p.to + ALONG_OVERLAP)
+      const slab = alongSlab(center, p.from, to, reach)
+      if (!slab) return
+      const cid = nextId(ctx, 'ac', key)
+      addDef(ctx, `<clipPath id="${cid}"><path d="${slab}"/></clipPath>`)
+      ctx.paintings++ // painted once, for the one piece that uses it
+      attrs += ` clip-path="url(#${cid})"`
+    }
+    ctx.paintings += clips
+    ctx.useElements += inkElements
+    // xlink:href, as the renderer's other references, so SVG 1.1 importers (Illustrator) follow it
+    out += `<use xlink:href="#${id}"${attrs}/>`
+  })
+  // (the ink's own clip counted itself once when it was made)
+  if (out) ctx.paintings -= clips
+  return out
 }
 
 const GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'inherit', 'initial', 'unset', 'default'])
@@ -1767,7 +2039,7 @@ function newCtx(design: Design, board: Artboard, opts: RenderOptions): Ctx {
   const reuse = opts.mode === 'raster' && !opts.asImage && opts.only === undefined ? opts.reuse : undefined
   const id = (o: unknown): number => reuse?.idOf(o) ?? 0
   return {
-    design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, used: 0, full: false, instances: 0,
+    design, board, opts, defs: [], ids: new Map(), paints: new Map(), paintLog: [], svgs: 0, fragmentElements: 0, paintings: 0, useElements: 0, used: 0, full: false, instances: 0,
     svgCache: inlineCaches(), listed: new Set(), compEnds: new Map(), room: MAX_RENDER_OUTPUT, failed: new Map(),
     escLens: { d: new WeakMap(), glyphs: new WeakMap() }, glyphCosts: new WeakMap(), idPrefix: idPrefixOf(opts),
     reuse, downs: reuse ? [] : undefined, scopeSigs: new WeakMap(),
@@ -1869,7 +2141,7 @@ function boardBackground(ctx: Ctx, board: Artboard, W: string, H: string): strin
 /** The svg element's opening, with the drawing's definitions; it sets opts.counts, so it comes once all is drawn. */
 function svgOpen(ctx: Ctx, W: string, H: string, vb: Box | undefined, size: { width: number; height: number } | undefined): string {
   const opts = ctx.opts
-  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
+  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings }, ctx.useElements ? { uses: ctx.useElements } : {})
   const view = vb ? [vb.x, vb.y, vb.w, vb.h].map(v => n(fin(v, 0))).join(' ') : `0 0 ${W} ${H}`
   const shown = size
     ? `width="${n(fin(size.width, 0))}" height="${n(fin(size.height, 0))}"`
@@ -1957,7 +2229,7 @@ export function layerToSvg(design: Design, layer: Layer, opts: RenderOptions): s
   }
   const ctx = newCtx(design, board, opts)
   const out = renderLayer(ctx, layer, { prefix: '', overrides: [], top, ends: { layers: board.layers }, comps: [], at: IDENTITY })
-  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings })
+  if (opts.counts) Object.assign(opts.counts, { svg: ctx.svgs, fragmentElements: ctx.fragmentElements, paints: ctx.paintings }, ctx.useElements ? { uses: ctx.useElements } : {})
   if (!out || !ctx.defs.length) return out
   const at = out.indexOf('>') + 1
   return out.slice(0, at) + `<defs>${ctx.defs.join('')}</defs>` + out.slice(at)

@@ -11,8 +11,12 @@ export function brushTexture(kind?: BrushDef['kind']): BrushTexture | undefined 
 const edgeDisplacement = (size: number): number => Math.min(7, size * 0.14)
 const softness = (size: number): number => size * 0.13
 
+/** How far a texture's filter draws past the ink it's given: a soft edge's fade, or bristles' rough edge. */
+export const textureMargin = (kind: BrushTexture, size: number): number =>
+  kind === 'soft-edge' ? 3 * softness(size) : edgeDisplacement(size) / 2
+
 export function textureExtent(ink: Box, kind: BrushTexture, size: number): Box {
-  return grow(ink, kind === 'soft-edge' ? 3 * softness(size) : edgeDisplacement(size) / 2)
+  return grow(ink, textureMargin(kind, size))
 }
 
 /** A stable unsigned number from a key: what a layer's id picks its grain and its art variant with. */

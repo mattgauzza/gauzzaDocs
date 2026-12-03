@@ -9,7 +9,7 @@ import { cleanSvg } from '../src/shared/design/svgClean'
 import type { BrushDef, Layer } from '../src/shared/design/types'
 
 test('all built-in brushes pass definition validation', () => {
-  assert.deepEqual(BUILTIN_BRUSHES.map(b => b.id), ['taper', 'pressure-taper', 'calligraphy', 'marker', 'ribbon', 'dry-brush', 'bristle', 'soft-edge'])
+  assert.deepEqual(BUILTIN_BRUSHES.map(b => b.id), ['taper', 'pressure-taper', 'calligraphy', 'marker', 'ribbon', 'dry-brush', 'bristle', 'bristle-curve', 'soft-edge'])
   for (const b of BUILTIN_BRUSHES) assert.deepEqual(checkBrush(b), b)
 })
 

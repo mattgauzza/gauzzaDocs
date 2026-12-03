@@ -1,4 +1,5 @@
-import { BUILTIN_BRUSHES, checkBrush, sameBrush } from '../design/brushes'
+import { BUILTIN_BRUSHES, brushLoad, checkBrush, sameBrush, withoutMisplaced } from '../design/brushes'
+import { bristleSettings, type BristleSettings } from '../design/bristleMarks'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
@@ -17,7 +18,7 @@ import { ICONS } from '../design/icons'
 import { KIT_NOT_FOUND, linkedKitItem } from '../design/kit'
 import { noAnimation } from '../design/animate'
 import type {
-  Artboard, BlendMode, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
+  Artboard, BlendMode, BrushDef, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
   TextRun
 } from '../design/types'
 import {
@@ -31,7 +32,7 @@ import { kitOp } from './designKit'
 import {
   imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   assertOwnKitName, bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
-  STYLE_KEYS, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
+  STYLE_KEYS, isAlongTarget, isAlongPaint, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
 import { keepAssets, keepUnchanged } from './keepUnchanged'
@@ -53,6 +54,10 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 the PNG's pixels (width or the artboard's, times scale 1 or 2).
  *                                                 plan: { artboards: [{ id, name, width, height }] }, nothing drawn
  *   add { type, props?, parent?, index? }       -> { ids }   (type polygon or star adds a path with a shape)
+ *                                                 A stroke may be { type: "along", stops } (path, line, rect, ellipse only;
+ *                                                 ALONG_ONLY_STROKES elsewhere). A path's brush may be bristle-curve with
+ *                                                 bristle { density, length, coverage, edge } (an inline brush needs id and name); any brush but bristle or
+ *                                                 soft-edge may carry load { ridges, grooves }, each 0 to 1
  *   set { layer, props, part?, allArtboards? }  -> { ids }   (`part` writes an instance's override for that inner layer)
  *   set { layerIds, props }                    -> { ids }   (opacity, blend, visible and locked on exact layer ids)
  *   delete { layer, allArtboards? }             -> { ids }
@@ -737,6 +742,12 @@ function layerLine(d: DesignRead, l: Layer): string {
     if (keys) flags.push(counted(keys, 'keyframe'))
     if (text) flags.push(`text ${text.effect}${text.effect === 'word-swap' ? '' : ` by ${text.by}`}`)
   }
+  const along = l.type !== 'text' && 'stroke' in l ? l.stroke : null
+  if (along && along.type === 'along') {
+    const first = along.stops[0]?.color
+    const last = along.stops[along.stops.length - 1]?.color
+    flags.push(`stroke ${first} to ${last} along it${along.stops.length > 2 ? `, ${along.stops.length} colors` : ''}`)
+  }
   if (!l.visible) flags.push('hidden')
   if (l.locked) flags.push('locked')
   return flags.length ? `${line}  ${flags.join(', ')}` : line
@@ -1165,8 +1176,10 @@ async function booleanOp(d: Draft, op: AgentOp): Promise<unknown> {
   const segs = transformPath(parsePath(out), back)
   const b = pathBounds(segs) ?? { x: 0, y: 0, w: 0, h: 0 }
   const brushed = shapes[0].brushed
-  const fill: Paint | null = brushed ? bottom.stroke ?? null
+  const moved: Paint | null = brushed ? bottom.stroke ?? null
     : bottom.type === 'text' ? bottom.runs[0]?.color ?? bottom.fill ?? { type: 'color', color: '#000000' } : bottom.fill ?? null
+  // an along paint only works on a stroke, so a fill made from one takes its first stop as a plain color
+  const fill: Paint | null = moved && moved.type === 'along' ? { type: 'color', color: moved.stops[0]?.color ?? '#000000' } : moved
   const layer: Layer = {
     id: newId(d.taken), name: op.name === undefined ? bottom.name : nameOf('name', op.name), type: 'path', visible: bottom.visible,
     locked: false, opacity: bottom.opacity, blend: bottom.blend, x: b.x, y: b.y, width: b.w, height: b.h, rotation: 0, scaleX: 1,
@@ -1374,7 +1387,10 @@ function pasteStyleOp(d: Draft, op: AgentOp): unknown {
   const onto = writes.map(w => w.l)
   refit(board, new Set(onto.map(l => l.id)))
   d.changes.push({ verb: 'pasted a style onto', names: onto.map(l => l.name) })
-  return { ids: onto.map(l => l.id) }
+  // a layer that can't take an along-stroke color keeps its own stroke, and says so
+  const left = isAlongPaint(style.stroke) ? others.filter(l => !isAlongTarget(l, 'stroke') && styleKeysFor(l.type).includes('stroke')) : []
+  const note = left.map(l => `${shortName(l.name) || l.id} can't take an along-stroke color, so its stroke was left as it was.`).join(' ')
+  return note ? { ids: onto.map(l => l.id), note } : { ids: onto.map(l => l.id) }
 }
 
 /**
@@ -1806,13 +1822,23 @@ function svgOp(d: Draft, op: AgentOp): unknown {
 function brushOp(d: Draft, op: AgentOp): unknown {
   const saved = d.design.brushes ?? []
   if (op.action === 'list') {
-    const brushes = new Map<string, { id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true }>(
-      BUILTIN_BRUSHES.map(({ id, name, kind }) => [id, { id, name, kind, builtIn: true }])
-    )
+    type Row = {
+      id: string; name: string; kind: string; builtIn: boolean; unknownKind?: true; bristle?: BristleSettings
+      load?: { ridges: number; grooves: number }
+    }
+    // a bristle-curve brush lists its settings, the defaults filled in; a loaded brush its load
+    const row = (def: BrushDef, builtIn: boolean): Row => {
+      const { id, name, kind } = def
+      const out: Row = kind === 'bristle-curve' ? { id, name, kind, builtIn, bristle: bristleSettings(def) } : { id, name, kind, builtIn }
+      const load = brushLoad(def)
+      if (load) out.load = { ridges: load.ridges, grooves: load.grooves }
+      return out
+    }
+    const brushes = new Map<string, Row>(BUILTIN_BRUSHES.map(def => [def.id, row(def, true)]))
     for (const def of saved) {
       const { id, name, kind } = def
       const stock = BUILTIN_BRUSHES.find(b => b.id === id)
-      brushes.set(id, def.unknownKind ? { id, name, kind, builtIn: false, unknownKind: true } : { id, name, kind, builtIn: !!stock && sameBrush(stock, def) })
+      brushes.set(id, def.unknownKind ? { id, name, kind, builtIn: false, unknownKind: true } : row(def, !!stock && sameBrush(stock, def)))
     }
     return { brushes: [...brushes.values()] }
   }
@@ -1835,7 +1861,7 @@ function brushOp(d: Draft, op: AgentOp): unknown {
     if (brush.unknownKind) throw new OpError(`Brush "${id}" needs a newer gauzzaDocs.`)
     const stock = BUILTIN_BRUSHES.find(b => b.id === id)
     if (stock && sameBrush(stock, brush)) throw new OpError('Built-in brushes keep their names.')
-    const def = checkBrush({ ...brush, name: op.name })
+    const def = checkBrush({ ...withoutMisplaced(brush), name: op.name })
     if (typeof def === 'string') throw new OpError(def)
     if (def.name !== brush.name) {
       d.changes.push({ verb: `renamed brush ${named(brush.name)}`, names: [] })

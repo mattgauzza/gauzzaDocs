@@ -12,7 +12,8 @@ import { isColor, MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/va
 import { TRACK_PROPS, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
-import { type StopDrag, addStop, paintAs, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
+import { type PaintType, type StopDrag, addStop, paintAs, paintTypeChoices, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
+import { BrushSettings } from './BrushSettings'
 import { sharedValue, type BrushChoice } from './layerRows'
 import { StylePick } from './Library'
 import { type Part, partsOf, withoutOverride } from './parts'
@@ -131,21 +132,20 @@ type OnPaint = (v: Paint | string | null, live?: boolean) => void
 type OnPreview = (v: Paint | null) => void
 type Gradient = Extract<Paint, { stops: unknown }>
 const KitColors = createContext<KitPanel['colors'] | undefined>(undefined)
-const PAINT_TYPES: ['color' | 'linear' | 'radial', string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
 
 /**
- * A paint's checkbox, type (color, linear or radial), color and style picker, and for a gradient its stops. `mixed`:
+ * A paint's checkbox, type (color, linear, radial, or along for a stroke), color and style picker, and for a gradient its stops. `mixed`:
  * layers whose paints differ, shown as an empty swatch. `optional` false (text color) has no checkbox. `name` is what
  * screen readers call it, when not its label. `target` names the layers it sets, so another selection starts the
  * gradient editor afresh (a drag under way is cancelled).
  */
 function PaintRow(p: {
   design: Design; label: string; name?: string; paint: Paint | null | undefined; mixed?: boolean; optional?: boolean
-  target?: string; onPaint: OnPaint; onPreview?: OnPreview
+  target?: string; types: [PaintType, string][]; onPaint: OnPaint; onPreview?: OnPreview
 }) {
   const kitColors = useContext(KitColors)
   const c = p.mixed ? null : colorOf(p.design, p.paint)
-  const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial') ? (p.paint as Gradient) : null
+  const gradient = !p.mixed && (p.paint?.type === 'linear' || p.paint?.type === 'radial' || p.paint?.type === 'along') ? (p.paint as Gradient) : null
   const name = p.name ?? p.label
   const note = p.mixed ? 'Mixed' : ''
   const styleColor = (ref: string) => p.design.styles?.colors?.find(x => x.name === ref)?.color ?? null
@@ -165,10 +165,10 @@ function PaintRow(p: {
         aria-label={`${name} type`}
         value={p.mixed ? '' : (gradient?.type ?? 'color')}
         disabled={!p.mixed && !p.paint}
-        onChange={e => e.target.value && p.onPaint(paintAs(p.paint ?? null, e.target.value as 'color' | 'linear' | 'radial', six(c), styleColor))}
+        onChange={e => e.target.value && p.onPaint(paintAs(p.paint ?? null, e.target.value as PaintType, six(c), styleColor))}
       >
         {p.mixed && <option value="">Mixed</option>}
-        {PAINT_TYPES.map(([v, label]) => (
+        {p.types.map(([v, label]) => (
           <option key={v} value={v}>
             {label}
           </option>
@@ -742,6 +742,7 @@ function ManyProps({ design, layers, onSet, onPreview }: { design: Design; layer
         <PaintRow
           design={design}
           label="Fill"
+          types={paintTypeChoices('rect', 'fill')}
           paint={fill(filled[0])}
           mixed={!sameAll(filled.map(fill))}
           target={filled.map(x => x.id).join(',')}
@@ -788,7 +789,7 @@ function BrushPick(p: { brushes: BrushChoice[]; value?: string; alternate?: stri
 function PencilProps({ settings, brushes, onChange }: { settings: PencilSettings; brushes: BrushChoice[]; onChange(settings: PencilSettings): void }) {
   const brush = settings.brush
   const alternate = brush && !brushes.some(({ def }) => def.id === brush.id && (def === brush || sameBrush(def, brush)))
-    ? `${brush.name} (library)` : undefined
+    ? `${brush.name} (${brushes.some(({ def }) => def.id === brush.id) ? 'edited' : 'library'})` : undefined
   return (
     <section>
       <h4>Pencil</h4>
@@ -800,6 +801,7 @@ function PencilProps({ settings, brushes, onChange }: { settings: PencilSettings
           options={Object.keys(PENCIL_SMOOTHING).map(v => [v, said(v)])}
           onPick={smoothing => onChange({ ...settings, smoothing: smoothing as PencilSettings['smoothing'] })} />
       </div>
+      {brush && <BrushSettings key={brush.id} def={brush} onChange={edited => onChange({ ...settings, brush: edited })} />}
     </section>
   )
 }
@@ -811,6 +813,7 @@ function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart
   const set = (props: Record<string, unknown>, live?: boolean) => onSet([l.id], props, live)
   const brush = l.type === 'path' ? l.brush : undefined
   const brushed = !!brush && !!design.brushes?.some(def => def.id === brush && !def.unknownKind)
+  const brushDef = brushed ? design.brushes?.find(def => def.id === brush) : undefined
   const brushHint = 'Brushes draw their own shape'
   /** Previews one paint prop on this layer (null: stop). */
   const preview = (key: string) => (v: Paint | null) => onPreview?.([l.id], v === null ? null : { [key]: v })
@@ -889,8 +892,8 @@ function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart
       {SHAPES.has(l.type) && (
         <section>
           <h4>Fill and stroke</h4>
-          {l.type !== 'line' && <PaintRow design={design} label="Fill" paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} onPreview={preview('fill')} />}
-          <PaintRow design={design} label="Stroke" paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
+          {l.type !== 'line' && <PaintRow design={design} label="Fill" types={paintTypeChoices(l.type, 'fill')} paint={l.fill} onPaint={(v, live) => set({ fill: v }, live)} onPreview={preview('fill')} />}
+          <PaintRow design={design} label="Stroke" types={paintTypeChoices(l.type, 'stroke')} paint={l.type === 'line' ? (l.stroke ?? l.fill) : l.stroke} onPaint={(v, live) => set({ stroke: v }, live)} onPreview={preview('stroke')} />
           <div className="de-grid">
             <Num label="Stroke width" value={fin(l.strokeWidth, l.type === 'line' ? 1 : 0)} onCommit={v => set({ strokeWidth: v })} />
             {l.type === 'path' && <BrushPick brushes={brushes} value={brush} alternate={brush && !brushed ? `${brush} (missing)` : undefined}
@@ -910,6 +913,7 @@ function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart
               <Choice label="Arrows" disabled={brushed} title={brushed ? brushHint : 'An arrowhead at the start, the end or both'} value={l.arrow ?? 'none'} options={ARROWS} onPick={v => set({ arrow: v })} />
             )}
           </div>
+          {brushDef && <BrushSettings key={brushDef.id} def={brushDef} onChange={edited => set({ brush: edited })} />}
           {l.type === 'rect' && (
             <>
               <div className="de-grid">
@@ -975,6 +979,7 @@ function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart
                 design={design}
                 label="Color"
                 name="Text"
+                types={paintTypeChoices('text', 'text')}
                 optional={false}
                 paint={part.color ?? l.fill ?? BLACK}
                 mixed={part.color === undefined}
@@ -982,7 +987,7 @@ function LayerProps({ design, brushes, layer: l, range, onSet, onPreview, onPart
                 onPreview={v => range?.preview(v === null ? null : { color: v })}
               />
             ) : (
-              <PaintRow design={design} label="Color" name="Text" optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />
+              <PaintRow design={design} label="Color" name="Text" types={paintTypeChoices('text', 'text')} optional={false} paint={run?.color ?? l.fill ?? BLACK} onPaint={(v, live) => set({ color: v }, live)} onPreview={preview('color')} />
             )}
           </div>
           <div className="de-grid">

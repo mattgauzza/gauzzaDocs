@@ -39,3 +39,18 @@ test('agent skills: install where each agent looks, update in place, remove only
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('agent skill: describes along paint, bristle-curve, loaded brushes and live Oil 2.0 painting', async () => {
+  const { skillText } = await import('../src/core/agentSkills')
+  const skill = skillText('0.5.0')
+  assert.match(skill, /"type":"along","stops"/)
+  assert.match(skill, /ALONG_ONLY_STROKES/)
+  assert.match(skill, /bristle-curve/)
+  assert.match(skill, /"load":\{"ridges"/)
+  assert.match(skill, /gdocs brushes add -/)
+  assert.match(skill, /oil-flat/)
+  assert.match(skill, /oil-filbert-loaded/)
+  assert.match(skill, /do not need to\s+stack layers/)
+  // the live-painting pacing guidance is unchanged
+  assert.match(skill, /Keep sending a few strokes at a time and pause briefly so the person can watch it/)
+})

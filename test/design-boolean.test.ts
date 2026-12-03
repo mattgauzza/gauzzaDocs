@@ -62,6 +62,17 @@ test('union combines a brushed bottom line as filled ink and uses its stroke pai
   assert.equal(result.strokeWidth, undefined)
 })
 
+test('union of a brushed bottom line with an along stroke gives a plain first-stop fill, never an along fill', async () => {
+  const { file, services } = await fresh()
+  const { file: prepared } = await run(file, services,
+    { op: 'add', type: 'path', props: { name: 'Line', x: 10, y: 40, width: 100, height: 1, d: 'M0 0H100', stroke: { type: 'along', stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#ddeeff' }] }, strokeWidth: 20 } },
+    { op: 'add', type: 'rect', props: { name: 'Rect', x: 55, y: 39, width: 10, height: 2, fill: '#00ff00' } })
+  prepared.design.brushes = [{ id: 'taper', name: 'Taper', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } }]
+  ;(prepared.design.artboards[0].layers[0] as PathLayer).brush = 'taper'
+  const r = await run(prepared, services, { op: 'boolean', layers: ['Line', 'Rect'], operation: 'union' })
+  assert.deepEqual((byId(r.file, r.result.id) as PathLayer).fill, { type: 'color', color: '#112233' })
+})
+
 test('a rejected art outline uses ordinary path geometry in a boolean', async () => {
   const { file, services } = await fresh()
   const { file: prepared } = await run(file, services,

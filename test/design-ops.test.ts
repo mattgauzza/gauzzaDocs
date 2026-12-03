@@ -2211,7 +2211,7 @@ test('brush and pressure ops reject inputs the reader would drop or trim', async
   const added = await run(file, services, { op: 'add', type: 'path', props: { name: 'Stroke', d: 'M0 0L10 10' } })
   const set = (props: Record<string, unknown>) => run(added.file, services, { op: 'set', layer: 'Stroke', props })
   await assert.rejects(set({ brush: 'missing' }), {
-    message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush, bristle, soft-edge'
+    message: 'No brush "missing". Brushes: taper, pressure-taper, calligraphy, marker, ribbon, dry-brush, bristle, bristle-curve, soft-edge'
   })
   await assert.rejects(set({ brush: { id: 'none', name: 'Hidden', kind: 'taper', taper: { start: 0.2, end: 0.2, min: 0.1 } } }), {
     message: 'The brush id "none" is reserved for clearing a brush.'
