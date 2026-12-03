@@ -252,7 +252,7 @@ echo '{"id":"my-ridges","name":"My ridges","kind":"art","art":{"width":200,"heig
 To keep a loaded brush, send it to \`gdocs brushes add -\`:
 
 \`\`\`
-echo '{"id":"my-loaded","name":"My loaded","kind":"bristle-curve","bristle":{"density":0.7},"load":{"ridges":0.4,"grooves":0.3},"pressure":true}' | gdocs brushes add -
+echo '{"id":"my-loaded","name":"My loaded","kind":"bristle-curve","bristle":{"density":0.3},"load":{"ridges":0.25,"grooves":0.2},"pressure":true}' | gdocs brushes add -
 \`\`\`
 
 To share brushes, write them to a .gbrush file with \`gdocs brushes export my-ridges --out my.gbrush\`, then make a pack with

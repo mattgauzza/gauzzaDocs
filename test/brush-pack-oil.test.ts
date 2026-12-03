@@ -30,9 +30,9 @@ test('the Oil pack 2.0 keeps the 1.0 brushes and adds the loaded filbert and fla
   assert.deepEqual(all.slice(0, 4), was)
   assert.deepEqual(oneZero, all.slice(0, 4).map(b => b.id))
   const filbert = all[0], loadedFilbert = all[4]
-  assert.deepEqual(loadedFilbert.load, { ridges: 0.45, grooves: 0.35 })
+  assert.deepEqual(loadedFilbert.load, { ridges: 0.25, grooves: 0.2 })
   assert.deepEqual({ ...loadedFilbert, id: filbert.id, name: filbert.name, load: undefined }, { ...filbert, load: undefined })
-  assert.deepEqual(all[5], { id: 'oil-flat', name: 'Oil flat', kind: 'bristle-curve', bristle: { density: 0.7, length: 0.8, coverage: 0.75, edge: 0.35 }, load: { ridges: 0.4, grooves: 0.3 }, pressure: true })
+  assert.deepEqual(all[5], { id: 'oil-flat', name: 'Oil flat', kind: 'bristle-curve', bristle: { density: 0.3, length: 0.95, coverage: 1, edge: 0.3 }, load: { ridges: 0.25, grooves: 0.2 }, pressure: true })
   assert.equal(fs.existsSync(path.join(folder, 'source.gbrush')), false, 'the source file is not shipped')
 })
 

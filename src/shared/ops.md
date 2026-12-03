@@ -138,7 +138,7 @@ edit, or a whole `apply` batch, is one undo step.
   paths to include them. Use the returned id if an imported definition needed a different id.
   Brushes you keep for every design live in the library: `gdocs brushes list|add|get|pack` (for example `gdocs brushes get oil`
   installs the Oil pack, and `echo '<brush JSON>' | gdocs brushes add -` saves your own). An art brush can have up to 8 `variants`
-  and one is picked per stroke. A loaded brush: `echo '{"id":"my-loaded","name":"My loaded","kind":"bristle-curve","load":{"ridges":0.4,"grooves":0.3},"pressure":true}' | gdocs brushes add -`.
+  and one is picked per stroke. A loaded brush: `echo '{"id":"my-loaded","name":"My loaded","kind":"bristle-curve","bristle":{"density":0.3},"load":{"ridges":0.25,"grooves":0.2},"pressure":true}' | gdocs brushes add -`.
   To paint live with Oil 2.0 (`gdocs brushes get oil`, needs gauzzaDocs 0.5.0), add one path per stroke with `brush` set to `oil-flat` or
   `oil-filbert-loaded`. Loaded brushes give a painted look without stacking layers. `brush list` also shows each brush's
   `load` and, for bristle-curve, its `bristle` settings.

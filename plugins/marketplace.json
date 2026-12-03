@@ -464,7 +464,7 @@
       "brushes": "oil.gbrush",
       "preview": "preview.svg",
       "path": "brush-packs/oil",
-      "size": 82783,
+      "size": 78628,
       "files": [
         {
           "path": "pack.json",
@@ -473,13 +473,13 @@
         },
         {
           "path": "oil.gbrush",
-          "sha256": "67fc8ea3f4b912eaeae5a76e6172e3b60b3cc416f80cad128efa454538f525f8",
-          "size": 30263
+          "sha256": "49c7a69b1707f246c3e559c290f0af1ce0d17bf87a8a26bab0c2e828d121428e",
+          "size": 30260
         },
         {
           "path": "preview.svg",
-          "sha256": "70fcefd2e7f3e897dd6c44f3ff55b20111131a43b45906767df13d379edab071",
-          "size": 52196
+          "sha256": "1569a74735a10eea5c278310304cc18d6b150538e9e33352360252bb0201df6e",
+          "size": 48044
         }
       ]
     }
