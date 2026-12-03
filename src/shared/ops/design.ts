@@ -54,6 +54,10 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 the PNG's pixels (width or the artboard's, times scale 1 or 2).
  *                                                 plan: { artboards: [{ id, name, width, height }] }, nothing drawn
  *   add { type, props?, parent?, index? }       -> { ids }   (type polygon or star adds a path with a shape)
+ *                                                 A stroke may be { type: "along", stops } (path, line, rect, ellipse only;
+ *                                                 ALONG_ONLY_STROKES elsewhere). A path's brush may be bristle-curve with
+ *                                                 bristle { density, length, coverage, edge }; any brush but bristle or
+ *                                                 soft-edge may carry load { ridges, grooves }, each 0 to 1
  *   set { layer, props, part?, allArtboards? }  -> { ids }   (`part` writes an instance's override for that inner layer)
  *   set { layerIds, props }                    -> { ids }   (opacity, blend, visible and locked on exact layer ids)
  *   delete { layer, allArtboards? }             -> { ids }

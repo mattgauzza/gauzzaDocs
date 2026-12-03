@@ -281,6 +281,7 @@ I can mark a design as the project's brand kit from its File menu. Other designs
 For live painting, start `gdocs design stream study.gdesign` and send a design operation or a short array of operations
 per line on stdin. Each line appears in the open editor and has its own acknowledgement and undo step for edits.
 Brush packs add sets of brushes from the marketplace, such as the Oil pack (`gdocs brushes get oil`), and you can make and share your own with `gdocs brushes add` and `gdocs brushes pack` (see `plugins/brush-packs/README.md`).
+A stroke's color can change along the path (`--stroke '{"type":"along","stops":[...]}'`), the Bristle (follows the curve) brush follows bends in the path, and loaded brushes such as the Oil pack's `oil-flat` and `oil-filbert-loaded` leave ridges and grooves from the stroke color.
 Use the Bristle brush for broken paint edges or Soft Edge for feathered strokes. In the Layers panel you can pin a
 reference image beside or beneath the artboard. The reference stays out of exported artwork. To read the composited
 color at an artboard coordinate, run `gdocs design sample study.gdesign --x 24 --y 32 --json`.

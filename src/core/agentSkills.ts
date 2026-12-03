@@ -212,7 +212,8 @@ shapes or --add brushes.gbrush to import a set of definitions into one design. A
 stroke. Copying a path's style carries its brush.
 
 Brushes live in a library you keep. \`gdocs brushes packs\` lists the packs in the marketplace and \`gdocs brushes get oil\`
-installs the Oil pack, which adds \`oil-filbert\`, \`oil-ridges\`, \`oil-drag\` and \`oil-scumble\`. \`gdocs brushes list\` shows every
+installs the Oil pack (2.0, which needs gauzzaDocs 0.5.0), which adds \`oil-filbert\`, \`oil-ridges\`, \`oil-drag\`, \`oil-scumble\`,
+\`oil-filbert-loaded\` and \`oil-flat\`. \`gdocs brushes list\` shows every
 brush you can use. A library brush works by id in any design, and the design keeps its own copy.
 
 To paint live with the oil set, name the brush on each path in \`gdocs design stream\`:
@@ -223,12 +224,33 @@ To paint live with the oil set, name the brush on each path in \`gdocs design st
 
 A brush can carry up to 8 art variants, and gauzzaDocs picks one for each stroke by itself. You do not choose.
 
+The loaded Oil brushes leave ridges and grooves in the paint, so one layer per stroke looks painted. You do not need to
+stack layers for that look. Paint live with \`oil-flat\` (it follows the curve) or \`oil-filbert-loaded\`, one layer per stroke:
+
+\`\`\`
+{"op":"add","type":"path","props":{"name":"Sky stroke","points":[[20,30],[70,22],[130,26]],"brush":"oil-flat","stroke":"#6f9fd6","strokeWidth":16,"fill":"none"}}
+{"op":"add","type":"path","props":{"name":"Hill stroke","points":[[10,80],[60,64],[120,72]],"brush":"oil-filbert-loaded","stroke":"#4d6b3a","strokeWidth":18,"fill":"none"}}
+\`\`\`
+
+The built-in brush "Bristle (follows the curve)" is \`bristle-curve\`. Its optional \`bristle\` settings are density (0.1 to 2,
+default 0.5), length, coverage and edge (each 0 to 1; defaults 0.6, 0.6 and 0.3). Give them inline in \`brush\`:
+\`"brush":{"kind":"bristle-curve","bristle":{"density":0.8,"length":0.7,"coverage":0.7,"edge":0.3},"pressure":true}\`.
+A \`load\` of \`{"ridges":0.4,"grooves":0.3}\` (each 0 to 1) makes a taper, calligraphic, art, pattern or bristle-curve
+brush loaded, with ridges and grooves taken from the stroke color. bristle and soft-edge refuse it. A brush only one
+layer uses is edited in place in the editor, and a shared one is copied to a free id.
+
 To make your own brush and keep it, send one definition to \`gdocs brushes add -\`. Art runs left to right along the
 stroke and is as tall as the stroke is wide. Use filled, closed shapes. A brush with a mistake saves nothing, and the
 error names the brush and the field:
 
 \`\`\`
 echo '{"id":"my-ridges","name":"My ridges","kind":"art","art":{"width":200,"height":100,"d":"M5 12L180 8L190 11L8 16ZM20 44L170 40L185 43L22 50Z","variants":[{"width":200,"height":100,"d":"M0 20L170 14L190 19L6 26ZM10 60L160 55L180 60L12 68Z"},{"width":200,"height":100,"d":"M8 30L175 26L188 32L10 38Z"}]}}' | gdocs brushes add -
+\`\`\`
+
+To keep a loaded brush, send it to \`gdocs brushes add -\`:
+
+\`\`\`
+echo '{"id":"my-loaded","name":"My loaded","kind":"bristle-curve","bristle":{"density":0.7},"load":{"ridges":0.4,"grooves":0.3},"pressure":true}' | gdocs brushes add -
 \`\`\`
 
 To share brushes, write them to a .gbrush file with \`gdocs brushes export my-ridges --out my.gbrush\`, then make a pack with
@@ -270,6 +292,11 @@ Mirror layers in place with flip, x for horizontal and y for vertical. Flipping 
 Fill with a gradient by giving --fill (or --stroke) the paint as JSON. Offsets run 0 to 1, and a linear angle is in
 degrees, 0 left to right and 90 top to bottom; "radial" takes no angle:
 \`gdocs design set post.gdesign --layer Background --fill '{"type":"linear","stops":[{"offset":0,"color":"#0b1f3a"},{"offset":1,"color":"#1a73e8"}],"angle":90}'\`.
+
+Give a stroke a color that changes along the path with an along paint. It works only on the stroke of a path, line,
+rect or ellipse (elsewhere it is refused with ALONG_ONLY_STROKES). Arrowheads take the color at their end and dashes
+follow it:
+\`gdocs design set post.gdesign --layer Curl --stroke '{"type":"along","stops":[{"offset":0,"color":"#1b2a4a"},{"offset":1,"color":"#8fb3e0"}]}'\`.
 
 Borders sit centered on the outline unless you set strokeAlign to inside or outside (rects, ellipses and closed
 paths). Any stroke takes cap (butt, round or square) and join (miter, round or bevel):

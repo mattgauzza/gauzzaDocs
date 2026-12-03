@@ -51,7 +51,7 @@ const propOptions = (c: Command) =>
     .option('--w <px>', 'width')
     .option('--h <px>', 'height')
     .option('--fill <paint>', 'fill: #rrggbb, style:<name>, none or a gradient as JSON ({"type":"linear","stops":[{"offset":0,"color":"#fff"},{"offset":1,"color":"#000"}],"angle":90})')
-    .option('--stroke <paint>', 'outline: #rrggbb, style:<name>, none or a gradient as JSON, as for --fill')
+    .option('--stroke <paint>', 'outline: #rrggbb, style:<name>, none or a gradient as JSON, as for --fill; or a color along the path (path, line, rect, ellipse): {"type":"along","stops":[{"offset":0,"color":"#1b2a4a"},{"offset":1,"color":"#8fb3e0"}]}')
     .option('--text <text>', 'text (text layers)')
     .option('--font <family>', 'font family (text layers)')
     .option('--size <px>', 'font size (text layers)')
@@ -642,7 +642,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
 
   liveOptions(
     d.command('brush <file>')
-      .description('list, import, rename or remove brushes in one design (to keep a brush for every design, see gdocs brushes)')
+      .description('list, import, rename or remove brushes in one design (to keep a brush for every design, see gdocs brushes). A path can also take a bristle-curve or loaded brush inline in design add --props, e.g. {"brush":{"kind":"bristle-curve","bristle":{"density":0.8},"load":{"ridges":0.4,"grooves":0.3},"pressure":true}}')
       .option('--list', 'list built-in, saved and library brushes')
       .option('--add <brushFile>', 'import an SVG or .gbrush file')
       .option('--pattern', 'import an SVG as a pattern brush')
