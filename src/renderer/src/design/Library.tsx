@@ -9,6 +9,7 @@ import type { BrushDef, Design, Layer, Paint, Styles } from '../../../shared/des
 import type { AgentOp } from '../../../shared/types'
 import type { brushLibraryRows } from './layerRows'
 import { BrushTexturePreview } from './BrushTexturePreview'
+import { isLoaded, loadedPreviewSvg } from './loadedPreview'
 
 /** A paint's color, with a style paint's own color; null for none or a gradient. */
 export function paintHex(design: Design, paint: Paint | null | undefined): string | null {
@@ -169,6 +170,9 @@ function BrushPreview({ def }: { def: BrushDef }) {
   const d = useMemo(() => def.kind === 'bristle-curve' ? '' : strokeOutline(PREVIEW_PATH, def, 10), [def])
   const marks = useMemo(() => def.kind === 'bristle-curve' ? bristleMarks(PREVIEW_PATH, def, 10, undefined, def.id) : null, [def])
   const kind = brushTexture(def.kind)
+  // a loaded brush: drawn by the shared renderer, so its ridges and grooves show as they do on the canvas
+  const loaded = useMemo(() => isLoaded(def) ? loadedPreviewSvg(def, PREVIEW_PATH, 10, 120, 24) : null, [def])
+  if (loaded) return <span className="de-brush-preview" aria-hidden="true" dangerouslySetInnerHTML={{ __html: loaded }} />
   if (marks) {
     return (
       <svg className="de-brush-preview" width="120" height="24" viewBox="0 0 120 24" aria-hidden="true">

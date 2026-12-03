@@ -1,4 +1,5 @@
-import type { Paint } from '../../../shared/design/types'
+import { isAlongTarget } from '../../../shared/design/along'
+import type { Layer, Paint } from '../../../shared/design/types'
 
 // Gradient editing for the properties panel: each function takes a paint and gives a new one (never changing what it
 // was given), which the panel sends as one set. A paint that isn't a gradient comes back as it was.
@@ -6,7 +7,24 @@ import type { Paint } from '../../../shared/design/types'
 type Gradient = Extract<Paint, { stops: unknown }>
 type Stop = Gradient['stops'][number]
 
-const isGradient = (p: Paint | null | undefined): p is Gradient => !!p && (p.type === 'linear' || p.type === 'radial')
+const isGradient = (p: Paint | null | undefined): p is Gradient => !!p && (p.type === 'linear' || p.type === 'radial' || p.type === 'along')
+
+/** The types of paint a row can switch between. */
+export type PaintType = 'color' | 'linear' | 'radial' | 'along'
+
+/** The paint types a row offers: Along only on a stroke of a layer that can draw it (never a fill or text). */
+export function paintTypeChoices(layerType: Layer['type'], row: 'fill' | 'stroke' | 'text'): [PaintType, string][] {
+  const choices: [PaintType, string][] = [['color', 'Color'], ['linear', 'Linear'], ['radial', 'Radial']]
+  if (row === 'stroke' && isAlongTarget({ type: layerType } as Layer, 'stroke')) choices.push(['along', 'Along'])
+  return choices
+}
+
+/** A color mixed toward white by `amount` (0 to 1), keeping its transparency. */
+export function lighten(c: string, amount: number): string {
+  const [r, g, b, a] = channels(c)
+  const up = (v: number) => v + (255 - v) * amount
+  return colorOfChannels([up(r), up(g), up(b), a])
+}
 /** Offsets as the panel writes them: 0 to 1, to a thousandth. */
 const offsetOf = (v: number): number => Math.round(Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0)) * 1000) / 1000
 
@@ -41,7 +59,7 @@ const withStops = (p: Gradient, stops: Stop[]): Gradient => ({ ...p, stops })
  * no angle); no paint starts from `fallback`. A style paint is read as its color first, through `colorOf` (an unknown
  * one as `fallback`), and stays the style when asked for a color.
  */
-export function paintAs(p: Paint | null, type: 'color' | 'linear' | 'radial', fallback: string, colorOf?: (ref: string) => string | null): Paint {
+export function paintAs(p: Paint | null, type: PaintType, fallback: string, colorOf?: (ref: string) => string | null): Paint {
   if (p?.type === type) return p
   if (p?.type === 'style' && type === 'color') return p
   if (isGradient(p)) {
@@ -51,6 +69,7 @@ export function paintAs(p: Paint | null, type: 'color' | 'linear' | 'radial', fa
   }
   const c = !p ? fallback : p.type === 'color' ? p.color : (colorOf?.(p.ref) ?? fallback)
   if (type === 'color') return { type: 'color', color: c }
+  if (type === 'along') return { type, stops: [{ offset: 0, color: c }, { offset: 1, color: lighten(c, 0.4) }] }
   const stops = [{ offset: 0, color: c }, { offset: 1, color: clear(c) }]
   return type === 'linear' ? { type, stops, angle: 90 } : { type, stops }
 }
