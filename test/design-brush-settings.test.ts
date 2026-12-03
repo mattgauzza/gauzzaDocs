@@ -160,3 +160,52 @@ test('layer slider releases edit an unshared brush in place, and copy a shared o
   assert.equal(brushes().find(b => b.id === own).bristle.density, 1.4)
   assert.equal(brushes().find(b => b.id === layer('a').brush).bristle.density, 1.8)
 })
+
+test('a taper brush kept with a misplaced bristle field still edits through the slider op path', async () => {
+  const { applyDesignOp } = await import('../src/shared/ops/design')
+  let file = await board()
+  const taper = { ...builtin('taper'), id: 'mine', name: 'Mine', bristle: { density: 1 } } as any
+  file.design.brushes = [taper]
+  file.design.artboards[0].layers[0].brush = 'mine'
+  const edited = editedBrush(taper, { load: { ridges: 0.5, grooves: 0.2 } })
+  assert.equal((edited as any).bristle, undefined)
+  const r = await applyDesignOp(file, { op: 'set', layer: 'a', props: { brush: edited } } as any, {})
+  file = r.file ?? file
+  assert.equal(file.design.brushes.length, 1)
+  assert.deepEqual(file.design.brushes[0].load, { ridges: 0.5, grooves: 0.2 })
+  assert.equal(file.design.brushes[0].bristle, undefined)
+})
+
+test('a copy made from an edited shared or built-in brush gets a name of its own', async () => {
+  const { applyDesignOp } = await import('../src/shared/ops/design')
+  let file = await board()
+  const set = async (layer: string, brush: unknown) => { file = (await applyDesignOp(file, { op: 'set', layer, props: { brush } } as any, {})).file ?? file }
+  await set('a', 'taper')
+  await set('a', editedBrush(builtin('taper'), { load: { ridges: 0.4, grooves: 0 } }))
+  const names = () => (file.design.brushes as any[]).map(b => b.name)
+  assert.equal(new Set(names()).size, names().length, names().join('|'))
+  const own = file.design.artboards[0].layers[0].brush
+  assert.notEqual(own, 'taper')
+  const count = names().length
+  await set('b', own)
+  await set('a', editedBrush(file.design.brushes.find((b: any) => b.id === own), { load: { ridges: 0.9, grooves: 0 } }))
+  assert.equal(file.design.brushes.length, count + 1)
+  assert.equal(new Set(names()).size, names().length, names().join('|'))
+})
+
+test('pasting a loaded brush onto layers that share a brush leaves one brush for them all', async () => {
+  const { applyDesignOp } = await import('../src/shared/ops/design')
+  let file = await board()
+  const plain = { ...builtin('taper'), id: 'shared', name: 'Shared' } as any
+  file.design.brushes = [plain]
+  for (const l of file.design.artboards[0].layers) l.brush = 'shared'
+  const loaded = editedBrush(plain, { load: { ridges: 0.6, grooves: 0.3 } })
+  const r = await applyDesignOp(file, { op: 'pasteStyle', layers: 'a,b', style: { brushDef: loaded } } as any, {})
+  file = r.file ?? file
+  const ids = file.design.artboards[0].layers.map((l: any) => l.brush)
+  assert.equal(ids[0], ids[1])
+  const loadedDefs = file.design.brushes.filter((b: any) => b.load)
+  assert.equal(loadedDefs.length, 1)
+  assert.ok(file.design.brushes.length <= 2, JSON.stringify(file.design.brushes.map((b: any) => b.id)))
+  assert.equal(file.design.brushes.find((b: any) => b.id === ids[0]).load.ridges, 0.6)
+})

@@ -275,3 +275,42 @@ test('the brush list shows a loaded brush and its load', async () => {
   assert.ok(lines.includes('  wet  Wet ribbon  art  loaded (ridges 0.4, grooves 0.3)'), text)
   assert.ok(lines.includes('  ribbon  Ribbon  art (built-in)'), text)
 })
+
+test('an along stroke with a loaded art brush holds up in a flipped group, an instance, the editor and the export', async () => {
+  const { LayerReuse } = await import('../src/shared/design/reuse')
+  const { cleanSvg } = await import('../src/shared/design/svgClean')
+  const stops = [{ offset: 0, color: '#112233' }, { offset: 1, color: '#ddeeff' }]
+  const stroke = (id: string) => pathLayer(id, WAVE, { stroke: { type: 'along', stops }, x: 0, y: 0 })
+  const group = (id: string, children: Layer[], extra: Record<string, unknown> = {}) =>
+    ({ ...B, type: 'group', id, name: id, x: 20, y: 40, width: 300, height: 60, children, ...extra }) as Layer
+  const d = designOf([
+    stroke('top'),
+    group('flip', [stroke('inner')], { scaleX: -1 }),
+    { ...B, type: 'instance', id: 'i1', name: 'i1', x: 40, y: 400, width: 300, height: 60, rotation: 20, component: 'c', overrides: {} } as Layer,
+    { ...B, type: 'instance', id: 'i2', name: 'i2', x: 40, y: 600, width: 300, height: 60, component: 'c', overrides: {} } as Layer
+  ])
+  d.components = [{ id: 'c', name: 'C', root: group('croot', [stroke('cstroke')], { x: 0, y: 0 }) as Layer & { type: 'group' } }]
+  const check = (svg: string, what: string) => {
+    assert.doesNotMatch(svg, /NaN|Infinity|undefined/, what)
+    const ids = [...svg.matchAll(/ id="([^"]+)"/g)].map(m => m[1])
+    assert.equal(new Set(ids).size, ids.length, `${what}: duplicate ids`)
+    const refs = [...svg.matchAll(/xlink:href="#([^"]+)"|url\(#([^)]+)\)/g)].map(m => m[1] ?? m[2])
+    assert.ok(refs.length > 0, what)
+    for (const ref of refs) assert.ok(ids.includes(ref), `${what}: ${ref} does not resolve`)
+  }
+  const exported = svgOf(d)
+  check(exported, 'export')
+  check(cleanSvg(exported).svg, 'cleaned export')
+  const reuse = new LayerReuse()
+  designToSvg(d, d.artboards[0].id, { mode: 'raster', assets: {}, fonts, reuse })
+  const parts = designToParts(d, d.artboards[0].id, { mode: 'raster', assets: {}, fonts, reuse })
+  const editor = parts.open + parts.background + parts.layers.map(l => l.html).join('') + parts.close
+  check(editor, 'editor')
+  // the editor draws the same marks and pieces as the export
+  const sameMarks = (a: string, b: string) => assert.deepEqual(marksOf(a).map(m => m.d), marksOf(b).map(m => m.d))
+  sameMarks(editor, exported)
+  const pieces = (s: string) => [...s.matchAll(/<use xlink:href="#ai-[^"]+" color="(#[0-9a-f]{6})"/g)].map(m => m[1])
+  assert.equal([...exported.matchAll(/<g id="ai-/g)].length, 4, 'top, flipped, and two instances each draw their own ink')
+  assert.ok(pieces(exported).length > 4)
+  assert.deepEqual(pieces(editor), pieces(exported))
+})

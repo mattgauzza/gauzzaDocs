@@ -239,7 +239,7 @@ definition needs an \`id\` and a \`name\`:
 A \`load\` of \`{"ridges":0.4,"grooves":0.3}\` (each 0 to 1) makes a taper, calligraphic, art, pattern or bristle-curve
 brush loaded, with ridges and grooves taken from the stroke color. bristle and soft-edge refuse it. To tune a brush a
 layer already uses, \`set\` that layer's \`brush\` to the same definition with the same \`id\`, changing only \`bristle\` or \`load\`. If no other
-layer uses the brush it is edited in place; if another does, or anything else differs, the layer gets a copy with a free id.
+layer uses the brush it is edited in place; if another does, it is a built-in's id (like \`bristle-curve\`), or anything else differs, the layer gets a copy with a free id.
 
 To make your own brush and keep it, send one definition to \`gdocs brushes add -\`. Art runs left to right along the
 stroke and is as tall as the stroke is wide. Use filled, closed shapes. A brush with a mistake saves nothing, and the

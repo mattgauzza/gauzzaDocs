@@ -1,5 +1,5 @@
 import { isAlongTarget } from '../design/along'
-import { BUILTIN_BRUSHES, MAX_BRUSHES, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
+import { BUILTIN_BRUSHES, MAX_BRUSHES, brushWithFreeId, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, pressureAlong, type StrokePoint } from '../design/fit'
 import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
@@ -1080,7 +1080,7 @@ function writeBrushStroke(design: Design, path: Extract<Layer, { type: 'path' }>
     delete path.pressure
     return
   }
-  if (brush !== undefined) path.brush = editedInPlace(design, path, brush) ?? brushIdFor(design, brush, services)
+  if (brush !== undefined) path.brush = editedInPlace(design, path, brush) ?? brushIdFor(design, brush, services, !!path.brush && !!brush && typeof brush === 'object' && (brush as { id?: unknown }).id === path.brush)
   if (samples) path.pressure = samples
 }
 
@@ -1101,6 +1101,9 @@ export function brushSharedWith(design: Design, id: string, except: Layer): bool
  * brush's settings again and again doesn't fill the design with copies. Otherwise undefined, and brushIdFor makes the
  * copy (once: the layer then has a brush of its own).
  */
+/** A brush without the settings the editor's sliders change. */
+const withoutSettings = (b: BrushDef): BrushDef => ({ ...b, bristle: undefined, load: undefined })
+
 function editedInPlace(design: Design, path: Extract<Layer, { type: 'path' }>, value: unknown): string | undefined {
   if (typeof value === 'string' || !value || typeof value !== 'object' || !path.brush) return undefined
   if ((value as { id?: unknown }).id !== path.brush || BUILTIN_BRUSHES.some(b => b.id === path.brush)) return undefined
@@ -1110,8 +1113,7 @@ function editedInPlace(design: Design, path: Extract<Layer, { type: 'path' }>, v
   if (typeof def === 'string') throw new OpError(def)
   const list = design.brushes!
   // only the settings the sliders change (bristle, load): any other difference is a different brush, which gets its own id
-  const rest = (b: BrushDef): BrushDef => ({ ...b, bristle: undefined, load: undefined })
-  if (!sameBrush(rest(list[index]), rest(def))) return undefined
+  if (!sameBrush(withoutSettings(list[index]), withoutSettings(def))) return undefined
   if (!sameBrush(list[index], def)) list[index] = def
   return def.id
 }
@@ -1121,7 +1123,7 @@ function editedInPlace(design: Design, path: Extract<Layer, { type: 'path' }>, v
  * in the built-in brushes, then the design's own, then the library (services.libraryBrush); the library's copy is a
  * plain object made here, never anything a draft holds.
  */
-export function brushIdFor(design: Design, value: unknown, services: OpServices = {}): string {
+export function brushIdFor(design: Design, value: unknown, services: OpServices = {}, editedCopy = false): string {
   const saved = design.brushes ?? []
   const ids = new Set([...saved, ...BUILTIN_BRUSHES].map(brush => brush.id))
   let def: BrushDef | string
@@ -1133,11 +1135,18 @@ export function brushIdFor(design: Design, value: unknown, services: OpServices 
     def = checkBrush(found)
   } else def = checkBrush(value)
   if (typeof def === 'string') throw new OpError(def)
-  const existing = saved.find(brush => brush.id === def.id)
-  if (existing && sameBrush(existing, def)) return def.id
-  const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === def.id)
+  const checked: BrushDef = def
+  const existing = saved.find(brush => brush.id === checked.id)
+  if (existing && sameBrush(existing, checked)) return checked.id
+  const builtIn = BUILTIN_BRUSHES.find(brush => brush.id === checked.id)
   if (saved.length >= MAX_BRUSHES) throw new OpError(TOO_LONG.brushes)
-  if (existing || (builtIn && !sameBrush(builtIn, def))) def.id = newId(ids)
+  if (existing || (builtIn && !sameBrush(builtIn, def))) {
+    // an edited copy of a brush also gets a name of its own, so the picker doesn't list two of the same
+    const was = existing ?? builtIn
+    const settingsOnly = editedCopy && !!was && sameBrush(withoutSettings(was), withoutSettings(checked))
+    const named = settingsOnly ? brushWithFreeId(checked, id => saved.find(b => b.id === id) ?? BUILTIN_BRUSHES.find(b => b.id === id), true).name : checked.name
+    def = { ...checked, name: named, id: newId(ids) }
+  } else def = checked
   const list = design.brushes ??= []
   list.push(def)
   return def.id
