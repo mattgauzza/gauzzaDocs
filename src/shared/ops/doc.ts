@@ -92,6 +92,29 @@ const fmtOf = (op: AgentOp) => {
 }
 
 /** Applies a doc op to an HTML string. Returns the result and the new HTML if it changed. */
+/**
+ * The run style of the document's body text: the inline style on the span that opens a paragraph, the one covering the
+ * most paragraph text. Files from Word set their font on every run, so this is what new text should look like.
+ * Documents that don't style their runs (Markdown, plain HTML) have none.
+ */
+export function bodyStyle(html: string): string | undefined {
+  const weight = new Map<string, number>()
+  for (const m of html.matchAll(/<p\b[^>]*>\s*<span style="([^"]+)">([\s\S]*?)<\/p>/g)) {
+    if (!/font-family|font-size/.test(m[1])) continue
+    weight.set(m[1], (weight.get(m[1]) ?? 0) + htmlToText(m[2]).length)
+  }
+  let best: string | undefined
+  for (const [style, n] of weight) if (!best || n > weight.get(best)!) best = style
+  return best
+}
+
+/** Wraps the text of new paragraphs and list items that have no run style of their own in `style`. Headings keep their own look. */
+export function withBodyStyle(html: string, style: string | undefined): string {
+  if (!style) return html
+  return html.replace(/<(p|li)(\b[^>]*)>((?:(?!<\/?(?:p|li|ul|ol)\b)[\s\S])*?)<\/\1>/g, (all, tag: string, attrs: string, inner: string) =>
+    !inner.trim() || /^\s*<span style=/.test(inner) ? all : `<${tag}${attrs}><span style="${escapeHtml(style)}">${inner}</span></${tag}>`)
+}
+
 export function applyDocOp(html: string, op: AgentOp): { result: unknown; html?: string } {
   switch (op.op) {
     case 'read': {
@@ -105,7 +128,7 @@ export function applyDocOp(html: string, op: AgentOp): { result: unknown; html?:
       return { result: { ok: true }, html: toHtml(need<string>(op, 'content'), fmtOf(op)) || '<p></p>' }
     case 'append':
     case 'prepend': {
-      const add = toHtml(need<string>(op, 'content'), fmtOf(op))
+      const add = withBodyStyle(toHtml(need<string>(op, 'content'), fmtOf(op)), bodyStyle(html))
       const base = /^\s*(<p><\/p>)?\s*$/.test(html) ? '' : html
       return { result: { ok: true }, html: op.op === 'append' ? base + add : add + base }
     }
@@ -117,7 +140,7 @@ export function applyDocOp(html: string, op: AgentOp): { result: unknown; html?:
       const blocks = splitBlocks(html)
       const i = blocks.findIndex(b => htmlToText(b).toLowerCase().includes(target))
       if (i < 0) throw new OpError(`No block contains "${after || before}"`)
-      blocks.splice(after ? i + 1 : i, 0, toHtml(need<string>(op, 'content'), fmtOf(op)).trim())
+      blocks.splice(after ? i + 1 : i, 0, withBodyStyle(toHtml(need<string>(op, 'content'), fmtOf(op)), bodyStyle(html)).trim())
       return { result: { ok: true, block: i + 1 }, html: blocks.join('\n') }
     }
     case 'replace': {

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { loadFile, saveFile } from '../src/core/files'
 import { runOffline } from '../src/core/ops'
-import { applyDocOp, replaceInHtml, splitBlocks } from '../src/shared/ops/doc'
+import { applyDocOp, bodyStyle, replaceInHtml, splitBlocks, withBodyStyle } from '../src/shared/ops/doc'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-doc-test-'))
 
@@ -74,4 +74,32 @@ test('docx round trip', async () => {
   await runOffline(f, { op: 'replace', find: 'world', with: 'there' })
   const again = (await runOffline(f, { op: 'read', format: 'text' })) as { content: string }
   assert.match(again.content, /Hello there/)
+})
+
+const BODY = 'font-family: Calibri; font-size: 12pt; color: #212d34'
+const HEAD = 'font-family: Calibri; font-size: 15pt; color: #14534d'
+const styledDoc =
+  `<p><span style="${BODY}">A long body paragraph that sets its font on its runs, as Word files do.</span></p>` +
+  `<p><span style="${HEAD}"><strong>First build</strong></span></p>` +
+  `<p><span style="${BODY}">Another body paragraph with plenty of words in it.</span></p>`
+
+test('the body style is the run style that covers the most paragraph text', () => {
+  assert.equal(bodyStyle(styledDoc), BODY)
+  assert.equal(bodyStyle('<p>Plain Markdown text</p><h2>Head</h2>'), undefined)
+})
+
+test('inserted paragraphs and list items take the body style of a document whose runs carry their font', () => {
+  const r = applyDocOp(styledDoc, { op: 'insert', after: 'First build', content: 'New **words**\n\n- one\n- two\n\n## Head', format: 'md' })
+  assert.ok(r.html!.includes(`<p><span style="${BODY}">New <strong>words</strong></span></p>`), r.html ?? "")
+  assert.ok(r.html!.includes(`<li><span style="${BODY}">one</span></li>`), r.html ?? "")
+  assert.ok(r.html!.includes('<h2>Head</h2>'), 'headings keep their own look')
+  const a = applyDocOp(styledDoc, { op: 'append', content: 'Last line', format: 'md' })
+  assert.ok(a.html!.trimEnd().endsWith(`<p><span style="${BODY}">Last line</span></p>`), a.html ?? "")
+})
+
+test('text the agent styled itself, and documents without run styles, are left as they are', () => {
+  const own = '<p><span style="color: #ff0000">Red</span></p>'
+  assert.equal(withBodyStyle(own, BODY), own)
+  const md = '<p>Intro</p>'
+  assert.equal(applyDocOp(md, { op: 'insert', after: 'Intro', content: 'Next', format: 'md' }).html, '<p>Intro</p>\n<p>Next</p>')
 })

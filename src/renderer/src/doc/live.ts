@@ -1,7 +1,7 @@
 import type { Editor } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { htmlToMarkdown, toHtml } from '../../../shared/convert'
-import { countWords } from '../../../shared/ops/doc'
+import { bodyStyle, countWords, withBodyStyle } from '../../../shared/ops/doc'
 import type { AgentOp } from '../../../shared/types'
 import { type Fold, findExact, findFolded, foldText, quoteAt, quoteLine } from '../quote'
 import { flashKey } from './extensions'
@@ -163,6 +163,9 @@ const content = (op: AgentOp) => {
   return toHtml(op.content, fmt(op)).trim()
 }
 
+/** New paragraphs take the document's body text style, so text added to a Word file matches the text around it. */
+const styledLike = (editor: Editor, html: string) => withBodyStyle(html, bodyStyle(editor.getHTML()))
+
 /** Inserts HTML at pos and flashes what was added. */
 function insertAt(editor: Editor, pos: number, html: string) {
   const before = editor.state.doc.content.size
@@ -194,7 +197,7 @@ export function runDocOp(editor: Editor, op: AgentOp): unknown {
       if (empty) {
         editor.chain().setContent(html, { emitUpdate: true }).run()
         flash(editor, 0, editor.state.doc.content.size)
-      } else insertAt(editor, op.op === 'append' ? doc.content.size : 0, html)
+      } else insertAt(editor, op.op === 'append' ? doc.content.size : 0, styledLike(editor, html))
       return { ok: true }
     }
     case 'insert': {
@@ -206,7 +209,7 @@ export function runDocOp(editor: Editor, op: AgentOp): unknown {
       const i = blocks.findIndex(b => b.node.textContent.toLowerCase().includes(target))
       if (i < 0) throw new Error(`No block contains "${after || before}"`)
       const b = blocks[i]
-      insertAt(editor, after ? b.pos + b.node.nodeSize : b.pos, content(op))
+      insertAt(editor, after ? b.pos + b.node.nodeSize : b.pos, styledLike(editor, content(op)))
       return { ok: true, block: i + 1 }
     }
     case 'replace': {
