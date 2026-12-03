@@ -233,11 +233,13 @@ stack layers for that look. Paint live with \`oil-flat\` (it follows the curve) 
 \`\`\`
 
 The built-in brush "Bristle (follows the curve)" is \`bristle-curve\`. Its optional \`bristle\` settings are density (0.1 to 2,
-default 0.5), length, coverage and edge (each 0 to 1; defaults 0.6, 0.6 and 0.3). Give them inline in \`brush\`:
-\`"brush":{"kind":"bristle-curve","bristle":{"density":0.8,"length":0.7,"coverage":0.7,"edge":0.3},"pressure":true}\`.
+default 0.5), length, coverage and edge (each 0 to 1; defaults 0.6, 0.6 and 0.3). Give them inline in \`brush\`. An inline
+definition needs an \`id\` and a \`name\`:
+\`"brush":{"id":"my-bristle","name":"My bristle","kind":"bristle-curve","bristle":{"density":0.8,"length":0.7,"coverage":0.7,"edge":0.3},"pressure":true}\`.
 A \`load\` of \`{"ridges":0.4,"grooves":0.3}\` (each 0 to 1) makes a taper, calligraphic, art, pattern or bristle-curve
-brush loaded, with ridges and grooves taken from the stroke color. bristle and soft-edge refuse it. A brush only one
-layer uses is edited in place in the editor, and a shared one is copied to a free id.
+brush loaded, with ridges and grooves taken from the stroke color. bristle and soft-edge refuse it. To tune a brush a
+layer already uses, \`set\` that layer's \`brush\` to the same definition with the same \`id\`, changing only \`bristle\` or \`load\`. If no other
+layer uses the brush it is edited in place; if another does, or anything else differs, the layer gets a copy with a free id.
 
 To make your own brush and keep it, send one definition to \`gdocs brushes add -\`. Art runs left to right along the
 stroke and is as tall as the stroke is wide. Use filled, closed shapes. A brush with a mistake saves nothing, and the
@@ -258,8 +260,9 @@ To share brushes, write them to a .gbrush file with \`gdocs brushes export my-ri
 \`plugins/brush-packs/README.md\` says how to submit the pack to the marketplace.
 
 For an oil-painted look, make several variants of a ragged body, separate bristle ridges, broken dry-brush trails and
-pebbly scumble, and pick between them at random. Lay a body stroke, then ridges a little lighter and a little darker
-over it, for the larger strokes. Keep each plane one color, vary warm and cool between neighboring strokes and let
+pebbly scumble, and pick between them at random. With the plain art brushes, lay a body stroke, then ridges a little
+lighter and a little darker over it, for the larger strokes. With loaded brushes and bristle-curve, one stroke per mark is
+enough. Keep each plane one color, vary warm and cool between neighboring strokes and let
 hard edges show. Thousands of small strokes that match a smooth source look computer generated, so spend fine strokes
 on the focal point and leave the rest broad.
 

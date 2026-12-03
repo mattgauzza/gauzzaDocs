@@ -93,7 +93,7 @@ edit, or a whole `apply` batch, is one undo step.
   It works only on the stroke of a path, line, rect or ellipse; elsewhere it is refused with `ALONG_ONLY_STROKES`.
   Arrowheads take the color at their end and dashes follow it. The built-in brush `bristle-curve` ("Bristle (follows the
   curve)") takes optional `bristle: { density 0.1-2 (0.5), length 0-1 (0.6), coverage 0-1 (0.6), edge 0-1 (0.3) }`, which
-  can be given inline: `"brush":{"kind":"bristle-curve","bristle":{"density":0.8},"pressure":true}`. `load: { ridges 0-1, grooves 0-1 }`
+  can be given inline (an inline definition needs an `id` and a `name`): `"brush":{"id":"my-bristle","name":"My bristle","kind":"bristle-curve","bristle":{"density":0.8},"pressure":true}`. `load: { ridges 0-1, grooves 0-1 }`
   makes a taper, calligraphic, art, pattern or bristle-curve brush loaded; bristle and soft-edge refuse it.
 - `set { layer, props, part?, allArtboards? }` -> `{ ids, note? }`; `part` names a layer inside an instance's component
   and sets its text, fill, stroke, visible or image for that instance only, or `d` (SVG path data) on a path part

@@ -642,7 +642,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
 
   liveOptions(
     d.command('brush <file>')
-      .description('list, import, rename or remove brushes in one design (to keep a brush for every design, see gdocs brushes). A path can also take a bristle-curve or loaded brush inline in design add --props, e.g. {"brush":{"kind":"bristle-curve","bristle":{"density":0.8},"load":{"ridges":0.4,"grooves":0.3},"pressure":true}}')
+      .description('list, import, rename or remove brushes in one design (to keep a brush for every design, see gdocs brushes). A path can also take a bristle-curve or loaded brush inline in design add --props (a definition needs an id and a name), e.g. {"brush":{"id":"my-bristle","name":"My bristle","kind":"bristle-curve","bristle":{"density":0.8},"load":{"ridges":0.4,"grooves":0.3},"pressure":true}}')
       .option('--list', 'list built-in, saved and library brushes')
       .option('--add <brushFile>', 'import an SVG or .gbrush file')
       .option('--pattern', 'import an SVG as a pattern brush')
