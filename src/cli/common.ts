@@ -139,6 +139,34 @@ export async function ensureApp(timeoutMs = 30_000): Promise<void> {
   throw new Error(`Started gauzzaDocs (${launcher.exe}) but it did not answer within ${Math.round(timeoutMs / 1000)} seconds.`)
 }
 
+/**
+ * All of standard input, as text. A pipe can be non-blocking (Linux CI, some shells): a read before the writer has
+ * caught up then fails with EAGAIN instead of waiting, which fs.readFileSync(0) passes on as an error. This waits a
+ * moment and reads again, until the end. Windows reports a closed pipe as EOF.
+ */
+export function readStdin(): string {
+  const chunks: Buffer[] = []
+  const buf = Buffer.alloc(64 * 1024)
+  const nap = new Int32Array(new SharedArrayBuffer(4))
+  for (;;) {
+    let n: number
+    try {
+      n = fs.readSync(0, buf, 0, buf.length, null)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (code === 'EAGAIN') {
+        Atomics.wait(nap, 0, 0, 5)
+        continue
+      }
+      if (code === 'EOF') break
+      throw e
+    }
+    if (n === 0) break
+    chunks.push(Buffer.from(buf.subarray(0, n)))
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
 export interface RunOpts { live?: boolean; offline?: boolean; agent?: string; focus?: boolean }
 
 export const OPEN_IN_APP = 'This design is open in gauzzaDocs. Edit it there, or close it first.'

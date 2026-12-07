@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import type { Command } from 'commander'
 import { parseCsv } from '../shared/sheet/csv'
 import type { CellStyle } from '../shared/types'
-import { type Ctx, liveOptions } from './common'
+import { type Ctx, liveOptions, readStdin } from './common'
 
 /**
  * gdocs sheet ...: spreadsheet commands. Each runs live in the app when the file is open there
@@ -24,7 +24,7 @@ export function registerSheetCommands(program: Command, ctx: Ctx) {
       return v.map(r => (Array.isArray(r) ? r : [r]))
     }
     if (o.tsv !== undefined) return parseCsv(ctx.input(o.tsv), '\t')
-    const text = o.csv !== undefined ? ctx.input(o.csv) : positional !== undefined ? ctx.input(positional) : fs.readFileSync(0, 'utf8')
+    const text = o.csv !== undefined ? ctx.input(o.csv) : positional !== undefined ? ctx.input(positional) : readStdin()
     return parseCsv(text.replace(/\r?\n$/, ''))
   }
 

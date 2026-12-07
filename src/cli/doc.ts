@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import type { Command } from 'commander'
-import { type Ctx, liveOptions } from './common'
+import { type Ctx, liveOptions, readStdin } from './common'
 
 /** Content from --md / --html / --text (each may be "-" for stdin or "@file"), else standard input as markdown. */
 function content(ctx: Ctx, o: { md?: string; html?: string; text?: string }) {
@@ -8,7 +8,7 @@ function content(ctx: Ctx, o: { md?: string; html?: string; text?: string }) {
   if (o.text !== undefined) return { content: ctx.input(o.text), format: 'text' }
   if (o.md !== undefined) return { content: ctx.input(o.md), format: 'md' }
   if (process.stdin.isTTY) throw new Error('Give the content with --md, --html or --text, or pipe markdown on standard input')
-  return { content: fs.readFileSync(0, 'utf8'), format: 'md' }
+  return { content: readStdin(), format: 'md' }
 }
 
 /** gdocs doc ...: commands that only make sense for documents (.html .md .docx). */
