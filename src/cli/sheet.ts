@@ -235,12 +235,30 @@ export function registerSheetCommands(program: Command, ctx: Ctx) {
     .option('--height <px>', 'height', '300')
     .option('--no-headers', 'the first row is data, not series names')
     .option('--no-labels', 'the first column is data, not labels')
+    .option('--series <columns>', 'only these columns, by letter or header, comma separated (e.g. "D" or "Total,Tax"); default: every number column')
     .action(async (file: string, range: string, o) => {
-      const op: Record<string, unknown> = { op: 'addChart', range, type: o.type, title: o.title, at: o.at, w: Number(o.width), h: Number(o.height), ...sheetOpt(o) }
+      const op: Record<string, unknown> = { op: 'addChart', range, type: o.type, title: o.title, at: o.at, w: Number(o.width), h: Number(o.height), series: o.series, ...sheetOpt(o) }
       if (process.argv.includes('--no-headers')) op.headers = false
       if (process.argv.includes('--no-labels')) op.labels = false
       const r = (await ctx.run(file, op as never, o)) as { id: string }
       ctx.out(r, () => `Added ${r.id}`)
+    })
+  chCmd('update', 'Change a chart: gdocs sheet chart update f.xlsx chart1 --series Total')
+    .argument('<file>')
+    .argument('<id>', 'the chart (see chart list)')
+    .option('-t, --type <type>', 'column | bar | line | pie | scatter')
+    .option('--title <text>', 'title ("" removes it)')
+    .option('--range <range>', 'data range')
+    .option('--series <columns>', 'only these columns, by letter or header, comma separated; "all" plots every number column again')
+    .action(async (file: string, id: string, o) => {
+      const patch: Record<string, unknown> = {}
+      if (o.type) patch.type = o.type
+      if (o.title !== undefined) patch.title = o.title
+      if (o.range) patch.range = o.range
+      if (o.series !== undefined) patch.series = /^all$/i.test(o.series.trim()) ? [] : o.series
+      if (!Object.keys(patch).length) throw new Error('Nothing to change: give --type, --title, --range or --series')
+      const r = (await ctx.run(file, { op: 'updateChart', id, ...patch, ...sheetOpt(o) } as never, o)) as { id: string }
+      ctx.out(r, () => `Updated ${r.id}`)
     })
   chCmd('delete', 'Delete a chart by id (see chart list)')
     .argument('<file>')

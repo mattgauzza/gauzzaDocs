@@ -168,9 +168,32 @@ export function sampleColors(canvas: HTMLCanvasElement, box: { x: number; y: num
   if (!top) return fallback
   const bg: [number, number, number] = [top.r / top.n, top.g / top.n, top.b / top.n]
   const dist = (p: [number, number, number]) => Math.hypot(p[0] - bg[0], p[1] - bg[1], p[2] - bg[2])
-  const far = Math.max(0, ...inner.map(dist))
-  const ink = far > 40 ? inner.filter(p => dist(p) > far * 0.6) : []
-  const avg = (ps: [number, number, number][], c: 0 | 1 | 2) => ps.reduce((n, p) => n + p[c], 0) / ps.length
   const hex = (c: [number, number, number]) => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
-  return { bg: hex(bg), color: ink.length ? hex([avg(ink, 0), avg(ink, 1), avg(ink, 2)]) : '#000000' }
+  return { bg: hex(bg), color: inkColor(inner, dist) }
+}
+
+/**
+ * The text's own color from the pixels inside a line's box. Letters are mostly soft edges, blends of ink and paper, so
+ * an average comes out lighter than the ink: only the cores count (the pixels furthest from the background), and of
+ * those the commonest color wins, so a rule or a colored box crossing the line doesn't tint the text. Dark grey cores
+ * of small black text are black.
+ */
+export function inkColor(inner: [number, number, number][], dist: (p: [number, number, number]) => number): string {
+  const far = Math.max(0, ...inner.map(dist))
+  if (far <= 40) return '#000000'
+  const cores = inner.filter(p => dist(p) > far * 0.75)
+  const groups = new Map<number, [number, number, number][]>()
+  for (const p of cores) {
+    const key = ((p[0] >> 5) << 6) | ((p[1] >> 5) << 3) | (p[2] >> 5)
+    const g = groups.get(key)
+    if (g) g.push(p)
+    else groups.set(key, [p])
+  }
+  const top = [...groups.values()].sort((a, b) => b.length - a.length)[0]
+  if (!top) return '#000000'
+  const c = [0, 1, 2].map(i => top.reduce((n, p) => n + p[i], 0) / top.length) as [number, number, number]
+  const neutral = Math.max(...c) - Math.min(...c) <= 40
+  const light = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+  if (neutral && light < 90) return '#000000'
+  return '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
 }

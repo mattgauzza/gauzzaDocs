@@ -405,7 +405,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
           sheet: sheet.name,
           charts: (sheet.charts || []).map(c => {
             const d = chartData(sheet, c)
-            return { ...c, series: d.series.map(x => x.name), points: d.categories.length }
+            return { ...c, series: d.series.map(x => x.name), ...(c.series ? { picked: c.series } : {}), points: d.categories.length }
           })
         }
       }
