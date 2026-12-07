@@ -6,6 +6,7 @@ import type { DesignChange } from './design/change'
 import { type Listener, OPEN_BRUSH_PACKS, api, dirOf } from './lib'
 import { FFMPEG_HELP_URL, NO_MP4 } from '../../shared/design/videoExport'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
+import { APP_VERSION } from '../../core/appVersion'
 import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, BRUSH_PACKS_VIEW, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
 import { Home } from './shell/Home'
@@ -33,6 +34,8 @@ import { Icon, KindIcon, Logo } from './shell/icons'
 import { designSizeItems } from './design/presets'
 import { afterFinish, finish, fullPayload, savePayload } from './shell/savePayload'
 import { MenuBar, MenuList } from './shell/Menus'
+import { useNotice } from './shell/Notice'
+import { problemTitle } from './shell/noticeKind'
 import { type EditorAccess, type LoadedPlugins, fits, loadPlugins } from './shell/plugins'
 
 
@@ -73,7 +76,8 @@ export default function App() {
   const [confirm, setConfirm] = useState<null | { title: string; text: string; buttons: { label: string; primary?: boolean; run(): void }[] }>(null)
   // close, quit and an editor's questions share the dialog: one that replaces another answers it no (confirmSlot)
   const slot = useRef(confirmSlot(setConfirm)).current
-  const [toast, setToast] = useState<ReactNode>('')
+  // the notice at the bottom left (shell/Notice.tsx): say(msg, tone or { tone, title })
+  const [notice, say] = useNotice()
   const [preview, setPreview] = useState<string | null>(null) // plugin preview id shown beside the editor
   const [homeKey, setHomeKey] = useState(0)
   const [, force] = useState(0) // re-render when a handle registers (menus depend on it)
@@ -89,13 +93,11 @@ export default function App() {
   const saveTimers = useRef(new Map<number, number>())
   const changeSeq = useRef(new Map<number, number>()) // bumps on every edit, so a save knows if edits came in meanwhile
   const [tabMenu, setTabMenu] = useState<null | { id: number; x: number; y: number }>(null)
+  const [dlMenu, setDlMenu] = useState<null | { x: number; y: number }>(null) // the Export button's menu
   const dragTab = useRef<number | null>(null)
 
-  const say = useCallback((msg: ReactNode, ms = 3500) => {
-    setToast(msg)
-    window.clearTimeout((say as any).t)
-    ;(say as any).t = window.setTimeout(() => setToast(''), ms)
-  }, [])
+  /** A problem: its border glows red, then it fades. `title` heads it; left out, the kind of problem may give one. */
+  const warn = (msg: ReactNode, title?: string) => say(msg, { tone: 'problem', title })
   const patch = (id: number, p: Partial<Tab> | ((t: Tab) => Partial<Tab>)) =>
     setTabs(ts => ts.map(t => (t.id === id ? { ...t, ...(typeof p === 'function' ? p(t) : p) } : t)))
   const tabFor = (path: string) => tabsRef.current.find(t => same(t.path, path))
@@ -201,7 +203,7 @@ export default function App() {
         ? 'Sent to the agent. Its answer will show up in the comments.'
         : 'Added to the comments. No agent is listening yet: click Agent (top right) to connect one and it will pick this up.')
     } catch (e) {
-      say((e as Error).message)
+      warn((e as Error).message, "Couldn't add the comment")
     }
   }
   useEffect(() => {
@@ -374,14 +376,14 @@ export default function App() {
     setActive(tab.id)
     return tab.id
   }, [])
-  const open = (path: string) => openFile(path).catch(e => say((e as Error).message))
+  const open = (path: string) => openFile(path).catch(e => { const m = errorText(e); warn(m, problemTitle(m) ?? "Couldn't open the file") })
   const openDialog = async () => (await api.openDialog()).forEach(open)
   /** preset: a new design's size (a PRESETS name). */
   const newFile = async (kind: Kind, ext?: string, dir?: string, preset?: string) => {
     try {
       await open(await api.newFile(kind, ext, dir, preset))
     } catch (e) {
-      say((e as Error).message)
+      warn((e as Error).message, "Couldn't make the file")
     }
   }
 
@@ -459,7 +461,7 @@ export default function App() {
     } catch (e) {
       if (taken) giveBack(id, taken)
       patch(id, { saving: false, error: (e as Error).message })
-      say(`Could not save ${baseName(t.path)}: ${(e as Error).message}`)
+      warn(`${baseName(t.path)}: ${(e as Error).message}`, problemTitle((e as Error).message) ?? "Couldn't save")
       if (opts.requireSaved) throw e
     } finally {
       if (inFlight.current.get(id) === flight) inFlight.current.delete(id)
@@ -547,7 +549,7 @@ export default function App() {
     const h = handles.current.get(t.id)!
     // what's under way first (a design's text session), then all of it: a design's assets too, as a new file has none
     const payload = await fullPayload(h)
-    if (kindOf(to) !== t.kind) return say('Pick a format of the same kind (use File → Download to convert)')
+    if (kindOf(to) !== t.kind) return say('Pick a format of the same kind (use File → Export to convert)')
     await api.save(to, payload, ctxOf(t, tabAuthors.current.get(t.id))) // the tab's authors, when it was changed since its last save
     // Reopen as the new file so its editor follows the new format (e.g. .md vs .html).
     closeNow(t.id)
@@ -561,7 +563,7 @@ export default function App() {
       const to = await api.rename(t.path, newStem)
       patch(t.id, { path: to })
     } catch (e) {
-      say((e as Error).message)
+      warn((e as Error).message, "Couldn't rename")
     }
   }
 
@@ -614,6 +616,29 @@ export default function App() {
         ]
       }, () => resolve(false))
     )
+  // Files dropped anywhere on the window open in tabs, unless what they land on takes them first (an image dropped on
+  // a slide or a design, files and folders dropped on Home): those mark the drop handled.
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files')
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e) || e.defaultPrevented) return
+      e.preventDefault()
+      e.dataTransfer!.dropEffect = 'copy'
+    }
+    const drop = async (e: DragEvent) => {
+      if (!hasFiles(e) || e.defaultPrevented) return
+      e.preventDefault()
+      for (const f of Array.from(e.dataTransfer!.files)) {
+        const p = window.gd.pathFor(f)
+        if (!p) continue
+        if (await api.isFolder(p)) say(`${baseName(p)} is a folder: drop it on Home to add it to Projects`, { tone: 'warn', title: 'Folders open from Home' })
+        else open(p)
+      }
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => (window.removeEventListener('dragover', over), window.removeEventListener('drop', drop))
+  }, [])
   // Editors can ask the shell to open a file in a new tab (PDF > Open as document writes a .docx and opens it).
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -729,7 +754,7 @@ export default function App() {
   // ---------- requests from the CLI (through main) ----------
   useEffect(() => {
     const offOpen = window.gd.serve('open', async (req: { path: string }) => {
-      const id = await openFile(req.path)
+      const id = await openFile(req.path).catch(e => { throw new Error(errorText(e)) })
       await wake(id)
       await readyOrFail(id)
       return { ok: true }
@@ -816,7 +841,15 @@ export default function App() {
         throw new Error(errorText(e))
       }
     })
-    return () => (offOpen(), offClose(), offAgent(), offSnapshot(), offRestore())
+    // `gdocs print`: the print dialog for an open file, as File > Print shows it
+    const offPrint = window.gd.serve('print', async (req: { path: string }) => {
+      const t = tabFor(req.path)
+      if (!t) throw new Error('That file is no longer open')
+      await wake(t.id)
+      await readyOrFail(t.id)
+      return printRef.current(t)
+    })
+    return () => (offOpen(), offClose(), offAgent(), offSnapshot(), offRestore(), offPrint())
   }, [])
 
   // ---------- Ctrl+scroll zooms the document in focus (trackpad pinch arrives as Ctrl+wheel too) ----------
@@ -888,32 +921,50 @@ export default function App() {
       h.setText?.(await f.format(h.getText(), { language: lang, path: cur.path }))
       say(`Formatted with ${f.name}`)
     } catch (e) {
-      say(`${f.name}: ${(e as Error).message}`)
+      warn((e as Error).message, `${f.name} couldn't format this`)
     }
   }
 
   // ---------- print / export ----------
-  const print = async (t: Tab) => {
+  /** File > Print (and `gdocs print`): the system print dialog for what the tab shows, unsaved changes and all. */
+  const print = async (t: Tab): Promise<{ printed: boolean }> => {
     const hh = handles.current.get(t.id)
-    if (t.kind === 'pdf') return api.reveal(t.path)
     await finish(hh)
     try {
-      const html = (await hh?.getPrintHtml?.()) ?? `<pre style="font: 10pt Consolas, monospace; white-space: pre-wrap">${(hh?.getText?.() || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)}</pre>`
       say('Preparing to print...')
-      await api.print(html, stem(t.path))
+      const html = (await hh?.getPrintHtml?.()) ?? `<pre style="font: 10pt Consolas, monospace; white-space: pre-wrap">${(hh?.getText?.() || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)}</pre>`
+      const r = await api.print(html, stem(t.path))
+      say(r.printed ? `Sent ${baseName(t.path)} to the printer` : 'Print canceled', r.printed ? 'good' : 'info')
+      return r
     } catch (e) {
-      say(`Could not print ${baseName(t.path)}: ${errorText(e)}`)
+      warn(`${baseName(t.path)}: ${errorText(e)}`, "Couldn't print")
+      throw e
     }
   }
+  const printRef = useRef(print)
+  printRef.current = print
   // what's under way (a design's text session) goes in before either path reads the content
   const exportAs = (t: Tab, format: string) =>
     afterFinish(handles.current.get(t.id), async () => {
       if (t.kind === 'design') return downloadDesign(t, format as Parameters<typeof api.designDownload>[1])
       const hh = handles.current.get(t.id)
       if (!hh) return
+      // a PDF converts itself: its text as a document or plain text, its pages as pictures
+      if (hh.exportTo) {
+        say('Preparing the export…')
+        try {
+          const made = await hh.exportTo(format)
+          const out = made.kind === 'images' ? await api.exportImages(t.path, made.images) : await api.exportFile(t.path, made, format)
+          if (out) say(made.kind === 'images' && made.images.length > 1 ? `Saved ${made.images.length} pictures, starting with ${baseName(out)}`
+            : `Saved ${baseName(out)}${t.kind === 'pdf' && made.kind === 'doc' ? ". Text, headings and lists come across; the page layout won't match the PDF exactly." : ''}`, { tone: 'good', title: 'Exported' })
+        } catch (e) {
+          warn(`${baseName(t.path)}: ${errorText(e)}`, "Couldn't export")
+        }
+        return
+      }
       const payload = await (hh.peekPayload ?? hh.getPayload)()
       const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
-      if (out) say(`Saved ${baseName(out)}`)
+      if (out) say(`Saved ${baseName(out)}`, { tone: 'good', title: 'Exported' })
     })
 
   /** Save a design and report any export notes or layers left out. */
@@ -949,7 +1000,7 @@ export default function App() {
       else if (key === 'o') go(openDialog)
       else if (key === 'n' && !e.shiftKey) go(() => newFile('doc'))
       else if (key === 'w' && t) go(() => close(t.id))
-      else if (key === 'p' && t && !e.shiftKey) go(() => print(t))
+      else if (key === 'p' && t && !e.shiftKey) go(() => print(t).catch(() => {}))
       else if (key === '/') go(() => setDialog('shortcuts'))
       else if (key === 'm' && e.altKey && t) go(addComment)
       else if (key === 'f' && e.shiftKey && t) go(() => runFormatter())
@@ -1007,7 +1058,7 @@ export default function App() {
     const exportsFor: Record<Kind, [string, string][]> = {
       doc: [['Word (.docx)', 'docx'], ['PDF (.pdf)', 'pdf'], ['Markdown (.md)', 'md'], ['Web page (.html)', 'html']],
       sheet: [['Excel (.xlsx)', 'xlsx'], ['Comma separated (.csv)', 'csv'], ['Tab separated (.tsv)', 'tsv'], ['PDF (.pdf)', 'pdf']],
-      pdf: [],
+      pdf: [['Word (.docx)', 'docx'], ['Markdown (.md)', 'md'], ['Web page (.html)', 'html'], ['Plain text (.txt)', 'txt'], ['PNG pictures, one per page', 'png']],
       text: [],
       slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md']], // slides
       design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf'], ['GIF (.gif)', 'gif'], ['MP4 (.mp4)', 'mp4']]
@@ -1037,13 +1088,13 @@ export default function App() {
       { label: 'Save', shortcut: 'Ctrl+S', run: () => save(cur.id, { explicit: true }) },
       { label: 'Save as…', shortcut: 'Ctrl+Shift+S', run: () => saveAs(cur) },
       { label: 'Rename', run: () => (document.querySelector('.title-input') as HTMLInputElement)?.select() },
-      ...(exportsFor[cur.kind].length ? [{ label: 'Download', submenu: downloads }] : []),
+      ...(exportsFor[cur.kind].length ? [{ label: 'Export', submenu: downloads }] : []),
       ...ed('File'),
       { label: 'Show in folder', run: () => api.reveal(cur.path) },
       { label: 'Reload from disk', run: () => reloadFromDisk(cur.id) },
       { label: 'Version history', shortcut: 'Ctrl+Alt+Shift+H', run: () => showHistory(true) },
       sep,
-      { label: 'Print', shortcut: 'Ctrl+P', run: () => print(cur) },
+      { label: 'Print', shortcut: 'Ctrl+P', run: () => void print(cur).catch(() => {}) },
       { label: 'Close', shortcut: 'Ctrl+W', run: () => close(cur.id) }
     ]
     const edit: MenuItem[] = [
@@ -1088,7 +1139,7 @@ export default function App() {
       { label: 'Marketplace…', run: () => setDialog('plugins') },
       { label: 'Reload plugins', run: () => reloadPlugins().then(() => say('Plugins reloaded')) },
       ...(commands.length ? [sep, ...commands.map(c => ({ label: c.title, run: async () => {
-        try { await c.run({ editor: editorAccess(), toast: say }) } catch (e) { say(`${c.title}: ${(e as Error).message}`) }
+        try { await c.run({ editor: editorAccess(), toast: say }) } catch (e) { warn((e as Error).message, `${c.title} didn't finish`) }
       } }))] : [])
     ]
     const help: MenuItem[] = [
@@ -1099,7 +1150,14 @@ export default function App() {
       { label: 'Set up your writing voice (Empirical)', run: () => api.openUrl(EMPIRICAL_VOICE) },
       { label: 'Submit a plugin', run: () => api.openUrl(SUBMIT_PLUGIN) },
       { label: 'gauzzaDocs on GitHub', run: () => api.openUrl(REPO) },
-      ...(DONATE ? [{ label: 'Support gauzzaDocs ♥', run: () => api.openUrl(DONATE) }] : [])
+      ...(DONATE ? [{ label: 'Support gauzzaDocs ♥', run: () => api.openUrl(DONATE) }] : []),
+      sep,
+      // which build this is: opens its release notes; a downloaded update offers the restart here too
+      { label: `Version ${APP_VERSION}`, title: 'Release notes for this version', run: () => api.openUrl(`${REPO}/releases/tag/v${APP_VERSION}`) },
+      ...(update ? [{ label: `Restart to update to ${update}`, run: async () => {
+        for (const t of tabsRef.current.filter(x => x.dirty)) await save(t.id, { explicit: true })
+        api.installUpdate()
+      } }] : [])
     ]
     return [
       { name: 'File', items: file }, { name: 'Edit', items: edit }, { name: 'View', items: view },
@@ -1107,7 +1165,13 @@ export default function App() {
       { name: 'Select', items: ed('Select') }, { name: 'Tools', items: tools },
       { name: 'Plugins', items: pluginMenu }, { name: 'Help', items: help }
     ]
-  }, [cur, h, plugins, preview, settings, tabs, explorer])
+  }, [cur, h, plugins, preview, settings, tabs, explorer, update])
+  // the title bar's Export button: File > Export's formats, and Print (none for a PDF or a text file: they have
+  // nothing to convert to)
+  const downloadItems: MenuItem[] | null = (() => {
+    const list = menus.find(m => m.name === 'File')?.items.find(i => i.label === 'Export')?.submenu
+    return list?.length && cur ? [...list, { label: '', sep: true }, { label: 'Print', shortcut: 'Ctrl+P', run: () => void print(cur).catch(() => {}) }] : null
+  })()
 
   if (!settings) return <div className="boot" />
 
@@ -1206,6 +1270,14 @@ export default function App() {
               <button className="icon-btn sm" title={`In ${dirOf(cur.path)} — show in folder`} onClick={() => api.reveal(cur.path)}>
                 <Icon name="folder" size={18} />
               </button>
+              {downloadItems && (
+                <button className={`icon-btn sm${dlMenu ? ' on' : ''}`} title="Export as…" onClick={e => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  setDlMenu(dlMenu ? null : { x: r.left, y: r.bottom + 4 })
+                }}>
+                  <Icon name="download" size={18} />
+                </button>
+              )}
               <span className={`save-status${cur.error ? ' error' : ''}`} title={cur.path}>
                 {status === 'Saved to this PC' && <Icon name="cloudDone" size={16} />}
                 {status}
@@ -1265,7 +1337,7 @@ export default function App() {
               <div key={`${t.id}:${t.version}`} className="editor-host" data-tab={t.id} style={{ display: t.id === active ? undefined : 'none' }}>
                 <TabBoundary onError={e => patch(t.id, { error: e.message })} onReload={() => reloadFromDisk(t.id)}>
                   <Suspense fallback={<EditorSkeleton kind={t.large ? 'large' : t.kind} />}>
-                    <E path={t.path} payload={t.payload} settings={settings} active={t.id === active} onChange={changeFor(t.id)} setHandle={handleSetter(t)} ask={ask} />
+                    <E path={t.path} payload={t.payload} settings={settings} active={t.id === active} onChange={changeFor(t.id)} setHandle={handleSetter(t)} ask={ask} comment={addComment} />
                   </Suspense>
                 </TabBoundary>
               </div>
@@ -1291,6 +1363,13 @@ export default function App() {
         {cur && previewDef && h?.getText && <PreviewPane key={`${cur.id}:${previewDef.id}`} def={previewDef} handle={h} path={cur.path} tick={cur.dirty ? Date.now() : cur.saved} onClose={() => setPreview(null)} />}
       </div>
 
+      {dlMenu && downloadItems && (
+        <div className="ctx-scrim" onMouseDown={() => setDlMenu(null)} onContextMenu={e => (e.preventDefault(), setDlMenu(null))}>
+          <div style={{ position: 'fixed', left: dlMenu.x, top: dlMenu.y }} onMouseDown={e => e.stopPropagation()}>
+            <MenuList items={downloadItems} close={() => setDlMenu(null)} />
+          </div>
+        </div>
+      )}
       {tabMenu && (() => {
         const t = tabs.find(x => x.id === tabMenu.id)
         if (!t) return null
@@ -1325,7 +1404,7 @@ export default function App() {
       {welcome && <Onboarding onClose={() => setWelcome(false)} />}
       <ToolbarOverflow />
       {connOpen && cur && active !== HOME && <Connections path={cur.path} listeners={listeners} onClose={() => setConnOpen(false)} />}
-      {toast && <div className="toast">{toast}</div>}
+      {notice}
       {dialog === 'plugins' && <PluginsDialog initialView={marketView} onClose={() => { setDialog(null); setMarketView('all') }} onReload={reloadPlugins} />}
       {dialog === 'settings' && <SettingsDialog settings={settings} onClose={() => setDialog(null)} onSave={saveSettings} />}
       {dialog === 'agent' && <AgentDialog onClose={() => setDialog(null)} onInstructions={() => setDialog('instructions')} />}

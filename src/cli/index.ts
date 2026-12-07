@@ -16,7 +16,7 @@ import { checkPlugin, scaffold } from '../../scripts/plugin-check.mjs'
 import { type Kind, kindOf, languageOf } from '../shared/kinds'
 import { lookContinuation } from '../shared/look'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, call, liveOptions, lostConnection, runOp } from './common'
+import { type Ctx, RENDER_NEEDS_APP, call, callLong, ensureApp, liveOptions, lostConnection, runOp } from './common'
 import { registerCommentCommands } from './comments'
 import { registerSubscribeCommands } from './subscribe'
 import { registerProjectCommands } from './projects'
@@ -85,16 +85,39 @@ program
   })
 
 program
+  .command('start')
+  .description('start the app if it is not running (open, print, listen and --live do this themselves)')
+  .action(async () => {
+    await ensureApp()
+    out({ running: true }, () => 'gauzzaDocs is running.')
+  })
+
+program
   .command('open <files...>')
-  .description('open files in the app (starts nothing; the app must be running)')
+  .description('open files in the app (starts the app if it is not running)')
   .action(async (files: string[]) => {
     const done: string[] = []
     for (const f of files) {
-      const r = (await call('open', { path: path.resolve(f) })) as { path: string } | null
-      if (!r) throw new Error('gauzzaDocs is not running. Start it first.')
+      const p = path.resolve(f)
+      if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
+      await ensureApp()
+      const r = (await call('open', { path: p })) as { path: string } | null
+      if (!r) throw new Error('gauzzaDocs stopped answering.')
       done.push(r.path)
     }
     out({ opened: done }, () => done.map(d => `opened ${d}`).join('\n'))
+  })
+
+program
+  .command('print <file>')
+  .description('open a file in the app and show the print dialog for it (starts the app if it is not running). The person picks the printer')
+  .action(async (file: string) => {
+    const p = path.resolve(file)
+    if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
+    await ensureApp()
+    const r = (await callLong('print', { path: p })) as { printed: boolean } | null
+    if (!r) throw new Error('gauzzaDocs stopped answering.')
+    out(r, () => (r.printed ? 'sent to the printer' : 'print canceled'))
   })
 
 program
@@ -301,8 +324,9 @@ program
   .command('watch <file>')
   .description('print a line each time the file changes in the app (Ctrl+C to stop). Needs the app running')
   .action(async (file: string) => {
+    await ensureApp()
     const s = readServer()
-    if (!s || !(await call('ping'))) throw new Error('gauzzaDocs is not running')
+    if (!s) throw new Error('gauzzaDocs is not running')
     const target = path.resolve(file).toLowerCase()
     const res = await fetch(`http://127.0.0.1:${s.port}/events`, { headers: { authorization: `Bearer ${s.token}` } })
     const reader = res.body!.getReader()

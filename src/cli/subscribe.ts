@@ -1,7 +1,7 @@
 import path from 'node:path'
 import type { Command } from 'commander'
 import * as subs from '../core/subscriptions'
-import { call } from './common'
+import { call, ensureApp } from './common'
 import type { Ctx } from './common'
 
 /**
@@ -13,8 +13,9 @@ import type { Ctx } from './common'
 export function registerSubscribeCommands(program: Command, ctx: Ctx) {
   const abs = (f: string) => path.resolve(f)
   const need = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    await ensureApp()
     const r = await call(method, params)
-    if (r === null) throw new Error('gauzzaDocs is not running. Subscribed agents are run by the app, so start it first.')
+    if (r === null) throw new Error('gauzzaDocs stopped answering. Subscribed agents are run by the app.')
     return r as T
   }
 

@@ -17,7 +17,11 @@ import { refreshKitForUse } from '../shared/design/kit'
 import { kitOf } from './design/kitStore'
 import { LARGE_BYTES } from './large'
 import { HOME } from './paths'
-import { extOf } from '../shared/kinds'
+import { extOf, isPicture, stem } from '../shared/kinds'
+import { MAX_ARTBOARD_SIDE, newId } from '../shared/design/model'
+import { IMAGE_FILE_TOO_LARGE, IMAGE_TOO_MANY_PIXELS, MAX_IMAGE_FILE, MAX_IMAGE_PIXELS, imageInfo } from '../shared/design/svgClean'
+import { sharedAssetName } from '../shared/design/sha256'
+import { readImageBytes } from './design/imageFile'
 
 /** `full` forces loading everything (offline edits of huge files); the window never asks for that. */
 export async function loadFile(file: string, opts: { full?: boolean; refreshLinks?: boolean } = {}): Promise<OpenFile> {
@@ -25,18 +29,44 @@ export async function loadFile(file: string, opts: { full?: boolean; refreshLink
   const stat = fs.statSync(p)
   if (stat.isDirectory()) throw new Error(`${p} is a folder`)
   const kind = kindOf(p)
+  if (kind === 'text') refuseBinary(p)
   const csv = ['csv', 'tsv'].includes(extOf(p))
   if (!opts.full && stat.size > LARGE_BYTES && (kind === 'text' || csv))
     return { path: p, kind, payload: { kind: 'large', size: stat.size, as: csv ? 'csv' : 'text' }, mtime: stat.mtimeMs }
   const payload: FilePayload =
     kind === 'doc' ? await loadDoc(p) : kind === 'sheet' ? await loadSheet(p) : kind === 'pdf' ? loadPdf(p) : kind === 'slides' ? await loadSlides(p)
-      : kind === 'design' ? await loadDesign(p) : loadText(p)
+      : kind === 'design' ? await (isPicture(p) ? loadPicture(p) : loadDesign(p)) : loadText(p)
   if (opts.refreshLinks && payload.kind === 'design' && payload.file.design.kit) {
     const refreshed = refreshKitForUse(payload.file, (await kitOf(p))?.file ?? null)
     payload.file = refreshed.file
     if (refreshed.notes.length) payload.notes = [...(payload.notes ?? []), ...refreshed.notes]
   }
   return { path: p, kind, payload, mtime: stat.mtimeMs }
+}
+
+const PICTURES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'heic', 'avif', 'ico'])
+
+/**
+ * Anything gauzzaDocs doesn't know opens as text, which is right for code and config files but turns a picture or
+ * other binary file into garbage that an edit and autosave would then destroy. A file whose first 8 KB hold a NUL
+ * byte isn't text (UTF-16 files, which start with a byte order mark, are), so it is refused with a reason.
+ */
+export function refuseBinary(file: string) {
+  const head = Buffer.alloc(8192)
+  const fd = fs.openSync(file, 'r')
+  let n: number
+  try {
+    n = fs.readSync(fd, head, 0, head.length, 0)
+  } finally {
+    fs.closeSync(fd)
+  }
+  const bytes = head.subarray(0, n)
+  const utf16 = n >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))
+  if (utf16 || !bytes.includes(0)) return
+  const name = path.basename(file)
+  if (PICTURES.has(extOf(file)))
+    throw new Error(`${name} is a picture gauzzaDocs can't edit: it edits PNG and JPG pictures. To use this one, drop it into a document, slide or design.`)
+  throw new Error(`${name} isn't a document, spreadsheet, presentation, design, PDF or text file, so gauzzaDocs can't open it.`)
 }
 
 /** A design as the editor gets it: read and validated (readDesignZip), with what reading repaired as `notes`. */
@@ -46,6 +76,49 @@ async function loadDesign(file: string): Promise<FilePayload & { kind: 'design' 
   const payload = designPayload(await readDesignZip(new Uint8Array(await fs.promises.readFile(file))))
   return { ...payload, opened: { size: st.size, mtime: st.mtimeMs } }
 }
+/** What saving a picture says without the app: only its window can draw the design flat. */
+export const PICTURE_NEEDS_APP = 'Start gauzzaDocs to save pictures: it draws the edited picture before writing it.'
+
+/**
+ * A PNG or JPG as a design: one artboard the picture's size, with no background, holding the picture as one image
+ * layer. Its save draws the design flat back into the file (the app's save, see `picture` on the payload).
+ */
+async function loadPicture(file: string): Promise<FilePayload & { kind: 'design' }> {
+  const st = await fs.promises.stat(file)
+  const name = path.basename(file)
+  let bytes: Uint8Array
+  try {
+    bytes = new Uint8Array(readImageBytes(file))
+  } catch (e) {
+    // the limits' own words are about placing a picture: say what they mean for opening this one
+    const m = (e as Error).message
+    if (m === IMAGE_TOO_MANY_PIXELS) {
+      const head = imageInfo(new Uint8Array(fs.readFileSync(file).subarray(0, 1024 * 1024)))
+      const size = head ? `${Math.round((head.width * head.height) / 1e6)} megapixels` : 'over the limit'
+      throw new Error(`${name} is ${size}. Pictures can be up to ${MAX_IMAGE_PIXELS / 1e6}.`)
+    }
+    if (m === IMAGE_FILE_TOO_LARGE) throw new Error(`${name} is over ${MAX_IMAGE_FILE / 1024 / 1024} MB, the largest picture gauzzaDocs edits.`)
+    throw e
+  }
+  const info = imageInfo(bytes)
+  if (!info) throw new Error(`${name} isn't a picture gauzzaDocs can read: the file may be damaged, or not really a ${extOf(file).toUpperCase()}.`)
+  const { width, height } = info
+  if (width < 1 || height < 1) throw new Error(`${name} has no pixels.`)
+  if (width > MAX_ARTBOARD_SIDE || height > MAX_ARTBOARD_SIDE)
+    throw new Error(`${name} is ${width} × ${height} pixels. gauzzaDocs edits pictures up to ${MAX_ARTBOARD_SIDE} pixels a side.`)
+  const design = newDesign(`${width}x${height}`)
+  const board = design.artboards[0]
+  const title = stem(file)
+  const asset = sharedAssetName(bytes, info.type)
+  board.name = title
+  board.background = null
+  board.layers = [{
+    id: newId(), name: title, visible: true, locked: false, opacity: 1, blend: 'normal',
+    x: 0, y: 0, width, height, rotation: 0, scaleX: 1, scaleY: 1, type: 'image', asset, fit: 'fill'
+  }]
+  return { kind: 'design', file: { design, assets: { [asset]: bytes } }, opened: { size: st.size, mtime: st.mtimeMs } }
+}
+
 export function designPayload(read: Awaited<ReturnType<typeof readDesignZip>>): FilePayload & { kind: 'design' } {
   const { notes, ...file } = read
   return notes?.length ? { kind: 'design', file, notes } : { kind: 'design', file }
@@ -67,13 +140,23 @@ export async function designThumbnail(file: string): Promise<string | null> {
   if (!st?.isFile() || st.size > THUMBNAIL_FILE_LIMIT) return null
   const known = thumbnails.get(p)
   if (known && known.size === st.size && known.mtime === st.mtimeMs) return known.url
-  const png = (await fs.promises.readFile(p).then(b => readDesignThumbnail(new Uint8Array(b)), () => null)) ?? (await cachedThumbnail(p, st))
-  const url = png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
+  // a picture is its own thumbnail, when it's small enough to show whole
+  const url = isPicture(p)
+    ? st.size <= PICTURE_THUMBNAIL_LIMIT ? await fs.promises.readFile(p).then(b => `data:image/${extOf(p) === 'png' ? 'png' : 'jpeg'};base64,${b.toString('base64')}`, () => null) : null
+    : await designThumbnailPng(p, st).then(png => png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null)
   thumbnails.delete(p)
   thumbnails.set(p, { size: st.size, mtime: st.mtimeMs, url })
   // the oldest go first
   while (thumbnails.size > 200) thumbnails.delete(thumbnails.keys().next().value!)
   return url
+}
+
+/** Pictures larger than this show their kind's icon on the Home screen. */
+const PICTURE_THUMBNAIL_LIMIT = 8 * 1024 * 1024
+
+/** The thumbnail a .gdesign holds, else the one drawn for it when it opened (cachedThumbnail). */
+async function designThumbnailPng(p: string, st: fs.Stats): Promise<Uint8Array | null> {
+  return (await fs.promises.readFile(p).then(b => readDesignThumbnail(new Uint8Array(b)), () => null)) ?? (await cachedThumbnail(p, st))
 }
 
 /** Where a design's redrawn thumbnail is kept, under the home folder: never in the design file (opening one writes nothing to it). */
@@ -103,7 +186,7 @@ async function cachedThumbnail(p: string, st: { size: number; mtimeMs: number })
  */
 export async function designThumbCache(file: string, png: Uint8Array, opened?: { size?: number; mtime: number }): Promise<void> {
   const p = path.resolve(file)
-  if (kindOf(p) !== 'design' || !opened) return
+  if (kindOf(p) !== 'design' || isPicture(p) || !opened) return
   const st = await fs.promises.stat(p).catch(() => null)
   if (!st?.isFile() || (opened.size !== undefined && st.size !== opened.size) || st.mtimeMs !== opened.mtime) return
   const c = thumbCacheFiles(p)
@@ -146,6 +229,11 @@ export async function payloadBytes(file: string, payload: FilePayload): Promise<
     case 'text':
       return textBytes(payload.text, payload.eol)
     case 'design':
+      // a picture holds the design drawn flat, which only the app can draw (main's save adds it)
+      if (isPicture(file)) {
+        if (!payload.picture) throw new Error(PICTURE_NEEDS_APP)
+        return payload.picture
+      }
       // partial: only the assets added since the last save came along; the others are in the file on disk
       return designZipBytes(payload.file, payload.partial ? await onDisk(file) : undefined)
     default:

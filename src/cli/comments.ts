@@ -2,8 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
 import * as store from '../core/comments'
+import { parseRange, rangeStr } from '../shared/sheet/address'
 import { readServer } from '../core/paths'
-import { call, lostConnection } from './common'
+import { call, ensureApp, lostConnection } from './common'
 import type { Ctx } from './common'
 import { isForAgent } from '../core/subscriptions'
 
@@ -46,10 +47,16 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
     .description('start a comment thread as the agent ("-" reads the text from stdin)')
     .option('--quote <text>', 'the exact words the comment is about (they are highlighted in the app)')
     .option('--before <text>', 'words just before the quote, when the quoted words appear more than once')
+    .option('--cells <range>', 'in a spreadsheet: the cell or range the comment is on, e.g. C12 or A3:H5 (marked in the app)')
+    .option('--sheet <name>', 'with --cells: the sheet (default: the first)')
     .action(async (file: string, text: string, o) => {
       const body = ctx.input(text)
-      const t = await via('comment', { path: abs(file), text: body, quote: o.quote, before: o.before }, () =>
-        store.add(abs(file), { text: body, quote: o.quote, before: o.before, author: agentName(), by: 'agent' }))
+      if (o.sheet && !o.cells) throw new Error('--sheet goes with --cells')
+      const cells = o.cells ? parseRange(String(o.cells).toUpperCase().replace(/\$/g, '')) : null
+      if (o.cells && !cells) throw new Error(`Not a cell or range: ${o.cells}`)
+      const anchor = cells ? { cell: rangeStr(cells), ...(o.sheet ? { sheet: String(o.sheet) } : {}) } : undefined
+      const t = await via('comment', { path: abs(file), text: body, quote: o.quote, before: o.before, anchor }, () =>
+        store.add(abs(file), { text: body, quote: o.quote, before: o.before, anchor, author: agentName(), by: 'agent' }))
       ctx.out(t, () => `commented [${t.id}]`)
     })
 
@@ -89,8 +96,9 @@ export function registerCommentCommands(program: Command, ctx: Ctx, agentName: (
     .option('--no-catch-up', 'do not replay threads already waiting for an answer')
     .option('--comments-only', 'leave out edits')
     .action(async (file: string | undefined, o) => {
+      await ensureApp()
       const s = readServer()
-      if (!s || (await call('ping')) === null) throw new Error('gauzzaDocs is not running; start it to listen. (Comments still work: gdocs comments <file>)')
+      if (!s) throw new Error('gauzzaDocs is not running; start it to listen. (Comments still work: gdocs comments <file>)')
       const target = file ? abs(file) : undefined
       const print = (ev: Record<string, unknown>) => console.log(ctx.json() ? JSON.stringify(ev) : human(ev))
       let timer: NodeJS.Timeout | undefined
@@ -194,6 +202,7 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…'
  */
 export function anchorWords(t: Pick<store.Thread, 'anchor'>): string {
   const a = t.anchor
+  if (a?.cell) return ` (cells ${a.cell}${a.sheet ? ` on sheet ${a.sheet}` : ''})`
   if (a?.layer) return ` (layer ${a.layer}${a.artboard ? ` on artboard ${a.artboard}` : ''})`
   return a?.artboard ? ` (artboard ${a.artboard})` : ''
 }

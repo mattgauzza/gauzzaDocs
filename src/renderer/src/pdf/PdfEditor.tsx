@@ -6,7 +6,7 @@ import { sysFontBytes } from './sysfont'
 import { type FormValue, coerceValue, fillFields, listFields } from '../../../shared/pdf/forms'
 import { type PdfJsPageLike, type PdfLine, applyPlan, linesToHtml, pageLines, planReplace } from '../../../shared/pdf/lines'
 import { allText, joinPages } from '../../../shared/pdf/text'
-import type { AgentOp, PdfEdit } from '../../../shared/types'
+import type { AgentOp, FilePayload, PdfEdit } from '../../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from '../editor'
 import { api } from '../lib'
 import { Icon } from './icons'
@@ -411,21 +411,67 @@ export default function PdfEditor(props: EditorProps) {
     return out
   }
 
+  /**
+   * Runs `use` on the PDF as it will be saved (pending edits applied) and gives back its result. A copy made for the
+   * pending edits is closed afterwards.
+   */
+  const withSavedPdf = async <T,>(use: (proxy: PdfDoc) => Promise<T>): Promise<T> => {
+    const d = await waitDoc()
+    const s = snapRef.current
+    let tmp: ReturnType<typeof openPdf> | null = null
+    try {
+      return await use(pendingCount(s) ? await (tmp = openPdf(await applyAll(s))).promise : d.proxy)
+    } finally {
+      void tmp?.destroy()
+    }
+  }
+  const readLines = (proxy: PdfDoc) => (async () => {
+    const pages: PdfLine[][] = []
+    for (let n = 1; n <= proxy.numPages; n++) pages.push(await pageLines((await proxy.getPage(n)) as unknown as PdfJsPageLike, n))
+    return pages
+  })()
+  const NO_TEXT = "There's no text to pull out: this PDF looks like a scan."
+
+  /**
+   * File > Export for a PDF: its text as a document (Word, Markdown, web page: headings, paragraphs and lists, not the
+   * page layout), as plain text page by page, or each page as a PNG picture at 150 dpi.
+   */
+  const exportTo = (format: string): Promise<FilePayload | { kind: 'images'; images: Uint8Array[] }> =>
+    withSavedPdf(async proxy => {
+      if (format === 'png') {
+        const images: Uint8Array[] = []
+        for (let n = 1; n <= proxy.numPages; n++) {
+          const page = await proxy.getPage(n)
+          const vp = page.getViewport({ scale: 150 / 72 })
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.ceil(vp.width)
+          canvas.height = Math.ceil(vp.height)
+          const g = canvas.getContext('2d')!
+          g.fillStyle = '#fff'
+          g.fillRect(0, 0, canvas.width, canvas.height)
+          await page.render({ canvas, viewport: vp }).promise
+          const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/png'))
+          canvas.width = canvas.height = 0
+          if (!blob) throw new Error(`Could not draw page ${n}`)
+          images.push(new Uint8Array(await blob.arrayBuffer()))
+        }
+        return { kind: 'images', images }
+      }
+      const pages = await readLines(proxy)
+      if (!pages.some(p => p.length)) throw new Error(NO_TEXT)
+      if (format === 'txt') return { kind: 'text', text: pages.map(p => p.map(l => l.text).join('\n')).join('\n\n') + '\n' }
+      return { kind: 'doc', html: linesToHtml(pages) }
+    })
+
   /** "Open as document": the PDF's text as a Word file next to it, opened in a new tab. Layout is not kept. */
   const openAsDocument = async () => {
     const path = propsRef.current.path
     if (!path) return setNotice('Save the PDF first, then open it as a document.')
     setBusy('Reading the text…')
-    let tmp: ReturnType<typeof openPdf> | null = null
     try {
-      const d = await waitDoc()
-      const s = snapRef.current
       // Pending edits count: read the PDF as it will be saved.
-      let proxy: PdfDoc = d.proxy
-      if (pendingCount(s)) proxy = await (tmp = openPdf(await applyAll(s))).promise
-      const pages: PdfLine[][] = []
-      for (let n = 1; n <= proxy.numPages; n++) pages.push(await pageLines((await proxy.getPage(n)) as unknown as PdfJsPageLike, n))
-      if (!pages.some(p => p.length)) return setNotice("There's no text to pull out: this PDF looks like a scan.")
+      const pages = await withSavedPdf(readLines)
+      if (!pages.some(p => p.length)) return setNotice(NO_TEXT)
       const html = linesToHtml(pages)
       const dir = path.replace(/[\\/][^\\/]*$/, '')
       const sep = path.includes('\\') ? '\\' : '/'
@@ -441,7 +487,6 @@ export default function PdfEditor(props: EditorProps) {
       setNotice(`Could not make a document: ${(e as Error).message}`)
     } finally {
       setBusy('')
-      void tmp?.destroy()
     }
   }
 
@@ -517,7 +562,7 @@ export default function PdfEditor(props: EditorProps) {
     commit({ ...s, flatten: !s.flatten })
     setNotice(s.flatten ? 'The form stays fillable.' : 'On save, the form values are baked into the page and the fields go away.')
   }
-  const liveNow = { ensureText, structural, flash, waitDoc, undo, redo, jump, setThumbs, setZoom, zoomStep, rotatePage, deletePage, openSearch, current, count, thumbs, selected, onRemove, applyAll, pageCanvas, linesOf, openAsDocument, toggleFlatten, hasForm, setTool, setSigning }
+  const liveNow = { ensureText, structural, flash, waitDoc, undo, redo, jump, setThumbs, setZoom, zoomStep, rotatePage, deletePage, openSearch, current, count, thumbs, selected, onRemove, applyAll, pageCanvas, linesOf, openAsDocument, exportTo, toggleFlatten, hasForm, setTool, setSigning }
   const live = useRef(liveNow)
   live.current = liveNow
 
@@ -534,6 +579,7 @@ export default function PdfEditor(props: EditorProps) {
           ...(textNow.current.length ? [{ text: `${textNow.current.reduce((n, t) => n + (t.match(/\S+/g)?.length || 0), 0).toLocaleString()} words` }] : [])
         ]
       },
+      exportTo: format => live.current.exportTo(format),
       peekPayload: async () => {
         const s = snapRef.current
         return { kind: 'pdf', bytes: pendingCount(s) ? await live.current.applyAll(s) : await bytesOf(s) }
@@ -545,6 +591,10 @@ export default function PdfEditor(props: EditorProps) {
         setSelected(null)
         setSnap({ bytes, edits: [], form: NO_FORM }) // the saved file is the new original; edits are now part of the page
         return { kind: 'pdf', bytes }
+      },
+      getPrintHtml: async () => {
+        const s = snapRef.current
+        return pdfPrintHtml(pendingCount(s) ? await live.current.applyAll(s) : await bytesOf(s))
       },
       getText: () => (void live.current.ensureText(), textNow.current).map((text, i) => `--- Page ${i + 1} ---\n${text}`).join('\n\n'),
       command: id => {
@@ -853,4 +903,48 @@ export default function PdfEditor(props: EditorProps) {
       </div>
     </div>
   )
+}
+
+/**
+ * File > Print for a PDF: every page drawn at 150 dpi and placed on a page of its own size (rotation included), so the
+ * printer gets what the screen shows, markup and filled fields too. Long files are drawn as JPEG to keep the page small.
+ */
+async function pdfPrintHtml(bytes: Uint8Array): Promise<string> {
+  const task = openPdf(bytes)
+  try {
+    const doc = await task.promise
+    const jpeg = doc.numPages > 40
+    const sizes = new Map<string, string>()
+    const pages: string[] = []
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n)
+      const pt = page.getViewport({ scale: 1 }) // PDF units are points
+      const vp = page.getViewport({ scale: 150 / 72 })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.ceil(vp.width)
+      canvas.height = Math.ceil(vp.height)
+      const g = canvas.getContext('2d')!
+      g.fillStyle = '#fff'
+      g.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvas, viewport: vp }).promise
+      const src = jpeg ? canvas.toDataURL('image/jpeg', 0.9) : canvas.toDataURL('image/png')
+      canvas.width = canvas.height = 0
+      page.cleanup()
+      const w = Math.round(pt.width * 100) / 100
+      const h = Math.round(pt.height * 100) / 100
+      const key = `${w}x${h}`
+      if (!sizes.has(key)) sizes.set(key, `s${sizes.size}`)
+      pages.push(`<div class="pg" style="page: ${sizes.get(key)}; width: ${w}pt; height: ${h}pt"><img src="${src}"></div>`)
+    }
+    const rules = [...sizes].map(([k, name]) => `@page ${name} { size: ${k.replace('x', 'pt ')}pt; margin: 0 }`).join(' ')
+    return `<!doctype html><html><head><meta charset="utf-8"><style>
+${rules}
+html, body { margin: 0; padding: 0 }
+.pg { overflow: hidden; break-after: page }
+.pg:last-child { break-after: auto }
+.pg img { display: block; width: 100%; height: 100% }
+</style></head><body>${pages.join('')}</body></html>`
+  } finally {
+    await task.destroy().catch(() => {})
+  }
 }

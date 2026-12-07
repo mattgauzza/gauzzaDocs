@@ -96,7 +96,11 @@ export type FilePayload =
   // A layered design (.gdesign). With `partial`, file.assets holds only the assets added since the last save: the rest
   // are copied from the file on disk. `notes` says what opening the file repaired or dropped (validateDesign).
   /** `opened`: the file's size and modified time when it was read, so a thumbnail drawn from it is kept only for that file. */
-  | { kind: 'design'; file: DesignFile; partial?: boolean; notes?: string[]; opened?: { size: number; mtime: number } }
+  /**
+   * `picture`: for a picture file (isPicture), the design drawn flat in its format, which is what a save writes. Only
+   * the app can draw it, so a picture's save without it is refused (PICTURE_NEEDS_APP).
+   */
+  | { kind: 'design'; file: DesignFile; partial?: boolean; notes?: string[]; opened?: { size: number; mtime: number }; picture?: Uint8Array }
 
 // ---------- presentations (.pptx), edited by renderer/src/slides; model helpers in shared/slides ----------
 
@@ -189,7 +193,9 @@ export interface AgentInfo {
  */
 export interface CommentAnchor {
   line?: number
+  /** a spreadsheet cell or range in A1 form ("C12", "A3:H5"), on `sheet` (its name) when given */
   cell?: string
+  sheet?: string
   page?: number
   artboard?: string
   layer?: string

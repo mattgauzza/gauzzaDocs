@@ -2,13 +2,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Kind } from '../../shared/kinds'
 import { textOps } from '../../shared/ops/text'
-import { designOps } from '../../shared/ops/design'
+import { applyDesignOp, designOps } from '../../shared/ops/design'
 import { refreshKitForUse } from '../../shared/design/kit'
 import { isReadOp } from '../../shared/ops/readOps'
 import type { OpHandler, OpResult, OpServices } from '../../shared/ops/types'
 import { type FontSource, fontsFor, newFonts } from '../../shared/design/fonts'
 import type { AgentOp, FilePayload } from '../../shared/types'
-import { kindOf } from '../../shared/kinds'
+import { isPicture, kindOf } from '../../shared/kinds'
 import { designPayload, loadFile, saveFile } from '../files'
 import { readDesignZip } from '../formats/design'
 import { withDesignLock } from '../design/lock'
@@ -18,7 +18,7 @@ import { fallbackFontBytes } from '../design/fallbackFont'
 import { kitOf } from '../design/kitStore'
 import { listLibraryBrushes } from '../design/brushLibrary'
 import { needsLibraryRefresh } from '../../shared/ops/brushIds'
-import type { Design } from '../../shared/design/types'
+import type { Design, DesignFile } from '../../shared/design/types'
 import { fontFaceBytes, installedFamilies } from '../systemFonts'
 import type { WriteContext } from '../history'
 import { findInFile, indexFile, isLarge, readLines } from '../large'
@@ -67,6 +67,21 @@ async function readStamped(file: string): Promise<{ bytes: Uint8Array; size: num
 async function servicesFor(payload: FilePayload & { kind: 'design' }): Promise<OpServices> {
   const { design, assets } = payload.file
   return { fonts: await fontsFor(design, assets, fontFaceBytes, await fallbackFontBytes()), fontBytes: fontFaceBytes, layout: layoutDiagram }
+}
+
+/**
+ * A picture's design as its save draws it: the export op's SVG of the first artboard at the artboard's own pixel size,
+ * text as outlines. `opaque` (a JPG, which has no transparency) draws it over white where the artboard has no background.
+ */
+export async function pictureDrawing(file: DesignFile, opaque: boolean): Promise<{ svg: string; width: number; height: number }> {
+  const first = file.design.artboards[0]
+  if (!first) throw new Error('This picture has no artboard to save.')
+  const f: DesignFile = opaque && !first.background
+    ? { ...file, design: { ...file.design, artboards: [{ ...first, background: { type: 'color', color: '#ffffff' } }, ...file.design.artboards.slice(1)] } }
+    : file
+  const op: AgentOp = { op: 'export', format: 'png', artboard: first.id, outlines: true }
+  const r = (await applyDesignOp(f, op, await servicesFor({ kind: 'design', file: f }))).result as { svg: string; width: number; height: number }
+  return { svg: r.svg, width: r.width, height: r.height }
 }
 
 /**
@@ -150,8 +165,17 @@ async function libraryServices(design: Design, op: AgentOp): Promise<Pick<OpServ
 async function runDesignOffline(file: string, op: AgentOp, ctx?: WriteContext): Promise<unknown> {
   const p = path.resolve(file)
   const go = async (): Promise<unknown> => {
-    const loaded = await readStamped(p)
-    const payload = designPayload(await readDesignZip(loaded.bytes))
+    // a picture opens as a one-layer design (its save, refused here, needs the app to draw it)
+    let payload: FilePayload & { kind: 'design' }
+    let loaded: { size: number; mtime: number }
+    if (isPicture(p)) {
+      payload = (await loadFile(p)).payload as FilePayload & { kind: 'design' }
+      loaded = payload.opened!
+    } else {
+      const read = await readStamped(p)
+      payload = designPayload(await readDesignZip(read.bytes))
+      loaded = read
+    }
     const kit = (await kitOf(p))?.file ?? null
     const refreshed = refreshKitForUse(payload.file, kit)
     const r = await applyOffline({ ...payload, file: refreshed.file }, op, p, {

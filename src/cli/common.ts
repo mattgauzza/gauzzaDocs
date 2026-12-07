@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -5,7 +6,8 @@ import type { Command } from 'commander'
 import { runOffline } from '../core/ops'
 import { readServer, samePath } from '../core/paths'
 import { describeOps } from '../shared/history/describe'
-import { kindOf } from '../shared/kinds'
+import { isPicture, kindOf } from '../shared/kinds'
+import { isReadOp } from '../shared/ops/readOps'
 import { VIDEO_RPC_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 import type { AgentOp } from '../shared/types'
 
@@ -42,9 +44,22 @@ export async function call(method: string, params: Record<string, unknown> = {})
 export async function callVideoExport(
   params: Record<string, unknown>, signal = AbortSignal.timeout(VIDEO_RPC_TIMEOUT_MS)
 ): Promise<unknown> {
+  try {
+    return await callLong('designExport', params, signal)
+  } catch (error) {
+    if (signal.aborted) throw videoTimeoutError()
+    throw error
+  }
+}
+
+/**
+ * call() for a request that may take longer than fetch waits for an answer (five minutes): a video export, or the
+ * print dialog the person is still looking at. Returns null when the app is not running.
+ */
+export async function callLong(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const server = readServer()
   if (!server) return null
-  const body = JSON.stringify({ method: 'designExport', params })
+  const body = JSON.stringify({ method, params })
   try {
     return await new Promise((resolve, reject) => {
       const req = http.request({
@@ -73,13 +88,56 @@ export async function callVideoExport(
       req.end(body)
     })
   } catch (error) {
-    if (signal.aborted) throw videoTimeoutError()
     if ((error as NodeJS.ErrnoException).code === 'ECONNREFUSED') return null
     throw error
   }
 }
 
 export const appRunning = async () => (await call('ping')) !== null
+
+/**
+ * How to start the app: $GDOCS_APP (its program file, or a source checkout whose built app runs under its own
+ * Electron), else the program running this CLI (the installed gdocs runs as gauzzaDocs.exe with
+ * ELECTRON_RUN_AS_NODE), else the usual install folder. null when none is there.
+ */
+export function appLauncher(): { exe: string; args: string[] } | null {
+  const given = process.env.GDOCS_APP
+  if (given && fs.existsSync(given) && fs.statSync(given).isDirectory()) {
+    const electron = path.join(given, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
+    return fs.existsSync(electron) ? { exe: electron, args: [path.resolve(given)] } : null
+  }
+  const local = process.env.LOCALAPPDATA
+  const candidates = [
+    given,
+    process.env.ELECTRON_RUN_AS_NODE && /gauzzadocs/i.test(path.basename(process.execPath)) ? process.execPath : undefined,
+    process.platform === 'win32' && local ? path.join(local, 'Programs', 'gauzzadocs', 'gauzzaDocs.exe') : undefined,
+    process.platform === 'darwin' ? '/Applications/gauzzaDocs.app/Contents/MacOS/gauzzaDocs' : undefined
+  ]
+  const exe = candidates.find((c): c is string => !!c && fs.existsSync(c))
+  return exe ? { exe, args: [] } : null
+}
+
+/**
+ * Starts the app if it isn't running and waits until it answers (up to `timeoutMs`). Commands that need the app,
+ * such as open, print and --live, call this, so an agent never has to ask the person to start it.
+ */
+export async function ensureApp(timeoutMs = 30_000): Promise<void> {
+  // only a plainly absent app is started: a bridge that answered badly is left for the real request to report
+  if ((await call('ping').catch(() => 'unsure')) !== null) return
+  const launcher = appLauncher()
+  if (!launcher) throw new Error('gauzzaDocs is not running and could not be found to start. Set GDOCS_APP to its program file.')
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE // or the app would start as plain Node
+  const child = spawn(launcher.exe, launcher.args, { detached: true, stdio: 'ignore', env, windowsHide: false })
+  child.unref()
+  if (process.stderr.isTTY) process.stderr.write('(starting gauzzaDocs)\n')
+  const until = Date.now() + timeoutMs
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 300))
+    if (await appRunning().catch(() => false)) return
+  }
+  throw new Error(`Started gauzzaDocs (${launcher.exe}) but it did not answer within ${Math.round(timeoutMs / 1000)} seconds.`)
+}
 
 export interface RunOpts { live?: boolean; offline?: boolean; agent?: string; focus?: boolean }
 
@@ -115,6 +173,8 @@ export async function runOp(file: string, op: AgentOp, opts: RunOpts = {}): Prom
   if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
   if (opts.offline) await refuseOpenDesign(p)
   else {
+    // a picture's edit is saved by drawing it, which only the app can do: start it rather than fail on disk
+    if (opts.live || (isPicture(p) && !isReadOp(op) && !op.dryRun)) await ensureApp()
     const r = (await call('op', {
       path: p,
       op,
@@ -123,7 +183,7 @@ export async function runOp(file: string, op: AgentOp, opts: RunOpts = {}): Prom
       agent: { name: opts.agent || process.env.GDOCS_AGENT || 'Agent' }
     })) as { result: unknown; live: boolean } | null
     if (r) return r
-    if (opts.live) throw new Error('gauzzaDocs is not running. Start the app, or drop --live to edit the file on disk.')
+    if (opts.live) throw new Error('gauzzaDocs stopped answering. Run it again, or drop --live to edit the file on disk.')
   }
   // The version this edit keeps is credited to the agent, with the same wording the app uses.
   const by = opts.agent || process.env.GDOCS_AGENT || 'Agent'

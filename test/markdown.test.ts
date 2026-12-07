@@ -101,6 +101,14 @@ test('saving a .md file keeps its front matter first and its agent instructions'
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test('markdown: a table without a header row (as Word saves them) becomes a Markdown table', () => {
+  const md = htmlToMarkdown('<table style="min-width: 50px;"><tbody><tr><td><p>Work</p></td><td><p>Hours</p></td></tr><tr><td><p>Package the agents</p></td><td><p>8–12</p></td></tr><tr><td><p><strong>Total</strong></p></td><td><p><strong>30–46</strong></p></td></tr></tbody></table>')
+  assert.doesNotMatch(md, /<table|<td|<th/)
+  assert.match(md, /\| Work \| Hours \|\n\| --- \| --- \|\n\| Package the agents \| 8–12 \|\n\| \*\*Total\*\* \| \*\*30–46\*\* \|/)
+  // a table that has its own header row keeps it
+  assert.match(htmlToMarkdown('<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'), /\| A \|\n\| --- \|\n\| 1 \|/)
+})
+
 test('markdown: page breaks survive a save and come back as breaks in the editor', () => {
   const md = htmlToMarkdown('<h1>A</h1><p>one</p><div class="page-break" style="page-break-after: always"></div><h2>B</h2><p>two</p>')
   assert.match(md, /one\n\n<div style="page-break-after: always"><\/div>\n\n## B/)
