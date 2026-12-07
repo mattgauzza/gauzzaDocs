@@ -5,7 +5,7 @@ import { parseCsv, writeCsv } from '../../../shared/sheet/csv'
 import { formatValue } from '../../../shared/sheet/format'
 import { FUNCTION_NAMES, formulaRefs, recalc, shiftFormula } from '../../../shared/sheet/formula'
 import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../../../shared/types'
-import { type MergeMode, type SheetChart, chartData, chartSvg, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
+import { type MergeMode, type SheetChart, chartColumns, chartData, chartSvg, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
 import type { EditorHandle, EditorProps, MenuItem } from '../editor'
 import { api as appApi } from '../lib'
 import type { CommentAnchor } from '../../../shared/types'
@@ -1435,7 +1435,7 @@ ${n.text}` : n.text)
       {panel?.kind === 'chart' && (() => {
         const ch = sheet.charts?.find(x => x.id === panel.id)
         return ch ? (
-          <ChartPanel chart={ch} onChange={patch => updateChart(ch.id, patch)} onDelete={() => deleteChart(ch.id)} onClose={() => (setPanel(null), focusGrid())} />
+          <ChartPanel chart={ch} columns={chartColumns(sheet, ch)} onChange={patch => updateChart(ch.id, patch)} onDelete={() => deleteChart(ch.id)} onClose={() => (setPanel(null), focusGrid())} />
         ) : null
       })()}
       </div>

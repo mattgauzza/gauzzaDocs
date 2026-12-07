@@ -14,6 +14,9 @@ import { EDITORS } from './editors'
 import { StatusBar } from './shell/StatusBar'
 import { Connections } from './shell/Connections'
 import { needsYouIn, trackFiles, useNeedsYou, useNeedsYouVersion } from './shell/needsYou'
+import { Bell, useActivity } from './shell/Bell'
+import { focusThread } from './shell/Comments'
+import { badgePicture } from './shell/badge'
 import { EditorSkeleton } from './shell/Skeleton'
 import { agentColor } from '../../shared/agentColors'
 import { isReadOp } from '../../shared/ops/readOps'
@@ -35,6 +38,7 @@ import { designSizeItems } from './design/presets'
 import { afterFinish, finish, fullPayload, savePayload } from './shell/savePayload'
 import { MenuBar, MenuList } from './shell/Menus'
 import { useNotice } from './shell/Notice'
+import { type PrintResult, PrintDialog } from './shell/PrintDialog'
 import { problemTitle } from './shell/noticeKind'
 import { type EditorAccess, type LoadedPlugins, fits, loadPlugins } from './shell/plugins'
 
@@ -157,6 +161,11 @@ export default function App() {
   // Threads where an agent @mentioned the person and is waiting on them, for every open tab.
   useNeedsYouVersion()
   const asking = useNeedsYou(cur?.path ?? '')
+  // The bell's notifications (every file, open or not); the unread ones are counted on the taskbar icon too, as mail
+  // apps count unread mail
+  const activity = useActivity()
+  const waiting = activity.filter(a => a.unread).length
+  useEffect(() => void api.setBadge(waiting, waiting ? badgePicture(waiting) : null).catch(() => {}), [waiting])
   useEffect(() => {
     api.listeners().then(setListeners)
     return window.gd.on('listeners', (l: Listener[]) => setListeners(l))
@@ -933,14 +942,33 @@ export default function App() {
     try {
       say('Preparing to print...')
       const html = (await hh?.getPrintHtml?.()) ?? `<pre style="font: 10pt Consolas, monospace; white-space: pre-wrap">${(hh?.getText?.() || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)}</pre>`
-      const r = await api.print(html, stem(t.path))
-      say(r.printed ? `Sent ${baseName(t.path)} to the printer` : 'Print canceled', r.printed ? 'good' : 'info')
-      return r
+      // the app's Print dialog (preview, printer and its state); its More settings hands over to the system's dialog
+      const r = await new Promise<PrintResult>((resolve, reject) =>
+        setPrinting({
+          name: baseName(t.path), title: stem(t.path), html,
+          done: r => (setPrinting(null), resolve(r)),
+          system: () => (setPrinting(null), api.print(html, stem(t.path)).then(resolve, reject))
+        })
+      )
+      if (!r.printed) {
+        say('Print canceled', 'info')
+        return { printed: false }
+      }
+      const where = r.printer ? r.printer.replace(/\s+(series\s+)?Printer$/i, '') : 'the printer'
+      say(`Sent ${baseName(t.path)} to ${where}`, 'good')
+      void api.logActivity('printed', t.path, `on ${where}`).catch(() => {})
+      // A job can sit in the queue of a printer that went to sleep: look again once it has had time to start.
+      if (r.printer) {
+        const name = r.printer
+        setTimeout(() => void api.printerProblem(name).then(p => p && warn(`${where} ${p}. ${baseName(t.path)} is waiting in its queue and prints when it's back.`, 'Not printed yet'), () => {}), 12_000)
+      }
+      return { printed: true }
     } catch (e) {
       warn(`${baseName(t.path)}: ${errorText(e)}`, "Couldn't print")
       throw e
     }
   }
+  const [printing, setPrinting] = useState<{ name: string; title: string; html: string; done(r: PrintResult): void; system(): void } | null>(null)
   const printRef = useRef(print)
   printRef.current = print
   // what's under way (a design's text session) goes in before either path reads the content
@@ -955,6 +983,7 @@ export default function App() {
         try {
           const made = await hh.exportTo(format)
           const out = made.kind === 'images' ? await api.exportImages(t.path, made.images) : await api.exportFile(t.path, made, format)
+          if (out) void api.logActivity('exported', t.path, `as ${baseName(out)}`).catch(() => {})
           if (out) say(made.kind === 'images' && made.images.length > 1 ? `Saved ${made.images.length} pictures, starting with ${baseName(out)}`
             : `Saved ${baseName(out)}${t.kind === 'pdf' && made.kind === 'doc' ? ". Text, headings and lists come across; the page layout won't match the PDF exactly." : ''}`, { tone: 'good', title: 'Exported' })
         } catch (e) {
@@ -964,6 +993,7 @@ export default function App() {
       }
       const payload = await (hh.peekPayload ?? hh.getPayload)()
       const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
+      if (out) void api.logActivity('exported', t.path, `as ${baseName(out)}`).catch(() => {})
       if (out) say(`Saved ${baseName(out)}`, { tone: 'good', title: 'Exported' })
     })
 
@@ -1238,6 +1268,18 @@ export default function App() {
               <Icon name="download" size={18} />
             </button>
           )}
+          <Bell list={activity} onOpen={async a => {
+            try {
+              const id = await openFile(a.file)
+              if (!a.thread) return
+              await readyOrFail(id)
+              // the tab is in front once React has drawn it: then the comment panel opens on the thread
+              window.setTimeout(() => focusThread(a.file, a.thread!), 60)
+            } catch (e) {
+              const m = errorText(e)
+              warn(m, problemTitle(m) ?? "Couldn't open the file")
+            }
+          }} />
           {DONATE && (
             <button className="strip-btn heart" title="Support gauzzaDocs" onClick={() => setDialog('donate')}>
               <Icon name="heart" size={17} />
@@ -1409,6 +1451,7 @@ export default function App() {
       {dialog === 'settings' && <SettingsDialog settings={settings} onClose={() => setDialog(null)} onSave={saveSettings} />}
       {dialog === 'agent' && <AgentDialog onClose={() => setDialog(null)} onInstructions={() => setDialog('instructions')} />}
       {dialog === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {printing && <PrintDialog name={printing.name} title={printing.title} html={printing.html} onDone={printing.done} onSystem={printing.system} />}
       {dialog === 'donate' && <DonateDialog onClose={() => setDialog(null)} />}
       {dialog === 'instructions' && (
         <InstructionsDialog

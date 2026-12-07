@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { CHARTS_SHEET, loadSheet, saveSheet } from '../src/core/formats/sheet'
 import { applySheetOp } from '../src/shared/ops/sheet'
-import { chartData, chartSvg, conditionalStyle, mergeAt } from '../src/shared/sheet/extras'
+import { chartColumns, chartData, chartSvg, conditionalStyle, mergeAt } from '../src/shared/sheet/extras'
 import type { Workbook } from '../src/shared/types'
 
 const base = (): Workbook =>
@@ -143,4 +143,23 @@ test('print-free: rules evaluate only what is asked (no per-cell state kept)', (
   const t = performance.now()
   for (let r = 0; r < 60; r++) for (let c = 0; c < 20; c++) conditionalStyle(w, 0, r, c)
   assert.ok(performance.now() - t < 200, 'a screenful of cells is cheap')
+})
+
+test('a chart can plot only some columns, picked by letter or header', () => {
+  let { w } = run(base(), { op: 'addChart', range: 'A1:C5', type: 'column', series: 'Costs' })
+  const sheet = w.sheets[0]
+  let c = sheet.charts![0]
+  assert.deepEqual(c.series, ['Costs'])
+  assert.deepEqual(chartData(sheet, c).series.map(s => s.name), ['Costs'])
+  assert.deepEqual(chartColumns(sheet, c), [{ col: 'B', name: 'Sales', on: false }, { col: 'C', name: 'Costs', on: true }])
+  // by letter, through an update
+  ;({ w } = run(w, { op: 'updateChart', id: 'chart1', series: ['b'] }))
+  c = w.sheets[0].charts![0]
+  assert.deepEqual(chartData(w.sheets[0], c).series.map(s => s.name), ['Sales'])
+  // an empty pick plots every column again
+  ;({ w } = run(w, { op: 'updateChart', id: 'chart1', series: [] }))
+  c = w.sheets[0].charts![0]
+  assert.equal(c.series, undefined)
+  assert.deepEqual(chartData(w.sheets[0], c).series.map(s => s.name), ['Sales', 'Costs'])
+  assert.throws(() => run(w, { op: 'addChart', range: 'A1:C5', series: Array.from({ length: 13 }, (_, i) => `x${i}`) }), /at most 12/)
 })

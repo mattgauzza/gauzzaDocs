@@ -22,6 +22,8 @@ import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
+import { listPrinters, printerProblem } from './printers'
+import { type ActivityKind, addActivity, clearActivity, listActivity, markActivityRead, markThreadRead } from '../core/activity'
 import { LOOK_MAX, closeLookWindows, look, paintBoard, rasterize, withVideo } from './look'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions, type VideoSnapshot } from '../core/design/export'
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
@@ -49,8 +51,10 @@ interface TabInfo { path: string; kind: Kind; dirty: boolean; active?: boolean; 
 let tabs: TabInfo[] = []
 // Large-file tabs are views, not editors: agent ops on them go straight to the file on disk.
 const isOpen = (file: string) => tabs.some(t => !t.large && samePath(t.path, file))
-const isShown = (file: string) => tabs.some(t => samePath(t.path, file)) || openingNow.has(file.toLowerCase())
+const isShown = (file: string) => tabs.some(t => samePath(t.path, file)) || openingNow.has(file.toLowerCase()) || lookingAt.has(file.toLowerCase())
 const openingNow = new Set<string>()
+/** PDFs `gdocs look` is drawing while they aren't open: its hidden window streams their pages through gdfile: too. */
+const lookingAt = new Map<string, number>()
 
 /** URL the window reads an open file through, by byte range (PDFs stream their pages from it). */
 const fileUrl = (file: string, mtime: number) => `gdfile://f/${encodeURIComponent(file)}?v=${Math.round(mtime)}`
@@ -318,21 +322,33 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
     // ---------- agents seeing the document: screenshots of it as the app shows it ----------
     case 'look': {
       if (!fs.existsSync(file)) throw new Error(`No such file: ${file}`)
+      let streaming = false
       let content = isOpen(file) ? ((await askWindow('snapshot', { path: file, agent }, 30_000).catch(() => null)) as { kind: Kind; payload: FilePayload } | null) : null
       if (!content) {
         const st = fs.statSync(file)
-        if (kindOf(file) === 'pdf') content = { kind: 'pdf', payload: { kind: 'pdf', bytes: new Uint8Array(0), url: fileUrl(file, st.mtimeMs) } as FilePayload }
+        if (kindOf(file) === 'pdf') {
+          content = { kind: 'pdf', payload: { kind: 'pdf', bytes: new Uint8Array(0), url: fileUrl(file, st.mtimeMs) } as FilePayload }
+          lookingAt.set(file.toLowerCase(), (lookingAt.get(file.toLowerCase()) ?? 0) + 1)
+          streaming = true
+        }
         else {
           if (st.size > 32 * 1024 * 1024) throw new Error('That file is too big to picture. Use gdocs read or gdocs find to check it instead.')
           const f = await work<OpenFile>('loadFile', [file, true])
           content = { kind: f.kind, payload: f.payload }
         }
       }
+      const shown = content
+      const done = () => {
+        const key = file.toLowerCase()
+        const n = (lookingAt.get(key) ?? 0) - 1
+        if (n > 0) lookingAt.set(key, n)
+        else lookingAt.delete(key)
+      }
       return look(
         {
           path: file,
-          kind: content.kind,
-          payload: content.payload,
+          kind: shown.kind,
+          payload: shown.payload,
           from: params.from as number | undefined,
           count: params.all ? LOOK_MAX : (params.count as number | undefined),
           width: params.width as number | undefined,
@@ -345,7 +361,7 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         askWeb,
         lookPreload,
         loadLook
-      )
+      ).finally(() => streaming && done())
     }
     case 'designSample': {
       const region = sampleRegion(params)
@@ -485,6 +501,24 @@ function commentsChanged(file: string, event: Record<string, unknown>) {
   if (event.type === 'comment' && thread) logHistory(file, 'comment', by, `commented: ${clip(thread.text)}`)
   else if (event.type === 'reply' && event.reply) logHistory(file, 'reply', by, `replied: ${clip((event.reply as comments.Reply).text)}`)
   else if (event.type === 'resolved' && thread) logHistory(file, 'resolved', by, `${event.resolved ? 'resolved' : 'reopened'} a comment: ${clip(thread.text)}`)
+  noteActivity(file, event)
+}
+
+/**
+ * The bell: an agent's comment or reply is a notification (a question when it @mentions the person); the person
+ * answering or resolving a thread clears that thread's.
+ */
+function noteActivity(file: string, event: Record<string, unknown>) {
+  const thread = event.thread as comments.Thread | undefined
+  if (!thread) return
+  let changed = false
+  if (event.by === 'agent' && (event.type === 'comment' || event.type === 'reply')) {
+    const text = event.type === 'reply' ? (event.reply as comments.Reply).text : thread.text
+    const kind = mentionsName(text, userName()) ? 'ask' : event.type === 'reply' ? 'reply' : 'comment'
+    addActivity({ kind, file, thread: thread.id, by: String(event.author || 'Agent'), text })
+    changed = true
+  } else if (event.by === 'user' && (event.type === 'reply' || event.type === 'resolved')) changed = markThreadRead(file, thread.id)
+  if (changed) sendToWindow('activity')
 }
 const userName = personName
 
@@ -700,6 +734,28 @@ const printPage = (html: string, title: string): Promise<{ printed: boolean }> =
   withPrintWindow(html, title, w => new Promise((resolve, reject) => {
     w.webContents.print({ silent: false, printBackground: true }, (printed, reason) => {
       if (printed || /cancel/i.test(reason)) resolve({ printed })
+      else reject(new Error(reason || 'The printer did not take the job'))
+    })
+  }))
+
+/** A print scale in percent, as the Print dialog sends it (10 to 200, 100 when not given). */
+const clampScale = (v?: number) => Math.round(Math.max(10, Math.min(200, Number(v) || 100)))
+
+/** What the app's Print dialog chose: the printer, and how many of which pages. */
+interface PrintChoice { deviceName: string; copies: number; pageRanges: { from: number; to: number }[]; color: boolean; duplex: boolean; scale?: number; landscape?: boolean }
+
+/**
+ * The app's Print dialog's Print: the page sent straight to the chosen printer, at the size the preview was drawn at
+ * (Letter, or the page's own CSS size), so the pages picked are the pages previewed.
+ */
+const printTo = (html: string, title: string, c: PrintChoice): Promise<{ printed: boolean }> =>
+  withPrintWindow(html, title, w => new Promise((resolve, reject) => {
+    w.webContents.print({
+      silent: true, printBackground: true, deviceName: c.deviceName, copies: Math.max(1, Math.min(99, c.copies | 0)),
+      pageRanges: c.pageRanges, color: c.color, duplexMode: c.duplex ? 'longEdge' : 'simplex', pageSize: 'Letter',
+      scaleFactor: clampScale(c.scale), ...(c.landscape != null && { landscape: c.landscape })
+    }, (printed, reason) => {
+      if (printed) resolve({ printed })
       else reject(new Error(reason || 'The printer did not take the job'))
     })
   }))
@@ -938,6 +994,35 @@ const api: Record<string, (...a: any[]) => unknown> = {
     return outs[0]
   },
   print: (html: string, title: string) => printPage(html, title),
+  // landscape given: the person picked a layout, which wins over the page's own CSS size; left out, that size is kept
+  printPreview: (html: string, title: string, scale?: number, landscape?: boolean) =>
+    withPrintWindow(html, title, w => w.webContents.printToPDF({
+      pageSize: 'Letter', printBackground: true, preferCSSPageSize: landscape == null, landscape: !!landscape, scale: clampScale(scale) / 100
+    })),
+  printers: () => listPrinters(win!.webContents),
+  activity: () => listActivity(),
+  activityRead: (ids?: string[]) => void (markActivityRead(ids) && sendToWindow('activity')),
+  activityClear: () => (clearActivity(), sendToWindow('activity')),
+  /** The person's own history in the bell: what they printed or exported. */
+  logActivity: (kind: ActivityKind, file: string, text: string) => {
+    if (kind !== 'printed' && kind !== 'exported') throw new Error('Only printing and exporting are logged from the window')
+    addActivity({ kind, file, by: '', text: String(text) })
+    sendToWindow('activity')
+  },
+  /**
+   * The taskbar badge: how many things wait on the person. Windows shows the overlay picture the window drew (a red
+   * circle with the number); macOS and Linux draw their own from the count.
+   */
+  setBadge: (count: number, overlay: string | null) => {
+    const n = Math.max(0, Math.floor(Number(count) || 0))
+    if (process.platform === 'win32') {
+      if (!win || win.isDestroyed()) return
+      if (n && overlay?.startsWith('data:image/png;base64,')) win.setOverlayIcon(nativeImage.createFromDataURL(overlay), n === 1 ? '1 thing needs you' : `${n} things need you`)
+      else win.setOverlayIcon(null, '')
+    } else app.setBadgeCount(n)
+  },
+  printerProblem: (name: string) => printerProblem(win!.webContents, name),
+  printTo: (html: string, title: string, choice: PrintChoice) => printTo(html, title, choice),
   rename: (file: string, newStem: string) => {
     const clean = newStem.replace(/[\\/:*?"<>|]/g, '').trim()
     if (!clean) throw new Error('Name cannot be empty')

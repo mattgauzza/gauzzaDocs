@@ -1,4 +1,6 @@
 import type { BrushImportOptions } from '../../shared/design/brushes'
+import type { PageRange, PrinterInfo } from '../../shared/printing'
+import type { Activity } from '../../shared/activity'
 import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
 import type { Kind } from '../../shared/kinds'
 import type { CommentImage, CommentImageInput } from '../../shared/commentImages'
@@ -100,6 +102,16 @@ export const api = {
   exportFile: (path: string, payload: FilePayload, format: string, html?: string) => window.gd.call<string | null>('exportFile', path, payload, format, html),
   exportImages: (path: string, images: Uint8Array[]) => window.gd.call<string | null>('exportImages', path, images),
   print: (html: string, title: string) => window.gd.call<{ printed: boolean }>('print', html, title),
+  printPreview: (html: string, title: string, scale = 100, landscape?: boolean) => window.gd.call<Uint8Array>('printPreview', html, title, scale, landscape),
+  printers: () => window.gd.call<PrinterInfo[]>('printers'),
+  setBadge: (count: number, overlay: string | null) => window.gd.call<void>('setBadge', count, overlay),
+  activity: () => window.gd.call<Activity[]>('activity'),
+  activityRead: (ids?: string[]) => window.gd.call<void>('activityRead', ids),
+  activityClear: () => window.gd.call<void>('activityClear'),
+  logActivity: (kind: 'printed' | 'exported', file: string, text: string) => window.gd.call<void>('logActivity', kind, file, text),
+  printerProblem: (name: string) => window.gd.call<string | null>('printerProblem', name),
+  printTo: (html: string, title: string, choice: { deviceName: string; copies: number; pageRanges: PageRange[]; color: boolean; duplex: boolean; scale: number; landscape?: boolean }) =>
+    window.gd.call<{ printed: boolean }>('printTo', html, title, choice),
   rename: (path: string, stem: string) => window.gd.call<string>('rename', path, stem),
   instructions: (path?: string) => window.gd.call<{ global: string; file: string; stored?: string }>('instructions', path),
   setInstructions: (path: string | null, text: string) => window.gd.call<number>('setInstructions', path, text),

@@ -197,3 +197,28 @@ test('open as document: paragraphs, headings and lists from lines', async () => 
   assert.match(html, /<p>A new paragraph after a gap\.<\/p>\n<p>Page 2 of 9<\/p>/)
   assert.match(html, /<p>Thanks again,<\/p>\n<p>Matt<\/p>/, 'a short line ends its paragraph')
 })
+
+test('replacing words after a bold lead-in keeps the lead-in and draws the new words in their own regular font', async () => {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([600, 200])
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold)
+  const regular = await doc.embedFont(StandardFonts.Helvetica)
+  const lead = 'Before you begin.'
+  page.drawText(lead, { x: 36, y: 150, size: 10, font: bold })
+  const after = 36 + bold.widthOfTextAtSize(lead + ' ', 10)
+  page.drawText('For guidance related to the purpose of the form.', { x: after, y: 150, size: 10, font: regular })
+  const bytes = await doc.save()
+  const [line] = (await pdfLines(bytes, 1))[0]
+  assert.equal(line.text, 'Before you begin. For guidance related to the purpose of the form.')
+  assert.equal(line.spans?.length, 2)
+  const { edits } = await replaceTextEdits(bytes, 'For guidance related', 'For help with', { page: 1 })
+  assert.equal(edits.length, 1)
+  const e = edits[0] as Extract<PdfEdit, { type: 'replaceText' }>
+  assert.equal(e.text, 'For help with to the purpose of the form.')
+  assert.ok(Math.abs(e.x - after) < 1, `starts where the regular words did (${e.x} vs ${after})`)
+  assert.equal(e.bold, false)
+  // a match in the lead-in still redraws the whole line
+  const whole = (await replaceTextEdits(bytes, 'Before you', 'Once you', { page: 1 })).edits[0] as Extract<PdfEdit, { type: 'replaceText' }>
+  assert.equal(whole.x, line.x)
+  assert.match(whole.text, /^Once you begin\. For guidance/)
+})

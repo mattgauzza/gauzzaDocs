@@ -157,7 +157,8 @@ export function CfPanel(props: {
 
 // ---------------- chart editor panel ----------------
 
-export function ChartPanel(props: { chart: SheetChart; onChange(patch: Partial<SheetChart>): void; onDelete(): void; onClose(): void }) {
+/** `columns`: what the chart can plot (chartColumns), with whether each is ticked. */
+export function ChartPanel(props: { chart: SheetChart; columns: { col: string; name: string; on: boolean }[]; onChange(patch: Partial<SheetChart>): void; onDelete(): void; onClose(): void }) {
   const c = props.chart
   const [range, setRange] = useState(c.range)
   const [title, setTitle] = useState(c.title || '')
@@ -185,6 +186,24 @@ export function ChartPanel(props: { chart: SheetChart; onChange(patch: Partial<S
           <input value={title} placeholder="Chart title" onChange={e => setTitle(e.target.value)} onBlur={() => title !== (c.title || '') && props.onChange({ title: title || undefined })}
             onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
         </label>
+        {props.columns.length > 1 && (
+          <>
+            <div className="sg-subhead">Columns to plot</div>
+            {props.columns.map(col => {
+              const ticked = props.columns.filter(x => x.on)
+              const last = col.on && ticked.length === 1
+              return (
+                <label key={col.col} className="row" title={last ? 'A chart needs at least one column' : undefined}>
+                  <input type="checkbox" checked={col.on} disabled={last} onChange={e => {
+                    const next = props.columns.filter(x => (x.col === col.col ? e.target.checked : x.on)).map(x => x.col)
+                    // every column ticked: plot them all, as a new chart does
+                    props.onChange({ series: next.length === props.columns.length ? [] : next })
+                  }} /> {col.name && col.name !== col.col ? `${col.name} (${col.col})` : col.col}
+                </label>
+              )
+            })}
+          </>
+        )}
         <label className="row"><input type="checkbox" checked={c.headers ?? true} onChange={e => props.onChange({ headers: e.target.checked })} /> Use row 1 as headers (series names)</label>
         {c.type !== 'scatter' && <label className="row"><input type="checkbox" checked={c.labels ?? true} onChange={e => props.onChange({ labels: e.target.checked })} /> Use column A as labels</label>}
         <p className="muted small">Charts are saved in the .xlsx for this app. Excel and Google Sheets do not show them.</p>

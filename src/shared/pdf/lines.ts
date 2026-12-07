@@ -25,7 +25,15 @@ export interface PdfLine {
   bold: boolean
   italic: boolean
   fontName?: string // the PDF's own font name, subset prefix dropped
+  /**
+   * Where the style changes inside the line, when it does ("**Before you begin.** For guidance..."): each span's first
+   * character in `text`, its left edge and its style. A replacement redraws from the span its match starts in, so the
+   * words before keep their own look.
+   */
+  spans?: PdfSpan[]
 }
+
+export interface PdfSpan { start: number; x: number; font: FontFamily; bold: boolean; italic: boolean; fontName?: string }
 
 interface PdfJsItem { str?: string; transform?: number[]; width?: number; height?: number; fontName?: string }
 interface PdfJsStyle { fontFamily?: string; ascent?: number; descent?: number; vertical?: boolean }
@@ -68,6 +76,14 @@ function fontInfo(page: PdfJsPageLike, id: string | undefined) {
   } catch {
     return {}
   }
+}
+
+/** One style stretch of a line, with the standard font that stands in for it. */
+function spanOf(page: PdfJsPageLike, styles: Record<string, PdfJsStyle>, st: { start: number; x: number; fontName?: string }): PdfSpan {
+  const info = fontInfo(page, st.fontName)
+  const g = guessFont({ ...info, family: styles[st.fontName || '']?.fontFamily })
+  const name = baseFontName(info.name)
+  return { start: st.start, x: r2(st.x), ...g, ...(name ? { fontName: name } : {}) }
 }
 
 export async function pageLines(page: PdfJsPageLike, pageNo: number, opts: { loadFonts?: boolean } = {}): Promise<PdfLine[]> {
@@ -117,8 +133,11 @@ export async function pageLines(page: PdfJsPageLike, pageNo: number, opts: { loa
       l.runs.sort((a, b) => a.x - b.x)
       let text = ''
       let end = -Infinity
+      // where each font's stretch of the line starts in the text
+      const starts: { start: number; x: number; fontName?: string }[] = []
       for (const r of l.runs) {
         if (text && r.x - end > r.size * 0.15 && !text.endsWith(' ') && !r.s.startsWith(' ')) text += ' '
+        if (r.s.trim() && (!starts.length || starts[starts.length - 1].fontName !== r.fontName)) starts.push({ start: text.length + (r.s.length - r.s.trimStart().length), x: r.x, fontName: r.fontName })
         text += r.s
         end = r.x + r.w
       }
@@ -138,7 +157,8 @@ export async function pageLines(page: PdfJsPageLike, pageNo: number, opts: { loa
         size: r2(Math.max(...l.runs.map(r => r.size))),
         text: text.trimEnd(),
         ...g,
-        ...(baseFontName(info.name) ? { fontName: baseFontName(info.name) } : {})
+        ...(baseFontName(info.name) ? { fontName: baseFontName(info.name) } : {}),
+        ...(starts.length > 1 ? { spans: starts.map(st => spanOf(page, styles, st)) } : {})
       }
     })
     .filter(l => l.text.trim())
@@ -210,6 +230,24 @@ export interface ReplacePlan {
  * still fit the paragraph's width. A match that runs across lines, or new words that no longer fit, rewrite the whole
  * paragraph, wrapped to its old width and spacing.
  */
+/**
+ * A line's replacement, from the style span its first match starts in: the words before that span stay as they are,
+ * and the new words are drawn in that span's own font. A line of one style is replaced whole.
+ */
+function fromSpan(line: PdfLine, at: number, withText: string, re: RegExp, count: number): ReplacePlan {
+  const span = line.spans?.filter(s => s.start <= at).pop()
+  if (!span || span.start === 0) return { line, text: line.text.replace(re, () => withText), count }
+  const { spans: _spans, ...rest } = line
+  const right = line.x + line.w
+  const tail: PdfLine = {
+    ...rest, x: span.x, w: r2(right - span.x), text: line.text.slice(span.start),
+    font: span.font, bold: span.bold, italic: span.italic, fontName: span.fontName
+  }
+  if (!span.fontName) delete tail.fontName
+  re.lastIndex = 0
+  return { line: tail, text: tail.text.replace(re, () => withText), count }
+}
+
 export function planReplace(lines: PdfLine[], find: string, withText: string, opts: { all?: boolean } = {}): ReplacePlan[] {
   if (!find) throw new Error('replaceText needs "find"')
   const re = new RegExp(escapeRe(find), opts.all ? 'g' : '')
@@ -231,7 +269,7 @@ export function planReplace(lines: PdfLine[], find: string, withText: string, op
         done.add(para)
         out.push({ line: para[0], para, count, text: norm(para.map(l => (l === line ? text : l.text)).join(' ')) })
       }
-    } else out.push({ line, text, count })
+    } else out.push(fromSpan(line, line.text.search(re), withText, re, count))
     if (!opts.all) return out
   }
   const f = norm(find)

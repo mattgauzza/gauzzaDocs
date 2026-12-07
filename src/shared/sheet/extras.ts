@@ -46,6 +46,8 @@ export interface SheetChart {
   h: number
   headers?: boolean // first row holds series names (default: guessed)
   labels?: boolean // first column holds category labels (default: guessed)
+  /** The columns to plot, each by letter ("D") or header ("Total"); left out, every number column in the range is plotted. */
+  series?: string[]
 }
 
 export const CF_LABELS: Record<CfType, string> = {
@@ -366,7 +368,8 @@ export function checkRule(raw: unknown): ConditionalRule {
 
 export interface ChartData {
   categories: string[]
-  series: { name: string; values: (number | null)[] }[]
+  /** `col`: the series' column index on the sheet */
+  series: { name: string; values: (number | null)[]; col?: number }[]
   xs?: (number | null)[] // scatter: x values (first column)
 }
 
@@ -374,6 +377,26 @@ const textOf = (c: Cell | undefined) => (c?.v === undefined || c?.v === null ? '
 const numOf = (c: Cell | undefined) => (typeof c?.v === 'number' ? c.v : isNum(c?.v) ? Number(c!.v) : null)
 
 /** Pulls a chart's numbers out of its range. Headers/labels are guessed from the data unless set. */
+/** Whether a column is one the chart picked (by letter or header, case aside); null when it plots every column. */
+function pickedColumns(chart: SheetChart, header: (c: number) => string): ((c: number) => boolean) | null {
+  if (!chart.series?.length) return null
+  const want = new Set(chart.series.map(s => s.trim().toLowerCase()))
+  return c => want.has(colName(c).toLowerCase()) || want.has(header(c).trim().toLowerCase())
+}
+
+/**
+ * The columns a chart can plot (every value column of its range, picked or not), by letter, with their header when
+ * the first row holds names: what the chart editor offers to tick.
+ */
+export function chartColumns(sheet: Sheet, chart: SheetChart): { col: string; name: string; on: boolean }[] {
+  const all = chartData(sheet, { ...chart, series: undefined })
+  const g = rng(chart.range)
+  if (!g) return []
+  const headerOf = (c: number) => textOf(sheet.cells[addr(g.r1, c)])
+  const picked = pickedColumns(chart, headerOf)
+  return all.series.map(s => ({ col: colName(s.col!), name: s.name, on: picked ? picked(s.col!) : true }))
+}
+
 export function chartData(sheet: Sheet, chart: SheetChart): ChartData {
   const g = rng(chart.range)
   if (!g) return { categories: [], series: [] }
@@ -396,8 +419,11 @@ export function chartData(sheet: Sheet, chart: SheetChart): ChartData {
   const rowsN = Math.max(0, Math.min(r2 - rs + 1, 2000))
   const categories = Array.from({ length: rowsN }, (_, i) => (labels ? textOf(at(rs + i, g.c1)) : String(i + 1)))
   const series: ChartData['series'] = []
-  for (let c = cs; c <= c2 && series.length < 12; c++)
-    series.push({ name: headers ? textOf(at(g.r1, c)) || colName(c) : `Series ${series.length + 1}`, values: Array.from({ length: rowsN }, (_, i) => numOf(at(rs + i, c))) })
+  const picked = pickedColumns(chart, headers ? (c: number) => textOf(at(g.r1, c)) : () => '')
+  for (let c = cs; c <= c2 && series.length < 12; c++) {
+    if (picked && !picked(c)) continue
+    series.push({ name: headers ? textOf(at(g.r1, c)) || colName(c) : `Series ${series.length + 1}`, values: Array.from({ length: rowsN }, (_, i) => numOf(at(rs + i, c))), col: c })
+  }
   const data: ChartData = { categories, series }
   if (chart.type === 'scatter') data.xs = Array.from({ length: rowsN }, (_, i) => numOf(at(rs + i, g.c1)))
   return data
@@ -571,6 +597,10 @@ export function checkChart(raw: unknown, existing: SheetChart[] = []): SheetChar
   if (o.title) chart.title = String(o.title)
   if (typeof o.headers === 'boolean') chart.headers = o.headers
   if (typeof o.labels === 'boolean') chart.labels = o.labels
+  // columns to plot: a list or "D, Total"; empty means every column
+  const picks = (Array.isArray(o.series) ? o.series : typeof o.series === 'string' ? o.series.split(',') : []).map(s => String(s).trim()).filter(Boolean)
+  if (picks.length > 12) throw new Error('a chart plots at most 12 columns')
+  if (picks.length) chart.series = picks
   if (Number(o.dx)) chart.dx = Number(o.dx)
   if (Number(o.dy)) chart.dy = Number(o.dy)
   return chart
