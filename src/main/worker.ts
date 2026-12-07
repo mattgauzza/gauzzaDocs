@@ -6,11 +6,11 @@ import { fallbackFontBytes } from '../core/design/fallbackFont'
 import { layoutDiagram } from '../core/design/layout'
 import { designIdOf, findKit, kitOf } from '../core/design/kitStore'
 import { samePath } from '../core/paths'
-import { kindOf } from '../shared/kinds'
+import { isPicture, kindOf } from '../shared/kinds'
 import { isReadOp } from '../shared/ops/readOps'
 import type { AgentOp, FilePayload } from '../shared/types'
 import { findInFile, forgetIndex, indexFile, readLines } from '../core/large'
-import { runOffline } from '../core/ops'
+import { pictureDrawing, runOffline } from '../core/ops'
 import { referenceFileOp } from '../core/design/imageFile'
 import * as plugins from '../core/plugins'
 import * as brushPacks from '../core/brushPacks'
@@ -75,6 +75,7 @@ const fns: Record<string, Fn> = {
   setDocInstructions: ([file, text, ctx]) => setDocInstructions(file, text, ctx),
   referenceFileOp: ([op]) => referenceFileOp(op),
   runOffline: ([file, op, ctx]) => runOffline(file, op, ctx),
+  pictureDrawing: ([file, opaque]) => pictureDrawing(file, opaque),
   largeIndex: async ([file], progress) => {
     const i = await indexFile(file, f => progress(f))
     return { lines: i.lines, size: i.size, crlf: i.crlf }
@@ -130,7 +131,7 @@ parentPort!.on('message', async (msg: { id: number; fn: string; args: unknown[] 
     if (typeof file !== 'string') return
     if (msg.fn === 'saveFile') {
       const payload = msg.args[1] as FilePayload
-      if (payload.kind === 'design') void kitSaved(file, payload.file.design.id).catch(() => {})
+      if (payload.kind === 'design' && !isPicture(file)) void kitSaved(file, payload.file.design.id).catch(() => {})
     } else if (msg.fn === 'historyRestore') {
       void kitSaved(file).catch(() => {})
     } else if (msg.fn === 'runOffline') {

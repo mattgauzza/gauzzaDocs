@@ -50,6 +50,11 @@ export interface EditorHandle {
    * decides whether a closing tab has unsaved changes. Editors with nothing like that leave it out.
    */
   flush?(): Promise<void>
+  /**
+   * File > Export when the editor converts the file itself (a PDF to a document, text or page pictures): what to save
+   * for a format from its Export list. `images` is one picture per page, saved as numbered files.
+   */
+  exportTo?(format: string): Promise<FilePayload | { kind: 'images'; images: Uint8Array[] }>
   /** HTML for Print and export to PDF (doc and sheet). A design's waits for its fonts, and throws when it can't print. */
   getPrintHtml?(): string | Promise<string>
   /** A design's Text as outlines setting for SVG exports (on for logos); command('textAsOutlines') turns it over. */
@@ -104,6 +109,8 @@ export interface EditorProps {
   setHandle(h: EditorHandle | null): void
   /** Asks the person in the shell's own dialog: true when they pick `yes`, false on Cancel or closing it. */
   ask?(title: string, text: string, yes: string): Promise<boolean>
+  /** Starts a comment on what the editor has selected (the shell's Insert > Comment), for the editor's own menus. */
+  comment?(): void
 }
 
 /** Text editor helpers for agents to see where a change landed: flash a region for a moment. */

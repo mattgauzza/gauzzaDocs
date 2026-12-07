@@ -6,6 +6,7 @@ import { type Project, api, shortDir, when } from '../lib'
 import { ContextMenu, FolderBrowser, ProjectRail } from './Projects'
 import { Icon, KindIcon } from './icons'
 import { designSizeItems } from '../design/presets'
+import type { SayHow } from './noticeKind'
 
 /**
  * The start page, like Drive: a rail on the left with Recent and the person's projects (folders), and the main area
@@ -19,7 +20,7 @@ export function Home(props: {
   onNew(kind: Kind, ext?: string, dir?: string, preset?: string): void
   onOpenDialog(): void
   refreshKey: number
-  say(msg: string): void
+  say(msg: string, how?: SayHow): void
 }) {
   const [projects, setProjects] = useState<Project[] | null>(null) // null until the first load finishes
   const [sel, setSelState] = useState<string>(() => {

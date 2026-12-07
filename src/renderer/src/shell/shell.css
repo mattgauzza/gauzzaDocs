@@ -175,6 +175,25 @@ pre.code { margin: 12px 0; padding: 14px 16px; border-radius: 8px; background: v
 
 .toast a { color: inherit; text-decoration: underline; overflow-wrap: anywhere; }
 .toast { position: fixed; left: 24px; bottom: 24px; z-index: 300; max-width: 560px; padding: 14px 20px; border-radius: 6px; background: #323232; color: #f1f1f1; font-size: 14px; box-shadow: var(--shadow); }
+/*
+ * Tones (shell/noticeKind.ts): info is the plain notice; good is green; warn (yellow) and problem (red) glow softly, the
+ * glow fades, then the notice fades, over 6 s (NOTICE_MS). A title, when there is one, heads the details.
+ */
+/* a toned notice: a thin strip of its color down the left, the title over the details */
+.toast.good, .toast.warn, .toast.problem { max-width: 420px; padding: 11px 16px 12px 15px; box-shadow: inset 3px 0 0 var(--tone), var(--shadow); }
+.toast.good { --tone: #3ccf6e; }
+.toast.warn { --tone: #f5c542; --glow: rgba(245, 197, 66, 0.4); animation: toast-glow 6s ease-out forwards; }
+.toast.problem { --tone: #ff6b5e; --glow: rgba(255, 107, 94, 0.4); animation: toast-glow 6s ease-out forwards; }
+.toast-title { font-weight: 600; font-size: 13.5px; line-height: 20px; margin-bottom: 1px; }
+.toast-body { color: #bdbdbd; font-size: 13px; line-height: 1.4; }
+@keyframes toast-glow {
+  0% { box-shadow: inset 3px 0 0 var(--tone), 0 0 0 0 transparent; }
+  6%, 22% { box-shadow: inset 3px 0 0 var(--tone), 0 0 20px 1px var(--glow); }
+  50% { box-shadow: inset 3px 0 0 var(--tone), 0 0 0 0 transparent; opacity: 1; }
+  85% { opacity: 1; }
+  100% { box-shadow: inset 3px 0 0 var(--tone), 0 0 0 0 transparent; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .toast.warn, .toast.problem { animation: none; } }
 
 /* ---------- large-file viewer ---------- */
 .large { display: flex; flex-direction: column; height: 100%; background: var(--surface); }

@@ -13,7 +13,8 @@ import { LayerReuse } from '../../../shared/design/reuse'
 import { IMAGE_FILE_TOO_LARGE, MAX_IMAGE_FILE, MAX_SVG_BYTES, SVG_TOO_LARGE, imageInfo } from '../../../shared/design/svgClean'
 import type { Artboard, BrushDef, Design, DesignFile, FontRef, Layer } from '../../../shared/design/types'
 import { layersIn } from '../../../shared/design/validate'
-import { stem } from '../../../shared/kinds'
+import { isPicture, stem } from '../../../shared/kinds'
+import { useNotice } from '../shell/Notice'
 import { applyDesignOp } from '../../../shared/ops/design'
 import { needsLibraryRefresh } from '../../../shared/ops/brushIds'
 import { applyAnimate, type AnimatePatch } from '../../../shared/ops/designAnimate'
@@ -325,13 +326,8 @@ export default function DesignEditor(props: EditorProps) {
   const pictureInput = useRef<HTMLInputElement>(null)
   const referenceTarget = useRef<string | null>(null)
   const svgInput = useRef<HTMLInputElement>(null)
-  const [msg, setMsg] = useState('')
-  const msgTimer = useRef(0)
-  const say = (m: string) => {
-    setMsg(m)
-    window.clearTimeout(msgTimer.current)
-    msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
-  }
+  // the notice at the bottom left (shell/Notice.tsx): a problem gets a title when its kind says one
+  const [notice, say] = useNotice()
   /** The read in flight (or the last one): an op waits for it, so a brush the library has is found even in a tab not yet shown. */
   const brushLoad = useRef<Promise<void>>(Promise.resolve())
   const refreshBrushes = (): Promise<void> => {
@@ -346,7 +342,7 @@ export default function DesignEditor(props: EditorProps) {
           setBrushPacks(new Map(entries.flatMap(entry => entry.pack ? [[entry.def.id, entry.pack.name] as const] : [])))
         }
       } catch (error) {
-        if (read === brushRead.current) say((error as Error)?.message || String(error))
+        if (read === brushRead.current) say((error as Error)?.message || String(error), 'problem')
       }
     })()
     brushLoad.current = load
@@ -378,7 +374,7 @@ export default function DesignEditor(props: EditorProps) {
       const saved = await api.exportBrush(def.id, def.name)
       if (saved) say(`Saved ${def.name} to ${saved}.`)
     } catch (error) {
-      say((error as Error)?.message || String(error))
+      say((error as Error)?.message || String(error), 'problem')
     }
   }
   const importBrush = async (file: File, pattern: boolean) => {
@@ -390,7 +386,7 @@ export default function DesignEditor(props: EditorProps) {
         : brushes.length ? `Imported ${brushes.length} brushes.` : ''
       say([added, ...notes].filter(Boolean).join(' ') || 'No brushes imported.')
     } catch (error) {
-      say((error as Error)?.message || String(error))
+      say((error as Error)?.message || String(error), 'problem')
     }
   }
   const deleteBrush = async (id: string) => {
@@ -398,7 +394,7 @@ export default function DesignEditor(props: EditorProps) {
       await api.removeBrush(id)
       await refreshBrushes()
     } catch (error) {
-      say((error as Error)?.message || String(error))
+      say((error as Error)?.message || String(error), 'problem')
     }
   }
   /** Text edited on the canvas: at most one session at a time, each ending in at most one op (textSession.ts). */
@@ -665,7 +661,7 @@ export default function DesignEditor(props: EditorProps) {
     return applyOp(opFor, s => label ?? s, merge, true).then(
       r => r?.result ?? null,
       e => {
-        say((e as Error)?.message || String(e))
+        say((e as Error)?.message || String(e), 'problem')
         return null
       }
     )
@@ -840,7 +836,7 @@ export default function DesignEditor(props: EditorProps) {
         }
         style.color = paintOf(doc, 'color', style.color)
       } catch (e) {
-        say((e as Error)?.message || String(e))
+        say((e as Error)?.message || String(e), 'problem')
         return null
       }
     }
@@ -889,7 +885,7 @@ export default function DesignEditor(props: EditorProps) {
   /** The selected layers that aren't locked, as ids: locked layers stay where they are, as they do for a drag or nudge. */
   const movable = (layers: Placed[]): string[] => layers.filter(p => !p.locked).map(p => p.layer.id)
   /** The selected layers mirrored in place, horizontally (x) or vertically (y), as one undo step. */
-  /** File > Download > Text as outlines in SVG: the design's setting turned over, as one op and one undo step. */
+  /** File > Export > Text as outlines in SVG: the design's setting turned over, as one op and one undo step. */
   const toggleOutlines = () => {
     const on = fileRef.current.design.textAsOutlines !== true
     void userOps(selRef.current.board, [{ op: 'settings', textAsOutlines: on }])
@@ -1119,7 +1115,7 @@ export default function DesignEditor(props: EditorProps) {
       const ids = idsIn(r)
       if (ids.length) select({ board: b.id, ids, scope: null })
     } catch (e) {
-      say((e as Error)?.message || String(e))
+      say((e as Error)?.message || String(e), 'problem')
     }
   }
   /**
@@ -1149,7 +1145,7 @@ export default function DesignEditor(props: EditorProps) {
       if (ids.length) select({ board: b.id, ids, scope: null })
       say(importMessage(name, r.result as { removed?: string[]; kept?: string[] }))
     } catch (e) {
-      say((e as Error)?.message || String(e))
+      say((e as Error)?.message || String(e), 'problem')
     }
   }
   /** Asks in the shell's dialog; without one (nothing to ask with) the answer is no. */
@@ -1411,7 +1407,7 @@ export default function DesignEditor(props: EditorProps) {
       await api.markDesignKit(path, on)
       say(on ? "Marked as this project's brand kit" : 'Cleared the brand kit mark')
     } catch (error) {
-      say((error as Error).message)
+      say((error as Error).message, 'problem')
     } finally {
       markingKit.current = false
     }
@@ -1551,6 +1547,8 @@ export default function DesignEditor(props: EditorProps) {
       // artboard is drawn as a new thumbnail when the file's is out of date.
       getPayload: async (): Promise<FilePayload> => {
         const file = fileRef.current
+        // a picture is drawn flat from the whole design, and the file is its own thumbnail
+        if (isPicture(propsRef.current.path)) return saves.current.full(file)
         const { file: f, shows, stale } = await thumbs.current.prepare(file, 'later')
         const p = thumbs.current.handOut(saves.current.partial(f), shows)
         if (stale) staleSaves.current.set(p, file)
@@ -1581,7 +1579,7 @@ export default function DesignEditor(props: EditorProps) {
           void L().texts.end()
           L().selectAll()
         }
-        // File > Download > Text as outlines in SVG (the shell finished the text session before asking)
+        // File > Export > Text as outlines in SVG (the shell finished the text session before asking)
         else if (id === 'textAsOutlines') L().toggleOutlines()
       },
       menus: () => L().menus(),
@@ -1935,11 +1933,7 @@ export default function DesignEditor(props: EditorProps) {
         />
       )}
       {props.active && context && <ContextMenu at={context.at} items={contextItems(context)} preserveFocus onClose={() => setContext(null)} />}
-      {msg && (
-        <div className="toast" role="status">
-          {msg}
-        </div>
-      )}
+      {notice}
     </div>
   )
 }

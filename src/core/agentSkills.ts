@@ -90,6 +90,9 @@ happen and can undo them. Otherwise the file on disk is edited.
 1. \`gdocs instructions <file>\` prints standing instructions from the person (for every file and for this file).
    Follow them. They may tell you to look up their writing voice before you write in their name.
 2. \`gdocs status\` shows whether the app is running and which files are open. Each file has a short ID (doc:k3x9q2) you can use instead of its path in any command.
+   If the person asks you to open or show a file, run \`gdocs open <file>\`: it starts the app when it isn't running,
+   as \`print\`, \`listen\` and \`--live\` do (\`gdocs start\` starts it alone). Never ask the person to start it.
+   \`gdocs print <file>\` shows the print dialog for the file in the app; the person picks the printer.
 3. Read with \`gdocs read <file>\`: documents and presentations come back as Markdown, spreadsheets as CSV, PDFs as text
    and designs as one line per layer.
    \`--json\` on any command gives machine-readable output; errors exit non-zero with {"error": "..."}.
@@ -146,6 +149,10 @@ SmartArt or animations open with those parts simplified; the first save keeps th
 A design is vector art in layers on one or more artboards: a social post, a logo, a diagram for a document.
 \`gdocs new design post --size instagram --dir .\` makes post.gdesign in this folder (without --dir it goes in the
 docs folder; it prints the path). Sizes: instagram, portrait, story, linkedin, x, youtube, logo (transparent), letter
+PNG and JPG pictures open as designs too: one artboard the picture's size holding the picture as one image layer.
+\`gdocs design\` commands work on them, and an edit opens the picture in the app, which starts if it isn't running.
+Saving draws the design flat back into the picture, so layers don't survive it. A picture isn't autosaved: run
+\`gdocs save <picture>\` when the edit is done, and save as .gdesign first to keep the layers.
 (a page, for diagrams in documents) or <w>x<h>. Commands that change layers print their ids. Name a layer with
 --layer and its id, a Group/Child path or its name (when no other layer has it). --artboard picks another artboard.
 
@@ -495,6 +502,9 @@ Use the extension for its listed image type.
 rather than a whole section, and copy it from \`gdocs read\` (Markdown syntax in it is fine). If those words appear
 more than once, add \`--before\` with the few words just before them. The person can drag the ends of a highlight to
 cover different words, so read the thread's quote from \`gdocs comments <file>\` before acting on it.
+In a spreadsheet, put a comment on cells with \`--cells C12\` or \`--cells A3:H5\` (and \`--sheet <name>\` when it isn't
+the first sheet) instead of \`--quote\`; the app marks the cells. The person's comments on cells show as
+"(cells A6:B8 on sheet Plan)" in \`gdocs comments\` and \`listen\`.
 
 When they ask you to work on a doc with them, loop: \`listen --once\`, do what the comment asks with small edits,
 reply in the thread (resolve it when it is done), then listen again until they tell you to stop. Comments that start

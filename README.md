@@ -274,7 +274,7 @@ I draw freehand with the Pencil (N), then pick a built-in brush or import one fr
 
 The Layers toolbar lets me group and arrange the selection. I can right-click a layer on the canvas or in the Layers panel for its actions. Ctrl+Shift-drag starts a selection rectangle even when I start on a layer. Ctrl+J duplicates the selection in place. With Align to set to Artboard, Alt+H or Alt+V centers the selected layers together. To fade a photo, I use a gradient shape as a brightness mask. An alpha mask uses the shape's transparency.
 
-I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, choose Text effect > Rise and By > Word for a title, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Download saves an animated artboard as GIF or MP4.
+I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, choose Text effect > Rise and By > Word for a title, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Export saves an animated artboard as GIF or MP4.
 
 I can mark a design as the project's brand kit from its File menu. Other designs in the project can use its colors and place its components from the Library. Linked items follow the kit when I change it. Text styles apply as copies, and I can detach a linked item to edit it locally.
 
@@ -294,7 +294,7 @@ Paints and brushes from a newer gauzzaDocs are drawn simply (a paint as its firs
 `gdocs design export` saves each artboard as SVG or PNG, or all of them as one PDF with a page each. The SVG keeps the
 layers as named groups, so they're still there in Inkscape. The PDF embeds its fonts when their license allows it. A
 design made at the logo size saves its SVG text as outlines, so it looks the same on a PC that doesn't have the font.
-File > Download > Text as outlines in SVG turns that on or off for any design, and the setting is saved with it.
+File > Export > Text as outlines in SVG turns that on or off for any design, and the setting is saved with it.
 Insert > Design in a document puts an artboard in as a picture. Word files get a PNG. Markdown and HTML files get an SVG
 unless you pick PNG. PNG and PDF export, `gdocs look` and thumbnails need gauzzaDocs running, since only the app can
 draw a design to pixels. Editing and SVG export work without it.

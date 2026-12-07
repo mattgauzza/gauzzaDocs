@@ -67,6 +67,10 @@ const escapeMarkdown = (s: string) => ESCAPES.reduce((acc, [re, rep]) => acc.rep
 function forTurndown(html: string) {
   return html
     .replace(/<colgroup>[\s\S]*?<\/colgroup>/gi, '')
+    // A Markdown table always has a header row, and turndown keeps a table without one as raw HTML. Word tables (and
+    // ones typed in the editor) seldom mark one, so their first row becomes it, as Sheets and Pandoc do.
+    .replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, table => /<th\b/i.test(table) ? table
+      : table.replace(/<tr\b[^>]*>[\s\S]*?<\/tr>/i, row => row.replace(/<(\/?)td\b/gi, '<$1th')))
     .replace(/<(td|th)([^>]*)>([\s\S]*?)<\/\1>/gi, (_m, t: string, a: string, inner: string) =>
       `<${t}${a}>${inner.replace(/<\/p>\s*<p[^>]*>/gi, '<br>').replace(/<\/?p[^>]*>/gi, '').trim()}</${t}>`)
 }

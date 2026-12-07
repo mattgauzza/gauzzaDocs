@@ -2,7 +2,7 @@ import type { BrushImportOptions } from '../shared/design/brushes'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { BrowserWindow, type WebContents, app, dialog, ipcMain, nativeTheme, net, protocol, shell } from 'electron'
+import { BrowserWindow, type WebContents, app, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, shell } from 'electron'
 import { inFile, instructionsFor, renameInstructions, setDocInstructions, setGlobal } from '../core/instructions'
 import type { HistoryEventType, WriteContext } from '../core/history'
 import {
@@ -11,7 +11,7 @@ import {
 import type { BrushDef } from '../shared/design/types'
 import { withPrintPolicy, wrapHtml } from '../shared/convert'
 import { describeOps, historyOp } from '../shared/history/describe'
-import { type Kind, OPEN_FILTERS, extOf, kindOf, stem } from '../shared/kinds'
+import { type Kind, OPEN_FILTERS, extOf, isPicture, kindOf, stem } from '../shared/kinds'
 import type { AgentInfo, AgentOp, FilePayload, OpenFile } from '../shared/types'
 import * as comments from '../core/comments'
 import { type Bridge, type Listener, startBridge } from './server'
@@ -58,9 +58,22 @@ const fileUrl = (file: string, mtime: number) => `gdfile://f/${encodeURIComponen
 // ---------- requests to the window (agent ops), answered over 'agent:reply' ----------
 let seq = 0
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
-function askWindow(channel: string, payload: Record<string, unknown>, timeoutMs = 60_000): Promise<unknown> {
-  if (!win) return Promise.reject(new Error('The app window is not open'))
-  return askWeb(win.webContents, channel, payload, timeoutMs)
+/**
+ * Resolves once the window's page has mounted and listens for requests (its first tab list arrives then). The bridge
+ * answers pings before that, so a CLI that just started the app would otherwise ask a page that isn't listening yet.
+ */
+let windowListening: Promise<void> = Promise.resolve()
+let markListening = () => {}
+function resetListening() {
+  windowListening = new Promise(resolve => (markListening = resolve))
+}
+async function askWindow(channel: string, payload: Record<string, unknown>, timeoutMs = 60_000): Promise<unknown> {
+  if (!win) throw new Error('The app window is not open')
+  const wc = win.webContents
+  let timer: NodeJS.Timeout | undefined
+  await Promise.race([windowListening, new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('The app window did not load in time')), 30_000)))])
+    .finally(() => clearTimeout(timer))
+  return askWeb(wc, channel, payload, timeoutMs)
 }
 /** The same request and reply, to any of our windows (the app window, or the hidden one `gdocs look` renders in). */
 function askWeb(wc: WebContents, channel: string, payload: Record<string, unknown>, timeoutMs = 60_000): Promise<unknown> {
@@ -126,6 +139,22 @@ const lookPreload = path.join(__dirname, '../preload/index.js')
 const loadLook = (w: BrowserWindow) =>
   process.env.ELECTRON_RENDERER_URL ? w.loadURL(process.env.ELECTRON_RENDERER_URL + '#look') : w.loadFile(path.join(__dirname, '../renderer/index.html'), { hash: 'look' })
 const drawDesign = (svg: string, width: number, height: number) => rasterize(svg, width, height, askWeb, lookPreload, loadLook)
+
+/**
+ * A design saved into a picture file (PNG or JPG) is drawn flat first: the first artboard at its own pixel size, a JPG
+ * over white. The worker writes the drawing (`picture`); any other save passes through as it is.
+ */
+async function withPicture(file: string, payload: FilePayload): Promise<FilePayload> {
+  if (payload.kind !== 'design' || !isPicture(file)) return payload
+  // the drawing needs every asset, and a picture file holds none of them
+  if (payload.partial) throw new Error('A picture is saved whole.')
+  const jpg = extOf(file) !== 'png'
+  const r = await work<{ svg: string; width: number; height: number }>('pictureDrawing', [payload.file, jpg])
+  const png = await drawDesign(r.svg, r.width, r.height)
+  const picture = jpg ? new Uint8Array(nativeImage.createFromBuffer(Buffer.from(png)).toJPEG(92)) : png
+  if (!picture.length) throw new Error(`Couldn't draw ${path.basename(file)}.`)
+  return { ...payload, picture }
+}
 
 /**
  * A design op that only looks (isReadOp), for the window itself (Insert > Design): in the design's tab when it's open,
@@ -375,6 +404,12 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         pdf: designPdf
       })
     }
+    // `gdocs print`: open it in front and show the print dialog. The person may take a while to pick a printer.
+    case 'print': {
+      if (!fs.existsSync(file)) throw new Error(`No such file: ${file}`)
+      await openInWindow(file, { focus: true })
+      return askWindow('print', { path: file }, 15 * 60_000)
+    }
     case 'close':
       if (!isOpen(file)) return { ok: true, wasOpen: false }
       return askWindow('close', { path: file, force: !!params.force })
@@ -388,6 +423,9 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       if (params.live) opened = !!(await openInWindow(file, { focus: params.focus !== false }))
       // Replacing text in a PDF needs the page drawn to match its text and background colors: only the app can.
       else if (kindOf(file) === 'pdf' && (op.op === 'replaceText' || op.op === 'replace') && !isOpen(file) && win)
+        opened = !!(await openInWindow(file, { focus: false }))
+      // A picture's edit is drawn flat when it's saved, which only its editor can do: it opens there, quietly.
+      else if (isPicture(file) && !isReadOp(op) && !op.dryRun && !isOpen(file) && win)
         opened = !!(await openInWindow(file, { focus: false }))
       // A stream opened its editor once. Address that editor directly even while its tab list is refreshing.
       // Closing the tab must fail the batch instead of rerouting it to disk or reopening it.
@@ -577,6 +615,7 @@ function updateWindowColors() {
 }
 
 function createWindow() {
+  resetListening()
   win = new BrowserWindow({
     width: 1360,
     height: 900,
@@ -623,14 +662,16 @@ function createWindow() {
 }
 let forceQuit = false
 
-/** Renders HTML to PDF bytes in a hidden window (Export → PDF for documents, sheets and printing). */
-async function htmlToPdf(html: string, title: string): Promise<Uint8Array> {
-  const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, offscreen: true } })
-  // the page may load only what a data: URL page could (PRINT_POLICY), however it's loaded
+/**
+ * Loads a print page (HTML for Print or export to PDF) in a hidden window with JavaScript off, and runs `use` on it.
+ * The page may load only what a data: URL page could (PRINT_POLICY), however it's loaded.
+ */
+async function withPrintWindow<T>(html: string, title: string, use: (w: BrowserWindow) => Promise<T>): Promise<T> {
+  const w = new BrowserWindow({ show: false, title, webPreferences: { javascript: false, offscreen: true } })
   const page = withPrintPolicy(html.startsWith('<!doctype') ? html : wrapHtml(html, title))
-  // Chromium won't load a URL over 2 MB (a design with a picture, a document with big images): such a page is read
-  // from a file only this user can read, in a folder of its own in temp. Encoding never shortens a page, so one that's
-  // too long already isn't encoded at all (a PDF page with embedded fonts and pictures can be tens of megabytes)
+  // Chromium won't load a URL over 2 MB (a design with a picture, a document with big images, a scanned PDF): such a
+  // page is read from a file only this user can read, in a folder of its own in temp. Encoding never shortens a page,
+  // so one that's too long already isn't encoded at all (a PDF page with embedded fonts and pictures can be tens of MB)
   const url = page.length > 2_000_000 ? null : 'data:text/html;charset=utf-8,' + encodeURIComponent(page)
   let dir: string | null = null
   try {
@@ -640,12 +681,28 @@ async function htmlToPdf(html: string, title: string): Promise<Uint8Array> {
       await fs.promises.writeFile(file, page, { mode: 0o600, flag: 'wx' })
       await w.loadFile(file)
     } else await w.loadURL(url)
-    return await w.webContents.printToPDF({ pageSize: 'Letter', printBackground: true, preferCSSPageSize: true }) // slides: @page sets 16:9
+    return await use(w)
   } finally {
     w.destroy()
     if (dir) await fs.promises.rm(dir, { recursive: true, force: true })
   }
 }
+
+/** Renders HTML to PDF bytes in a hidden window (Export → PDF for documents, sheets, slides and designs). */
+const htmlToPdf = (html: string, title: string): Promise<Uint8Array> =>
+  withPrintWindow(html, title, w => w.webContents.printToPDF({ pageSize: 'Letter', printBackground: true, preferCSSPageSize: true })) // slides: @page sets 16:9
+
+/**
+ * File > Print: the system print dialog (printer, copies, pages, Microsoft Print to PDF) for a print page.
+ * Resolves with printed: false when the person cancels the dialog.
+ */
+const printPage = (html: string, title: string): Promise<{ printed: boolean }> =>
+  withPrintWindow(html, title, w => new Promise((resolve, reject) => {
+    w.webContents.print({ silent: false, printBackground: true }, (printed, reason) => {
+      if (printed || /cancel/i.test(reason)) resolve({ printed })
+      else reject(new Error(reason || 'The printer did not take the job'))
+    })
+  }))
 
 /**
  * A design's PDF page (designPdfHtml: a named @page per artboard at its own size, embedded faces as data: fonts, which
@@ -736,7 +793,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   /** One artboard drawn for a document, as an export draws it, written nowhere (designImage in core/design/export.ts). */
   designImage: (file: string, artboard: string | undefined, format: 'svg' | 'png') =>
     designImage({ format, artboard }, { run: op => readDesign(file, op), rasterize: drawDesign }),
-  /** File > Download for a design. Null when the person cancels. */
+  /** File > Export for a design. Null when the person cancels. */
   designDownload: async (file: string, format: ExportOptions['format']) => {
     if (format === 'gif' || format === 'mp4') {
       const snapshot = await videoSnapshot(file)
@@ -756,7 +813,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
   },
   /** ctx: who changed it since the last save ({ authors, summary }); the person when the window does not say. */
-  save: (file: string, payload: FilePayload, ctx?: WriteContext) => work<number>('saveFile', [file, payload, ctx ?? person()]),
+  save: async (file: string, payload: FilePayload, ctx?: WriteContext) => work<number>('saveFile', [file, await withPicture(file, payload), ctx ?? person()]),
   /** preset: a new design's size (a PRESETS name or <w>x<h>). */
   newFile: (kind: Kind, ext?: string, dir?: string, preset?: string) => newFilePath(kind, ext, undefined, dir, person(), preset),
   /** The person's name: comments and versions credit it, and agents @mention it to ask them something. */
@@ -837,7 +894,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   saveAsDialog: async (file: string) => {
     const ext = extOf(file)
     const kind = kindOf(file)
-    const choices: Record<Kind, string[]> = { doc: ['html', 'md', 'docx'], sheet: ['xlsx', 'csv', 'tsv'], pdf: ['pdf'], text: [ext || 'txt'], slides: ['pptx'], design: ['gdesign'] }
+    const choices: Record<Kind, string[]> = { doc: ['html', 'md', 'docx'], sheet: ['xlsx', 'csv', 'tsv'], pdf: ['pdf'], text: [ext || 'txt'], slides: ['pptx'], design: isPicture(file) ? ['png', 'jpg', 'gdesign'] : ['gdesign'] }
     const r = await dialog.showSaveDialog(win!, {
       defaultPath: file,
       filters: [...new Set([ext, ...choices[kind]])].filter(Boolean).map(e => ({ name: e.toUpperCase(), extensions: [e] }))
@@ -853,15 +910,34 @@ const api: Record<string, (...a: any[]) => unknown> = {
     if (r.canceled || !r.filePath) return null
     // A save like any other: exporting over an existing file keeps a version of it, credited to the person.
     if (format === 'pdf' && payload.kind !== 'pdf') await work('saveFile', [r.filePath, { kind: 'pdf', bytes: await htmlToPdf(html || '', stem(file)) }, person()])
-    else await work('saveFile', [r.filePath, payload, person()])
+    else await work('saveFile', [r.filePath, await withPicture(r.filePath, payload), person()])
     return r.filePath
   },
-  print: async (html: string, title: string) => {
-    const tmp = path.join(os.tmpdir(), `gauzzadocs-print-${Date.now()}.pdf`)
-    fs.writeFileSync(tmp, await htmlToPdf(html, title))
-    await shell.openPath(tmp)
-    return tmp
+  /**
+   * A PDF's pages as PNG pictures (File > Export > PNG): one picture is saved under the chosen name; several are
+   * numbered after it ("Report - page 1.png", ...), and the person is asked before any of those replace a file.
+   */
+  exportImages: async (file: string, images: Uint8Array[]) => {
+    const r = await dialog.showSaveDialog(win!, {
+      defaultPath: path.join(path.dirname(file), `${stem(file)}.png`),
+      filters: [{ name: 'PNG', extensions: ['png'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    const base = r.filePath.replace(/\.png$/i, '')
+    const outs = images.length === 1 ? [`${base}.png`] : images.map((_, i) => `${base} - page ${i + 1}.png`)
+    const there = images.length > 1 ? outs.filter(o => fs.existsSync(o)) : [] // one name: the save dialog already asked
+    if (there.length) {
+      const answer = await dialog.showMessageBox(win!, {
+        type: 'question', buttons: ['Replace', 'Cancel'], defaultId: 0, cancelId: 1,
+        message: there.length === 1 ? `${path.basename(there[0])} is already there.` : `${there.length} of these pictures are already there.`,
+        detail: 'Replace them?'
+      })
+      if (answer.response !== 0) return null
+    }
+    for (let i = 0; i < images.length; i++) await fs.promises.writeFile(outs[i], images[i])
+    return outs[0]
   },
+  print: (html: string, title: string) => printPage(html, title),
   rename: (file: string, newStem: string) => {
     const clean = newStem.replace(/[\\/:*?"<>|]/g, '').trim()
     if (!clean) throw new Error('Name cannot be empty')
@@ -1035,6 +1111,7 @@ ipcMain.handle('api', async (_e, method: string, args: unknown[]) => {
   return fn(...args)
 })
 ipcMain.on('tabs', (_e, list: TabInfo[]) => {
+  if (win && _e.sender === win.webContents) markListening()
   const before = new Set(tabs.map(t => t.path))
   tabs = list
   for (const t of list) if (!before.has(t.path)) bridge?.emit({ type: 'opened', path: t.path })
@@ -1083,6 +1160,9 @@ function installCli() {
 // ---------- startup ----------
 const filesFromArgv = (argv: string[]) => argv.slice(app.isPackaged ? 1 : 2).filter(a => !a.startsWith('-') && fs.existsSync(a) && fs.statSync(a).isFile())
 
+// A home of its own (GAUZZADOCS_HOME: tests, a second copy beside the installed one) runs as a separate app, with its
+// own profile and single-instance lock, so it never hands its files to the copy the person has open.
+if (process.env.GAUZZADOCS_HOME) app.setPath('userData', path.join(process.env.GAUZZADOCS_HOME, 'profile'))
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   // macOS hands double-clicked files over as events (possibly before the window exists).

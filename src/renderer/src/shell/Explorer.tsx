@@ -6,6 +6,7 @@ import { Icon, KindIcon } from './icons'
 import { ContextMenu, openEntry, opensInApp } from './Projects'
 import { samePath, useFolderChanges, useWatchFolder } from './folderWatch'
 import { RowSkeleton } from './Skeleton'
+import type { SayHow } from './noticeKind'
 
 /**
  * The explorer beside the editor (View > Explorer, Ctrl+Shift+E), like VS Code's: the tree of the project that holds
@@ -24,7 +25,7 @@ const lsSet = (k: string, v: string) => {
   } catch { /* storage off */ }
 }
 
-export function Explorer(props: { activePath: string | null; onOpen(p: string): void; onClose(): void; say(msg: string): void }) {
+export function Explorer(props: { activePath: string | null; onOpen(p: string): void; onClose(): void; say(msg: string, how?: SayHow): void }) {
   const [projects, setProjects] = useState<Project[]>([])
   const [root, setRoot] = useState<Project | null>(null)
   const [children, setChildren] = useState<Record<string, Entry[]>>({}) // loaded folders, by path

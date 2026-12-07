@@ -4,6 +4,7 @@ import { type AgentStatus, type Listener, api } from '../lib'
 import { JoinChip } from './JoinChip'
 import { Modal } from './Dialogs'
 import { Icon } from './icons'
+import type { SayHow } from './noticeKind'
 
 const COLORS: Record<AgentStatus['agent'], string> = AGENT_COLORS as Record<AgentStatus['agent'], string>
 const LABELS: Record<AgentStatus['agent'], string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', copilot: 'GitHub Copilot CLI' }
@@ -20,7 +21,7 @@ const ROLE_HINT: Record<AgentStatus['role'], string> = {
  * The agents subscribed to this document, as avatars in the file header. gauzzaDocs wakes them in the background when
  * someone comments, @mentions them, replies to them or (reviewers and editors) edits the doc.
  */
-export function Participants({ path, say }: { path: string; say(msg: string): void }) {
+export function Participants({ path, say }: { path: string; say(msg: string, how?: SayHow): void }) {
   const [agents, setAgents] = useState<AgentStatus[]>([])
   const [menu, setMenu] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
@@ -40,7 +41,7 @@ export function Participants({ path, say }: { path: string; say(msg: string): vo
     return () => window.removeEventListener('mousedown', down)
   }, [menu])
 
-  const act = (fn: () => Promise<unknown>) => () => (setMenu(null), fn().catch(e => say((e as Error).message)))
+  const act = (fn: () => Promise<unknown>) => () => (setMenu(null), fn().catch(e => say((e as Error).message, 'problem')))
 
   return (
     <div className="participants" ref={ref}>
@@ -92,7 +93,7 @@ export function Participants({ path, say }: { path: string; say(msg: string): vo
   )
 }
 
-function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]; onClose(): void; say(m: string): void }) {
+function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]; onClose(): void; say(m: string, how?: SayHow): void }) {
   const [found, setFound] = useState<{ id: string; label: string; detected: boolean }[] | null>(null)
   const [agent, setAgent] = useState<AgentStatus['agent'] | ''>('')
   const [name, setName] = useState('')
@@ -133,7 +134,7 @@ function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]
       await api.agentSubscribe(path, { agent, name, role, brief, start })
       onClose()
     } catch (e) {
-      say((e as Error).message)
+      say((e as Error).message, 'problem')
       setBusy(false)
     }
   }
@@ -185,13 +186,13 @@ function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]
   )
 }
 
-function EditBrief({ agent, onClose, say }: { agent: AgentStatus; onClose(): void; say(m: string): void }) {
+function EditBrief({ agent, onClose, say }: { agent: AgentStatus; onClose(): void; say(m: string, how?: SayHow): void }) {
   const [brief, setBrief] = useState(agent.brief)
   const [role, setRole] = useState(agent.role)
   return (
     <Modal title={`${agent.name}'s brief`} onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" onClick={() => api.agentUpdate(agent.id, { brief, role }).then(onClose, e => say((e as Error).message))}>Save</button>
+      <button className="btn primary" onClick={() => api.agentUpdate(agent.id, { brief, role }).then(onClose, e => say((e as Error).message, 'problem'))}>Save</button>
     </>}>
       <div className="form">
         <label>Role

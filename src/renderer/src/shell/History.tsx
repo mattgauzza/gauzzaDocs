@@ -7,6 +7,7 @@ import { Confirm } from './Dialogs'
 import { Icon } from './icons'
 import { usePanelSize } from './resize'
 import { atText, diffRows, diffStats, errorText, eventLine, groupByDay, statsText, timeOf, whoIs } from './historyView'
+import type { SayHow } from './noticeKind'
 
 type Ask = { title: string; text: string; buttons: { label: string; primary?: boolean; danger?: boolean; run(): void }[] }
 type DiffState = HistoryDiff | { error: string } | { first: true } | null
@@ -28,7 +29,7 @@ export function HistoryPanel(props: {
   /** Restores version n into the open tab (unsaved edits are kept as a version first) and reloads it from disk. */
   onRestore(n: number, opts: { discardCurrent?: boolean }): Promise<HistoryVersion>
   onOpen(path: string): void
-  say(msg: string): void
+  say(msg: string, how?: SayHow): void
 }) {
   const { path, say } = props
   const [width, resizeHandle] = usePanelSize('history', 380, { min: 300, max: 760, edge: 'left' })
@@ -95,7 +96,7 @@ export function HistoryPanel(props: {
             { label: 'Restore anyway', primary: true, run: () => restore(v, true) },
           ],
         })
-      else say(`Could not restore v${v.n}: ${m}`)
+      else say(`Could not restore v${v.n}: ${m}`, 'problem')
     } finally {
       setBusy(false)
     }
@@ -119,7 +120,7 @@ export function HistoryPanel(props: {
       await loadVersions()
       say(t ? `Named v${v.n} "${t}"` : `Cleared the name of v${v.n}`)
     } catch (e) {
-      say(`Could not name v${v.n}: ${errorText(e)}`)
+      say(`Could not name v${v.n}: ${errorText(e)}`, 'problem')
     }
   }
   const openCopy = async (v: HistoryVersion) => {
@@ -128,7 +129,7 @@ export function HistoryPanel(props: {
       props.onOpen(p)
       say(`Opened v${v.n} as ${baseName(p)}`)
     } catch (e) {
-      say(`Could not open v${v.n}: ${errorText(e)}`)
+      say(`Could not open v${v.n}: ${errorText(e)}`, 'problem')
     }
   }
   const askForget = () =>
@@ -148,7 +149,7 @@ export function HistoryPanel(props: {
               await Promise.all([loadVersions(), tab === 'work' ? loadEvents() : null])
               say(`Deleted the history of ${name}`)
             } catch (e) {
-              say(`Could not delete the history: ${errorText(e)}`)
+              say(`Could not delete the history: ${errorText(e)}`, 'problem')
             }
           },
         },

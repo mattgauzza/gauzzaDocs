@@ -8,6 +8,7 @@ import { MenuList } from './Menus'
 import { useFolderChanges, useWatchFolder } from './folderWatch'
 import { fileSize } from './StatusBar'
 import { RowSkeleton } from './Skeleton'
+import type { SayHow } from './noticeKind'
 
 /** Files gauzzaDocs doesn't edit open in their usual app instead (pictures, archives, media, programs, old Office). */
 const SYSTEM = new Set(('png jpg jpeg gif bmp webp ico tif tiff heic svgz mp3 wav flac ogg m4a mp4 mov avi mkv webm zip 7z rar gz tgz tar ' +
@@ -83,7 +84,7 @@ export function ProjectRail(props: {
   selected: string // 'recent' or a project path
   onSelect(sel: string): void
   onChanged(): void
-  say(msg: string): void
+  say(msg: string, how?: SayHow): void
 }) {
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; p: Project } | null>(null)
   const [renaming, setRenaming] = useState<Project | null>(null)
@@ -159,7 +160,7 @@ export function FolderBrowser(props: {
   onOpen(p: string): void
   onNew(kind: Kind, ext: string | undefined, dir: string): void
   onChanged(): void
-  say(msg: string): void
+  say(msg: string, how?: SayHow): void
 }) {
   const root = props.project.path
   const kitPath = props.project.kit?.path
@@ -340,7 +341,7 @@ export function FolderBrowser(props: {
                 await api.trash(e.path)
                 load()
               } catch (x) {
-                props.say(`Couldn't delete ${e.name}: ${(x as Error).message}`)
+                props.say(`Couldn't delete ${e.name}: ${(x as Error).message}`, 'problem')
               }
             } }
           ]}

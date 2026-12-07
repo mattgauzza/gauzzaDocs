@@ -4,7 +4,8 @@
  *  sheet spreadsheet editor (Google Sheets style): .xlsx .csv .tsv
  *  pdf   PDF viewer / markup: .pdf
  *  slides presentation editor (Google Slides style): .pptx
- *  design layered design editor (artboards, layers, diagrams): .gdesign
+ *  design layered design editor (artboards, layers, diagrams): .gdesign, and pictures (.png .jpg .jpeg), which open
+ *         as one layer and save back flattened in their own format
  *  text  code and plain text editor (Notepad++ style): everything else
  */
 export type Kind = 'doc' | 'sheet' | 'pdf' | 'text' | 'slides' | 'design'
@@ -13,6 +14,8 @@ const DOC = ['html', 'htm', 'md', 'markdown', 'docx']
 const SHEET = ['xlsx', 'csv', 'tsv']
 const SLIDES = ['pptx']
 const DESIGN = ['gdesign']
+/** Pictures the design editor opens as one image layer on an artboard of their size, and saves back flattened. */
+const PICTURE = ['png', 'jpg', 'jpeg']
 
 export const extOf = (file: string) => {
   const base = file.split(/[\\/]/).pop() || ''
@@ -28,12 +31,15 @@ export function kindOf(file: string): Kind {
   if (SHEET.includes(ext)) return 'sheet'
   if (ext === 'pdf') return 'pdf'
   if (SLIDES.includes(ext)) return 'slides'
-  if (DESIGN.includes(ext)) return 'design'
+  if (DESIGN.includes(ext) || PICTURE.includes(ext)) return 'design'
   return 'text'
 }
 
-/** Formats whose save cannot keep everything the original file held. They are not autosaved. */
-export const lossy = (file: string) => ['docx', 'pdf'].includes(extOf(file))
+/** Formats whose save cannot keep everything the original file held. They are not autosaved. A picture's save flattens its layers. */
+export const lossy = (file: string) => ['docx', 'pdf', ...PICTURE].includes(extOf(file))
+
+/** A picture the design editor edits: it opens as one layer, and a save draws the design flat in the picture's own format. */
+export const isPicture = (file: string) => PICTURE.includes(extOf(file))
 
 /** Language id for the text editor and for plugin formatters. Matches @codemirror/language-data names, lowercased. */
 const LANG: Record<string, string> = {
@@ -59,12 +65,8 @@ export function languageOf(file: string): string {
   return LANG[extOf(file)] || 'text'
 }
 
-/** Extensions shown in the Open dialog, grouped like the editors. */
-export const OPEN_FILTERS = [
-  { name: 'All supported', extensions: ['*'] },
-  { name: 'Documents', extensions: DOC },
-  { name: 'Spreadsheets', extensions: SHEET },
-  { name: 'Presentations', extensions: SLIDES },
-  { name: 'Designs', extensions: DESIGN },
-  { name: 'PDF', extensions: ['pdf'] }
-]
+/**
+ * The Open dialog's file types: one choice that shows every file. gauzzaDocs opens documents, sheets, presentations,
+ * designs, PDFs and any text file, and people found a list of type filters harder than just seeing their files.
+ */
+export const OPEN_FILTERS = [{ name: 'All files', extensions: ['*'] }]

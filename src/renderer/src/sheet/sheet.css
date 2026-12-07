@@ -20,11 +20,12 @@
 /* grid */
 .sg-wrap { position: relative; flex: 1; min-height: 0; }
 .sg-scroll { position: absolute; inset: 0; overflow: auto; background: var(--cell); outline: none; user-select: none; font: 13px/1.2 Arial, 'Segoe UI', sans-serif; color: var(--cell-text); }
-.sg-band { position: sticky; top: 0; z-index: 3; }
+/* the frozen rows and columns stay put while the rest scrolls under them, so they must be opaque */
+.sg-band { position: sticky; top: 0; z-index: 3; background: var(--cell); }
 .sg-corner { position: sticky; left: 0; z-index: 4; background: var(--cell); }
 .sg-cornerbox { position: absolute; left: 0; top: 0; background: var(--hdr); border-right: 4px solid #c0c0c0; border-bottom: 4px solid #c0c0c0; box-sizing: border-box; cursor: pointer; }
 .sg-body { position: relative; }
-.sg-left { position: sticky; left: 0; z-index: 2; }
+.sg-left { position: sticky; left: 0; z-index: 2; background: var(--cell); }
 
 .sg-colh, .sg-rowh { position: absolute; display: flex; align-items: center; justify-content: center; background: var(--hdr); color: var(--muted); font-size: 11px; box-sizing: border-box; cursor: default; }
 .sg-colh { top: 0; height: 24px; border-right: 1px solid var(--grid); border-bottom: 1px solid #c0c0c0; }
@@ -51,6 +52,8 @@
 .sg-refbox { position: absolute; border: 2px dashed; pointer-events: none; box-sizing: border-box; z-index: 2; }
 .sg-fill { position: absolute; right: -4px; bottom: -4px; width: 7px; height: 7px; background: var(--accent); border: 1px solid var(--cell); cursor: crosshair; z-index: 3; }
 .sg-scroll.pointing .sg-cell { cursor: cell; }
+/* a comment on this cell (or a range whose top right corner it is) */
+.sg-note { position: absolute; top: 0; right: 0; width: 0; height: 0; border-style: solid; border-width: 0 7px 7px 0; border-color: transparent #f9ab00 transparent transparent; z-index: 3; cursor: pointer; }
 .sg-freezeline { position: absolute; background: #c0c0c0; pointer-events: none; z-index: 5; }
 .sg-freezeline.h { left: 0; right: 12px; height: 4px; }
 .sg-freezeline.v { top: 0; bottom: 12px; width: 4px; }

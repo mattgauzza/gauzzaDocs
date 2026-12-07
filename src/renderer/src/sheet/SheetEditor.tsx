@@ -7,6 +7,8 @@ import { FUNCTION_NAMES, formulaRefs, recalc, shiftFormula } from '../../../shar
 import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../../../shared/types'
 import { type MergeMode, type SheetChart, chartData, chartSvg, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
 import type { EditorHandle, EditorProps, MenuItem } from '../editor'
+import { api as appApi } from '../lib'
+import type { CommentAnchor } from '../../../shared/types'
 import { CfPanel, ChartBox, ChartPanel } from './Panels'
 import { CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
 import './sheet.css'
@@ -118,6 +120,21 @@ export default function SheetEditor(props: EditorProps) {
   const [fillTo, setFillTo] = useState<Range | null>(null)
   const [panel, setPanel] = useState<null | { kind: 'cf' } | { kind: 'chart'; id: string }>(null)
   const [chartSel, setChartSel] = useState<string | null>(null)
+  // open comment threads on cells: each marks the top right corner of its range, like Sheets
+  const [noted, setNoted] = useState<{ sheet?: string; range: Range; text: string }[]>([])
+  useEffect(() => {
+    let gone = false
+    const load = () => appApi.commentsList(props.path).then(ts => {
+      if (gone) return
+      setNoted(ts.flatMap(t => {
+        const range = !t.resolved && t.anchor?.cell ? parseRange(t.anchor.cell) : null
+        return range ? [{ sheet: t.anchor!.sheet, range, text: `${t.author}: ${t.text}` }] : []
+      }))
+    }).catch(() => {})
+    load()
+    const off = window.gd.on('comments-changed', (file: string) => file.toLowerCase() === props.path.toLowerCase() && load())
+    return () => { gone = true; off() }
+  }, [props.path])
   const undo = useRef<Snap[]>([])
   const redo = useRef<Snap[]>([])
   const clip = useRef<Clip | null>(null)
@@ -881,6 +898,7 @@ export default function SheetEditor(props: EditorProps) {
         { label: `Delete ${csl}`, run: deleteCols },
         { label: 'Clear contents', shortcut: 'Del', run: clearValues },
         { label: 'Clear formatting', run: clearFormatting },
+        ...(props.comment ? [{ label: '', sep: true }, { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: () => props.comment!() }] : []),
         ...(colH ? [{ label: '', sep: true }, { label: 'Resize column to fit', run: () => autofit(Number((colH as HTMLElement).dataset.col)) }] : [])
       ]
     })
@@ -938,6 +956,24 @@ export default function SheetEditor(props: EditorProps) {
       const { out } = selCells(sel)
       return writeCsv(out.map(r => r.map(c => display(c))))
     },
+    // a comment on the selected cells: the range, on this sheet, quoted by what the cells show
+    commentAnchor: () => {
+      const ref = rangeStr(sel)
+      const { out } = selCells(sel)
+      const shown = out.map(r => r.map(c => display(c)).filter(Boolean).join(', ')).filter(Boolean).join('; ')
+      const quote = shown.length > 120 ? `${shown.slice(0, 119)}…` : shown
+      return { anchor: { cell: ref, sheet: sheet.name }, quote: quote ? `${ref}: ${quote}` : ref }
+    },
+    showAnchor: (a: CommentAnchor) => {
+      const g = a.cell ? parseRange(a.cell) : null
+      if (!g) return
+      const i = a.sheet ? wbRef.current.sheets.findIndex(x => x.name === a.sheet) : 0
+      if (i < 0) return // the sheet it was on is gone
+      if (i !== activeRef.current) switchSheet(i)
+      setAnchor({ r: g.r1, c: g.c1 })
+      setFocus({ r: g.r2, c: g.c2 })
+      requestAnimationFrame(() => ensureVisibleRef.current({ r: g.r1, c: g.c1 }))
+    },
     replaceSelection: (text: string) => paste(text.split('\n').map(l => parseCsv(l, ',')[0]?.join('\t') ?? '').join('\n')),
     language: 'csv',
     command: (id: string) => {
@@ -993,6 +1029,8 @@ export default function SheetEditor(props: EditorProps) {
       setText: t => api.current.setText!(t),
       getSelection: () => api.current.getSelection!(),
       replaceSelection: t => api.current.replaceSelection!(t),
+      commentAnchor: () => api.current.commentAnchor!(),
+      showAnchor: a => api.current.showAnchor!(a),
       language: 'csv',
       command: id => api.current.command!(id),
       menus: () => api.current.menus!(),
@@ -1036,6 +1074,14 @@ export default function SheetEditor(props: EditorProps) {
   const visR1 = Math.min(d.rows - 1, rows.at(scroll.y + view.h - CH) + 1)
   const totalW = cols.pos[d.cols], totalH = rows.pos[d.rows]
   const flashOn = flash && flash.sheet === si ? flash.range : null
+  // the cell each comment's corner mark sits on (top right of its range; a comment without a sheet is on the first)
+  const noteAt = new Map<string, string>()
+  for (const n of noted) {
+    if (n.sheet ? n.sheet !== sheet.name : si !== 0) continue
+    const k = `${n.range.r1},${n.range.c2}`
+    noteAt.set(k, noteAt.has(k) ? `${noteAt.get(k)}
+${n.text}` : n.text)
+  }
   const editRefs = editingFormula ? formulaRefs(edit!.text.slice(1)) : []
   const selIsMulti = sel.r2 > sel.r1 || sel.c2 > sel.c1
 
@@ -1075,6 +1121,7 @@ export default function SheetEditor(props: EditorProps) {
     style.textAlign = align
     const isEditing = edit && edit.r === r && edit.c === c
     const isBR = (m ? inRange(m, sel.r2, sel.c2) : r === sel.r2 && c === sel.c2) && !edit
+    const note = noteAt.get(`${r},${c}`)
     const cls = 'sg-cell' + (m ? ' merged' : '') + (inSel ? ' sel' : '') + (isCur ? ' cur' : '') + (ovf ? ' ovf' : '') + (isErr(cell) ? ' err' : '') +
       (flashOn && inRange(flashOn, r, c) ? ' flash' : '') + (fillTo && inRange(fillTo, r, c) && !inRange(sel, r, c) ? ' fillpre' : '') +
       (isEditing ? ' editing' : '')
@@ -1102,6 +1149,7 @@ export default function SheetEditor(props: EditorProps) {
           </div>
         )}
         {isBR && <div className="sg-fill" data-fill="" />}
+        {note && <i className="sg-note" title={note} />}
       </div>
     )
   }
