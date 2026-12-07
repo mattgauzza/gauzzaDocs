@@ -249,3 +249,23 @@ test('add fails with an error when a brush could not be saved', () => {
     fs.rmSync(brushDir, { recursive: true, force: true })
   }
 })
+
+test('input piped in slowly is read whole: a read before the writer catches up waits instead of failing', async () => {
+  const { spawn } = await import('node:child_process')
+  // spaces in front of the brush, sent in pieces with pauses, so the CLI reads an empty pipe more than once
+  const text = ' '.repeat(600 * 1024) + JSON.stringify({ ...ink, id: 'slow-ink' })
+  const child = spawn(process.execPath, [cli, 'brushes', 'add', '-', '--json'], { cwd: work, env: { ...process.env, GAUZZADOCS_HOME: home, GDOCS_AGENT: '' } })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', d => (stdout += d))
+  child.stderr.on('data', d => (stderr += d))
+  const done = new Promise<number | null>(r => child.on('close', r))
+  const piece = Math.ceil(text.length / 4)
+  for (let i = 0; i < text.length; i += piece) {
+    child.stdin.write(text.slice(i, i + piece))
+    await new Promise(r => setTimeout(r, 150))
+  }
+  child.stdin.end()
+  assert.equal(await done, 0, stderr)
+  assert.deepEqual(JSON.parse(stdout).added, ['slow-ink'])
+})

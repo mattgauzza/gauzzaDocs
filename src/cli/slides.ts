@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
-import { type Ctx, liveOptions } from './common'
+import { type Ctx, liveOptions, readStdin } from './common'
 
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml' }
 
@@ -22,7 +22,7 @@ function md(ctx: Ctx, v: string | undefined, required = true): string | undefine
   if (v !== undefined) text = ctx.input(v)
   else if (!required) return undefined
   else if (process.stdin.isTTY) throw new Error('Give the slides with --md, or pipe Markdown on standard input')
-  else text = fs.readFileSync(0, 'utf8')
+  else text = readStdin()
   // Relative picture paths are relative to the Markdown file when it came from @file, else to the current folder.
   const base = v?.startsWith('@') ? path.dirname(path.resolve(v.slice(1))) : process.cwd()
   return inlineImages(text, base)

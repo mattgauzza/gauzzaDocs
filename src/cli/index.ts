@@ -16,7 +16,7 @@ import { checkPlugin, scaffold } from '../../scripts/plugin-check.mjs'
 import { type Kind, kindOf, languageOf } from '../shared/kinds'
 import { lookContinuation } from '../shared/look'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, call, callLong, ensureApp, liveOptions, lostConnection, runOp } from './common'
+import { type Ctx, RENDER_NEEDS_APP, call, callLong, ensureApp, liveOptions, lostConnection, readStdin, runOp } from './common'
 import { registerCommentCommands } from './comments'
 import { registerSubscribeCommands } from './subscribe'
 import { registerProjectCommands } from './projects'
@@ -51,8 +51,7 @@ const agentName = (): string => program.opts().agent || process.env.GDOCS_AGENT 
 const asAgent = () => ({ authors: [{ name: agentName(), by: 'agent' as const }] })
 const out = (data: unknown, human: () => string) => console.log(json() ? JSON.stringify(data, null, 2) : human())
 const input = (v: string | undefined): string => {
-  if (v === undefined) return fs.readFileSync(0, 'utf8')
-  if (v === '-') return fs.readFileSync(0, 'utf8')
+  if (v === undefined || v === '-') return readStdin()
   if (v.startsWith('@') && fs.existsSync(v.slice(1))) return fs.readFileSync(v.slice(1), 'utf8')
   return v
 }
