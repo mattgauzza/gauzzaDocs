@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -18,6 +18,7 @@ import { FONTS, Toolbar, ZOOMS, applyStyle, currentSize } from './Toolbar'
 import { stepZoom } from '../shell/zoom'
 import { marginPress } from './marginSelect'
 import { InsertDesign } from './InsertDesign'
+import { LinkChip, type LinkAt, linkAt, openable } from './LinkChip'
 import './doc.css'
 import { usePanelSize } from '../shell/resize'
 
@@ -168,6 +169,7 @@ export default function DocEditor(props: EditorProps) {
   const [find, setFind] = useState<null | 'find' | 'replace'>(null)
   const findInput = useRef<HTMLInputElement>(null)
   const [linkOpen, setLinkOpen] = useState(false)
+  const [linkPos, setLinkPos] = useState<LinkAt | null>(null)
   const [wc, setWc] = useState(false)
   const [designOpen, setDesignOpen] = useState(false)
   const [heads, setHeads] = useState<{ level: number; text: string; pos: number }[]>([])
@@ -262,7 +264,21 @@ export default function DocEditor(props: EditorProps) {
         }, 120)
       }
     },
-    editorProps: { attributes: { spellcheck: 'true', class: 'doc-prose' } }
+    editorProps: {
+      attributes: { spellcheck: 'true', class: 'doc-prose' },
+      // A plain click puts the cursor in a link and shows its card (LinkChip). Ctrl+click or Shift+click
+      // (Cmd on Mac) opens it in the browser, before the press can move the cursor or extend a selection.
+      handleDOMEvents: {
+        mousedown: (_view, event) => {
+          if (event.button !== 0 || !(event.ctrlKey || event.metaKey || event.shiftKey)) return false
+          const href = (event.target as HTMLElement | null)?.closest?.('a')?.getAttribute('href') || ''
+          if (!openable(href)) return false
+          event.preventDefault()
+          window.open(href)
+          return true
+        }
+      }
+    }
   })
 
   const shownQuotes = useRef(0)
@@ -275,6 +291,8 @@ export default function DocEditor(props: EditorProps) {
     } catch { /* view not mounted yet */ }
   }, [editor, quoted])
 
+  // Opened with the cursor in a link (its card's pencil, or Ctrl+K): edit it in place under the link.
+  useLayoutEffect(() => setLinkPos(linkOpen && editor ? linkAt(editor) : null), [linkOpen, editor])
   useEffect(() => {
     if (editor) setHeads(outline(editor.state.doc))
     if (editor && modeRef.current !== 'edit') setMdText(htmlToMarkdown(editor.getHTML()))
@@ -610,12 +628,19 @@ export default function DocEditor(props: EditorProps) {
           </aside>
         )}
         <div className="doc-canvas" style={mode === 'edit' ? undefined : { display: 'none' }}>
-          {(find || linkOpen) && (
+          {(find || (linkOpen && !linkPos)) && (
             <div className="doc-floating">
               {find && <FindBar input={findInput} editor={editor} showRep={find === 'replace'} onToggleReplace={() => setFind(find === 'replace' ? 'find' : 'replace')} onClose={() => (setFind(null), editor.commands.focus())} />}
-              {linkOpen && <LinkBar editor={editor} onClose={() => setLinkOpen(false)} />}
+              {linkOpen && !linkPos && <LinkBar editor={editor} onClose={() => setLinkOpen(false)} />}
             </div>
           )}
+          {/* Editing an existing link happens right under it, where its card was. */}
+          {linkOpen && linkPos && (
+            <div className="link-edit-at" style={{ left: linkPos.left, top: linkPos.top }}>
+              <LinkBar editor={editor} onClose={() => setLinkOpen(false)} />
+            </div>
+          )}
+          {mode === 'edit' && <LinkChip editor={editor} hidden={linkOpen} onEdit={() => setLinkOpen(true)} />}
           <div
             className={`doc-page${pageless ? '' : ' paged'}`}
             style={{ zoom: zoom / 100, ...(pageless ? {} : { minHeight: pageInfo.pages * PAGE_H + (pageInfo.pages - 1) * GAP }) }}
