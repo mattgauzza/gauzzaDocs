@@ -8,6 +8,7 @@ import { Icon } from './icons'
 import { usePanelSize } from './resize'
 import { atText, diffRows, diffStats, errorText, eventLine, groupByDay, statsText, timeOf, whoIs } from './historyView'
 import type { SayHow } from './noticeKind'
+import { Musing } from './Musing'
 
 type Ask = { title: string; text: string; buttons: { label: string; primary?: boolean; danger?: boolean; run(): void }[] }
 type DiffState = HistoryDiff | { error: string } | { first: true } | null
@@ -180,7 +181,7 @@ export function HistoryPanel(props: {
                 <p className="muted small">Files that match a secret file pattern in Settings never keep versions.</p>
               </div>
             )}
-            {!versions && !error && <p className="muted small hv-empty">Loading...</p>}
+            {!versions && !error && <p className="muted small hv-empty"><Musing kind="history" /></p>}
             {groupByDay(newest, v => v.at).map(g => (
               <section key={g.key}>
                 <div className="hv-day">{g.label}</div>
@@ -212,7 +213,7 @@ export function HistoryPanel(props: {
             {events && !events.length && !error && (
               <p className="hv-empty">Nothing here yet. Saves, agent edits, comments and restores show up here.</p>
             )}
-            {!events && !error && <p className="muted small hv-empty">Loading...</p>}
+            {!events && !error && <p className="muted small hv-empty"><Musing kind="history" /></p>}
             {groupByDay(events || [], e => e.at).map(g => (
               <section key={g.key}>
                 <div className="hv-day">{g.label}</div>

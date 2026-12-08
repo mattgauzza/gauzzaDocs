@@ -16,6 +16,7 @@ import { type PdfDoc, fetchAll, openPdf } from './pdfjs'
 import SignaturePad, { type Signature } from './SignaturePad'
 import Thumbs from './Thumbs'
 import './pdf.css'
+import { Musing } from '../shell/Musing'
 
 /**
  * Saved bytes plus changes not yet written into them: markup and edited lines, form values, and whether to flatten
@@ -878,7 +879,7 @@ export default function PdfEditor(props: EditorProps) {
               ))}
             </div>
           )}
-          {!doc && !error && <div className="pdf-loading">Opening…</div>}
+          {!doc && !error && <div className="pdf-loading"><Musing kind="pdf" /></div>}
         </div>
         {search.open && (
           <div className="pdf-search">
