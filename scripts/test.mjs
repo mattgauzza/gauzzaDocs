@@ -19,7 +19,15 @@ await build({
   packages: 'external',
   outdir: out,
   outExtension: { '.js': '.mjs' },
-  logLevel: 'warning'
+  logLevel: 'warning',
+  // Vite's `?inline` (a file as a data URL, e.g. the window's built-in fallback font), the same way here
+  plugins: [{
+    name: 'inline',
+    setup(b) {
+      b.onResolve({ filter: /\?inline$/ }, a => ({ path: path.resolve(a.resolveDir, a.path.slice(0, -'?inline'.length)), namespace: 'inline' }))
+      b.onLoad({ filter: /.*/, namespace: 'inline' }, a => ({ contents: `data:application/octet-stream;base64,${fs.readFileSync(a.path).toString('base64')}`, loader: 'text' }))
+    }
+  }]
 })
 // Tests must never touch the developer's real app data (~/.gauzzadocs): they get a throwaway home.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-test-home-'))

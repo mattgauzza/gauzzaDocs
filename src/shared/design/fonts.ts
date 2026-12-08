@@ -245,6 +245,9 @@ export function newFonts(before: Design, after: Design): boolean {
 /** The fonts each layer's runs name (keyOf), kept per layer and layer list: an edit is looked at for what it changed. */
 const RUN_FONTS = tally(l => (l.type === 'text' ? (l.runs as TextLayer['runs']).map(r => keyOf(r.font)) : []))
 
+/** Whether a design names any font at all (a photo or a design without text names none). */
+export const namesFonts = (design: Design): boolean => fontKeys(design).size > 0
+
 /** Every font a design names (textRefs, as keys). */
 function fontKeys(design: Design): Set<string> {
   const keys = new Set<string>()
