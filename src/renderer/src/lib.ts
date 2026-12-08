@@ -6,6 +6,7 @@ import type { Kind } from '../../shared/kinds'
 import type { CommentImage, CommentImageInput } from '../../shared/commentImages'
 import type { Hunk } from '../../shared/diff'
 import type { BrushDef, DesignFile, ElkGraph, FontRef } from '../../shared/design/types'
+import { bundledFallbackFont } from './design/fallbackFont'
 
 /** Mirrors src/core/comments.ts (kept here so the window does not import Node code). */
 export interface Reply { id: string; author: string; by: 'user' | 'agent'; text: string; created: number; images?: CommentImage[] }
@@ -165,8 +166,8 @@ export const api = {
   // ---------- designs (worker jobs: the window can't scan installed fonts or run ELK) ----------
   /** The installed face closest to a design's font reference, or null when none of that family is installed. */
   designFontBytes: (ref: FontRef) => window.gd.call<Uint8Array | null>('designFontBytes', ref),
-  /** The fallback font's bytes (Liberation Sans Regular). */
-  designFallbackFont: () => window.gd.call<Uint8Array>('designFallbackFont'),
+  /** The fallback font's bytes (Liberation Sans Regular), built into the window: no worker round trip. */
+  designFallbackFont: () => bundledFallbackFont(),
   /** A diagram's graph laid out by ELK, for the design ops' `services.layout`. */
   designLayout: (graph: ElkGraph) => window.gd.call<ElkGraph>('designLayout', graph),
   designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),

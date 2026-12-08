@@ -1,6 +1,6 @@
 import type { ArrangeDirection } from '../../../shared/design/arrange'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type FontSource, fontsFor, newFonts } from '../../../shared/design/fonts'
+import { type FontSource, fontsFor, namesFonts, newFonts } from '../../../shared/design/fonts'
 import { sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
@@ -1782,7 +1782,7 @@ export default function DesignEditor(props: EditorProps) {
               {failed ? (
                 <div className="editor-placeholder">{failed}</div>
               ) : !drawn || !fonts ? (
-                <div className="editor-placeholder">Loading fonts</div>
+                <div className="editor-placeholder">{namesFonts(file.design) ? 'Loading fonts' : 'Opening'}</div>
               ) : (
                 <Canvas
               kit={kitSource}
