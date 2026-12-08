@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BRUSHES_CHANGED, type BrushPack, type BrushPackInstall, type BrushPackLabel, api } from '../lib'
 import { brushPackCards } from './brushPackCards'
 import { Icon } from './icons'
+import { Musing } from './Musing'
 
 /** What an install changed, in a sentence, for the brushes that had to take a new id. */
 const renamedNote = (r: BrushPackInstall) =>
@@ -76,7 +77,7 @@ export function BrushPacks() {
       {err && <p className="error small">{err}</p>}
       {note && <p className="muted small">{note}</p>}
       {offline && <p className="muted small">The online marketplace could not be reached; showing the copy bundled with the app.</p>}
-      {!packs && !err && <p className="muted">Loading the marketplace…</p>}
+      {!packs && !err && <p className="muted"><Musing kind="market" /></p>}
       <div className="mk-grid">
         {market.map(p => (
           <div key={p.id} className={`mk-card${p.installed ? ' installed' : ''}`}>

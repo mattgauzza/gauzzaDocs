@@ -5,6 +5,7 @@ import { mb, sizeText } from './historyView'
 import { BrushPacks } from './BrushPacks'
 import { Icon } from './icons'
 import { DONATE } from '../../../shared/links'
+import { Musing } from './Musing'
 
 export function Modal(props: { title: string; onClose(): void; children: React.ReactNode; wide?: boolean; footer?: React.ReactNode }) {
   useEffect(() => {
@@ -131,7 +132,7 @@ export function PluginsDialog({ onClose, onReload, initialView = 'all' }: { onCl
           </div>
           {err && <p className="error small">{err}</p>}
           {market?.offline && <p className="muted small">The online marketplace could not be reached ({market.offline}); showing the copy bundled with the app.</p>}
-          {!market && !err && <p className="muted">Loading the marketplace…</p>}
+          {!market && !err && <p className="muted"><Musing kind="market" /></p>}
           <div className="mk-grid">
             {shown.map(p => (
               <div key={p.id} className={`mk-card${p.installed ? ' installed' : ''}`}>

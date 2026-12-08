@@ -46,6 +46,7 @@ import { designChange, type DesignAgent } from './change'
 import { copyStyle, styleToPaste } from './styleClipboard'
 import { type Placed, crumbs, deltaIn, layersOn, placeTouched, placedOn, sameStyle, selectableInScope } from './selection'
 import './design.css'
+import { Musing } from '../shell/Musing'
 
 /**
  * The design editor (.gdesign): every artboard side by side on a neutral canvas, drawn by the one renderer
@@ -1782,7 +1783,7 @@ export default function DesignEditor(props: EditorProps) {
               {failed ? (
                 <div className="editor-placeholder">{failed}</div>
               ) : !drawn || !fonts ? (
-                <div className="editor-placeholder">{namesFonts(file.design) ? 'Loading fonts' : 'Opening'}</div>
+                <div className="editor-placeholder"><Musing kind={namesFonts(file.design) ? 'fonts' : 'design'} /></div>
               ) : (
                 <Canvas
               kit={kitSource}
