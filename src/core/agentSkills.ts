@@ -511,6 +511,20 @@ reply in the thread (resolve it when it is done), then listen again until they t
 with "@agent:" (Rewrite, Make shorter, Fix grammar, Explain) are requests about the quoted text. Your own edits and
 replies are never sent back to you.
 
+\`listen\` only hears them while you are running. When you have created a document or written most of it, and you are
+about to finish, subscribe yourself to it so their later comments still reach an agent:
+
+\`\`\`
+gdocs subscribe <file> claude --role writer --brief "Built this from <what you used>. Answer comments and make the edits they ask for."
+\`\`\`
+
+Use your own kind (claude, codex, gemini or copilot) and the name you sign with (\`--name\`, if you set GDOCS_AGENT).
+Leave out \`--start\`: you are done for now, and gauzzaDocs wakes you in the background when they comment. The brief is
+all the woken agent knows about this work, so say where the content came from and anything it must not change. Skip
+it when \`gdocs participants <file>\` already lists you, when gauzzaDocs woke you for this turn, or when they said they
+don't want an agent on the doc. Then tell them in one line that you will pick up their comments, and that
+clicking your name next to "Add agent" in the app and choosing "Remove from this document" takes you off.
+
 The person can disconnect you from the app. \`listen\` then prints why and exits with code 3, and trying again is
 refused. When that happens, stop listening and don't reconnect unless they ask you to.
 
