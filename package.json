@@ -19,6 +19,7 @@
     "marketplace": "node scripts/build-marketplace.mjs",
     "marketplace:check": "node scripts/build-marketplace.mjs --check",
     "icon": "electron scripts/make-icon.cjs",
+    "og-image": "electron scripts/make-og-image.cjs",
     "release": "node scripts/release.mjs",
     "plugins:validate": "node scripts/validate-plugins.mjs"
   },
