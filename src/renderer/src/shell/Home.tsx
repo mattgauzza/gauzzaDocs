@@ -8,6 +8,10 @@ import { Icon, KindIcon } from './icons'
 import { designSizeItems } from '../design/presets'
 import type { SayHow } from './noticeKind'
 
+/** The document formats besides the one "Document" makes (Settings > New documents are), for New menus. */
+const DOC_FORMATS = [{ ext: 'docx', label: 'Word document' }, { ext: 'md', label: 'Markdown document' }, { ext: 'html', label: 'Web page' }]
+export const otherDocFormats = (def: string | undefined) => DOC_FORMATS.filter(f => f.ext !== (def || 'docx'))
+
 /**
  * The start page, like Drive: a rail on the left with Recent and the person's projects (folders), and the main area
  * showing either recent files under the new-file templates or the selected project's folder browser.
@@ -104,13 +108,17 @@ function RecentView(props: {
     .filter(f => (filter === 'all' || kindOf(f.path) === filter) && (!q || f.name.toLowerCase().includes(q.toLowerCase())))
     .sort((a, b) => b.mtime - a.mtime)
 
+  const docArt: Record<string, React.JSX.Element> = {
+    md: <div className="tpl-art md"><b>M↓</b></div>,
+    docx: <div className="tpl-art docx"><b>W</b></div>,
+    html: <div className="tpl-art html"><b>{'</>'}</b></div>
+  }
   const templates: { kind: Kind; ext?: string; label: string; art: React.JSX.Element }[] = [
     { kind: 'doc', label: 'Blank document', art: <div className="tpl-art doc"><span className="plus"><Icon name="docPage" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
     { kind: 'sheet', label: 'Blank spreadsheet', art: <div className="tpl-art sheet"><span className="plus"><Icon name="table" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
     { kind: 'slides', label: 'Blank presentation', art: <div className="tpl-art slides"><span className="plus" style={{ color: '#f4b400' }}><Icon name="presentation" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
     { kind: 'design', label: 'Blank design', art: <div className="tpl-art design"><span className="plus" style={{ color: '#7b5cf0' }}><Icon name="brush" size={56} /><span className="plus-badge"><Icon name="plus" size={12} /></span></span></div> },
-    { kind: 'doc', ext: 'md', label: 'Markdown doc', art: <div className="tpl-art md"><b>M↓</b></div> },
-    { kind: 'doc', ext: 'docx', label: 'Word document', art: <div className="tpl-art docx"><b>W</b></div> },
+    ...otherDocFormats(props.settings.newDocFormat).map(f => ({ kind: 'doc' as Kind, ext: f.ext, label: f.ext === 'md' ? 'Markdown doc' : f.label, art: docArt[f.ext] })),
     { kind: 'text', label: 'Text or code', art: <div className="tpl-art code"><b>{'{ }'}</b></div> }
   ]
 

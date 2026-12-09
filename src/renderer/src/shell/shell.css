@@ -107,6 +107,7 @@
 .tpl-art b { font-size: 34px; }
 .tpl-art.md b { color: var(--muted); }
 .tpl-art.docx b { color: #2b579a; font-family: Georgia, serif; }
+.tpl-art.html b { color: #e44d26; font-family: var(--mono); }
 .tpl-art.code b { color: var(--code); font-family: var(--mono); }
 .tpl-art.pdf b { color: var(--pdf); }
 .home-files { padding-top: 18px; padding-bottom: 40px; }

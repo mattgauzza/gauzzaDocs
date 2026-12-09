@@ -210,9 +210,9 @@ export function SettingsDialog({ settings, onClose, onSave }: { settings: Settin
         <label>New files go in<input value={s.docsDir} onChange={e => set('docsDir', e.target.value)} /></label>
         <label>New documents are
           <select value={s.newDocFormat} onChange={e => set('newDocFormat', e.target.value as Settings['newDocFormat'])}>
+            <option value="docx">Word (.docx): opens in Word and Google Docs</option>
             <option value="html">Web pages (.html): keeps every format, opens anywhere</option>
             <option value="md">Markdown (.md): plain text, best for agents and git</option>
-            <option value="docx">Word (.docx)</option>
           </select>
         </label>
         <label className="row"><input type="checkbox" checked={s.autosave} onChange={e => set('autosave', e.target.checked)} />

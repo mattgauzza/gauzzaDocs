@@ -9,7 +9,7 @@ import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links
 import { APP_VERSION } from '../../core/appVersion'
 import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, BRUSH_PACKS_VIEW, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
-import { Home } from './shell/Home'
+import { Home, otherDocFormats } from './shell/Home'
 import { EDITORS } from './editors'
 import { StatusBar } from './shell/StatusBar'
 import { Connections } from './shell/Connections'
@@ -1109,8 +1109,7 @@ export default function App() {
         { label: 'Spreadsheet', run: () => newFile('sheet') },
         { label: 'Presentation', run: () => newFile('slides') }, // slides
         { label: 'Design', submenu: designSizeItems(preset => newFile('design', undefined, undefined, preset)) },
-        { label: 'Markdown document', run: () => newFile('doc', 'md') },
-        { label: 'Word document', run: () => newFile('doc', 'docx') },
+        ...otherDocFormats(settings?.newDocFormat).map(f => ({ label: f.label, run: () => newFile('doc', f.ext) })),
         { label: 'Text file', run: () => newFile('text') }
       ] },
       { label: 'Open', shortcut: 'Ctrl+O', run: openDialog },
