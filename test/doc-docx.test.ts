@@ -118,3 +118,17 @@ test('a picture keeps its alt text and width through .docx', async () => {
   assert.match(b.html, /width="320"/)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+test('docx: Word opens a saved document with no blank line at the top, and page settings last in the body', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-docx-'))
+  const file = path.join(dir, 'resume.docx')
+  fs.writeFileSync(file, await docBytes(file, '<h1>Matt Gauzza</h1><p>Lancaster, PA</p>'))
+  const xml = await (await JSZip.loadAsync(fs.readFileSync(file))).file('word/document.xml')!.async('string')
+  const body = xml.slice(xml.indexOf('<w:body>') + '<w:body>'.length, xml.indexOf('</w:body>')).trim()
+  // The first thing in the body is the heading's paragraph, not an empty one or the section settings.
+  assert.match(body, /^<w:p>\s*<w:pPr>\s*<w:pStyle w:val="Heading1"\/>/)
+  assert.match(body, /<w:sectPr\b[\s\S]*<\/w:sectPr>$/)
+  assert.equal((body.match(/<w:sectPr\b/g) || []).length, 1)
+  const back = await loadDoc(file)
+  assert.match(back.html, /^<h1[^>]*>Matt Gauzza<\/h1>/)
+})
