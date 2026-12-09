@@ -3,7 +3,8 @@ import { basicSetup } from 'codemirror'
 import { copyLineDown, indentWithTab, redo, selectAll, toggleComment, undo } from '@codemirror/commands'
 import { LanguageDescription } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { gotoLine, openSearchPanel } from '@codemirror/search'
+import { gotoLine } from '@codemirror/search'
+import { findWidget, openFind, openReplace } from './findWidget'
 import { Compartment, EditorSelection, EditorState, Facet, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { Decoration, type DecorationSet, EditorView, WidgetType, keymap, lineNumbers } from '@codemirror/view'
@@ -241,6 +242,7 @@ export default function TextEditor(props: EditorProps) {
     const c = comp.current
     const extensions: Extension[] = [
       basicSetup,
+      findWidget(),
       keymap.of([
         indentWithTab,
         { key: 'Mod-=', run: () => (setSize(s => Math.min(40, s + 1)), true) },
@@ -248,7 +250,6 @@ export default function TextEditor(props: EditorProps) {
         { key: 'Mod--', run: () => (setSize(s => Math.max(8, s - 1)), true) },
         { key: 'Mod-0', run: () => (setSize(props.settings.fontSize || 14), true) },
         { key: 'Mod-g', run: gotoLine },
-        { key: 'Mod-h', run: openSearchPanel },
         { key: 'Mod-d', run: copyLineDown }
       ]),
       EditorState.allowMultipleSelections.of(true),
@@ -381,7 +382,8 @@ export default function TextEditor(props: EditorProps) {
         const view = v()
         if (id === 'undo') undo(view)
         else if (id === 'redo') redo(view)
-        else if (id === 'find' || id === 'replace') openSearchPanel(view)
+        else if (id === 'find') return void openFind(view)
+        else if (id === 'replace') return void openReplace(view)
         else if (id === 'selectAll') selectAll(view)
         else if (id === 'copy' || id === 'cut' || id === 'paste') {
           view.focus()

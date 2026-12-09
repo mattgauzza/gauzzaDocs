@@ -2,7 +2,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
-import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import { searchKeymap } from '@codemirror/search'
+import { findWidget, openFind } from '../text/findWidget'
 import { Compartment, EditorState } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view'
@@ -102,7 +103,7 @@ export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: 
             history(),
             highlightActiveLine(),
             bracketMatching(),
-            search({ top: true }),
+            findWidget(),
             syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
             markdown({ base: markdownLanguage, codeLanguages: languages }),
             EditorView.lineWrapping,
@@ -161,7 +162,7 @@ export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: 
       },
       undo: () => view.current && undo(view.current),
       redo: () => view.current && redo(view.current),
-      find: () => view.current && openSearchPanel(view.current),
+      find: () => view.current && openFind(view.current),
       focus: () => view.current?.focus(),
       scrollToLine: line => {
         const v = view.current
