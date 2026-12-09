@@ -105,6 +105,17 @@ function LinkBar({ editor, onClose }: { editor: Editor; onClose: () => void }) {
     return editor.state.doc.textBetween(from, to)
   })
   const hadSelection = !editor.state.selection.empty
+  // Clicking anywhere outside the bar (back in the document, say) closes it without changing the link.
+  const bar = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      if (!bar.current?.contains(e.target as Node)) close.current()
+    }
+    document.addEventListener('pointerdown', down, true)
+    return () => document.removeEventListener('pointerdown', down, true)
+  }, [])
   const apply = () => {
     const url = href.trim()
     if (!url) return onClose()
@@ -115,7 +126,7 @@ function LinkBar({ editor, onClose }: { editor: Editor; onClose: () => void }) {
     onClose()
   }
   return (
-    <div className="doc-pop link-pop" onKeyDown={e => e.key === 'Escape' && onClose()}>
+    <div ref={bar} className="doc-pop link-pop" onKeyDown={e => e.key === 'Escape' && onClose()}>
       {!hadSelection && !editor.isActive('link') && <input placeholder="Text" value={text} onChange={e => setText(e.target.value)} />}
       <input autoFocus placeholder="Paste a link" value={href} onChange={e => setHref(e.target.value)} onKeyDown={e => e.key === 'Enter' && apply()} />
       <button className="btn-primary" onClick={apply}>Apply</button>
