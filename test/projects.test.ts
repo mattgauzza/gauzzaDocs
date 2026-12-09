@@ -25,6 +25,8 @@ test('projects: add, rename, touch, find, missing folders stay listed, remove ne
   assert.equal(p.findProject(a.toUpperCase())?.name, process.platform === 'win32' ? 'Alpha 2' : undefined)
   assert.equal(p.projectFor(path.join(a, 'keep.md'))?.name, 'Alpha 2')
 
+  // opened is in milliseconds: on a fast machine the touch can land in the same one as adding a, and a tie sorts by name
+  const t = Date.now(); while (Date.now() === t) { /* wait for the clock to move */ }
   p.touchProject(b)
   assert.equal(p.listProjects()[0].path, path.resolve(b), 'most recently opened first')
 
