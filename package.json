@@ -1,6 +1,6 @@
 {
   "name": "gauzzadocs",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "private": true,
   "description": "A fast, Google Docs-style local editor for docs, sheets, PDFs and any text file, with a live CLI for agents",
   "main": "out/main/index.js",
