@@ -1,2 +1,5 @@
 # Plugin files are served byte-for-byte from GitHub and checked against SHA-256 hashes in marketplace.json.
 plugins/** -text
+
+# Served by GitHub Pages and piped into bash on Macs: keep Unix line endings.
+site/install.sh text eol=lf

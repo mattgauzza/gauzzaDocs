@@ -39,7 +39,14 @@ Download the latest installer from the [Releases page](https://github.com/mattga
 On Windows, run `gauzzaDocs-Setup-x.y.z.exe`. It installs for your user only and doesn't ask for an administrator. The
 installer isn't code signed, so Windows may show "Windows protected your PC". Choose More info, then Run anyway.
 
-On a Mac with Apple Silicon:
+On a Mac with Apple Silicon, the quickest way is one line in Terminal. It downloads the latest version, checks it,
+puts it in Applications and opens it, with no security warning:
+
+```
+curl -fsSL https://mattgauzza.github.io/gauzzaDocs/install.sh | bash
+```
+
+Run the same line again to update. If you'd rather use the .dmg:
 
 1. Open `gauzzaDocs-x.y.z-mac-arm64.dmg` and drag gauzzaDocs into Applications.
 2. Open gauzzaDocs from Applications. The app isn't signed with a paid Apple certificate yet, so macOS says it can't

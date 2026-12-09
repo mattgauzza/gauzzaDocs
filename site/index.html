@@ -114,7 +114,7 @@
             <div class="cm">
               <div class="cm-head"><span class="av who-matt" aria-hidden="true">M</span>Matt</div>
               <p data-os="windows">The Windows installer isn't code signed, so Windows may show "Windows protected your PC". Choose More info, then Run anyway. After that it updates itself.</p>
-              <p data-os="mac">On a Mac, the app isn't signed with an Apple certificate yet, so the first time you open it macOS stops it. Click Done, not Move to Trash, then click Open Anyway in System Settings, under Privacy &amp; Security. You only do this once.</p>
+              <p data-os="mac">On a Mac, the quickest way is one line in Terminal: <code>curl -fsSL https://mattgauzza.github.io/gauzzaDocs/install.sh | bash</code>. It skips the security warning. If you use the .dmg instead, macOS stops the app the first time: click Done, not Move to Trash, then Open Anyway in System Settings, under Privacy &amp; Security.</p>
               <p data-os="linux">On Linux, install the .deb with <code>sudo apt install ./gauzzaDocs-*.deb</code> or use the AppImage. The AppImage updates itself.</p>
             </div>
           </aside>
@@ -124,25 +124,29 @@
           <form method="dialog" class="mac-guide-close"><button aria-label="Close">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </button></form>
-          <h2 id="mac-guide-title">Opening gauzzaDocs on a Mac</h2>
-          <p>gauzzaDocs isn't signed with a paid Apple certificate yet, so macOS stops it the first time you open it. Getting past that takes about a minute, and you only do it once.</p>
-          <ol>
-            <li>Open the .dmg you downloaded and drag gauzzaDocs into Applications.</li>
-            <li>Open gauzzaDocs. When macOS says it can't verify the app, click <strong>Done</strong>. Don't click Move to Trash.</li>
-            <li>Open System Settings, then <strong>Privacy &amp; Security</strong>, and scroll down to Security. Next to the message about gauzzaDocs, click <strong>Open Anyway</strong> and confirm with your password or Touch ID.</li>
-          </ol>
-          <p class="mac-guide-small">If macOS says gauzzaDocs is damaged, click Cancel, then run <code>xattr -cr /Applications/gauzzaDocs.app</code> once in Terminal and open it again.</p>
-          <aside class="mac-guide-support">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-            <p>Signing the app takes an Apple developer account, which costs $99 a year. Once that's covered, these steps go away for everyone. If you'd like to help, you can chip in once or monthly on <a href="https://ko-fi.com/mattgauzza">Ko-fi</a>.</p>
-          </aside>
-          <div class="mac-guide-actions">
-            <a class="btn btn-primary" id="mac-guide-download" data-asset="mac" href="https://github.com/mattgauzza/gauzzaDocs/releases/latest">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-              <span>Download for Mac</span>
-            </a>
-            <form method="dialog"><button class="btn btn-quiet">Close</button></form>
+          <h2 id="mac-guide-title">Install gauzzaDocs on a Mac</h2>
+          <p>Paste this into Terminal and press Return. It installs the latest version and skips the security warning.</p>
+          <div class="mac-guide-cmd">
+            <code id="mac-install-cmd">curl -fsSL https://mattgauzza.github.io/gauzzaDocs/install.sh | bash</code>
+            <button type="button" class="mac-guide-copy" data-copy="mac-install-cmd">Copy</button>
           </div>
+          <details class="mac-guide-dmg">
+            <summary>Or download the .dmg</summary>
+            <ol>
+              <li>Open the .dmg and drag gauzzaDocs into Applications.</li>
+              <li>Open gauzzaDocs. When macOS says it can't verify the app, click <strong>Done</strong>, not Move to Trash.</li>
+              <li>In System Settings, under <strong>Privacy &amp; Security</strong>, click <strong>Open Anyway</strong>.</li>
+            </ol>
+            <p class="mac-guide-small">If macOS says the app is damaged, run <code>xattr -cr /Applications/gauzzaDocs.app</code> in Terminal.</p>
+            <a class="btn btn-quiet" id="mac-guide-download" data-asset="mac" href="https://github.com/mattgauzza/gauzzaDocs/releases/latest">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+              <span>Download the .dmg</span>
+            </a>
+          </details>
+          <p class="mac-guide-support">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            <span>A $99/year Apple developer account would remove the warning for everyone. <a href="https://ko-fi.com/mattgauzza">Chip in on Ko-fi</a>.</span>
+          </p>
         </dialog>
 
         <figure class="media" id="quick-demo">

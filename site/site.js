@@ -163,14 +163,32 @@
       link.addEventListener('click', function (event) {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        macDownload.querySelector('span').textContent = 'Download for Mac';
+        macDownload.querySelector('span').textContent = 'Download the .dmg';
         macGuide.showModal();
-        macDownload.focus();
+        var copy = macGuide.querySelector(".mac-guide-copy");
+        (copy || macDownload).focus();
       });
     });
     // The guide stays open while it downloads: the steps are what you need next.
     macDownload.addEventListener('click', function () {
       setTimeout(function () { macDownload.querySelector('span').textContent = 'Download again'; }, 300);
+    });
+    each('.mac-guide-copy', function (button) {
+      button.addEventListener('click', function () {
+        var code = document.getElementById(button.getAttribute('data-copy'));
+        var text = code.textContent;
+        var done = function (label) {
+          button.textContent = label;
+          setTimeout(function () { button.textContent = 'Copy'; }, 2000);
+          if (label !== 'Copied') window.getSelection().selectAllChildren(code);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { done('Copied'); }, function () { done('Select and copy'); });
+        } else {
+          done('Select and copy');
+        }
+        if (window.gtag) window.gtag('event', 'mac_install_command_copy');
+      });
     });
     // A click on the dimmed backdrop closes it.
     macGuide.addEventListener('click', function (event) {
