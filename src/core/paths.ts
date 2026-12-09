@@ -18,7 +18,7 @@ export const DEFAULT_EXCLUDE = ['.env', '.env.*', '*.pem', '*.key', '*.pfx', '*.
 
 export const DEFAULT_SETTINGS: Settings = {
   docsDir: path.join(os.homedir(), 'Documents', 'gauzzaDocs'),
-  newDocFormat: 'html',
+  newDocFormat: 'docx',
   autosave: true,
   theme: 'system',
   registry: DEFAULT_REGISTRY,
