@@ -66,6 +66,8 @@
       ],
       "category": "public.app-category.productivity",
       "icon": "resources/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
       "artifactName": "gauzzaDocs-${version}-mac-${arch}.${ext}",
       "fileAssociations": [
         {
