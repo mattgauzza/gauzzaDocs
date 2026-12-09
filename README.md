@@ -39,8 +39,18 @@ Download the latest installer from the [Releases page](https://github.com/mattga
 On Windows, run `gauzzaDocs-Setup-x.y.z.exe`. It installs for your user only and doesn't ask for an administrator. The
 installer isn't code signed, so Windows may show "Windows protected your PC". Choose More info, then Run anyway.
 
-On a Mac with Apple Silicon, open `gauzzaDocs-x.y.z-mac-arm64.dmg` and drag the app to Applications. The app isn't
-signed with an Apple certificate, so run `xattr -cr /Applications/gauzzaDocs.app` once in Terminal before you open it.
+On a Mac with Apple Silicon:
+
+1. Open `gauzzaDocs-x.y.z-mac-arm64.dmg` and drag gauzzaDocs into Applications.
+2. Open gauzzaDocs from Applications. The app isn't signed with a paid Apple certificate yet, so macOS says it can't
+   verify the developer. Click Done.
+3. Open System Settings, then Privacy & Security, and scroll down to Security. Next to the message about gauzzaDocs,
+   click Open Anyway and confirm with your password or Touch ID.
+
+You only do this once. After that gauzzaDocs opens normally.
+
+If macOS says gauzzaDocs "is damaged and can't be opened", click Cancel, not Move to Trash. The app isn't damaged: macOS
+says this about apps it can't verify. Run `xattr -cr /Applications/gauzzaDocs.app` once in Terminal, then open it again.
 
 On Linux, install `gauzzaDocs-x.y.z-linux-amd64.deb` with `sudo apt install ./gauzzaDocs-*.deb`, or use the AppImage.
 
@@ -52,7 +62,8 @@ for your documents, connect your AI agents and set up your writing voice. It's u
 
 Updates are automatic on Windows and with the Linux AppImage. The app checks GitHub when it starts and every half hour,
 downloads new versions in the background and shows a green download button in the tab strip. Click it to restart into
-the new version, or just close the app and it updates then. On a Mac, download the new `.dmg`.
+the new version, or just close the app and it updates then. On a Mac the app doesn't update itself yet: download the
+new `.dmg` from the Releases page and replace the app in Applications.
 
 ## The gdocs command line tool
 
