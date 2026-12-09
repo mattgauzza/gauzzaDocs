@@ -208,6 +208,20 @@ function htmlImageFacts(html: string): { alt: string; width: number }[] {
   })
 }
 
+/** html-to-docx writes the page settings (w:sectPr) first in the body; Word's format wants them last. */
+export async function sectionLast(bytes: Buffer): Promise<Buffer> {
+  const zip = await loadZip(bytes)
+  const docXml = await zip.file('word/document.xml')?.async('string')
+  if (!docXml) return bytes
+  const m = docXml.match(/(<w:body>\s*)(<w:sectPr\b[\s\S]*?<\/w:sectPr>)\s*/)
+  if (!m || m.index === undefined) return bytes
+  const without = docXml.slice(0, m.index) + m[1] + docXml.slice(m.index + m[0].length)
+  const end = without.lastIndexOf('</w:body>')
+  if (end < 0) return bytes
+  zip.file('word/document.xml', without.slice(0, end) + m[2] + without.slice(end))
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+}
+
 /** html-to-docx puts alt text only on pic:cNvPr, where Word ignores it. Sets wp:docPr descr (and the width when wrong). */
 export async function patchImageFacts(bytes: Buffer, html: string): Promise<Buffer> {
   const want = htmlImageFacts(html)
@@ -259,7 +273,9 @@ export async function docBytes(file: string, html: string): Promise<Buffer> {
   const ext = extOf(file)
   if (ext === 'docx') {
     const { default: htmlToDocx } = await import('@turbodocx/html-to-docx')
-    const out = await htmlToDocx(wrapHtml(forDocx(html), stem(file)), null, {
+    // html-to-docx turns the <!doctype> line into an empty first paragraph, which Word shows as a blank line at the top.
+    const page = wrapHtml(forDocx(html), stem(file)).replace(/^\s*<!doctype[^>]*>\s*/i, '')
+    const out = await htmlToDocx(page, null, {
       title: stem(file),
       font: 'Arial',
       fontSize: 22, // half-points: 11pt, the editor's default
@@ -268,7 +284,7 @@ export async function docBytes(file: string, html: string): Promise<Buffer> {
       pageBreak: true
     })
     const bytes = Buffer.isBuffer(out) ? out : out instanceof ArrayBuffer ? Buffer.from(out) : Buffer.from(await (out as Blob).arrayBuffer())
-    return patchImageFacts(bytes, html)
+    return patchImageFacts(await sectionLast(bytes), html)
   }
   if (ext === 'md' || ext === 'markdown') {
     let instructions = ''
