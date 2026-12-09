@@ -150,6 +150,34 @@
 
   loadRelease();
 
+  // ---------- Mac: explain the first-open warning before the download ----------
+  // The app isn't notarized by Apple, so macOS blocks it the first time. A Mac download link opens a short guide
+  // first; the guide's own button downloads. Without dialog support the links download as before.
+
+  var macGuide = document.getElementById('mac-guide');
+  var macDownload = document.getElementById('mac-guide-download');
+  if (macGuide && typeof macGuide.showModal === 'function') {
+    var macLinks = Array.prototype.slice.call(document.querySelectorAll('.dl-alt a[data-asset="mac"]'));
+    if (os === 'mac' && primary) macLinks.push(primary);
+    macLinks.forEach(function (link) {
+      link.addEventListener('click', function (event) {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        macDownload.querySelector('span').textContent = 'Download for Mac';
+        macGuide.showModal();
+        macDownload.focus();
+      });
+    });
+    // The guide stays open while it downloads: the steps are what you need next.
+    macDownload.addEventListener('click', function () {
+      setTimeout(function () { macDownload.querySelector('span').textContent = 'Download again'; }, 300);
+    });
+    // A click on the dimmed backdrop closes it.
+    macGuide.addEventListener('click', function (event) {
+      if (event.target === macGuide) macGuide.close();
+    });
+  }
+
   var quickImage = document.querySelector('#quick-demo img');
   var motionButton = document.querySelector('#quick-demo .motion-toggle');
   if (quickImage && motionButton) {

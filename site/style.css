@@ -836,3 +836,34 @@ mark.cmt {
   .caret { animation: none; }
   .flag { animation-duration: 1ms; }
 }
+
+/* Mac install guide: opens from a Mac download link, with its own download button. */
+.mac-guide {
+  width: min(520px, calc(100vw - 32px)); padding: 32px 32px 28px; border: none; border-radius: 16px;
+  background: var(--page); color: var(--ink); box-shadow: 0 8px 28px rgba(0, 0, 0, .28);
+}
+.mac-guide::backdrop { background: rgba(32, 33, 36, .55); }
+.mac-guide h2 { margin: 0 32px 12px 0; font-size: 22px; line-height: 1.3; }
+.mac-guide p { margin: 0 0 16px; color: var(--muted); line-height: 1.55; }
+.mac-guide ol { margin: 0 0 16px; padding-left: 22px; line-height: 1.55; }
+.mac-guide li { margin: 0 0 10px; padding-left: 4px; }
+.mac-guide li::marker { color: var(--accent); font-weight: 600; }
+.mac-guide .mac-guide-small { font-size: 14px; }
+.mac-guide-small code { font-size: 12.5px; white-space: nowrap; }
+.mac-guide-support { display: flex; gap: 12px; align-items: flex-start; margin: 20px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--pill); }
+.mac-guide-support svg { flex: none; width: 20px; height: 20px; margin-top: 2px; color: var(--heart); }
+.mac-guide .mac-guide-support p { margin: 0; font-size: 14px; color: var(--ink); }
+.mac-guide-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+.mac-guide-actions form { margin: 0; }
+.mac-guide-actions button { border: none; cursor: pointer; font: inherit; }
+.mac-guide-close { position: absolute; top: 14px; right: 14px; margin: 0; }
+.mac-guide-close button {
+  display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: 50%;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.mac-guide-close button:hover { background: var(--hover); color: var(--ink); }
+.mac-guide-close svg { width: 20px; height: 20px; }
+@media (max-width: 600px) {
+  .mac-guide { padding: 24px 20px 20px; }
+  .mac-guide-actions .btn, .mac-guide-actions form { width: 100%; }
+}

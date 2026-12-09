@@ -43,7 +43,7 @@ On a Mac with Apple Silicon:
 
 1. Open `gauzzaDocs-x.y.z-mac-arm64.dmg` and drag gauzzaDocs into Applications.
 2. Open gauzzaDocs from Applications. The app isn't signed with a paid Apple certificate yet, so macOS says it can't
-   verify the developer. Click Done.
+   verify the developer. Click Done, not Move to Trash.
 3. Open System Settings, then Privacy & Security, and scroll down to Security. Next to the message about gauzzaDocs,
    click Open Anyway and confirm with your password or Touch ID.
 
@@ -51,6 +51,9 @@ You only do this once. After that gauzzaDocs opens normally.
 
 If macOS says gauzzaDocs "is damaged and can't be opened", click Cancel, not Move to Trash. The app isn't damaged: macOS
 says this about apps it can't verify. Run `xattr -cr /Applications/gauzzaDocs.app` once in Terminal, then open it again.
+
+Signing the Mac app takes an Apple developer account, which costs $99 a year. Once that's covered, these steps go away
+for everyone. If you'd like to help, you can chip in once or monthly on [Ko-fi](https://ko-fi.com/mattgauzza).
 
 On Linux, install `gauzzaDocs-x.y.z-linux-amd64.deb` with `sudo apt install ./gauzzaDocs-*.deb`, or use the AppImage.
 
