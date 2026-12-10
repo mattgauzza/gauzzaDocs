@@ -339,7 +339,7 @@ test('a hidden locked layer offers Show, Unlock and Rename in the layer menu', (
   const menu = layerMenu([{ ...layer, visible: false, locked: true }], true)
   assert.deepEqual(menu.map(item => item.label || item.id), [
     'Rename', 'Duplicate', 'Delete', '-', 'Group', 'Ungroup', '-', 'Show', 'Unlock', '-',
-    'Bring forward', 'Send backward', '-', 'Create component', 'Use as mask', 'Release mask'
+    'Bring forward', 'Send backward', '-', 'Create component', 'Use as mask', 'Release mask', '-', 'Compact'
   ])
   assert.deepEqual(menu.filter(item => item.enabled).map(item => item.label), [
     'Rename', 'Duplicate', 'Delete', 'Show', 'Unlock', 'Bring forward', 'Send backward', 'Create component'
@@ -362,6 +362,14 @@ test('a mask group can be released or ungrouped', () => {
   assert.equal(menu.find(item => item.label === 'Release mask')?.enabled, true)
   assert.equal(menu.find(item => item.label === 'Ungroup')?.enabled, true)
   assert.equal(layerMenu([{ ...group, clip: false }], false).find(item => item.label === 'Release mask')?.enabled, false)
+})
+
+test('Compact is offered on one group', () => {
+  const group: Layer = { ...layer, id: 'g', type: 'group', children: [layer] }
+  const compactOf = (sel: Layer[]) => layerMenu(sel, false).find(item => item.id === 'compact')?.enabled
+  assert.equal(compactOf([group]), true)
+  assert.equal(compactOf([layer]), false)
+  assert.equal(compactOf([group, { ...group, id: 'h' }]), false)
 })
 
 test('context hits can find locked objects and selected members outside the current group scope', () => {

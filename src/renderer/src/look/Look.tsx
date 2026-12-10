@@ -9,6 +9,7 @@ import { slideHtml } from '../../../shared/slides/html'
 import { animationNotes, designNotes, lookTimes } from '../design/notes'
 import { rasterize } from '../design/raster'
 import type { VideoOptions } from '../../../core/design/export'
+import type { CompactRequest } from './compactRun'
 import { EDITORS } from '../editors'
 import { api } from '../lib'
 import { CONTENT_H, MARGIN } from '../doc/pagination'
@@ -17,7 +18,8 @@ import { CONTENT_H, MARGIN } from '../doc/pagination'
  * The hidden window that lets agents see a file (`gdocs look`). Main sends the content (the open tab's, unsaved
  * changes included, or the file from disk), this mounts the same editor the app uses (a design's artboards are drawn
  * as the design editor draws them), and main captures it one page, slide, artboard or screen at a time. Nothing here
- * saves or changes anything. PNG export draws here too ('design-raster').
+ * saves or changes anything. PNG export draws here too ('design-raster'), and Compact finds hidden layers here
+ * ('design-compact').
  */
 /** A design's artboard as shown: its drawing at the size shown, and whether it's see-through. */
 interface Board { width: number; height: number; clear: boolean; svg: string }
@@ -195,6 +197,12 @@ export default function Look() {
     const offRaster = window.gd.serve('design-raster', (req: {
       svg: string; width: number; height: number; region?: import('../../../shared/design/sample').SampleRegion; software?: boolean
     }) => rasterize(req.svg, req.width, req.height, req.region, req.software === true))
+    // Compact: the layers nothing shows of, checked to leave the drawing identical (compactRun.ts); main removes them
+    const offCompact = window.gd.serve('design-compact', async (req: { file: DesignFile } & CompactRequest) => {
+      const { videoFonts } = await import('../design/video')
+      const { runCompact } = await import('./compactRun')
+      return runCompact(req.file, await videoFonts(req.file), { artboard: req.artboard, layer: req.layer, ids: req.ids })
+    })
     let video: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderVideo>) | undefined
     let startFrames: ((options: VideoOptions) => ReturnType<typeof import('../design/video').renderFrames>) | undefined
     let pngs: AsyncGenerator<Uint8Array, void, unknown> | undefined
@@ -239,7 +247,7 @@ export default function Look() {
       }
       return next.value
     })
-    return () => (offPrepare(), offShot(), offRaster(), offVideo(), offFrames())
+    return () => (offPrepare(), offShot(), offRaster(), offCompact(), offVideo(), offFrames())
   }, [])
 
   if (!job) return <div className="look-host" />

@@ -207,6 +207,16 @@ Read the current artwork color with \`gdocs design sample study.gdesign --x 24 -
 at the artboard's top left. Add \`--width 32 --height 16\` for row-major RGBA bytes encoded as base64, or
 \`--references\` to include a reference beneath the artwork. Sampling needs the app running.
 
+When a painting is finished, and before you hand over a large drawing, run Compact. It deletes the layers that later
+strokes cover completely, as one undo step, after checking the drawing stays pixel-identical. Run it with
+\`--dry-run\` first to see what it would remove and save, then without:
+\`\`\`
+gdocs design compact study.gdesign --dry-run
+gdocs design compact study.gdesign
+\`\`\`
+Add \`--layer <group>\` to compact one group. Hidden, locked, animated, masked and component layers are kept. Compact
+needs the app running and can take a few minutes on thousands of strokes.
+
 Plan the Layers panel around what the person will select, move or edit together. For an architecture diagram, give
 the artboard a descriptive name such as "Build diagram". Make "Cloud account" a group and put the "Client A
 container" and "Client B container" card groups inside it. Put each card's background, heading, body and icon in

@@ -200,6 +200,37 @@ export function rasterize(
   return run
 }
 
+/** The longest Compact's scan and check may take: a painting of thousands of strokes draws each one alone. */
+const COMPACT_TIMEOUT_MS = 15 * 60_000
+
+/**
+ * Compact's scan and exact check (renderer/src/look/compactRun.ts) in the hidden window, in the queue it shares with
+ * looks and exports: which layers nothing shows of, checked to leave the drawing identical. Nothing is removed here.
+ */
+export function compactInLook<T>(
+  req: { file: DesignFile; artboard?: string; layer?: string; ids?: string[] }, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+): Promise<T> {
+  const run = queue.then(async () => {
+    let win: BrowserWindow
+    try {
+      win = await windowFor(null, preload, load)
+    } catch (e) {
+      throw new Error(`gauzzaDocs couldn't open a window to draw in: ${(e as Error)?.message || e}`)
+    }
+    try {
+      return (await ask(win.webContents, 'design-compact', req, COMPACT_TIMEOUT_MS)) as T
+    } catch (e) {
+      // past its time the window would go on drawing for a scan no one waits for, ahead of every look and export
+      if (/in time/.test((e as Error)?.message ?? '')) closeLook()
+      throw e
+    } finally {
+      if (w) idle = setTimeout(closeLook, IDLE_MS)
+    }
+  })
+  queue = run.catch(() => undefined)
+  return run
+}
+
 // ---------- the board painter: a large artboard's bitmap tiles for the editor (renderer/src/design/bitmapTiles.ts) ----------
 /** A second hidden window of its own, so a look, an export or a video in the look window never holds up the tiles. */
 let painter: BrowserWindow | null = null

@@ -408,6 +408,22 @@ test('export --format png fails without the app with the Global Constraints mess
   assert.equal(fs.existsSync(path.join(work, 'Poster.png')), false)
 })
 
+test('design compact needs the app and changes nothing without it', () => {
+  const file = newDesign('Painting', 'instagram')
+  ok(['design', 'add', file, '--type', 'rect', '--name', 'Under'])
+  const before = fs.readFileSync(file)
+  for (const more of [[], ['--dry-run'], ['--layer', 'Under']]) {
+    const r = gdocs(['design', 'compact', file, ...more])
+    assert.notEqual(r.code, 0)
+    assert.equal(r.stderr.trim(), 'error: Start gauzzaDocs to render designs. Editing and SVG export work without it.')
+  }
+  const json = gdocs(['design', 'compact', file, '--json'])
+  assert.notEqual(json.code, 0)
+  assert.deepEqual(JSON.parse(json.stderr.trim()), { error: 'Start gauzzaDocs to render designs. Editing and SVG export work without it.' })
+  assert.deepEqual(fs.readFileSync(file), before)
+  assert.match(ok(['design', 'compact', '--help']), /delete layers nothing shows of, as one undo step/)
+})
+
 test('export --format pdf needs the app; --outlines and --live-text choose how SVG text is drawn', () => {
   const file = newDesign('Flyer', 'instagram')
   const r = gdocs(['design', 'export', file, '--format', 'pdf'])

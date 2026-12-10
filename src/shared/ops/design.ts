@@ -17,6 +17,7 @@ import { type FontSource, embeddableFace } from '../design/fonts'
 import { ICONS } from '../design/icons'
 import { KIT_NOT_FOUND, linkedKitItem } from '../design/kit'
 import { noAnimation } from '../design/animate'
+import { COMPACT_STALE, COMPACT_SUMMARY, boardFingerprint, compactEntries, compactProtected } from '../design/compact'
 import type {
   Artboard, BlendMode, BrushDef, Component, Design, DesignFile, Diagram, ElkGraph, FontRef, GridTrack, Layer, LayoutGrid, Override, Paint, RulerGuide, TextLayer,
   TextRun
@@ -259,7 +260,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style', 'kit',
-  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'reference', 'settings', 'brush', 'animate', 'timeline', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'reference', 'settings', 'brush', 'animate', 'timeline', 'compact', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -336,6 +337,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
     }
     case 'timeline':
       return timelineOp(boardOf(d, op), op, d.changes)
+    case 'compact':
+      return compactOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -951,6 +954,72 @@ function deleteOp(d: Draft, op: AgentOp): unknown {
   }
   d.changes.push({ verb: 'deleted', names: found.map(f => f.layer.name) })
   return { ids }
+}
+
+/**
+ * Compact (gdocs design compact): removes the layers a scan found nothing shows of, as one step, and the plain groups
+ * that leaves empty. `fingerprint` is boardFingerprint of the artboard the scan looked at: any other refuses, so layers
+ * that became visible since are never removed. An id that's gone or no longer one Compact may remove is skipped.
+ */
+function compactOp(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  if (typeof op.fingerprint !== 'string' || !op.fingerprint) throw new OpError('compact needs the fingerprint of the artboard it scanned')
+  if (!Array.isArray(op.ids) || op.ids.some(id => typeof id !== 'string')) throw new OpError('compact needs ids: the layers to remove')
+  // what the artboard was when the op started: read plainly, without making drafts of every layer
+  const base = (!d.refits && d.origin?.artboards.find(a => a.id === board.id)) || plain(board)
+  if (boardFingerprint(base) !== op.fingerprint) throw new OpError(COMPACT_STALE)
+  const design = { ...(d.origin ?? plain(d.design)), artboards: [base] } as Design
+  const candidates = new Set(compactEntries(design, base.id).filter(e => e.candidate).map(e => e.id))
+  const want = new Set<string>()
+  const skipped: string[] = []
+  for (const id of op.ids as string[]) {
+    if (candidates.has(id)) want.add(id)
+    else if (!want.has(id)) skipped.push(id)
+  }
+  if (!want.size) return { removed: [], groups: [], skipped }
+  const guarded = compactProtected(base)
+  const removed: string[] = []
+  const groups: string[] = []
+  // what goes from each list (by the group holding it; '' is the artboard), planned on the plain artboard: a group that
+  // would be left empty and is plain goes whole, else the layers inside it go
+  const cuts = new Map<string, number[]>()
+  const plan = (ls: Layer[], owner: string): boolean => {
+    const out: number[] = []
+    ls.forEach((l, i) => {
+      if (want.has(l.id)) {
+        removed.push(l.id)
+        out.push(i)
+      } else if (l.type === 'group' && l.children.length) {
+        // a group left empty goes whole when it's plain: everything inside it went (or went whole) already
+        const emptied = plan(l.children, l.id)
+        if (emptied && !l.timing && !l.clip && l.maskMode === undefined && !guarded.has(l.id)) {
+          cuts.delete(l.id)
+          groups.push(l.id)
+          out.push(i)
+        }
+      }
+    })
+    if (out.length) cuts.set(owner, out)
+    return out.length === ls.length
+  }
+  plan(base.layers, '')
+  refitDue(d)
+  const fit: string[] = []
+  for (const [owner, at] of cuts) {
+    const at0 = owner ? locate(board, owner) : null
+    const list = at0 ? (at0.list[at0.index] as GroupLayer).children : board.layers
+    // runs of neighbours go in one splice, from the end so earlier places hold
+    for (let k = at.length - 1; k >= 0; ) {
+      let start = k
+      while (start > 0 && at[start - 1] === at[start] - 1) start--
+      list.splice(at[start], k - start + 1)
+      k = start - 1
+    }
+    if (owner) fit.push(owner)
+  }
+  if (fit.length) refitSoon(d, board, fit)
+  d.changes.push({ verb: COMPACT_SUMMARY(removed.length), names: [] })
+  return { removed, groups, skipped }
 }
 
 /**

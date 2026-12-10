@@ -7,6 +7,7 @@ import { fin } from '../../../shared/design/geometry'
 import { KIT_PREFIX, kitPanel } from '../../../shared/design/kit'
 import { DEFAULT_DESIGN_PRESET, newDesign, walk } from '../../../shared/design/model'
 import { describeOps } from '../../../shared/history/describe'
+import { COMPACT_SUMMARY, compactLine } from '../../../shared/design/compact'
 import { designPrintHtml } from '../../../shared/design/print'
 import { type Downgrade, designToParts } from '../../../shared/design/render'
 import { LayerReuse } from '../../../shared/design/reuse'
@@ -792,6 +793,34 @@ export default function DesignEditor(props: EditorProps) {
     const { board, layers } = tops()
     await convertToPath(board, layers.map(p => p.layer.id))
   }
+  /**
+   * Object > Compact: removes the layers nothing shows of, as one undo step, once the hidden window has checked the
+   * drawing stays identical. One selected group is the group, other selected layers are themselves, and nothing selected
+   * is the artboard. The scan runs outside the edit queue (it can take minutes on a large painting); its op then goes
+   * in turn like any other of the person's edits, and refuses if the artboard changed meanwhile.
+   */
+  const compacting = useRef(false)
+  const compact = async (target = selRef.current) => {
+    if (compacting.current) return say('Compact is already running.')
+    await flush()
+    const b = boardOf(target.board)
+    if (!b) return
+    const picked = tops(target).layers
+    const req = picked.length === 1 && picked[0].layer.type === 'group'
+      ? { layer: picked[0].layer.id }
+      : picked.length ? { ids: picked.map(p => p.layer.id) } : {}
+    compacting.current = true
+    say('Compacting: looking for layers nothing shows of...')
+    try {
+      const r = await api.designCompact(propsRef.current.path, { artboard: b.id, ...req })
+      if (r.op && !(await userOps(b.id, [r.op], undefined, COMPACT_SUMMARY(r.removed)))) return
+      say(compactLine(r))
+    } catch (e) {
+      say((e as Error)?.message || String(e), 'problem')
+    } finally {
+      compacting.current = false
+    }
+  }
   /** The selected layers grouped with the bottom one as the mask, and the group selected. */
   const mask = async (submit = userOps) => {
     const { board, layers } = tops()
@@ -1002,7 +1031,9 @@ export default function DesignEditor(props: EditorProps) {
       backward: (submit: typeof applyUserOps) => arrange('backward', submit),
       component: createComponent,
       mask,
-      unmask
+      unmask,
+      // not awaited: the scan runs outside the edit queue this menu holds
+      compact: () => void compact(target)
     }
     return layerMenu(selected, groupTargets(b, target.ids).length > 0).map(({ label, id, enabled }) => {
       if (id === '-') return { label, sep: true }
@@ -1484,6 +1515,7 @@ export default function DesignEditor(props: EditorProps) {
         { label: '', sep: true },
         { label: 'Convert to path', run: () => void live.current.convertSelection() },
         { label: 'Put text on path', run: () => void live.current.textOnPath() },
+        { label: 'Compact', run: () => void live.current.compact() },
         { label: '', sep: true },
         { label: 'Create component', shortcut: 'Ctrl+Alt+K', run: () => void live.current.createComponent() },
         { label: 'Detach instance', shortcut: 'Ctrl+Alt+B', run: () => void live.current.detach() }
@@ -1516,11 +1548,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback
+    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   }
 
   useEffect(() => {
