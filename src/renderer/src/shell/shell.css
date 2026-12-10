@@ -70,7 +70,10 @@
 .menu-sep { height: 1px; margin: 6px 0; background: var(--line-soft); }
 
 .banner { display: flex; align-items: center; gap: 12px; padding: 8px 20px; background: #fef7e0; color: #5f4b00; font-size: 13px; flex: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .banner { background: #3d3412; color: #fde293; } }
 :root[data-theme='dark'] .banner { background: #3d3412; color: #fde293; }
+/* the banner's buttons keep the app's own text color, not the banner's yellow */
+.banner .btn { color: var(--text); }
 
 /* ---------- editors ---------- */
 .workspace { flex: 1; min-height: 0; display: flex; }
