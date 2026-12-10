@@ -5,3 +5,6 @@ release/
 *.log
 test/.build/
 test/.cli-*/
+
+# Claude Code: worktrees, launch config and locks for this machine
+.claude/
