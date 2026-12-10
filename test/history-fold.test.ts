@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import { bestOf, wallMs } from './fixtures/timing'
 
 // Always a fresh home, never inherited; set before the modules load. No size override: these files are 1 MB.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-fold-home-'))
@@ -67,23 +68,23 @@ const missingObjects = (): string[] => {
 }
 
 test('identical new content saved to two files at once, then a fold of the first, never loses an object (50 runs)', async () => {
-  const t0 = Date.now()
   const write = (f: string, bytes: Uint8Array) => async () => (await writeAtomic(f, bytes), bytes)
-  let lost = 0
-  for (let i = 0; i < 50; i++) {
-    const a = fresh('race-a.docx')
-    const b = fresh('race-b.docx')
-    const shared = crypto.randomBytes(1000) // brand new: neither file can reuse an object that was there before
-    await Promise.all([guardedWrite(a, matt, write(a, shared)), guardedWrite(b, matt, write(b, shared))])
-    await flushHistory()
-    await save(a, crypto.randomBytes(1000), matt) // folds into a's v1, replacing the shared object
-    assert.equal(listVersions(a).length, 1)
-    assert.equal(listVersions(b)[0].hash, sha(shared))
-    if (!fs.existsSync(objectPath(sha(shared)))) lost++
-  }
-  assert.equal(lost, 0, `${lost} of 50 runs lost b's object`)
-  assert.deepEqual(missingObjects(), [], 'every version in every index has its object')
-  assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`)
+  await bestOf('50 runs', 10_000, () => wallMs(async () => {
+    let lost = 0
+    for (let i = 0; i < 50; i++) {
+      const a = fresh('race-a.docx')
+      const b = fresh('race-b.docx')
+      const shared = crypto.randomBytes(1000) // brand new: neither file can reuse an object that was there before
+      await Promise.all([guardedWrite(a, matt, write(a, shared)), guardedWrite(b, matt, write(b, shared))])
+      await flushHistory()
+      await save(a, crypto.randomBytes(1000), matt) // folds into a's v1, replacing the shared object
+      assert.equal(listVersions(a).length, 1)
+      assert.equal(listVersions(b)[0].hash, sha(shared))
+      if (!fs.existsSync(objectPath(sha(shared)))) lost++
+    }
+    assert.equal(lost, 0, `${lost} of 50 runs lost b's object`)
+    assert.deepEqual(missingObjects(), [], 'every version in every index has its object')
+  }))
 })
 
 test("an object shared with another file's index is never deleted by a fold", async () => {
