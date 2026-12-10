@@ -590,7 +590,11 @@ export default function App() {
     setTabs(rest)
     if (activeRef.current === id) setActive(rest[Math.min(i, rest.length - 1)]?.id ?? HOME)
     setHomeKey(k => k + 1)
+    // a new file nobody typed in doesn't stay behind as another "Untitled document (n)"
+    const gone = list[i]?.path
+    if (gone && !rest.some(t => same(t.path, gone))) dropBlank(gone)
   }
+  const dropBlank = (file: string) => api.dropIfBlank(file).then(d => d && setHomeKey(k => k + 1), () => {})
   /** Closes a tab, asking first when it has unsaved changes (after the editor finishes what's under way, see flush). */
   const close = async (id: number): Promise<boolean> => {
     await finish(handles.current.get(id))
@@ -663,6 +667,7 @@ export default function App() {
     // every editor finishes what's under way first, so a tab with only that unsaved still asks
     for (const t of tabsRef.current) await finish(handles.current.get(t.id))
     for (const t of tabsRef.current.filter(x => x.dirty)) if (!(await close(t.id))) return
+    await Promise.all(tabsRef.current.map(t => api.dropIfBlank(t.path).catch(() => false)))
     api.quit()
   }), [])
 

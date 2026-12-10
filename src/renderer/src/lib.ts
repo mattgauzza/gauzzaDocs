@@ -96,6 +96,8 @@ export const api = {
   isFolder: (p: string) => window.gd.call<boolean>('isFolder', p),
   renameEntry: (p: string, name: string) => window.gd.call<string>('renameEntry', p, name),
   trash: (p: string) => window.gd.call('trash', p),
+  /** After closing a tab: trashes a file made with New this run that nobody changed. True when it did. */
+  dropIfBlank: (p: string) => window.gd.call<boolean>('dropIfBlank', p),
   openWithSystem: (p: string) => window.gd.call<string>('openWithSystem', p),
   watchFolders: (roots: string[]) => window.gd.call('watchFolders', roots),
   openDialog: () => window.gd.call<string[]>('openDialog'),
