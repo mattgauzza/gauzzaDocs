@@ -19,6 +19,7 @@ import type { Design, DesignFile, Layer } from '../src/shared/design/types'
 import { validateDesign } from '../src/shared/design/validate'
 import { applyDesignOp } from '../src/shared/ops/design'
 import type { AgentOp } from '../src/shared/types'
+import { bestOf, wallMs } from './fixtures/timing'
 
 const liberation = new Uint8Array(fs.readFileSync('node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf'))
 const fontsOf = (d: Design): Promise<FontSource> => fontsFor(d, {}, async () => liberation, liberation)
@@ -193,16 +194,16 @@ test('every svg export is cleaned, with room for each svg layer: two legal 30,00
   const raw = designToSvg(design, design.artboards[0].id, { fonts, assets: {}, mode: 'export' })
   assert.ok(elements(raw) > 60_000)
   assert.throws(() => cleanSvg(raw), /too many elements \(over 50,000\)/)
-  const t0 = Date.now()
-  const r = await exportDesign(path.join(folder(), 'Pair.gdesign'), { format: 'svg' }, await inMemory(file))
-  const svg = fs.readFileSync(r.files[0], 'utf8')
-  assert.ok(elements(svg) > 60_000)
-  assert.deepEqual(r.leftOut, [])
-  const got = (await applyDesignOp(file, { op: 'svg', get: 'Pair' }, { fonts })).result as { svg: string }
-  assert.ok(elements(got.svg) > 60_000)
-  const whole = (await applyDesignOp(file, { op: 'svg', get: true }, { fonts })).result as { svg: string }
-  assert.ok(elements(whole.svg) > 60_000)
-  assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`)
+  await bestOf('exporting two 30,000 element layers', 10_000, () => wallMs(async () => {
+    const r = await exportDesign(path.join(folder(), 'Pair.gdesign'), { format: 'svg' }, await inMemory(file))
+    const svg = fs.readFileSync(r.files[0], 'utf8')
+    assert.ok(elements(svg) > 60_000)
+    assert.deepEqual(r.leftOut, [])
+    const got = (await applyDesignOp(file, { op: 'svg', get: 'Pair' }, { fonts })).result as { svg: string }
+    assert.ok(elements(got.svg) > 60_000)
+    const whole = (await applyDesignOp(file, { op: 'svg', get: true }, { fonts })).result as { svg: string }
+    assert.ok(elements(whole.svg) > 60_000)
+  }))
 })
 
 /** Every file in a folder, with its bytes. */

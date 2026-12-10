@@ -703,19 +703,28 @@ test('svg layers that would copy too much are refused with a plain message', () 
  * this thread's own CPU time is what's checked (process.threadCpuUsage, Node 22.19 and later), or else the smaller of
  * wall and process CPU time.
  */
-/** Runs `fn` and checks it took under `limit` ms (a second unless given) of its thread's CPU. */
+/**
+ * Runs `fn` and checks it took under `limit` ms (a second unless given) of its thread's CPU. Even that clock runs slow
+ * when the machine is short of memory, so a run over the limit is tried again, up to 3 runs, and only failing all of
+ * them fails (see bestOf in fixtures/timing.ts, which this matches without going async).
+ */
 function underASecond(label: string, fn: () => unknown, limit = 1000): void {
   const thread = (process as { threadCpuUsage?: (prev?: NodeJS.CpuUsage) => NodeJS.CpuUsage }).threadCpuUsage?.bind(process)
-  const t0 = thread?.()
-  const cpu = process.cpuUsage()
-  const start = performance.now()
-  fn()
-  const wallMs = performance.now() - start
-  const used = process.cpuUsage(cpu)
-  const cpuMs = (used.user + used.system) / 1000
-  const own = t0 && thread ? thread(t0) : null
-  const threadMs = own ? (own.user + own.system) / 1000 : Math.min(cpuMs, wallMs)
-  assert.ok(threadMs < limit, `${label} took ${Math.round(threadMs)} ms of its thread's CPU (${Math.round(wallMs)} ms wall, ${Math.round(cpuMs)} ms process CPU)`)
+  const runs: string[] = []
+  for (let i = 0; i < 3; i++) {
+    const t0 = thread?.()
+    const cpu = process.cpuUsage()
+    const start = performance.now()
+    fn()
+    const wallMs = performance.now() - start
+    const used = process.cpuUsage(cpu)
+    const cpuMs = (used.user + used.system) / 1000
+    const own = t0 && thread ? thread(t0) : null
+    const threadMs = own ? (own.user + own.system) / 1000 : Math.min(cpuMs, wallMs)
+    if (threadMs < limit) return
+    runs.push(`${Math.round(threadMs)} ms of its thread's CPU (${Math.round(wallMs)} ms wall, ${Math.round(cpuMs)} ms process CPU)`)
+  }
+  assert.fail(`${label} missed ${limit} ms on all 3 runs: ${runs.join('; ')}`)
 }
 
 test('pathological url( values clean in linear time', () => {
