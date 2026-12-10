@@ -74,7 +74,7 @@ export function detectAgents(opts: { checkPath?: boolean } = {}): AgentTarget[] 
 export function skillText(version: string) {
   return `---
 name: ${SKILL_NAME}
-description: Use when reading, writing or editing the person's documents, spreadsheets, presentations, designs (.gdesign), diagrams, PDFs, Markdown or text files with gauzzaDocs (the gdocs command), when they say a file is open in gauzzaDocs, ask you to work on a doc with them or mention comments in a doc. Edits land live in the open editor while they watch, and their comments and edits stream back to you.
+description: Use when reading, writing or editing the person's documents, spreadsheets, presentations, designs (.gdesign), diagrams, PDFs, Markdown or text files with gauzzaDocs (the gdocs command), when they say a file is open in gauzzaDocs, ask you to work on a doc with them, mention comments in a doc, or want a file turned into another format (html to Markdown, Markdown to Word, Excel to CSV …). Edits land live in the open editor while they watch, and their comments and edits stream back to you.
 ---
 <!-- ${MARKER} ${version}. Reinstalled by the app on update; edit a copy under a different name to customise. -->
 
@@ -119,6 +119,25 @@ PDFs: \`gdocs replace contract.pdf "old words" "new words"\` changes text that's
 words run across lines of a paragraph. The paragraph is rewrapped to its old width and spacing, in the same color on
 the same background. Do it with the app running (it opens the file if needed) so the colors match; on disk alone the
 new words come out black on white.
+
+## Converting files
+
+To turn a file into another format, make a new file with \`gdocs convert\` (never rewrite it by hand, and never
+\`gdocs write --format docx\`: \`--format\` is how content is given, not the file's format). The original is never
+changed; the new file goes beside it with a free name (\`report (2).md\` when \`report.md\` exists).
+
+\`\`\`
+gdocs convert report.html --to md        # Markdown keeps text, headings, lists, tables, links and pictures;
+                                         # colors, fonts, underline and alignment are lost
+gdocs convert notes.md --to docx         # Word keeps everything; relative pictures are embedded
+gdocs convert budget.xlsx --to csv       # only the first sheet's values: formulas, styles and other sheets are lost
+gdocs convert proposal.docx --to md --out exports/   # pictures are written to "proposal images/" beside it
+\`\`\`
+
+Documents convert between html, md and docx; spreadsheets between xlsx, csv and tsv. It prints what the new format
+could not keep: tell the person, in a line, when something was lost. \`--json\` gives { path, from, to, lost, notes, live }.
+An existing \`--out\` file is replaced only with \`--force\`. When the file is open in the app, what's on screen (unsaved
+edits included) is converted. PDFs, presentations and designs convert with File > Export in the app instead.
 
 ## Presentations (.pptx)
 

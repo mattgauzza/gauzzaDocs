@@ -1,5 +1,6 @@
 import { parentPort } from 'node:worker_threads'
 import { createFile, designThumbCache, designThumbnail, loadFile, saveFile } from '../core/files'
+import { convertContent } from '../core/convert'
 import { fontFaceBytes, listFontFaces, systemFontBytes } from '../core/systemFonts'
 import { exportLibraryBrushes, importBrushFile, installedPacks, listLibraryEntries, removeLibraryBrush, saveLibraryBrush } from '../core/design/brushLibrary'
 import { fallbackFontBytes } from '../core/design/fallbackFont'
@@ -52,6 +53,8 @@ const fns: Record<string, Fn> = {
   },
   // ctx: who made the change ({ authors, summary }), for the version this save keeps.
   saveFile: ([file, payload, ctx]) => saveFile(file, payload, ctx),
+  // File > Convert to… and `gdocs convert` on an open file: payload is what's on screen (null: the file on disk).
+  convert: ([file, payload, opts]) => convertContent(file, payload, opts),
   systemFont: ([name]) => systemFontBytes(name),
   // Designs in the window: installed font faces by family, weight and style (the first call scans every font file, so
   // only ever here), the fallback font, and diagram layout (ELK runs generated code the window's policy refuses).

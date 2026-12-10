@@ -54,3 +54,16 @@ test('agent skill: describes along paint, bristle-curve, loaded brushes and live
   // the live-painting pacing guidance is unchanged
   assert.match(skill, /Keep sending a few strokes at a time and pause briefly so the person can watch it/)
 })
+
+test('agent skill: says how to convert a file to another format and what each direction loses', async () => {
+  const { skillText } = await import('../src/core/agentSkills')
+  const skill = skillText('0.5.0')
+  assert.match(skill, /^description: .*another format/m)
+  assert.match(skill, /## Converting files/)
+  assert.match(skill, /gdocs convert report\.html --to md/)
+  assert.match(skill, /gdocs convert notes\.md --to docx/)
+  assert.match(skill, /gdocs convert budget\.xlsx --to csv\s+# only the first sheet's values/)
+  assert.match(skill, /colors, fonts, underline and alignment are lost/)
+  const section = skill.slice(skill.indexOf('## Converting files'), skill.indexOf('## Presentations'))
+  assert.ok(section.includes('`gdocs convert`') && !section.includes('\\`'), 'template escapes leaked into the section')
+})

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { Command } from 'commander'
-import { DEFAULT_DESIGN_PRESET, createFile, loadFile } from '../core/files'
+import { DEFAULT_DESIGN_PRESET, createFile } from '../core/files'
 import { PRESETS, newDesign } from '../shared/design/model'
 import { HOME, freeName, getRecent, getSettings, readServer } from '../core/paths'
 import { DOC_ID, docId } from '../shared/docId'
@@ -14,6 +14,7 @@ import pkg from '../../package.json'
 import * as plugins from '../core/plugins'
 import { checkPlugin, scaffold } from '../../scripts/plugin-check.mjs'
 import { type Kind, kindOf, languageOf } from '../shared/kinds'
+import { convertTargets, kindFormatsText, normalizeFormat } from '../shared/convertFormats'
 import { lookContinuation } from '../shared/look'
 import type { AgentOp } from '../shared/types'
 import { type Ctx, RENDER_NEEDS_APP, call, callLong, ensureApp, liveOptions, lostConnection, readStdin, runOp } from './common'
@@ -38,6 +39,7 @@ program
       '(undoable, saved by the app). Otherwise the file on disk is edited directly. --live opens the file first.\n' +
       'Before editing, run `gdocs instructions <file>`: it prints standing instructions (global and per file).\n' +
       'Two-way: `gdocs listen <file> --once` waits for the person\'s next comment or edit; answer with `gdocs reply`.\n' +
+      'Change a file\'s format with `gdocs convert <file> --to md|html|docx|xlsx|csv|tsv`: a new file, the original is kept.\n' +
       'Every command takes --json. Content arguments accept "-" for standard input and "@path" for a file\n' +
       '(put -- before content that starts with a dash: gdocs append notes.md -- "- item").'
   )
@@ -201,6 +203,25 @@ program
   })
 
 // ---------- generic editing (every kind) ----------
+/**
+ * `--format` says how content is printed or given (Markdown, HTML, CSV …), never the file's format. Someone asking for
+ * a file format (gdocs write notes.md --format docx) is pointed at gdocs convert instead of getting a vague failure.
+ */
+const CONTENT_FORMATS: Record<'read' | 'write', Partial<Record<Kind, string[]>>> = {
+  read: { doc: ['md', 'html', 'text'], sheet: ['csv', 'json', 'formulas'] },
+  write: { doc: ['md', 'html', 'text'], sheet: ['csv', 'json'] }
+}
+const FILE_FORMATS = ['docx', 'xlsx', 'csv', 'tsv', 'html', 'htm', 'md', 'markdown', 'pdf', 'pptx', 'txt', 'gdesign', 'png', 'jpg']
+function checkFormat(file: string, format: string | undefined, use: 'read' | 'write') {
+  const allowed = CONTENT_FORMATS[use][kindOf(file)]
+  if (!format || !allowed || allowed.includes(format) || !FILE_FORMATS.includes(format.toLowerCase())) return
+  const to = normalizeFormat(format)
+  const hint = convertTargets(file).includes(to)
+    ? `To make a .${to} copy of the file, use: gdocs convert "${file}" --to ${to}`
+    : `--format is how the content is ${use === 'read' ? 'printed' : 'given'}, not the file's format; ${kindFormatsText(file)} with gdocs convert`
+  throw new Error(`--format ${format} doesn't work with gdocs ${use} on ${path.basename(file)} (use ${allowed.join(' | ')}). ${hint}`)
+}
+
 liveOptions(
   program
     .command('read <file>')
@@ -212,6 +233,7 @@ liveOptions(
     .option('--pages <pages>', 'pdf: which pages, e.g. 1-3')
 )
   .action(async (file: string, o) => {
+    checkFormat(file, o.format, 'read')
     const kind = kindOf(file)
     const op: AgentOp = { op: 'read' }
     if (o.format) op.format = o.format
@@ -235,6 +257,7 @@ liveOptions(
     .option('--format <format>', 'md | html | text (docs); csv | json (sheets)')
 )
   .action(async (file: string, content: string | undefined, o) => {
+    checkFormat(file, o.format, 'write')
     const op: AgentOp = { op: 'write', content: input(content) }
     if (o.format) op.format = o.format
     out(await ctx.run(file, op, o), () => 'written')
@@ -248,6 +271,7 @@ for (const which of ['append', 'prepend'] as const) {
       .option('--format <format>', 'md | html | text (docs)')
   )
     .action(async (file: string, content: string | undefined, o) => {
+      checkFormat(file, o.format, 'write')
       const op: AgentOp = { op: which, content: input(content) }
       if (o.format) op.format = o.format
       out(await ctx.run(file, op, o), () => 'done')
@@ -347,14 +371,38 @@ program
   })
 
 program
-  .command('convert <from> <to>')
-  .description('convert between formats by extension: md/html/docx, xlsx/csv/tsv (works without the app)')
-  .action(async (from: string, to: string) => {
-    const f = await loadFile(from)
-    if (kindOf(to) !== f.kind) throw new Error(`Cannot convert a ${f.kind} to ${path.extname(to)}`)
-    const { saveFile } = await import('../core/files')
-    await saveFile(to, f.payload, asAgent())
-    out({ path: path.resolve(to) }, () => path.resolve(to))
+  .command('convert <file> [out]')
+  .description('write a document or spreadsheet as another format of its kind, as a new file: html/md/docx, xlsx/csv/tsv. Never changes the original')
+  .option('--to <format>', 'html | md | docx (documents); xlsx | csv | tsv (spreadsheets)')
+  .option('--out <path>', 'where to write it: a file, or a folder (made if missing). Default: next to the original, with a free name')
+  .option('--force', 'replace the --out file when it exists (a version of it is kept). Never the original')
+  .addHelpText('after', `
+Examples:
+  gdocs convert report.html --to md       report.md beside it (report (2).md if that exists)
+  gdocs convert notes.md --to docx --out exports/
+  gdocs convert budget.xlsx --to csv      only the first sheet's values: formulas, styles and other sheets are left out
+
+It prints what the new format could not keep (--json: { path, from, to, lost, notes, live }). When the file is open in
+gauzzaDocs, what is on screen is converted, unsaved edits included. Errors exit 1; with --json, stderr has
+{ "error", "code" } (not_found, unreadable, empty, wrong_kind, same_format, same_file, exists, too_large, write_failed, usage).
+PDFs, presentations and designs convert with File > Export in the app.`)
+  .action(async (file: string, outArg: string | undefined, o: { to?: string; out?: string; force?: boolean }) => {
+    const { ConvertError, convertFile } = await import('../core/convert')
+    const opts = { to: o.to, out: o.out ?? outArg, force: !!o.force }
+    // Open in the app: convert what's on screen there (unsaved edits too). Otherwise the file on disk, here.
+    const open = (await call('isOpen', { path: path.resolve(file) }).catch(() => null)) as { open?: boolean } | null
+    let r
+    if (open?.open) {
+      const live = (await call('convert', { path: path.resolve(file), ...opts, out: opts.out && path.resolve(opts.out) + (/[\\/]$/.test(opts.out) ? path.sep : ''), agent: { name: agentName() } })) as
+        { error?: string; code?: string } & Awaited<ReturnType<typeof convertFile>>
+      if (live.error) throw new ConvertError(live.code as never, live.error)
+      r = live
+    } else r = await convertFile(file, { ...opts, ctx: asAgent() })
+    out(r, () => [
+      `Converted ${path.basename(file)} → ${r.path}${r.live ? ' (what is open in gauzzaDocs, unsaved edits included)' : ''}`,
+      ...(r.lost.length ? [`Not kept in .${r.to}: ${r.lost.join('; ')}`] : []),
+      ...r.notes
+    ].join('\n'))
   })
 
 // ---------- formatting with plugins ----------
@@ -525,7 +573,8 @@ resolveDocIds(process.argv)
   .catch(async e => {
   await flushHistory().catch(() => {})
   const msg = (e as Error).message || String(e)
-  if (json()) console.error(JSON.stringify({ error: msg }))
+  const code = (e as Error)?.name === 'ConvertError' ? (e as { code?: string }).code : undefined
+  if (json()) console.error(JSON.stringify(code ? { error: msg, code } : { error: msg }))
   else console.error(`error: ${msg}`)
   process.exit(1)
 })

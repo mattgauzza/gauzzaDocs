@@ -3,6 +3,10 @@
 Every op is `{ "op": name, ...params }`. They run live in the open editor when the file is open in the app,
 or on the file on disk when it is not (same results either way). All kinds support `read`, `write`, `info`.
 
+Changing a file's format is not an op: `gdocs convert <file> --to <format>` writes a new file (html, md, docx for
+documents; xlsx, csv, tsv for spreadsheets) and leaves the original alone. `format` in `read`/`write` is how content
+is given, never the file's format. See `gdocs convert --help`.
+
 ## text (code and plain text)
 See src/shared/ops/text.ts.
 

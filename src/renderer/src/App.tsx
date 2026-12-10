@@ -1,5 +1,6 @@
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Kind, baseName, extOf, kindOf, lossy, stem } from '../../shared/kinds'
+import { FORMAT_LABEL, convertTargets, lossHint } from '../../shared/convertFormats'
 import type { AgentInfo, AgentOp, Author, CommentAnchor, FilePayload, HistoryVersion, Settings } from '../../shared/types'
 import type { EditorHandle, EditorProps, MenuItem, MenuName } from './editor'
 import type { DesignChange } from './design/change'
@@ -778,6 +779,12 @@ export default function App() {
       return { ok: await close(t.id) }
     })
     // own: the app reading a design for itself (Insert > Design), which no agent does, so no one shows as reading
+    // `gdocs convert` on an open file: its unsaved edits, or null when the file on disk already holds what's on screen
+    const offPayload = window.gd.serve('payload', async (req: { path: string }) => {
+      const t = tabFor(req.path)
+      const h = t && handles.current.get(t.id)
+      return t?.dirty && h ? fullPayload(h) : null
+    })
     const offAgent = window.gd.serve('agent', async (req: { path: string; op: AgentOp; agent: AgentInfo; own?: boolean; requireSaved?: boolean }) => {
       const t = tabFor(req.path)
       if (!t) throw new Error('That file is no longer open')
@@ -858,7 +865,7 @@ export default function App() {
       await readyOrFail(t.id)
       return printRef.current(t)
     })
-    return () => (offOpen(), offClose(), offAgent(), offSnapshot(), offRestore(), offPrint())
+    return () => (offOpen(), offClose(), offAgent(), offPayload(), offSnapshot(), offRestore(), offPrint())
   }, [])
 
   // ---------- Ctrl+scroll zooms the document in focus (trackpad pinch arrives as Ctrl+wheel too) ----------
@@ -997,6 +1004,23 @@ export default function App() {
       if (out) say(`Saved ${baseName(out)}`, { tone: 'good', title: 'Exported' })
     })
 
+  /** File > Convert to…: a new file of another format next to this one (what's on screen, unsaved edits too), opened. */
+  const convertTo = (t: Tab, format: string) =>
+    afterFinish(handles.current.get(t.id), async () => {
+      const h = handles.current.get(t.id)
+      try {
+        const r = await api.convertFile(t.path, t.dirty && h ? await fullPayload(h) : null, format)
+        if ('error' in r) return warn(r.error, "Couldn't convert")
+        void api.logActivity('exported', t.path, `as ${baseName(r.path)}`).catch(() => {})
+        open(r.path)
+        const lost = r.lost.length ? ` Not kept in .${r.to}: ${r.lost.join('; ')}.` : ''
+        say(`Saved ${baseName(r.path)} and opened it. ${baseName(t.path)} is unchanged.${lost}${r.notes.length ? ` ${r.notes.join(' ')}` : ''}`,
+          { tone: r.lost.length ? 'problem' : 'good', title: 'Converted' })
+      } catch (e) {
+        warn(`${baseName(t.path)}: ${errorText(e)}`, "Couldn't convert")
+      }
+    })
+
   /** Save a design and report any export notes or layers left out. */
   const downloadDesign = async (t: Tab, format: Parameters<typeof api.designDownload>[1]) => {
     try {
@@ -1118,6 +1142,9 @@ export default function App() {
       { label: 'Save as…', shortcut: 'Ctrl+Shift+S', run: () => saveAs(cur) },
       { label: 'Rename', run: () => (document.querySelector('.title-input') as HTMLInputElement)?.select() },
       ...(exportsFor[cur.kind].length ? [{ label: 'Export', submenu: downloads }] : []),
+      // a new file of another format of the same kind, opened; the hint says what it keeps (core/convert.ts says what it lost)
+      ...(convertTargets(cur.path).length ? [{ label: 'Convert to', title: 'A new file next to this one, opened; this file is unchanged', submenu: convertTargets(cur.path).map(f => (
+        { label: FORMAT_LABEL[f], title: lossHint(extOf(cur.path), f), run: () => void convertTo(cur, f) })) }] : []),
       ...ed('File'),
       { label: 'Show in folder', run: () => api.reveal(cur.path) },
       { label: 'Reload from disk', run: () => reloadFromDisk(cur.id) },

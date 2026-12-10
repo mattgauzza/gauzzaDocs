@@ -19,11 +19,13 @@ export const CHARTS_SHEET = '_gdocs_charts'
  */
 export async function loadSheet(file: string): Promise<{ kind: 'sheet'; workbook: Workbook }> {
   const ext = extOf(file)
-  if (ext === 'csv' || ext === 'tsv') {
-    const text = fs.readFileSync(file, 'utf8')
-    return { kind: 'sheet', workbook: { sheets: [{ name: 'Sheet1', cells: csvToCells(text, ext === 'tsv' ? '\t' : undefined) }] } }
-  }
+  if (ext === 'csv' || ext === 'tsv') return sheetFromText(file, fs.readFileSync(file, 'utf8'))
   return { kind: 'sheet', workbook: await readXlsx(file) }
+}
+
+/** A CSV or TSV sheet from its text (already decoded): what loadSheet reads, for text that came another way. */
+export function sheetFromText(file: string, text: string): { kind: 'sheet'; workbook: Workbook } {
+  return { kind: 'sheet', workbook: { sheets: [{ name: 'Sheet1', cells: csvToCells(text, extOf(file) === 'tsv' ? '\t' : undefined) }] } }
 }
 
 /** The bytes of a spreadsheet file: CSV/TSV text, or an xlsx workbook built in memory. Never touches the disk. */
