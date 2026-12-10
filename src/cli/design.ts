@@ -14,7 +14,8 @@ import { readImageBytes } from '../core/design/imageFile'
 import { TRACK_PROPS } from '../shared/ops/designAnimate'
 import { DEFAULT_FONT, list, number, oneOf, upTo } from '../shared/ops/designLayers'
 import type { AgentOp } from '../shared/types'
-import { type Ctx, RENDER_NEEDS_APP, callVideoExport, call, liveOptions, refuseOpenDesign } from './common'
+import { type Ctx, RENDER_NEEDS_APP, callLong, callVideoExport, call, liveOptions, refuseOpenDesign } from './common'
+import { type CompactReport, compactLine } from '../shared/design/compact'
 
 // gdocs design ...: commands for designs (.gdesign). Each runs one design op (src/shared/ops/design.ts) through
 // ctx.run, so it lands in the open editor as one undo step when the app has the design open, and on disk otherwise.
@@ -149,7 +150,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     .command('design')
     .description(
       'design commands (.gdesign): read, add, set, delete, move, group, ungroup, boolean, to-path, mask, unmask, align, distribute, flip, text-path, copy-style, duplicate, guide, grid, reference, ' +
-        'animate, timeline, artboard, style, kit, component, apply, stream, sample, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
+        'animate, timeline, artboard, style, kit, component, apply, stream, sample, compact, svg, diagram, icons, export. Name layers with --layer <id|name|Group/Child path>'
     )
 
   registerDesignStream(d, ctx)
@@ -838,6 +839,22 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       }) as { hex?: string; data?: string } | null
       if (!r) throw new Error(RENDER_NEEDS_APP)
       ctx.out(r, () => r.hex ?? r.data!)
+    })
+
+  // Compact: the app's hidden window finds the layers nothing shows of and checks the drawing stays identical, then they
+  // go as one undo step (in the open editor, else on disk). It can take minutes on a large painting, past fetch's wait.
+  onArtboard(d.command('compact <file>')
+    .description('delete layers nothing shows of, as one undo step, after checking the drawing stays identical; needs the running app')
+    .option('--layer <group>', 'only layers inside this group (its id, name or Group/Child path); layers above it still count as cover')
+    .option('--dry-run', 'report what it would remove and save, changing nothing'))
+    .action(async (file: string, o) => {
+      const p = path.resolve(design(file))
+      if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
+      const r = await callLong('designCompact', {
+        path: p, artboard: o.artboard, layer: o.layer, dryRun: !!o.dryRun, agent: { name: ctx.agent() }
+      }) as CompactReport | null
+      if (!r) throw new Error(RENDER_NEEDS_APP)
+      ctx.out(r, () => compactLine(r))
     })
 
   // ---------- export ----------

@@ -13,6 +13,7 @@ import type { AgentOp, FilePayload } from '../shared/types'
 import { findInFile, forgetIndex, indexFile, readLines } from '../core/large'
 import { pictureDrawing, runOffline } from '../core/ops'
 import { referenceFileOp } from '../core/design/imageFile'
+import { compactFileBytes } from '../core/design/compact'
 import * as plugins from '../core/plugins'
 import * as brushPacks from '../core/brushPacks'
 import * as projects from '../core/projects'
@@ -79,6 +80,8 @@ const fns: Record<string, Fn> = {
   referenceFileOp: ([op]) => referenceFileOp(op),
   runOffline: ([file, op, ctx]) => runOffline(file, op, ctx),
   pictureDrawing: ([file, opaque]) => pictureDrawing(file, opaque),
+  // Compact's report: the design's bytes as saved, before and after its op
+  compactFileBytes: ([file, design, op]) => compactFileBytes(file, design, op),
   largeIndex: async ([file], progress) => {
     const i = await indexFile(file, f => progress(f))
     return { lines: i.lines, size: i.size, crlf: i.crlf }

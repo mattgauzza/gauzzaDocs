@@ -184,7 +184,7 @@ export function groupTargets(board: Artboard, ids: string[]): string[] {
 }
 
 type LayerAction = 'rename' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'visible' | 'locked'
-  | 'forward' | 'backward' | 'component' | 'mask' | 'unmask'
+  | 'forward' | 'backward' | 'component' | 'mask' | 'unmask' | 'compact'
 
 export function layerMenu(sel: Layer[], siblings: boolean): { label: string; id: LayerAction | '-'; enabled: boolean }[] {
   const any = sel.length > 0
@@ -210,7 +210,10 @@ export function layerMenu(sel: Layer[], siblings: boolean): { label: string; id:
     sep,
     { id: 'component', label: 'Create component', enabled: one || canGroup },
     { id: 'mask', label: 'Use as mask', enabled: canGroup },
-    { id: 'unmask', label: 'Release mask', enabled: sel.some(layer => layer.type === 'group' && !!layer.clip) }
+    { id: 'unmask', label: 'Release mask', enabled: sel.some(layer => layer.type === 'group' && !!layer.clip) },
+    sep,
+    // the layers in the group nothing shows of, removed once the drawing checks identical (Object > Compact)
+    { id: 'compact', label: 'Compact', enabled: one && sel[0].type === 'group' }
   ]
 }
 

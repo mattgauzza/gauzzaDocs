@@ -1,7 +1,8 @@
 import type { BrushImportOptions } from '../../shared/design/brushes'
 import type { PageRange, PrinterInfo } from '../../shared/printing'
 import type { Activity } from '../../shared/activity'
-import type { Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
+import type { AgentOp, Author, CommentAnchor, HistoryVersion, InstalledPlugin, OpenFile, RecentFile, Settings, FilePayload } from '../../shared/types'
+import type { CompactReport } from '../../shared/design/compact'
 import type { Kind } from '../../shared/kinds'
 import type { CommentImage, CommentImageInput } from '../../shared/commentImages'
 import type { Hunk } from '../../shared/diff'
@@ -173,6 +174,12 @@ export const api = {
   designFontBytes: (ref: FontRef) => window.gd.call<Uint8Array | null>('designFontBytes', ref),
   /** The fallback font's bytes (Liberation Sans Regular), built into the window: no worker round trip. */
   designFallbackFont: () => bundledFallbackFont(),
+  /**
+   * Object > Compact: finds the layers nothing shows of in the open design (a group or layers by id, else the artboard),
+   * checked in the hidden window to leave the drawing identical, with what removing them saves and the op that does it.
+   */
+  designCompact: (path: string, req: { artboard?: string; layer?: string; ids?: string[] }) =>
+    window.gd.call<CompactReport & { op?: AgentOp }>('designCompact', path, req),
   /** A diagram's graph laid out by ELK, for the design ops' `services.layout`. */
   designLayout: (graph: ElkGraph) => window.gd.call<ElkGraph>('designLayout', graph),
   designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),

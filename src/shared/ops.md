@@ -149,6 +149,11 @@ edit, or a whole `apply` batch, is one undo step.
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
   Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.
+- `compact { artboard?, ids, fingerprint }` -> `{ removed, groups, skipped }` removes layers nothing shows of, and the
+  plain groups that leaves empty, as one undo step. `fingerprint` is the artboard's hash as the scan saw it: a
+  different one is refused with nothing changed. An id that's gone, or no longer plain and visible, is skipped and kept.
+  Don't build this op by hand: run `gdocs design compact <file> [--layer <group>] [--dry-run]`, which finds the hidden
+  layers, checks the drawing stays pixel-identical and reports what it saved. It needs the app running.
 - `align { layers, edge: "left" | "center" | "right" | "top" | "middle" | "bottom", to?: "selection" | "artboard", together?: boolean }` -> `{ ids }`
   (with `to: "artboard"` and `together`, the layers move as one block, centered or edged by their combined box;
   otherwise `together` is ignored)

@@ -306,6 +306,7 @@ A stroke's color can change along the path (`--stroke '{"type":"along","stops":[
 Use the Bristle brush for broken paint edges or Soft Edge for feathered strokes. In the Layers panel you can pin a
 reference image beside or beneath the artboard. The reference stays out of exported artwork. To read the composited
 color at an artboard coordinate, run `gdocs design sample study.gdesign --x 24 --y 32 --json`.
+When a painting is finished, `gdocs design compact study.gdesign` (or Object > Compact in the editor) deletes the strokes later strokes cover completely, as one undo step, after checking the drawing stays pixel-identical, and reports the layers, file size and memory it saved. Add `--dry-run` to see that first.
 To measure live painting on your machine, run `npm run build` and then `node scripts/bench-design-paint.mjs 5000 20`.
 The benchmark opens a temporary editor profile and measures drawing, editing, saving and reopening 5,000 paths.
 Pass `bristle` or `soft-edge` as a third argument to measure textured paths.

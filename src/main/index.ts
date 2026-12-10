@@ -8,7 +8,7 @@ import type { HistoryEventType, WriteContext } from '../core/history'
 import {
   HOME, PLUGINS_DIR, addRecent, freeName, getRecent, getSettings, removeRecent, renameRecent, samePath, setSettings
 } from '../core/paths'
-import type { BrushDef } from '../shared/design/types'
+import type { BrushDef, DesignFile } from '../shared/design/types'
 import { withPrintPolicy, wrapHtml } from '../shared/convert'
 import { describeOps, historyOp } from '../shared/history/describe'
 import { type Kind, OPEN_FILTERS, extOf, isPicture, kindOf, stem } from '../shared/kinds'
@@ -24,7 +24,7 @@ import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } f
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { listPrinters, printerProblem } from './printers'
 import { type ActivityKind, addActivity, clearActivity, listActivity, markActivityRead, markThreadRead } from '../core/activity'
-import { LOOK_MAX, closeLookWindows, look, paintBoard, rasterize, withVideo } from './look'
+import { LOOK_MAX, closeLookWindows, compactInLook, look, paintBoard, rasterize, withVideo } from './look'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions, type VideoSnapshot } from '../core/design/export'
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { setProjectKit } from '../core/design/kitStore'
@@ -34,6 +34,7 @@ import { mentionsName } from '../shared/mentions'
 import { sampleRegion } from '../shared/design/sample'
 import { isReadOp } from '../shared/ops/readOps'
 import { applyDesignOp } from '../shared/ops/design'
+import type { CompactReport } from '../shared/design/compact'
 import { VIDEO_EXPORT_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
 
 app.setAppUserModelId('app.gauzzadocs.desktop')
@@ -185,6 +186,35 @@ async function videoSnapshot(file: string, agent?: AgentInfo, opened = false): P
   const { payload } = snapshot ?? await work<OpenFile>('loadFile', [file, true])
   if (payload.kind !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
   return { ...payload.file, notes: payload.notes }
+}
+
+/**
+ * Compact (`gdocs design compact`, Object > Compact): finds the layers nothing shows of in the design as it is now (the
+ * open tab's, unsaved changes and all, else the file), checked in the hidden window to leave the drawing identical,
+ * and measures what removing them saves. An agent's request removes them as its one op (in the open editor, else on
+ * disk) unless it's a dry run. The editor's (`forEditor`) gets the op back to apply as the person's own undo step.
+ */
+async function designCompact(
+  file: string, req: { artboard?: string; layer?: string; ids?: string[]; dryRun?: boolean }, agent: AgentInfo | undefined, forEditor = false
+): Promise<CompactReport & { op?: AgentOp }> {
+  if (!fs.existsSync(file)) throw new Error(`No such file: ${file}`)
+  if (kindOf(file) !== 'design' || isPicture(file)) throw new Error(`${path.basename(file)} isn't a design.`)
+  const snap = await videoSnapshot(file, agent)
+  const design: DesignFile = { design: snap.design, assets: snap.assets }
+  const found = await compactInLook<{
+    artboard: string; ids: string[]; kept: number; fingerprint: string
+    memory: CompactReport['memoryBytes']; layers: CompactReport['layers']; timing: CompactReport['timing']
+  }>({ file: design, artboard: req.artboard, layer: req.layer, ids: req.ids }, askWeb, lookPreload, loadLook)
+  const op: AgentOp | null = found.ids.length ? { op: 'compact', artboard: found.artboard, ids: found.ids, fingerprint: found.fingerprint } : null
+  const fileBytes = await work<CompactReport['fileBytes']>('compactFileBytes', [file, design, op])
+  const report: CompactReport = {
+    removed: found.ids.length, kept: found.kept, layers: found.layers, fileBytes, memoryBytes: found.memory, identical: true, dryRun: !!req.dryRun,
+    timing: found.timing
+  }
+  if (!op || req.dryRun) return report
+  if (forEditor) return { ...report, op }
+  await rpc('op', { path: file, op, agent })
+  return report
 }
 
 async function renderVideoExport(file: string, options: ExportOptions, snapshot: (signal: AbortSignal) => Promise<VideoSnapshot>, request?: AbortSignal) {
@@ -380,6 +410,13 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         return { ...region, rgba: Array.from(bytes), hex: '#' + Buffer.from(bytes).toString('hex') }
       }
       return { ...region, format: 'rgba8', encoding: 'base64', data: Buffer.from(bytes).toString('base64') }
+    }
+    // `gdocs design compact`: the layers nothing shows of, removed as one step once the drawing checks identical
+    case 'designCompact': {
+      const ids = Array.isArray(params.ids) ? params.ids.map(String) : undefined
+      return designCompact(file, {
+        artboard: params.artboard as string | undefined, layer: params.layer as string | undefined, ids, dryRun: !!params.dryRun
+      }, agent)
     }
     case 'designKit': {
       if (kindOf(file) !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
@@ -808,6 +845,9 @@ const api: Record<string, (...a: any[]) => unknown> = {
   designFontBytes: (ref: unknown) => work('designFontBytes', [ref]),
   /** Liberation Sans Regular, what a design's text falls back to. */
   designFallbackFont: () => work('designFallbackFont'),
+  /** Object > Compact: what removing the layers nothing shows of saves, and the op that removes them (the editor applies it). */
+  designCompact: (file: string, req: { artboard?: string; layer?: string; ids?: string[] }) =>
+    designCompact(path.resolve(file), { ...req, dryRun: false }, undefined, true),
   /** A diagram's graph laid out by ELK. */
   designLayout: (graph: unknown) => work('designLayout', [graph]),
   designKit: (file: string) => work('designKit', [file]),
