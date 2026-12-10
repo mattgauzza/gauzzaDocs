@@ -29,6 +29,7 @@ import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDet
 import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { setProjectKit } from '../core/design/kitStore'
 import { personName } from '../core/person'
+import { BlankNewFiles } from '../core/blankNew'
 import { mentionsName } from '../shared/mentions'
 import { sampleRegion } from '../shared/design/sample'
 import { isReadOp } from '../shared/ops/readOps'
@@ -127,6 +128,9 @@ async function openInWindow(file: string, opts: { focus?: boolean } = {}) {
   await askWindow('open', { path: p }, 30_000)
   return p
 }
+
+/** New files the person made this run, so closing one untouched can put it in the trash (see dropIfBlank). */
+const blankNew = new BlankNewFiles()
 
 /** `ctx` says who created it: its first version is theirs. `preset` is a new design's size (a PRESETS name or <w>x<h>). */
 async function newFilePath(kind: Kind, ext: string | undefined, name: string | undefined, dir: string | undefined, ctx: WriteContext, preset?: string) {
@@ -871,7 +875,20 @@ const api: Record<string, (...a: any[]) => unknown> = {
   /** ctx: who changed it since the last save ({ authors, summary }); the person when the window does not say. */
   save: async (file: string, payload: FilePayload, ctx?: WriteContext) => work<number>('saveFile', [file, await withPicture(file, payload), ctx ?? person()]),
   /** preset: a new design's size (a PRESETS name or <w>x<h>). */
-  newFile: (kind: Kind, ext?: string, dir?: string, preset?: string) => newFilePath(kind, ext, undefined, dir, person(), preset),
+  newFile: async (kind: Kind, ext?: string, dir?: string, preset?: string) => {
+    const file = await newFilePath(kind, ext, undefined, dir, person(), preset)
+    blankNew.remember(file)
+    return file
+  },
+  /** A tab closed: a file made with New this run that still holds only what it was made with goes to the trash. */
+  dropIfBlank: async (file: string) => {
+    if (!blankNew.takeUntouched(file)) return false
+    // comments and instructions live beside the file, not in it: someone who left either meant to keep it
+    if (comments.list(file, { all: true }).length || instructionsFor(file).file) return false
+    await shell.trashItem(file)
+    removeRecent(file)
+    return true
+  },
   /** The person's name: comments and versions credit it, and agents @mention it to ask them something. */
   userName: () => userName(),
   // ---------- version history (worker jobs; see historyJobs.ts) ----------
