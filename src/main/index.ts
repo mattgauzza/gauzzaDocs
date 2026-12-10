@@ -430,6 +430,14 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       await openInWindow(file, { focus: true })
       return askWindow('print', { path: file }, 15 * 60_000)
     }
+    // `gdocs convert` on a file open here: what's on screen, unsaved edits included, goes into the new file.
+    case 'convert': {
+      const opts = { to: params.to as string | undefined, out: params.out as string | undefined, force: !!params.force, ctx: asAgent(agent) }
+      const payload = isOpen(file) ? await askWindow('payload', { path: file }) : null
+      const r = (await work('convert', [file, payload, opts])) as { path?: string; error?: string }
+      if (r.path) logHistory(file, 'agent-op', agent.name, `converted to ${path.basename(r.path)}`)
+      return r
+    }
     case 'close':
       if (!isOpen(file)) return { ok: true, wasOpen: false }
       return askWindow('close', { path: file, force: !!params.force })
@@ -974,6 +982,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
     })
     return r.canceled ? null : r.filePath
   },
+  /** File > Convert to…: what's on screen, written next to the file as another format of its kind (core/convert.ts). */
+  convertFile: (file: string, payload: FilePayload | null, to: string) => work('convert', [file, payload, { to, ctx: person() }]),
   /** Export to another format without changing which file is open. */
   exportFile: async (file: string, payload: FilePayload, format: string, html?: string) => {
     const r = await dialog.showSaveDialog(win!, {

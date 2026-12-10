@@ -103,6 +103,9 @@ export const api = {
   openDialog: () => window.gd.call<string[]>('openDialog'),
   saveAsDialog: (path: string) => window.gd.call<string | null>('saveAsDialog', path),
   exportFile: (path: string, payload: FilePayload, format: string, html?: string) => window.gd.call<string | null>('exportFile', path, payload, format, html),
+  /** null payload: the file on disk (nothing unsaved). Errors come back as { error, code } (core/convert.ts). */
+  convertFile: (path: string, payload: FilePayload | null, to: string) =>
+    window.gd.call<{ path: string; from: string; to: string; lost: string[]; notes: string[]; live: boolean } | { error: string; code: string }>('convertFile', path, payload, to),
   exportImages: (path: string, images: Uint8Array[]) => window.gd.call<string | null>('exportImages', path, images),
   print: (html: string, title: string) => window.gd.call<{ printed: boolean }>('print', html, title),
   printPreview: (html: string, title: string, scale = 100, landscape?: boolean) => window.gd.call<Uint8Array>('printPreview', html, title, scale, landscape),

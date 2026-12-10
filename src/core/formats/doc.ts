@@ -10,7 +10,13 @@ type DocPayload = { kind: 'doc'; html: string; lossy?: boolean; lossyReasons?: s
 export async function loadDoc(file: string): Promise<DocPayload> {
   const ext = extOf(file)
   if (ext === 'docx') return loadDocx(file)
-  const text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '')
+  return docFromText(file, fs.readFileSync(file, 'utf8'))
+}
+
+/** A Markdown or HTML document from its text (already decoded): what loadDoc reads, for text that came another way. */
+export function docFromText(file: string, text: string): DocPayload {
+  text = text.replace(/^﻿/, '')
+  const ext = extOf(file)
   // Agent instructions ride along in the file (see core/instructions.ts) but are not part of the editable text.
   if (ext === 'md' || ext === 'markdown') return { kind: 'doc', html: markdownToHtml(mdParts(file, text).markdown) || '<p></p>' }
   return { kind: 'doc', html: bodyOf(text) || '<p></p>' }
@@ -306,6 +312,15 @@ export async function docBytes(file: string, html: string): Promise<Buffer> {
 
 /** Where the untouched original of a Word file is kept before the first save that could lose something. */
 export const backupPath = (file: string) => path.join(path.dirname(file), `${stem(file)}.original.docx`)
+
+/** What the Word file on disk holds that this editor drops (docxLoss); none when it can't be read as a Word file. */
+export async function docxFileLoss(file: string): Promise<string[]> {
+  try {
+    return await docxLoss(await loadZip(fs.readFileSync(file)))
+  } catch {
+    return []
+  }
+}
 
 /** Keeps the untouched Word file beside it, once, when it holds things this editor would drop. Runs before the first save. */
 export async function backupDocOriginal(file: string) {
