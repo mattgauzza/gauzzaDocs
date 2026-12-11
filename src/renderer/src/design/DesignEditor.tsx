@@ -795,7 +795,7 @@ export default function DesignEditor(props: EditorProps) {
   }
   /**
    * Object > Compact: removes the layers nothing shows of, as one undo step, once the hidden window has checked the
-   * drawing stays identical. One selected group is the group, other selected layers are themselves, and nothing selected
+   * drawing looks the same. One selected group is the group, other selected layers are themselves, and nothing selected
    * is the artboard. The scan runs outside the edit queue (it can take minutes on a large painting); its op then goes
    * in turn like any other of the person's edits, and refuses if the artboard changed meanwhile.
    */

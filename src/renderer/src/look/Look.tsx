@@ -197,7 +197,7 @@ export default function Look() {
     const offRaster = window.gd.serve('design-raster', (req: {
       svg: string; width: number; height: number; region?: import('../../../shared/design/sample').SampleRegion; software?: boolean
     }) => rasterize(req.svg, req.width, req.height, req.region, req.software === true))
-    // Compact: the layers nothing shows of, checked to leave the drawing identical (compactRun.ts); main removes them
+    // Compact: the layers nothing shows of, checked to change nothing anyone can see (compactRun.ts); main removes them
     const offCompact = window.gd.serve('design-compact', async (req: { file: DesignFile } & CompactRequest) => {
       const { videoFonts } = await import('../design/video')
       const { runCompact } = await import('./compactRun')

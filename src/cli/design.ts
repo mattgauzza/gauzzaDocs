@@ -841,10 +841,10 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
       ctx.out(r, () => r.hex ?? r.data!)
     })
 
-  // Compact: the app's hidden window finds the layers nothing shows of and checks the drawing stays identical, then they
+  // Compact: the app's hidden window finds the layers nothing shows of and checks nothing visible changes, then they
   // go as one undo step (in the open editor, else on disk). It can take minutes on a large painting, past fetch's wait.
   onArtboard(d.command('compact <file>')
-    .description('delete layers nothing shows of, as one undo step, after checking the drawing stays identical; needs the running app')
+    .description('delete layers nobody can see, still or at any moment of an animation, as one undo step, after checking no pixel changes by more than 2 of 255 levels; needs the running app')
     .option('--layer <group>', 'only layers inside this group (its id, name or Group/Child path); layers above it still count as cover')
     .option('--dry-run', 'report what it would remove and save, changing nothing'))
     .action(async (file: string, o) => {
