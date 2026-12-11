@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import type { InstalledPlugin } from '../../../shared/types'
+import { extOf, languageOf } from '../../../shared/kinds'
 import { AGENT_COLORS } from '../../../shared/agentColors'
 import { type AgentStatus, type Listener, api } from '../lib'
 import { JoinChip } from './JoinChip'
@@ -94,6 +96,14 @@ export function Participants({ path, say }: { path: string; say(msg: string, how
 }
 
 function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]; onClose(): void; say(m: string, how?: SayHow): void }) {
+  const [workflows, setWorkflows] = useState<InstalledPlugin[]>([])
+  const [workflowId, setWorkflowId] = useState('')
+  const workflow = workflows.find(p => p.id === workflowId)
+  useEffect(() => {
+    const lang = extOf(path) === 'docx' ? 'html' : languageOf(path)
+    api.pluginsInstalled().then(all => setWorkflows(all.filter(p => p.enabled && p.workflow &&
+      (!p.languages?.length || p.languages.includes('*') || p.languages.includes(lang)))), () => {})
+  }, [path])
   const [found, setFound] = useState<{ id: string; label: string; detected: boolean }[] | null>(null)
   const [agent, setAgent] = useState<AgentStatus['agent'] | ''>('')
   const [name, setName] = useState('')
@@ -131,7 +141,8 @@ function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]
     if (!agent) return
     setBusy(true)
     try {
-      await api.agentSubscribe(path, { agent, name, role, brief, start })
+      if (workflow) await api.workflowStart(path, workflow.id, agent, brief)
+      else await api.agentSubscribe(path, { agent, name, role, brief, start })
       onClose()
     } catch (e) {
       say((e as Error).message, 'problem')
@@ -142,7 +153,7 @@ function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]
   return (
     <Modal title="Add an agent to this document" onClose={onClose} footer={<>
       <button className="btn" onClick={onClose}>Cancel</button>
-      <button className="btn primary" disabled={!agent || !name.trim() || busy} onClick={add}>{busy ? 'Adding...' : 'Add agent'}</button>
+      <button className="btn primary" disabled={!agent || (!workflow && !name.trim()) || busy} onClick={add}>{busy ? 'Adding...' : workflow ? 'Start workflow' : 'Add agent'}</button>
     </>}>
       <p className="pt-join small">
         {joined ? (
@@ -165,21 +176,29 @@ function AddAgent({ path, taken, onClose, say }: { path: string; taken: string[]
             </button>
           ))}
         </div>
-        <label>Name (others @mention it)<input value={name} onChange={e => setName(e.target.value.replace(/\s+/g, ''))} /></label>
-        <label>Role
-          <select value={role} onChange={e => setRole(e.target.value as AgentStatus['role'])}>
-            <option value="writer">Writer</option>
-            <option value="reviewer">Reviewer</option>
-            <option value="editor">Editor</option>
-            <option value="custom">Custom (brief only)</option>
+        {workflows.length > 0 && <label>Assignment
+          <select aria-label="Assignment" value={workflowId} onChange={e => setWorkflowId(e.target.value)}>
+            <option value="">Single agent</option>
+            {workflows.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
-        </label>
-        <p className="muted small" style={{ margin: '-6px 0 0' }}>{ROLE_HINT[role]}</p>
+        </label>}
+        {workflow ? <p className="muted small">Team: {workflow.workflow!.members.join(', ')}. Each uses the selected provider.</p> : <>
+          <label>Name (others @mention it)<input value={name} onChange={e => setName(e.target.value.replace(/\s+/g, ''))} /></label>
+          <label>Role
+            <select value={role} onChange={e => setRole(e.target.value as AgentStatus['role'])}>
+              <option value="writer">Writer</option>
+              <option value="reviewer">Reviewer</option>
+              <option value="editor">Editor</option>
+              <option value="custom">Custom (brief only)</option>
+            </select>
+          </label>
+          <p className="muted small" style={{ margin: '-6px 0 0' }}>{ROLE_HINT[role]}</p>
+        </>}
         <label>Brief
           <textarea className="instructions" rows={4} value={brief} onChange={e => setBrief(e.target.value)}
-            placeholder={role === 'reviewer' ? 'e.g. Review for clarity and accuracy. Leave at most three comments per turn.' : 'e.g. Write a one page plan for moving our docs to gauzzaDocs. Use headings and a short summary at the top.'} />
+            placeholder={workflow ? 'Topic, audience and what the finished article should give them.' : role === 'reviewer' ? 'e.g. Review for clarity and accuracy. Leave at most three comments per turn.' : 'e.g. Write a one page plan for moving our docs to gauzzaDocs. Use headings and a short summary at the top.'} />
         </label>
-        <label className="row"><input type="checkbox" checked={start} onChange={e => setStart(e.target.checked)} /> Start now</label>
+        {!workflow && <label className="row"><input type="checkbox" checked={start} onChange={e => setStart(e.target.checked)} /> Start now</label>}
         {agent === 'gemini' && <p className="muted small">Gemini CLI runs with Full access (it approves its own commands), because it has no narrow allow list.</p>}
       </div>
     </Modal>

@@ -156,6 +156,9 @@ export class AgentRunner {
     fs.writeFileSync(promptFile, prompt)
     const { args, stdin } = commandFor(sub, dir, promptFile)
     const shim = await resolveShim(sub.agent)
+    // The participant may have been removed or paused while locating its CLI.
+    const current = findSubscription(sub.path, sub.id)
+    if (!current || current.paused) return
     const env = {
       ...process.env,
       GDOCS_AGENT: sub.name,

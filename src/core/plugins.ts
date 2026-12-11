@@ -36,7 +36,7 @@ export interface LibraryEntry {
 }
 
 /** Plugin API version this build provides (see renderer/src/shell/plugins.ts). */
-export const PLUGIN_API = 1
+export const PLUGIN_API = 2
 
 export const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 export const SAFE_FILE = (f: string) => !path.isAbsolute(f) && !f.split(/[\\/]/).includes('..')

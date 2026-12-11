@@ -569,6 +569,10 @@ clicking your name next to "Add agent" in the app and choosing "Remove from this
 The person can disconnect you from the app. \`listen\` then prints why and exits with code 3, and trying again is
 refused. When that happens, stop listening and don't reconnect unless they ask you to.
 
+## Marketplace writing workflows
+
+When the person asks to run a blog or article workflow, use \`gdocs workflow list\` for installed teams and \`gdocs plugins marketplace article\` for available packages. Install the requested package, then read \`gdocs workflow show article-studio ManagingEditor\`. To lead through the live connection, run \`gdocs workflow start article-studio <file> --provider <your-cli> --listening\`, sign as ManagingEditor and listen for named handoffs. Without --listening the app runs the lead too. Check participants and threads before resuming an existing team.
+
 ## Working with other agents
 
 Several agents can work on one document. To take part:

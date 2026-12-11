@@ -20,6 +20,7 @@ export interface Subscription {
   name: string // display name and GDOCS_AGENT, e.g. "Claude"
   role: Role
   brief: string
+  workflow?: string
   paused: boolean
   pausedReason?: string
   created: number
@@ -60,25 +61,30 @@ function save(all: Subscription[]) {
 /** Names are what agents @mention, so keep them one word. */
 export const cleanName = (s: string) => s.trim().replace(/[^\p{L}\p{N}_-]+/gu, '').slice(0, 24)
 
-export function subscribe(file: string, s: { agent: AgentKind; name?: string; role?: Role; brief?: string }): Subscription {
-  if (!AGENT_LABELS[s.agent]) throw new Error(`Unknown agent "${s.agent}". Use claude, codex, gemini or copilot.`)
+type Member = { agent: AgentKind; name?: string; role?: Role; brief?: string; workflow?: string }
+
+export function subscribe(file: string, member: Member): Subscription {
+  return subscribeTeam(file, [member])[0]
+}
+
+/** Validate the entire team before the single store write. Existing names and paused agents belong to their owners. */
+export function subscribeTeam(file: string, members: Member[]): Subscription[] {
   const all = listSubscriptions()
-  const name = cleanName(s.name || DEFAULT_NAMES[s.agent])
-  if (!name) throw new Error('The agent needs a name (one word)')
-  if (all.some(x => samePath(x.path, file) && x.name.toLowerCase() === name.toLowerCase()))
-    throw new Error(`${name} is already on this document. Pick another name with --name.`)
-  const sub: Subscription = {
-    id: crypto.randomBytes(4).toString('hex'),
-    path: norm(file),
-    agent: s.agent,
-    name,
-    role: s.role || 'custom',
-    brief: (s.brief || '').trim(),
-    paused: false,
-    created: Date.now()
-  }
-  save([...all, sub])
-  return sub
+  const taken = new Set(all.filter(s => samePath(s.path, file)).map(s => s.name.toLowerCase()))
+  const added = members.map((s): Subscription => {
+    if (!Object.hasOwn(AGENT_LABELS, s.agent)) throw new Error(`Unknown agent "${s.agent}". Use claude, codex, gemini or copilot.`)
+    const name = cleanName(s.name || DEFAULT_NAMES[s.agent])
+    if (!name) throw new Error('The agent needs a name (one word)')
+    if (taken.has(name.toLowerCase())) throw new Error(`${name} is already on this document. Pick another name with --name.`)
+    taken.add(name.toLowerCase())
+    return {
+      id: crypto.randomBytes(4).toString('hex'), path: norm(file), agent: s.agent, name,
+      role: s.role || 'custom', brief: (s.brief || '').trim(), paused: false,
+      ...(s.workflow ? { workflow: s.workflow } : {}), created: Date.now()
+    }
+  })
+  save([...all, ...added])
+  return added
 }
 
 export function findSubscription(file: string, nameOrId: string): Subscription | undefined {
@@ -98,6 +104,16 @@ export function updateSubscription(id: string, patch: Partial<Omit<Subscription,
 
 export function unsubscribe(id: string) {
   save(listSubscriptions().filter(s => s.id !== id))
+}
+
+export function removeWorkflowSubscriptions(file: string, workflow: string): Subscription[] {
+  const all = listSubscriptions()
+  const removed = all.filter(s => samePath(s.path, file) && s.workflow === workflow)
+  if (removed.length) {
+    const ids = new Set(removed.map(s => s.id))
+    save(all.filter(s => !ids.has(s.id)))
+  }
+  return removed
 }
 
 export function renameSubscriptions(from: string, to: string) {
@@ -152,7 +168,9 @@ export function routeEvent(subs: Subscription[], ev: DocEvent): Wake[] {
     if (ev.by === 'agent') return []
   }
   if (ev.by === 'user') {
-    const pick = ROLE_ORDER.map(r => live.find(s => s.role === r)).find(Boolean)
+    // An external workflow lead hears these through listen. Specialists only take named assignments.
+    const general = live.filter(s => !s.workflow || s.role !== 'custom')
+    const pick = ROLE_ORDER.map(r => general.find(s => s.role === r)).find(Boolean)
     return pick ? [{ id: pick.id, settle: false }] : []
   }
   return live.filter(s => s.role === 'writer' || s.role === 'editor').map(s => ({ id: s.id, settle: false }))

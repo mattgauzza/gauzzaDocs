@@ -40,6 +40,16 @@ export async function checkPlugin(dir, { requireFolderMatch = true } = {}) {
   if (m.description && m.description.length > 200) problems.push('"description" is over 200 characters')
   if (m.languages && !Array.isArray(m.languages)) problems.push('"languages" must be an array')
   const files = [...new Set(['plugin.json', m.main, ...(m.files || [])].filter(Boolean))]
+  if (m.workflow !== undefined) {
+    const members = m.workflow?.members
+    if (!Array.isArray(members) || members.length < 2 || members.some(n => typeof n !== 'string' || !/^[A-Za-z][\w-]{0,23}$/.test(n)))
+      problems.push('workflow.members needs a lead and at least one named specialist')
+    else {
+      if (new Set(members.map(n => n.toLowerCase())).size !== members.length) problems.push('workflow member names must be unique')
+      for (const name of members) if (!files.includes(`briefs/${name}.md`)) problems.push(`missing packaged brief for ${name}`)
+    }
+    if (!(m.minApi >= 2)) problems.push('agent workflows need minApi 2')
+  }
   let total = 0
   for (const f of files) {
     if (path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) {
@@ -73,7 +83,7 @@ export async function checkPlugin(dir, { requireFolderMatch = true } = {}) {
           registered.push(`${kind}:${def?.id}`)
         }
         await mod.activate({
-          version: 1,
+          version: 2,
           host: 'cli',
           registerFormatter: reg('formatter'),
           registerPreview: reg('preview'),

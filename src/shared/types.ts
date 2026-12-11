@@ -261,6 +261,7 @@ export interface PluginManifest {
   description?: string
   author?: string
   main: string // ESM file, relative to the plugin folder
+  workflow?: { members: string[] } // first member leads, each has a packaged briefs/<name>.md
   files?: string[] // every file to download when installing from the library
   languages?: string[] // languages the plugin cares about (for listing only)
 }

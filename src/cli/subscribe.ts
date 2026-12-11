@@ -1,4 +1,6 @@
 import path from 'node:path'
+import { loadWorkflow } from '../core/workflows'
+import { installed } from '../core/plugins'
 import type { Command } from 'commander'
 import * as subs from '../core/subscriptions'
 import { call, ensureApp } from './common'
@@ -18,6 +20,37 @@ export function registerSubscribeCommands(program: Command, ctx: Ctx) {
     if (r === null) throw new Error('gauzzaDocs stopped answering. Subscribed agents are run by the app.')
     return r as T
   }
+
+  const workflow = program.command('workflow').description('use installed marketplace agent workflows on a document')
+  workflow.command('list').description('list enabled workflows').action(() => {
+    const rows = installed().filter(p => p.enabled && p.workflow).map(p => ({ id: p.id, name: p.name, members: p.workflow!.members }))
+    ctx.out(rows, () => rows.map(p => `${p.id} — ${p.name}: ${p.members.join(', ')}`).join('\n') || 'No workflows installed. Browse gdocs plugins marketplace.')
+  })
+  workflow.command('show <id> [name]').description('read the workflow or one specialist brief').action((id: string, name?: string) => {
+    const plan = loadWorkflow(id)
+    const members = plan.members.filter(m => !name || m.name.toLowerCase() === name.toLowerCase())
+    if (!members.length) throw new Error(`Unknown member: ${name}`)
+    ctx.out(members, () => members.map(m => `${m.name}\n${m.brief}`).join('\n\n'))
+  })
+  workflow.command('start <id> <file>').description('attach the team and start its lead')
+    .requiredOption('--provider <kind>', 'default agent CLI for the team: claude, codex, gemini or copilot')
+    .option('--assign <name=kind...>', 'override the provider for individual team members')
+    .option('--listening', 'you take the lead through gdocs listen; only subscribe specialists')
+    .option('--brief <text>', 'article assignment (also accepts @file or - for stdin)')
+    .action(async (id: string, file: string, o) => {
+      const assignments = Object.fromEntries((o.assign || []).map((item: string) => {
+        const parts = item.split('=')
+        if (parts.length !== 2) throw new Error('Use --assign Name=provider')
+        return parts
+      }))
+      const options = { provider: o.provider, assignments, brief: o.brief && ctx.input(o.brief), listening: !!o.listening }
+      const r = await need<{ members: string[]; lead: string; instructions?: string }>('workflowStart', { path: abs(file), id, options })
+      ctx.out(r, () => `Attached: ${r.members.join(', ')}.\n${o.listening ? `Work as ${r.lead}.\n${r.instructions}` : `${r.lead} is starting.`}`)
+    })
+  workflow.command('stop <id> <file>').description('stop and remove this workflow’s subscribed agents').action(async (id: string, file: string) => {
+    const removed = await need<string[]>('workflowStop', { id, path: abs(file) })
+    ctx.out(removed, () => removed.length ? `Removed: ${removed.join(', ')}.` : 'No subscribed agents for this workflow.')
+  })
 
   program
     .command('subscribe <file> <agent>')

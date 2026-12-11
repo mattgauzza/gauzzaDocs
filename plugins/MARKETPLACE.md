@@ -48,6 +48,7 @@ To add your own, see [submitting a plugin](README.md#submitting-a-plugin) or [fi
 
 | | Plugin | Version | What it does | Works with |
 | --- | --- | --- | --- | --- |
+| 📰 | [**Article Studio**](article-studio/) `article-studio` | 1.0.0 | Create a blog or feature with a managing editor, reporter, headline editor, visual editor and copy desk working through live document comments. | markdown, html |
 | ✍️ | [**Writing tools**](writing-tools/) `writing-tools` | 1.0.0 | Readability, long sentences, passive voice, adverbs and repeated words beside your document. | markdown, html, text |
 
 ## Brush packs
