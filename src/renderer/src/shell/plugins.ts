@@ -59,7 +59,7 @@ export async function loadPlugins(toast: (msg: string) => void): Promise<LoadedP
   for (const p of res.installed.filter(x => x.enabled)) {
     const scoped = (id: string) => `${p.id}.${id}`
     const host = {
-      version: 1,
+      version: 2,
       host: 'app' as const,
       registerFormatter: (f: Omit<PluginFormatter, 'plugin'>) => res.formatters.push({ ...f, id: scoped(f.id), plugin: p.id }),
       registerPreview: (v: Omit<PluginPreview, 'plugin'>) => res.previews.push({ ...v, id: scoped(v.id), plugin: p.id }),

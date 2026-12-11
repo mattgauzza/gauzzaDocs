@@ -138,6 +138,7 @@ export const api = {
   listenersBlocked: () => window.gd.call<{ agent: string; path?: string; since: number }[]>('listenersBlocked'),
   listenerUnblock: (agent: string, path?: string) => window.gd.call('listenerUnblock', agent, path),
   agentsOn: (path: string) => window.gd.call<AgentStatus[]>('agentsOn', path),
+  workflowStart: (path: string, id: string, provider: AgentStatus['agent'], brief: string) => window.gd.call('workflowStart', path, id, { provider, brief }),
   agentSubscribe: (path: string, s: { agent: AgentStatus['agent']; name?: string; role?: AgentStatus['role']; brief?: string; start?: boolean }) => window.gd.call('agentSubscribe', path, s),
   agentUpdate: (id: string, patch: { brief?: string; role?: AgentStatus['role']; paused?: boolean }) => window.gd.call('agentUpdate', id, patch),
   agentRemove: (id: string) => window.gd.call('agentRemove', id),

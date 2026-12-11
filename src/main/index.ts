@@ -17,6 +17,7 @@ import * as comments from '../core/comments'
 import { type Bridge, type Listener, startBridge } from './server'
 import { AgentRunner, writeLaunchers } from './agents'
 import * as subs from '../core/subscriptions'
+import { attachWorkflow, type WorkflowOptions } from '../core/workflows'
 import { attachContextMenu, setupSpelling } from './contextMenu'
 import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
@@ -329,6 +330,18 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       return t
     }
     // ---------- agents subscribed to a document ----------
+    case 'workflowStart':
+      return startWorkflow(file, String(params.id), params.options as WorkflowOptions, agent.name)
+    case 'workflowStop': {
+      if (!file || typeof params.id !== 'string' || !params.id) throw new Error('Choose a document and workflow to stop')
+      const team = subs.removeWorkflowSubscriptions(file, params.id)
+      for (const member of team) {
+        runner?.stop(member.id)
+        logHistory(file, 'unsubscribed', agent.name, `removed ${member.name} from ${params.id}`)
+      }
+      agentsChanged()
+      return team.map(s => s.name)
+    }
     case 'subscribe': {
       const sub = subs.subscribe(file, { agent: params.agent_kind as subs.AgentKind, name: params.name as string, role: params.role as subs.Role, brief: params.brief as string })
       if (params.start) runner?.wake(sub.id)
@@ -554,6 +567,15 @@ function allListeners(): Listener[] {
   const virtual = subs.listSubscriptions().filter(s => !s.paused).map((s, i) => ({ id: -1 - i, agent: s.name, path: s.path, since: s.created, virtual: true }))
   return [...live, ...virtual] as Listener[]
 }
+function startWorkflow(file: string, id: string, options: WorkflowOptions, by: string) {
+  if (!runner) throw new Error('The agent runner is starting. Try again shortly.')
+  const { added, lead } = attachWorkflow(file, id, options)
+  for (const member of added) logHistory(file, 'subscribed', by, `added ${member.name} for ${id}`)
+  agentsChanged()
+  if (!options.listening) runner.wake(added[0].id)
+  return { members: added.map(s => s.name), lead: lead.name, instructions: options.listening ? lead.brief : undefined }
+}
+
 function agentsChanged() {
   win?.webContents.send('listeners', allListeners())
   runner?.publish()
@@ -1230,6 +1252,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   listeners: () => allListeners(),
   // Agents subscribed to documents (Add agent, the participant strip).
   agentsOn: (file: string) => runner?.states(file) || [],
+  workflowStart: (file: string, id: string, options: WorkflowOptions) => startWorkflow(file, id, options, userName()),
   agentSubscribe: (file: string, s: { agent: subs.AgentKind; name?: string; role?: subs.Role; brief?: string; start?: boolean }) => {
     const sub = subs.subscribe(file, s)
     if (s.start) runner?.wake(sub.id)

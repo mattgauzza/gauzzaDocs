@@ -35,6 +35,24 @@ gdocs format query.sql               # formatters work from the terminal too
 
 [MARKETPLACE.md](MARKETPLACE.md) has the full catalog, generated from the plugins themselves.
 
+## Running an article workflow
+
+Install **Article Studio** from the marketplace. Open the article, choose **Add agent**, select a local provider and **Article Studio**, enter the assignment, then choose **Start workflow**. The managing editor starts first. The reporter, headline editor, visual editor and copy desk take turns through named comments. Use the document's participant controls to see each brief, pause a participant or inspect a run.
+
+To lead from an agent you already have open, choose **Plugins → Copy Article Studio assignment for my agent** and paste it into your session with the topic. The session signs as ManagingEditor and listens for handoffs. The CLI supports either mode and named provider overrides.
+
+```
+gdocs plugins install article-studio
+gdocs workflow show article-studio HeadlineEditor
+gdocs workflow start article-studio story.md --provider codex --assign Reporter=claude --brief "Explain why the Sunday train disappeared."
+gdocs participants story.md
+gdocs workflow stop article-studio story.md
+```
+
+Add `--listening` to start with your existing agent as the managing editor. Read its returned brief, sign its commands with `--agent ManagingEditor`, and wait between assignments with `gdocs listen story.md --once --from others --agent ManagingEditor`. Stop removes only subscriptions belonging to this workflow. End an external lead's listen session separately.
+
+A workflow plugin declares `workflow.members` in its manifest, with the lead first. Package a non-empty `briefs/<name>.md` in `files` for each member and set `minApi` to 2. The app snapshots those briefs into document subscriptions when the team starts.
+
 ## Writing a plugin
 
 A plugin is a folder with a `plugin.json` and one JavaScript file. There's no build step and no dependencies.

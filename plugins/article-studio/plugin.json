@@ -1,0 +1,15 @@
+{
+  "id": "article-studio",
+  "name": "Article Studio",
+  "version": "1.0.0",
+  "description": "Create a blog or feature with a managing editor, reporter, headline editor, visual editor and copy desk working through live document comments.",
+  "author": "gauzzaDocs",
+  "category": "Writing",
+  "tags": ["blog", "workflow", "agents", "article", "editorial design", "headlines"],
+  "icon": "📰",
+  "main": "index.js",
+  "minApi": 2,
+  "languages": ["markdown", "html"],
+  "workflow": { "members": ["ManagingEditor", "Reporter", "HeadlineEditor", "VisualEditor", "CopyDesk"] },
+  "files": ["briefs/ManagingEditor.md", "briefs/Reporter.md", "briefs/HeadlineEditor.md", "briefs/VisualEditor.md", "briefs/CopyDesk.md"]
+}
