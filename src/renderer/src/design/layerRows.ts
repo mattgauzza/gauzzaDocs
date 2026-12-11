@@ -212,7 +212,7 @@ export function layerMenu(sel: Layer[], siblings: boolean): { label: string; id:
     { id: 'mask', label: 'Use as mask', enabled: canGroup },
     { id: 'unmask', label: 'Release mask', enabled: sel.some(layer => layer.type === 'group' && !!layer.clip) },
     sep,
-    // the layers in the group nothing shows of, removed once the drawing checks identical (Object > Compact)
+    // the layers in the group nothing shows of, removed once the drawing checks the same to the eye (Object > Compact)
     { id: 'compact', label: 'Compact', enabled: one && sel[0].type === 'group' }
   ]
 }

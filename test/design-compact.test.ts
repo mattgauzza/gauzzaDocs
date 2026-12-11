@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  COMPACT_STALE, COMPACT_SUMMARY, type CompactEntry, type PixelRect, boardFingerprint, compactEntries, compactLine, pixelRect, safeSubset,
-  scanHidden
+  COMPACT_STALE, COMPACT_SUMMARY, type CompactEntry, type CompactReport, type PixelRect, boardFingerprint, compactEntries, compactLine,
+  largestChange, pixelRect, quietTiming, safeSubset, scanHidden, steadyTiming
 } from '../src/shared/design/compact'
+import { momentsFor } from '../src/renderer/src/look/compactRun'
 import { newDesign, walk } from '../src/shared/design/model'
 import type { Artboard, Design, DesignFile, Layer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
@@ -52,11 +53,13 @@ test('every leaf is listed bottom first, and only layers in the scope are candid
   assert.deepEqual(listed.filter(e => e.candidate).map(e => e.id), ['b'])
 })
 
-test('hidden, locked, timed, instance, connector, mask and connector-end layers are never candidates', () => {
+test('hidden, locked, moving, instance, connector, mask and connector-end layers are never candidates', () => {
   const f = designOf([
     base('hidden', { visible: false }),
     base('locked', { locked: true }),
-    base('timed', { timing: { start: 0, end: 1 } }),
+    base('moving', { timing: { start: 0, tracks: [{ prop: 'x', keys: [{ at: 0, value: 0 }, { at: 1, value: 50 }] }] } }),
+    base('rising', { timing: { start: 1, in: 'rise' } }),
+    group('timedGroup', [base('inTimed')], { timing: { start: 1 } }),
     base('inst', { type: 'instance', component: 'c1', overrides: {} } as Partial<Layer>),
     base('end'),
     base('conn', { type: 'connector', from: { layer: 'end' }, to: { layer: 'plain' }, route: 'straight' } as Partial<Layer>),
@@ -66,19 +69,39 @@ test('hidden, locked, timed, instance, connector, mask and connector-end layers 
     base('plain')
   ])
   const es = compactEntries(f.design, boardId(f))
-  for (const id of ['hidden', 'locked', 'timed', 'inst', 'conn', 'end', 'plain', 'mask', 'inLocked', 'inBlurred']) {
+  for (const id of ['hidden', 'locked', 'moving', 'rising', 'inTimed', 'inst', 'conn', 'end', 'plain', 'mask', 'inLocked', 'inBlurred']) {
     // 'plain' is a connector's end too
     assert.equal(entryOf(es, id).candidate, false, id)
   }
   assert.equal(entryOf(es, 'inside').candidate, true)
 })
 
-test('translucent, multiply, blurred, timed layers, and layers in a clipped or translucent group, never cover', () => {
+test('a layer timed only to come, go or fade may be removed, since its ink still is the most it ever shows', () => {
+  const f = designOf([
+    base('always', { timing: { start: 0 } }),
+    base('window', { timing: { start: 1, end: 3 } }),
+    base('fading', { timing: { start: 2, in: 'fade', out: 'fade' } }),
+    group('steadyGroup', [base('inSteady')], { timing: {} })
+  ])
+  const es = compactEntries(f.design, boardId(f))
+  for (const id of ['always', 'window', 'fading', 'inSteady']) assert.equal(entryOf(es, id).candidate, true, id)
+  assert.equal(quietTiming({ start: 1, in: 'pop' }), false)
+  assert.equal(quietTiming({ text: { by: 'word', effect: 'fade' } }), false)
+  assert.equal(steadyTiming({ start: 0 }), true)
+  assert.equal(steadyTiming({ start: -1 }), true)
+  for (const t of [{ start: 0.5 }, { end: 9 }, { in: 'fade' }, { out: 'fade' }]) assert.equal(steadyTiming(t), false, JSON.stringify(t))
+})
+
+test('translucent, multiply, blurred, fading, leaving or moving layers, and layers in a clipped or translucent group, never cover', () => {
   const f = designOf([
     base('half', { opacity: 0.5 }),
     base('multiply', { blend: 'multiply' }),
     base('blurred', { blur: 2 }),
-    base('timed', { timing: { start: 0 } }),
+    base('late', { timing: { start: 1 } }),
+    base('moves', { timing: { tracks: [{ prop: 'y', keys: [{ at: 0, value: 0 }, { at: 2, value: 9 }] }] } }),
+    base('leaves', { timing: { start: 0, end: 4 } }),
+    base('fadesIn', { timing: { start: 0, in: 'fade' } }),
+    base('always', { timing: { start: 0 } }),
     group('clipped', [base('m'), base('inClip')], { clip: true } as Partial<Layer>),
     group('faint', [base('inFaint')], { opacity: 0.9 }),
     group('shadowed', [base('inShadow')], { shadow: { x: 1, y: 1, blur: 2, color: '#000' } }),
@@ -87,12 +110,17 @@ test('translucent, multiply, blurred, timed layers, and layers in a clipped or t
     base('solid')
   ])
   const es = compactEntries(f.design, boardId(f))
-  for (const id of ['half', 'multiply', 'blurred', 'timed', 'm', 'inClip', 'inFaint', 'inShadow', 'hiddenOne']) {
+  for (const id of ['half', 'multiply', 'blurred', 'moves', 'leaves', 'fadesIn', 'm', 'inClip', 'inFaint', 'inShadow', 'hiddenOne']) {
     assert.equal(entryOf(es, id).coverer, false, id)
   }
   // locked layers still draw, so they still cover
   assert.equal(entryOf(es, 'locked').coverer, true)
   assert.equal(entryOf(es, 'solid').coverer, true)
+  // there from the first moment to the last, still: as good as untimed
+  assert.equal(entryOf(es, 'always').coverer, true)
+  assert.equal(entryOf(es, 'always').from, undefined)
+  // one that comes later to stay covers from then on
+  assert.deepEqual(entryOf(es, 'late'), { id: 'late', candidate: true, coverer: true, from: 1 })
 })
 
 test('a layer a diagram names is never a candidate', () => {
@@ -110,7 +138,7 @@ test('a layer a diagram names is never a candidate', () => {
 test('compact deletes the listed candidates as one change and removes groups it emptied', async () => {
   const f = designOf([
     group('G', [base('a'), base('b')]),
-    group('T', [base('t1')], { timing: { start: 0 } }),
+    group('T', [base('t1')], { timing: { start: 1, in: 'rise' } }),
     group('C', [base('cm'), base('c1')], { clip: true } as Partial<Layer>),
     group('Outer', [group('Inner', [base('i1')]), base('o1')]),
     base('top')
@@ -243,14 +271,88 @@ test('a layer two coverers cover together is hidden', async () => {
   assert.deepEqual(await scanHidden([both('under'), both('left'), both('right')], rects, size, ink), ['under'])
 })
 
-test('translucent coverers never add up to cover, however many are stacked', async () => {
-  const under = { r: { x: 10, y: 10, w: 10, h: 10 } }
+/** `under` (opaque, 10x10) beneath `n` veils of one alpha, with `extra` more opaque layers stacked under it. */
+async function underVeils(n: number, alpha: number, extra = 0, budget?: number): Promise<string[]> {
+  const under = { x: 10, y: 10, w: 10, h: 10 }
   const veil = { x: 0, y: 0, w: 40, h: 40 }
+  const opaque = new Map([['under', { r: under }], ...Array.from({ length: extra }, (_, i) => [`deep${i}`, { r: under }] as [string, { r: PixelRect }])])
   const ink = async (id: string, rect: PixelRect) =>
-    id === 'under' ? rectInk(new Map([['under', under]])).ink(id, rect) : new Uint8Array(rect.w * rect.h).fill(254)
-  const rects = new Map<string, PixelRect>([['under', under.r], ...Array.from({ length: 20 }, (_, i) => [`v${i}`, veil] as [string, PixelRect])])
-  const entries = [both('under'), ...Array.from({ length: 20 }, (_, i) => ({ id: `v${i}`, candidate: false, coverer: true }))]
-  assert.deepEqual(await scanHidden(entries, rects, size, ink), [])
+    opaque.has(id) ? rectInk(opaque).ink(id, rect) : new Uint8Array(rect.w * rect.h).fill(alpha)
+  const rects = new Map<string, PixelRect>([
+    ...[...opaque].map(([id, s]) => [id, s.r] as [string, PixelRect]), ...Array.from({ length: n }, (_, i) => [`v${i}`, veil] as [string, PixelRect])
+  ])
+  const entries = [
+    ...Array.from({ length: extra }, (_, i) => both(`deep${extra - 1 - i}`)), both('under'),
+    ...Array.from({ length: n }, (_, i) => ({ id: `v${i}`, candidate: false, coverer: true }))
+  ]
+  return scanHidden(entries, rects, size, ink, budget)
+}
+
+test('see-through coverers add up to cover once what shows through them is less than a level', async () => {
+  // two veils at alpha 200 let 5% through: 12 levels of an opaque layer would show
+  assert.deepEqual(await underVeils(2, 200), [])
+  // six let 0.01% through: nobody could see it
+  assert.deepEqual(await underVeils(6, 200), ['under'])
+  // one at 254 lets 1 level through, which is within the budget; with no budget only opaque cover hides
+  assert.deepEqual(await underVeils(1, 254), ['under'])
+  assert.deepEqual(await underVeils(1, 254, 0, 0), [])
+  assert.deepEqual(await underVeils(1, 255, 0, 0), ['under'])
+})
+
+test('what hidden layers could show adds up per pixel, so a stack under thin cover keeps all but the budget', async () => {
+  // one level shows through: the first layer under spends the budget; under is going, so it covers nothing, and the
+  // one beneath it would go past the budget
+  assert.deepEqual(await underVeils(1, 254, 1), ['under'])
+  // 55 levels show through: under stays, so it covers the one beneath it
+  assert.deepEqual(await underVeils(1, 200, 1), ['deep0'])
+})
+
+test('in an animation, a stroke painted later covers only strokes painted no earlier: before it comes, they show', async () => {
+  const shapes = new Map([['under', { r: { x: 10, y: 10, w: 10, h: 10 } }], ['cover', { r: { x: 0, y: 0, w: 50, h: 50 } }]])
+  const { ink } = rectInk(shapes)
+  const rects = new Map([...shapes].map(([id, s]) => [id, s.r]))
+  const at = (under: number, cover: number) =>
+    scanHidden([{ ...both('under'), from: under }, { ...both('cover'), from: cover }], rects, size, ink)
+  // a painting replay: under is painted at 1s and shows until cover comes at 2s
+  assert.deepEqual(await at(1, 2), [])
+  // painted in the same frame, or under comes after cover: it never shows
+  assert.deepEqual(await at(2, 2), ['under'])
+  assert.deepEqual(await at(3, 2), ['under'])
+  // an untimed layer shows from the start (and in the still drawing), so a late stroke never hides it
+  assert.deepEqual(await at(0, 2), [])
+})
+
+test('a late stroke counts only its opaque pixels as cover', async () => {
+  const under = { x: 10, y: 10, w: 10, h: 10 }
+  const ink = async (id: string, rect: PixelRect) =>
+    id === 'under' ? rectInk(new Map([['under', { r: under }]])).ink(id, rect) : new Uint8Array(rect.w * rect.h).fill(254)
+  const rects = new Map<string, PixelRect>([['under', under], ['veil', { x: 0, y: 0, w: 40, h: 40 }]])
+  assert.deepEqual(await scanHidden([{ ...both('under'), from: 3 }, { ...both('veil'), from: 2 }], rects, size, ink), [])
+  assert.deepEqual(await scanHidden([{ ...both('under'), from: 3 }, both('veil')], rects, size, ink), ['under'])
+})
+
+test('largestChange counts color as it shows, times its alpha', () => {
+  const px = (...v: number[]) => new Uint8Array(v)
+  assert.equal(largestChange(px(10, 20, 30, 255), px(10, 20, 30, 255)), 0)
+  assert.equal(largestChange(px(10, 20, 30, 255), px(12, 20, 30, 255)), 2)
+  // a color change on a nearly clear pixel barely shows
+  assert.ok(largestChange(px(0, 0, 0, 1), px(255, 0, 0, 1)) <= 1)
+  assert.equal(largestChange(px(0, 0, 0, 0), px(0, 0, 0, 9)), 9)
+  // past the limit it stops looking
+  assert.ok(largestChange(px(0, 0, 0, 255, 0, 0, 0, 0), px(255, 0, 0, 255, 0, 0, 0, 255), 2) > 2)
+})
+
+test('the moments checked are when removed layers start and halfway through their fades, at most six', () => {
+  const board = designOf([]).design.artboards[0]
+  const timed = (timing: Layer['timing']) => base('x', { timing })
+  assert.deepEqual(momentsFor(board, [base('a')]), [])
+  assert.deepEqual(momentsFor(board, [timed({ start: 0 })]), [0])
+  assert.deepEqual(momentsFor({ ...board, animation: { duration: 10 } } as Artboard, [timed({ start: 2, in: 'fade', out: 'fade', end: 6 })]), [0, 2, 2.25, 5.75])
+  const many = Array.from({ length: 20 }, (_, i) => timed({ start: i }))
+  const got = momentsFor({ ...board, animation: { duration: 30 } } as Artboard, many)
+  assert.equal(got.length, 6)
+  assert.equal(got[0], 0)
+  assert.equal(got[5], 19)
 })
 
 test('a layer with an empty rect (all off the artboard) is hidden', async () => {
@@ -305,8 +407,10 @@ test('safeSubset never returns a set same() did not approve', async () => {
 })
 
 test('the report reads as one line', () => {
-  const r = { removed: 9412, kept: 0, layers: { before: 15853, after: 6441 }, fileBytes: { before: 1153434, after: 429916 }, memoryBytes: { before: 40055603, after: 14680064 }, identical: true as const, dryRun: false }
+  const r: CompactReport = { removed: 9412, kept: 0, layers: { before: 15853, after: 6441 }, fileBytes: { before: 1153434, after: 429916 }, memoryBytes: { before: 40055603, after: 14680064 }, change: 0, moments: [], dryRun: false }
   assert.equal(compactLine(r), 'Removed 9,412 of 15,853 layers that nothing showed of. File 1.10 MB -> 0.41 MB. Memory 38.2 MB -> 14.0 MB. The drawing compares identical.')
-  assert.match(compactLine({ ...r, dryRun: true, kept: 3 }), /^Would remove 9,412 of 15,853 layers that nothing showed of, and kept 3 that changed the drawing\. File/)
+  assert.match(compactLine({ ...r, dryRun: true, kept: 3 }), /^Would remove 9,412 of 15,853 layers that nothing showed of, and kept 3 that showed after all\. File/)
+  assert.match(compactLine({ ...r, change: 1 }), /MB\. No pixel changes by more than 1 of 255 levels\.$/)
+  assert.match(compactLine({ ...r, change: 2, moments: [0, 1.5] }), /No pixel changes by more than 2 of 255 levels, still or at any of 2 moments of the animation\.$/)
   assert.equal(compactLine({ ...r, removed: 0 }), 'Nothing to remove: every layer shows.')
 })

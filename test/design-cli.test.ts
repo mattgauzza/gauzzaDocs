@@ -421,7 +421,7 @@ test('design compact needs the app and changes nothing without it', () => {
   assert.notEqual(json.code, 0)
   assert.deepEqual(JSON.parse(json.stderr.trim()), { error: 'Start gauzzaDocs to render designs. Editing and SVG export work without it.' })
   assert.deepEqual(fs.readFileSync(file), before)
-  assert.match(ok(['design', 'compact', '--help']), /delete layers nothing shows of, as one undo step/)
+  assert.match(ok(['design', 'compact', '--help']), /delete layers nobody can see, still or at any moment of an animation/)
 })
 
 test('export --format pdf needs the app; --outlines and --live-text choose how SVG text is drawn', () => {

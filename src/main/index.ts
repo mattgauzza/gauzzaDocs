@@ -190,7 +190,7 @@ async function videoSnapshot(file: string, agent?: AgentInfo, opened = false): P
 
 /**
  * Compact (`gdocs design compact`, Object > Compact): finds the layers nothing shows of in the design as it is now (the
- * open tab's, unsaved changes and all, else the file), checked in the hidden window to leave the drawing identical,
+ * open tab's, unsaved changes and all, else the file), checked in the hidden window to change nothing anyone can see,
  * and measures what removing them saves. An agent's request removes them as its one op (in the open editor, else on
  * disk) unless it's a dry run. The editor's (`forEditor`) gets the op back to apply as the person's own undo step.
  */
@@ -202,13 +202,14 @@ async function designCompact(
   const snap = await videoSnapshot(file, agent)
   const design: DesignFile = { design: snap.design, assets: snap.assets }
   const found = await compactInLook<{
-    artboard: string; ids: string[]; kept: number; fingerprint: string
+    artboard: string; ids: string[]; kept: number; change: number; moments: number[]; fingerprint: string
     memory: CompactReport['memoryBytes']; layers: CompactReport['layers']; timing: CompactReport['timing']
   }>({ file: design, artboard: req.artboard, layer: req.layer, ids: req.ids }, askWeb, lookPreload, loadLook)
   const op: AgentOp | null = found.ids.length ? { op: 'compact', artboard: found.artboard, ids: found.ids, fingerprint: found.fingerprint } : null
   const fileBytes = await work<CompactReport['fileBytes']>('compactFileBytes', [file, design, op])
   const report: CompactReport = {
-    removed: found.ids.length, kept: found.kept, layers: found.layers, fileBytes, memoryBytes: found.memory, identical: true, dryRun: !!req.dryRun,
+    removed: found.ids.length, kept: found.kept, layers: found.layers, fileBytes, memoryBytes: found.memory, change: found.change,
+    moments: found.moments, dryRun: !!req.dryRun,
     timing: found.timing
   }
   if (!op || req.dryRun) return report
@@ -411,7 +412,7 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       }
       return { ...region, format: 'rgba8', encoding: 'base64', data: Buffer.from(bytes).toString('base64') }
     }
-    // `gdocs design compact`: the layers nothing shows of, removed as one step once the drawing checks identical
+    // `gdocs design compact`: the layers nothing shows of, removed as one step once the drawing checks unchanged to the eye
     case 'designCompact': {
       const ids = Array.isArray(params.ids) ? params.ids.map(String) : undefined
       return designCompact(file, {

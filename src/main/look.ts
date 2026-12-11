@@ -205,7 +205,7 @@ const COMPACT_TIMEOUT_MS = 15 * 60_000
 
 /**
  * Compact's scan and exact check (renderer/src/look/compactRun.ts) in the hidden window, in the queue it shares with
- * looks and exports: which layers nothing shows of, checked to leave the drawing identical. Nothing is removed here.
+ * looks and exports: which layers nothing shows of, checked to change nothing anyone can see. Nothing is removed here.
  */
 export function compactInLook<T>(
   req: { file: DesignFile; artboard?: string; layer?: string; ids?: string[] }, ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>

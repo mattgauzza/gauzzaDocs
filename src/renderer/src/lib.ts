@@ -176,7 +176,7 @@ export const api = {
   designFallbackFont: () => bundledFallbackFont(),
   /**
    * Object > Compact: finds the layers nothing shows of in the open design (a group or layers by id, else the artboard),
-   * checked in the hidden window to leave the drawing identical, with what removing them saves and the op that does it.
+   * checked in the hidden window to change nothing anyone can see, with what removing them saves and the op that does it.
    */
   designCompact: (path: string, req: { artboard?: string; layer?: string; ids?: string[] }) =>
     window.gd.call<CompactReport & { op?: AgentOp }>('designCompact', path, req),

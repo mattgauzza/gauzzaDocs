@@ -1,5 +1,6 @@
 import {
-  type CompactScope, type PixelRect, boardFingerprint, compactEntries, layerCount, pixelRect, safeSubset, scanHidden
+  type CompactScope, INVISIBLE, type PixelRect, boardFingerprint, compactEntries, largestChange, layerCount, pixelRect, safeSubset,
+  scanHidden
 } from '../../../shared/design/compact'
 import type { FontSource } from '../../../shared/design/fonts'
 import { walk } from '../../../shared/design/model'
@@ -10,18 +11,22 @@ import { layerOn } from '../../../shared/ops/designLayers'
 import { rasterize } from '../design/raster'
 
 // Compact in the hidden look window: each layer's ink drawn with the shared renderer at the editor's 2x scale, the scan
-// for layers nothing shows of, and the exact check that the whole artboard draws the same, pixel for pixel, at 2x in
-// raster mode (what the editor shows) and in export mode (what SVG, PNG and PDF exports draw), before and after. It
-// draws in software: the GPU's drawing of a large painting isn't a function of the drawing alone (the same file can come
-// out a few edge pixels different from one app run to the next), so it can't tell whether removing a layer changed it.
+// for layers nothing shows of, and the check that the whole artboard draws the same to the eye (no pixel changes by
+// more than INVISIBLE levels) at 2x in raster mode (what the editor shows), in export mode (what SVG, PNG and PDF
+// exports draw), and at the moments of its animation when the layers it would remove are timed (what video draws),
+// before and after. It draws in software: the GPU's drawing of a large painting isn't a function of the drawing alone
+// (the same file comes out with edge pixels a shade apart from one app run to the next), so it can't tell what changed.
 
 export interface CompactRequest { artboard?: string; layer?: string; ids?: string[] }
 export interface CompactFound {
   artboard: string
-  /** the layers to remove, in paint order: hidden, and checked to leave the drawing identical */
+  /** the layers to remove, in paint order: hidden, and checked to change nothing anyone can see */
   ids: string[]
-  /** how many the scan found hidden but the check kept, since removing them changed the drawing */
+  /** how many the scan found hidden but the check kept, since removing them changed the drawing where it shows */
   kept: number
+  /** the most any pixel changed, in levels of 255, and the moments of the animation checked besides the still drawing */
+  change: number
+  moments: number[]
   fingerprint: string
   memory: { before: number; after: number }
   layers: { before: number; after: number }
@@ -37,6 +42,31 @@ const MAX_CHECK_PIXELS = 64_000_000
 const ATLAS_ITEMS = 48
 const ATLAS_WIDTH = 4096
 const ATLAS_PIXELS = 16_000_000
+/** The most moments of an animation the check draws besides the still drawing. */
+const MAX_MOMENTS = 6
+
+/**
+ * The moments of the animation to check when the layers Compact would remove are timed: when each starts, halfway into
+ * its fade in, halfway out of its fade out, and the first moment; at most MAX_MOMENTS of them, spread over the list.
+ * None when none of them is timed: then every moment draws them as the still drawing does.
+ */
+export function momentsFor(board: Artboard, layers: Layer[]): number[] {
+  const timed = layers.filter(l => l.timing)
+  if (!timed.length) return []
+  const length = board.animation?.duration
+  const all = new Set<number>([0])
+  for (const l of timed) {
+    const t = l.timing!
+    const start = Math.max(0, t.start ?? 0)
+    all.add(start)
+    if (t.in) all.add(start + (t.inLength ?? 0.5) / 2)
+    const end = t.end ?? length
+    if (t.out && end !== undefined) all.add(Math.max(0, end - (t.outLength ?? 0.5) / 2))
+  }
+  const list = [...all].filter(s => Number.isFinite(s) && (length === undefined || s < length || s === 0)).sort((a, b) => a - b)
+  if (list.length <= MAX_MOMENTS) return list
+  return Array.from({ length: MAX_MOMENTS }, (_, i) => list[Math.round(i * (list.length - 1) / (MAX_MOMENTS - 1))])
+}
 
 /** An artboard by id, or by a name only one has; the first when none is named. */
 function boardFor(design: Design, ref?: string): Artboard {
@@ -57,11 +87,6 @@ function boardFor(design: Design, ref?: string): Artboard {
 const pixels = (svg: string, width: number, height: number): Promise<Uint8Array> =>
   rasterize(svg, width, height, { x: 0, y: 0, width, height }, true)
 
-const same = (a: Uint8Array, b: Uint8Array): boolean => {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
-}
 
 export async function runCompact(file: DesignFile, fonts: FontSource, req: CompactRequest): Promise<CompactFound> {
   const design = file.design
@@ -81,13 +106,13 @@ export async function runCompact(file: DesignFile, fonts: FontSource, req: Compa
   if (W < 1 || H < 1) throw new Error('The artboard has no area to draw.')
   // the check holds the drawing twice over at 2x, in two modes: past this, it wouldn't fit in the window's memory
   if (W * H > MAX_CHECK_PIXELS) throw new Error(`${board.name} is too large for Compact to check at 2x. Try a smaller artboard.`)
-  const full = (d: Design, mode: 'raster' | 'export'): string =>
-    designToSvg(d, board.id, { fonts, assets: file.assets, mode, size: { width: W, height: H } })
+  const full = (d: Design, mode: 'raster' | 'export', seconds?: number): string =>
+    designToSvg(d, board.id, { fonts, assets: file.assets, mode, size: { width: W, height: H }, seconds })
   const rasterBefore = full(design, 'raster')
   const memoryOf = (b: Artboard, rasterSvg: string): number => (JSON.stringify(b).length + rasterSvg.length) * 2
   const layersBefore = layerCount(board)
   const nothing = (): CompactFound => ({
-    artboard: board.id, ids: [], kept: 0, fingerprint,
+    artboard: board.id, ids: [], kept: 0, change: 0, moments: [], fingerprint,
     memory: { before: memoryOf(board, rasterBefore), after: memoryOf(board, rasterBefore) },
     layers: { before: layersBefore, after: layersBefore }, timing: timing()
   })
@@ -155,11 +180,15 @@ export async function runCompact(file: DesignFile, fonts: FontSource, req: Compa
   scanned = performance.now()
   if (!hidden.length) return nothing()
 
-  // ---------- the exact check ----------
-  // what the editor shows (raster mode) and what exports draw (export mode)
-  const drawings = (d: Design, raster: string) => [() => pixels(raster, W, H), () => pixels(full(d, 'export'), W, H)]
+  // ---------- the check ----------
+  // what the editor shows (raster mode), what exports draw (export mode), and what video draws at each moment
+  const moments = momentsFor(board, hidden.map(id => byId.get(id)!).filter(Boolean))
+  const drawings = (d: Design, raster: string) => [
+    () => pixels(raster, W, H), () => pixels(full(d, 'export'), W, H), ...moments.map(s => () => pixels(full(d, 'raster', s), W, H))
+  ]
   const before: Uint8Array[] = []
   for (const draw of drawings(design, rasterBefore)) before.push(await draw())
+  let change = 0
   const without = async (ids: string[]): Promise<Design> => {
     const r = await applyDesignOp(file, { op: 'compact', artboard: board.id, ids, fingerprint }, { fonts })
     return (r.file ?? file).design
@@ -167,14 +196,19 @@ export async function runCompact(file: DesignFile, fonts: FontSource, req: Compa
   const ids = await safeSubset(hidden, async remove => {
     const after = await without(remove)
     const draws = drawings(after, full(after, 'raster'))
-    for (let i = 0; i < draws.length; i++) if (!same(before[i], await draws[i]())) return false
+    let most = 0
+    for (let i = 0; i < draws.length; i++) {
+      most = Math.max(most, largestChange(before[i], await draws[i](), INVISIBLE))
+      if (most > INVISIBLE) return false
+    }
+    change = Math.ceil(most)
     return true
   })
   if (!ids.length) return { ...nothing(), kept: hidden.length }
   const after = await without(ids)
   const afterBoard = after.artboards.find(a => a.id === board.id)!
   return {
-    artboard: board.id, ids, kept: hidden.length - ids.length, fingerprint,
+    artboard: board.id, ids, kept: hidden.length - ids.length, change, moments, fingerprint,
     memory: { before: memoryOf(board, rasterBefore), after: memoryOf(afterBoard, full(after, 'raster')) },
     layers: { before: layersBefore, after: layerCount(afterBoard) }, timing: timing()
   }
