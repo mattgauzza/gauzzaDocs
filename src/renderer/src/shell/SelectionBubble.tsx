@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 
 /**
  * The "add comment" button that appears in the margin beside selected text, like Google Docs. Works in documents
- * (ProseMirror) and the code editor (CodeMirror). Pressing it does what Ctrl+Alt+M does: opens the comments panel
- * with the selection quoted.
+ * (ProseMirror), the code editor (CodeMirror) and the rendered page of a Markdown file. Pressing it does what
+ * Ctrl+Alt+M does: opens the comments panel with the selection quoted.
  */
 export function SelectionBubble({ enabled, onComment }: { enabled: boolean; onComment(): void }) {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
@@ -19,7 +19,8 @@ export function SelectionBubble({ enabled, onComment }: { enabled: boolean; onCo
         if (!sel || sel.isCollapsed || !sel.rangeCount || !sel.toString().trim()) return setPos(null)
         const node = sel.anchorNode
         const el = (node?.nodeType === 1 ? node : node?.parentElement) as HTMLElement | null
-        const editorRoot = el?.closest('.ProseMirror, .cm-content') as HTMLElement | null
+        // .md-reader: the rendered page of a Markdown file (Read and Split views).
+        const editorRoot = el?.closest('.ProseMirror, .cm-content, .md-reader') as HTMLElement | null
         const host = editorRoot?.closest('.editor-host') as HTMLElement | null
         if (!editorRoot || !host || host.style.display === 'none') return setPos(null)
         const r = sel.getRangeAt(0).getBoundingClientRect()
@@ -27,7 +28,7 @@ export function SelectionBubble({ enabled, onComment }: { enabled: boolean; onCo
         const box = host.getBoundingClientRect()
         // Documents: just outside the page's right edge. Code: inside the editor's right edge.
         const page = editorRoot.closest('.doc-page') as HTMLElement | null
-        const right = page ? page.getBoundingClientRect().right + 10 : (editorRoot.closest('.cm-scroller') as HTMLElement | null)?.getBoundingClientRect().right ?? box.right
+        const right = page ? page.getBoundingClientRect().right + 10 : (editorRoot.closest('.cm-scroller, .md-reader-scroll') as HTMLElement | null)?.getBoundingClientRect().right ?? box.right
         const x = Math.min(page ? right : right - 46, box.right - 46)
         const y = Math.max(box.top + 4, Math.min(r.top - 4, box.bottom - 44))
         if (r.bottom < box.top || r.top > box.bottom) return setPos(null)

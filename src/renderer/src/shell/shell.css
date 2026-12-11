@@ -443,6 +443,8 @@ html.look .ProseMirror { caret-color: transparent; }
    the click otherwise, whatever is drawn on top). */
 .tab-drag { flex: 1 0 56px; align-self: stretch; }
 .file-head { -webkit-app-region: drag; }
+/* A popover is open (Bell): the title bar takes clicks, so clicking it closes the popover instead of dragging. */
+.popover-open :is(.tabstrip, .file-head) { -webkit-app-region: no-drag; }
 .file-head :is(button, input, select, textarea, a, label, [contenteditable]) { -webkit-app-region: no-drag; }
 .menu, .menu-fly, .scrim, .ctx-scrim, .toast, .conn, .sel-bubble, .color-pop, .sg-menu, .sl-pop, .sl-present, [role='dialog'] { -webkit-app-region: no-drag; }
 

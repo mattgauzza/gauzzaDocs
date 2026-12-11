@@ -10,7 +10,7 @@ import { AgentFlash, CommentMarks, FindMatches, commentKey, findKey } from './ex
 import { api } from '../lib'
 import { focusThread, useQuotedThreads } from '../shell/Comments'
 import { FrontMatter, schemaExtensions } from './schema'
-import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type SourceApi, loadMode, saveMode } from './MdViews'
+import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type ScrollAt, type SourceApi, loadMode, saveMode } from './MdViews'
 import { pageToSource, sourceToPage } from './mdMirror'
 import { foldText } from '../quote'
 import { GAP, PAGE_H, type PageInfo, Pagination, pageAt, setPageless } from './pagination'
@@ -224,6 +224,10 @@ export default function DocEditor(props: EditorProps) {
     // The page's words match the rich document and both panes; the source's own words are the fallback.
     mdSel.current = hit?.text ?? foldText(src.slice(from, to)).s.trim()
   }
+  // Split view: scrolling either side scrolls the other to the same place.
+  const syncFromSource = (at: ScrollAt) => readerRef.current?.syncTo(at)
+  const syncFromPage = (at: ScrollAt) => sourceRef.current?.syncTo(at)
+  const openThread = (id: string) => focusThread(pathRef.current, id)
   const onPageSelect = (range: Range | null) => {
     mdSel.current = range?.toString() ?? ''
     if (modeRef.current !== 'split') return
@@ -331,7 +335,12 @@ export default function DocEditor(props: EditorProps) {
   useLayoutEffect(() => setLinkPos(linkOpen && editor ? linkAt(editor) : null), [linkOpen, editor])
   useEffect(() => {
     if (editor) setHeads(outline(editor.state.doc))
-    if (editor && modeRef.current !== 'edit') setMdText(htmlToMarkdown(editor.getHTML()))
+    if (editor && modeRef.current !== 'edit') {
+      // Opened straight into Read, Split or Source: the source pane was made before the text was ready.
+      const text = htmlToMarkdown(editor.getHTML())
+      setMdText(text)
+      sourceRef.current?.setText(text)
+    }
   }, [editor])
 
   /** Pushes typed Markdown into the document now (before a save or an agent op) instead of after the pause. */
@@ -697,17 +706,17 @@ export default function DocEditor(props: EditorProps) {
             <EditorContent editor={editor} />
           </div>
         </div>
-        {mode === 'read' && <MdReader ref={readerRef} markdown={mdText} zoom={zoom} onSelect={onPageSelect} />}
+        {mode === 'read' && <MdReader ref={readerRef} markdown={mdText} zoom={zoom} onSelect={onPageSelect} threads={quoted} onOpenThread={openThread} />}
         {mode === 'split' && (
           <div className="md-split" style={{ gridTemplateColumns: `minmax(0, ${splitAt}fr) minmax(0, ${1 - splitAt}fr)` }}>
             <div className="md-split-left">
-              <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} onTopLine={line => readerRef.current?.scrollToLine(line)} />
+              <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} onScrollAt={syncFromSource} threads={quoted} onOpenThread={openThread} />
               {splitHandle}
             </div>
-            <MdReader ref={readerRef} markdown={mdText} wide onSelect={onPageSelect} />
+            <MdReader ref={readerRef} markdown={mdText} wide onSelect={onPageSelect} onScrollAt={syncFromPage} threads={quoted} onOpenThread={openThread} />
           </div>
         )}
-        {mode === 'source' && <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} />}
+        {mode === 'source' && <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} threads={quoted} onOpenThread={openThread} />}
       </div>
       {wc && <WordCount editor={editor} onClose={() => setWc(false)} />}
       {designOpen && (
