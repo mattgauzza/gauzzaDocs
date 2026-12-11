@@ -241,7 +241,7 @@ test('main hears when a linked sheet is saved, including a save that replaces th
     tick()
   })
   try {
-    watchLinked([sheet], f => heard.push(f))
+    watchLinked([sheet], f => heard.push(f), { quietMs: 200, maxWaitMs: 5000 })
     await new Promise(r => setTimeout(r, 100))
     fs.writeFileSync(other, 'y\n') // not linked: not heard
     // a save as saveFile does it: a new file, renamed over the old one
@@ -256,6 +256,19 @@ test('main hears when a linked sheet is saved, including a save that replaces th
     fs.writeFileSync(sheet, 'a,b\n1,5\n')
     await new Promise(r => setTimeout(r, 400))
     assert.equal(heard.length, 2, 'nothing after it stopped')
+
+    // a burst: saves every 100 ms for 1.2 s are heard once when quiet, or once the longest wait is up
+    heard.length = 0
+    watchLinked([sheet], f => heard.push(f), { quietMs: 300, maxWaitMs: 700 })
+    await new Promise(r => setTimeout(r, 100))
+    for (let i = 0; i < 12; i++) {
+      fs.writeFileSync(sheet, `a,b\n1,${10 + i}\n`)
+      await new Promise(r => setTimeout(r, 100))
+    }
+    const during = heard.length
+    await new Promise(r => setTimeout(r, 600))
+    assert.ok(during >= 1, 'the longest wait let a long burst show as it went')
+    assert.ok(heard.length <= 3, `a burst of 12 saves was heard ${heard.length} times`)
   } finally {
     stopWatchingLinked()
   }

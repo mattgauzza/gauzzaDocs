@@ -9,7 +9,7 @@ import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { AgentFlash, CommentMarks, FindMatches, commentKey, findKey } from './extensions'
 import { api } from '../lib'
 import { focusThread, useQuotedThreads } from '../shell/Comments'
-import { FrontMatter, SheetChart, schemaExtensions } from './schema'
+import { FrontMatter, LinkedDesign, SheetChart, schemaExtensions } from './schema'
 import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type SourceApi, loadMode, saveMode } from './MdViews'
 import { pageToSource, sourceToPage } from './mdMirror'
 import { foldText } from '../quote'
@@ -22,7 +22,8 @@ import { marginPress } from './marginSelect'
 import { InsertDesign } from './InsertDesign'
 import { InsertChart } from './InsertChart'
 import { SheetChartView, chartAttrs } from './sheetCharts'
-import { bakeCharts } from '../../../shared/sheet/docChart'
+import { LinkedDesignView } from './designLinks'
+import { bakeLinks } from '../../../shared/sheet/docChart'
 import { LinkChip, type LinkAt, linkAt, openable } from './LinkChip'
 import './doc.css'
 import { usePanelSize } from '../shell/resize'
@@ -275,7 +276,8 @@ export default function DocEditor(props: EditorProps) {
 
   const editor = useEditor({
     extensions: [
-      ...schemaExtensions().map(e => (e === FrontMatter ? FrontMatterView : e === SheetChart ? SheetChartView.configure({ docPath: () => pathRef.current }) : e)),
+      ...schemaExtensions().map(e => (e === FrontMatter ? FrontMatterView : e === SheetChart ? SheetChartView.configure({ docPath: () => pathRef.current })
+        : e === LinkedDesign ? LinkedDesignView.configure({ docPath: () => pathRef.current }) : e)),
       Placeholder.configure({ placeholder: 'Type here, or ask an agent: gdocs append <file> --md "..."' }),
       AgentFlash,
       FindMatches,
@@ -431,7 +433,7 @@ export default function DocEditor(props: EditorProps) {
       status: () => statusItems.current,
       getPayload: () => (live.current.flushSource(), { kind: 'doc', html: editor.getHTML() }),
       // printed as the pictures they show now: a print isn't linked to the sheets
-      getPrintHtml: () => wrapHtml(bakeCharts(editor.getHTML()), title).replace('</style>', `${PRINT_CSS}</style>`),
+      getPrintHtml: () => wrapHtml(bakeLinks(editor.getHTML()), title).replace('</style>', `${PRINT_CSS}</style>`),
       agent: async op => (live.current.flushSource(), runDocOp(editor, op)),
       getText: () => (isMd ? htmlToMarkdown(editor.getHTML()) : editor.getHTML()),
       setText: text => {
@@ -719,7 +721,9 @@ export default function DocEditor(props: EditorProps) {
       {designOpen && (
         <InsertDesign
           docPath={props.path}
-          onInsert={img => editor.chain().focus().setImage(img).run()}
+          onInsert={({ link, ...img }) => link
+            ? editor.chain().focus().insertContent({ type: 'linkedDesign', attrs: { ...img, width: img.width ?? null, link } }).run()
+            : editor.chain().focus().setImage(img).run()}
           onClose={() => setDesignOpen(false)}
         />
       )}

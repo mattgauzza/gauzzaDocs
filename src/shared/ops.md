@@ -24,6 +24,10 @@ See src/shared/ops/text.ts.
   draws them again when their sheets change, and exports, prints and convert keep them as pictures.
 - `refreshCharts` -> `{ charts, changed, missing }` draws them again from their sheets on disk (the open document does
   this by itself); a chart whose sheet or chart is gone keeps its last picture
+- `links` -> `{ charts, designs: [{ n, design, artboard?, format?, alt }] }`: the charts and the design artboards linked
+  to their files (`gdocs doc design` puts one in, as does Insert > Design with "Keep it linked"; stored in
+  `data-linked-design`). `refreshLinks` -> `{ charts, designs, changed, missing }` redraws both on disk; a PNG design
+  picture needs the app to redraw, so on disk it keeps its last picture
 
 ## sheet
 Addresses are A1 style; `sheet` picks a sheet by name or 0-based index (default: active / first).

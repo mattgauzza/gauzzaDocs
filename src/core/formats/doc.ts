@@ -3,7 +3,7 @@ import path from 'node:path'
 import { extOf, stem } from '../../shared/kinds'
 import { bodyOf, htmlToMarkdown, joinFrontMatter, markdownToHtml, splitFrontMatter, wrapHtml } from '../../shared/convert'
 import { splitInstructions, withInstructions } from '../instructions'
-import { CHART_ATTR, parseLink } from '../../shared/sheet/docChart'
+import { CHART_ATTR, DESIGN_ATTR, parseDesignLink, parseLink } from '../../shared/sheet/docChart'
 
 type DocPayload = { kind: 'doc'; html: string; lossy?: boolean; lossyReasons?: string[] }
 
@@ -183,12 +183,15 @@ const DRAWING = /<w:drawing\b[\s\S]*?<\/w:drawing>/g
 const isPicture = (drawing: string) => /<pic:pic\b/.test(drawing) && /\br:embed="/.test(drawing)
 
 /**
- * A chart linked to a sheet (shared/sheet/docChart.ts) keeps its link in the picture's title, which Word keeps and
- * doesn't show (the alt text is the description); this marks it as ours.
+ * A chart linked to a sheet, or a design linked to its file (shared/sheet/docChart.ts), keeps its link in the picture's
+ * title, which Word keeps and doesn't show (the alt text is the description); the prefix marks it as ours and says which.
  */
-const LINK_TITLE = 'gdocs-chart:'
+const LINKS: { title: string; attr: string; ok: (raw: string) => boolean }[] = [
+  { title: 'gdocs-chart:', attr: CHART_ATTR, ok: raw => !!parseLink(raw) },
+  { title: 'gdocs-design:', attr: DESIGN_ATTR, ok: raw => !!parseDesignLink(raw) }
+]
 
-type ImageFact = { alt: string; width: number; link?: string }
+type ImageFact = { alt: string; width: number; link?: { attr: string; value: string } }
 
 /** Each picture's alt text, width in pixels and chart link, in document order (wp:docPr descr and title, wp:extent cx). */
 export function imageFacts(documentXml: string): ImageFact[] {
@@ -196,7 +199,10 @@ export function imageFacts(documentXml: string): ImageFact[] {
     const cx = Number(d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/)?.[1] || 0)
     const f: ImageFact = { alt: unXml(d.match(/<wp:docPr\b[^>]*\bdescr="([^"]*)"/)?.[1] || ''), width: Math.round(cx / EMU_PER_PX) }
     const title = unXml(d.match(/<wp:docPr\b[^>]*\btitle="([^"]*)"/)?.[1] || '')
-    if (title.startsWith(LINK_TITLE) && parseLink(title.slice(LINK_TITLE.length))) f.link = title.slice(LINK_TITLE.length)
+    for (const l of LINKS) {
+      const raw = title.slice(l.title.length)
+      if (title.startsWith(l.title) && l.ok(raw)) f.link = { attr: l.attr, value: raw }
+    }
     return f
   })
 }
@@ -213,7 +219,7 @@ export function withImageFacts(html: string, facts: ImageFact[]): string {
     if (f.alt && !/\salt="[^"]*"/.test(a)) a += ` alt="${toXml(f.alt)}"`
     else if (f.alt && /\salt=""/.test(a)) a = a.replace(/\salt=""/, ` alt="${toXml(f.alt)}"`)
     if (f.width > 1 && !/\swidth="/.test(a)) a += ` width="${f.width}"`
-    if (f.link && !a.includes(CHART_ATTR)) a += ` ${CHART_ATTR}="${toXml(f.link)}"`
+    if (f.link && !a.includes(f.link.attr)) a += ` ${f.link.attr}="${toXml(f.link.value)}"`
     return `<img${a}${end}>`
   })
 }
@@ -224,8 +230,10 @@ function htmlImageFacts(html: string): ImageFact[] {
     const w = tag.match(/\swidth="?(\d+(?:\.\d+)?)(?:px)?"?/) || tag.match(/\bwidth:\s*(\d+(?:\.\d+)?)px/)
     const alt = tag.match(/\salt="([^"]*)"/)?.[1] || ''
     const f: ImageFact = { alt: unXml(alt), width: w ? Math.round(Number(w[1])) : 0 }
-    const link = tag.match(new RegExp(`\\s${CHART_ATTR}="([^"]*)"`))?.[1]
-    if (link && parseLink(unXml(link))) f.link = unXml(link)
+    for (const l of LINKS) {
+      const raw = tag.match(new RegExp(`\\s${l.attr}="([^"]*)"`))?.[1]
+      if (raw && l.ok(unXml(raw))) f.link = { attr: l.attr, value: unXml(raw) }
+    }
     return f
   })
 }
@@ -264,7 +272,7 @@ export async function patchImageFacts(bytes: Buffer, html: string): Promise<Buff
         `<wp:docPr${/\bdescr="/.test(a) ? a.replace(/\bdescr="[^"]*"/, `descr="${descr}"`) : `${a} descr="${descr}"`}${end}>`)
     }
     if (f.link) {
-      const title = toXml(LINK_TITLE + f.link)
+      const title = toXml(LINKS.find(l => l.attr === f.link!.attr)!.title + f.link.value)
       d = d.replace(/<wp:docPr\b([^>]*?)(\/?)>/, (_m, a: string, end: string) =>
         `<wp:docPr${/\btitle="/.test(a) ? a.replace(/\btitle="[^"]*"/, `title="${title}"`) : `${a} title="${title}"`}${end}>`)
     }

@@ -75,6 +75,10 @@
 .doc-prose .sheet-chart-note.warn { color: #c5221f; } /* on the page, which stays white in dark mode */
 .doc-prose .sheet-chart-open { border: 0; background: none; padding: 0; font: inherit; color: #0b57d0; cursor: pointer; }
 .doc-prose .sheet-chart-open:hover { text-decoration: underline; }
+/* A design linked to its file (designLinks.ts): the stored picture, its own size unless resized */
+.doc-prose figure.linked-design { width: fit-content; }
+.doc-prose figure.linked-design > img { display: block; max-width: 100%; height: auto; }
+.doc-prose figure.linked-design[style*="width"] > img { width: 100%; }
 @media print { .doc-prose .sheet-chart-note { display: none; } }
 .doc-prose mark { padding: 0; border-radius: 0; color: inherit; }
 .doc-prose .page-break { position: relative; height: 0; margin: 24px -96px; border-top: 1px dashed #bdc1c6; }

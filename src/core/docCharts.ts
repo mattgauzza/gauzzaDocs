@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import { kindOf } from '../shared/kinds'
-import { type ChartLink, type LinkedDrawing, drawLinked, refreshCharts, sheetPathOf } from '../shared/sheet/docChart'
+import { type ChartLink, type DesignLink, type LinkedDrawing, designHash, drawLinked, refreshCharts, refreshDesigns, sheetPathOf, svgDataUrl } from '../shared/sheet/docChart'
 import type { Workbook } from '../shared/types'
 import { loadSheet } from './formats/sheet'
 
@@ -34,7 +34,32 @@ export function diskCharts(docPath: string): (link: ChartLink) => Promise<Linked
   }
 }
 
-/** The document's html with every linked chart showing its sheet as it is on disk now (unchanged ones untouched). */
+/**
+ * A document's linked designs drawn from their files on disk, as Insert > Design draws them (core/design/export.ts
+ * designImage), so the hash matches the open editor's. A PNG picture can't be drawn without the app: when its design
+ * changed, it is left as it was and counted as missing.
+ */
+export function diskDesigns(docPath: string): (link: DesignLink) => Promise<{ hash: string; src: () => string } | null> {
+  return async link => {
+    const file = sheetPathOf(docPath, link.design)
+    if (kindOf(file) !== 'design' || !fs.existsSync(file)) return null
+    try {
+      const { designImage } = await import('./design/export')
+      const { runOffline } = await import('./ops')
+      const img = await designImage({ format: 'svg', artboard: link.artboard }, { run: op => runOffline(file, op) })
+      const svg = typeof img.data === 'string' ? img.data : Buffer.from(img.data).toString('utf8')
+      const hash = designHash(svg)
+      if (link.format === 'png' && hash !== link.hash) return null
+      return { hash, src: () => svgDataUrl(svg) }
+    } catch {
+      return null
+    }
+  }
+}
+
+/** The document's html with every linked chart and design as its file on disk shows it now (unchanged ones untouched). */
 export async function refreshFromDisk(html: string, docPath: string) {
-  return refreshCharts(html, diskCharts(docPath))
+  const charts = await refreshCharts(html, diskCharts(docPath))
+  const designs = await refreshDesigns(charts.html, diskDesigns(docPath))
+  return { html: designs.html, changed: charts.changed + designs.changed, missing: charts.missing + designs.missing, charts, designs }
 }

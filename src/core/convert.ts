@@ -10,7 +10,7 @@ import { loadSheet, sheetFromText } from './formats/sheet'
 import { saveFile } from './files'
 import type { WriteContext } from './history'
 import { freeName } from './paths'
-import { bakeCharts } from '../shared/sheet/docChart'
+import { bakeLinks } from '../shared/sheet/docChart'
 import { refreshFromDisk } from './docCharts'
 
 /**
@@ -311,7 +311,7 @@ export async function convertPayload(
 
   if (payload.kind === 'doc') {
     // Charts linked to a sheet go in as the sheet shows them now, and as pictures only: the new file isn't linked.
-    let html = bakeCharts((await refreshFromDisk(payload.html, src)).html)
+    let html = bakeLinks((await refreshFromDisk(payload.html, src)).html)
     if (to === 'docx') html = embedPictures(html, srcDir, notes)
     else {
       html = rebaseLinks(html, srcDir, outDir)

@@ -21,7 +21,7 @@ import { attachContextMenu, setupSpelling } from './contextMenu'
 import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
 import { stopWatchingLinked, watchLinked } from './linkedFiles'
-import { bakeCharts } from '../shared/sheet/docChart'
+import { bakeLinks } from '../shared/sheet/docChart'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { listPrinters, printerProblem } from './printers'
@@ -434,6 +434,21 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
       const project = await work<{ path: string } | null>('projectFor', [file])
       if (project) kitChanged(project.path)
       return { marked: !!marked, ...marked }
+    }
+    // `gdocs doc design`: one artboard drawn for a document as Insert > Design draws it, its SVG always (the link's hash)
+    // and the picture in the format asked for (PNG drawn in the hidden window).
+    case 'designImage': {
+      if (kindOf(file) !== 'design') throw new Error(`${path.basename(file)} isn't a design.`)
+      const format = params.format === 'png' ? 'png' : 'svg'
+      const deps = { run: (op: AgentOp) => readDesign(file, op), rasterize: drawDesign }
+      const svg = await designImage({ format: 'svg', artboard: params.artboard as string | undefined }, deps)
+      const svgText = typeof svg.data === 'string' ? svg.data : Buffer.from(svg.data).toString('utf8')
+      const png = format === 'png' ? await designImage({ format: 'png', artboard: svg.artboard.id }, deps) : null
+      return {
+        svg: svgText,
+        src: png ? `data:image/png;base64,${Buffer.from(png.data as Uint8Array).toString('base64')}` : null,
+        artboard: svg.artboard, width: svg.width, height: svg.height
+      }
     }
     // PNG and PDF export of a design: drawn by the op (in the open editor, unsaved changes and all, else from disk), then
     // to pixels in the hidden look window or printed to PDF, and written here. The CLI runs SVG export itself.
@@ -1036,8 +1051,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
     })
     if (r.canceled || !r.filePath) return null
     // Charts linked to a sheet go out as the pictures they show now: an exported file isn't linked.
-    if (payload.kind === 'doc') payload = { kind: 'doc', html: bakeCharts(payload.html) }
-    if (html) html = bakeCharts(html)
+    if (payload.kind === 'doc') payload = { kind: 'doc', html: bakeLinks(payload.html) }
+    if (html) html = bakeLinks(html)
     // A save like any other: exporting over an existing file keeps a version of it, credited to the person.
     if (format === 'pdf' && payload.kind !== 'pdf') await work('saveFile', [r.filePath, { kind: 'pdf', bytes: await htmlToPdf(html || '', stem(file)) }, person()])
     else await work('saveFile', [r.filePath, await withPicture(r.filePath, payload), person()])

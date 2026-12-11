@@ -9,11 +9,19 @@ import path from 'node:path'
  */
 type Send = (file: string) => void
 
-const SETTLE_MS = 200
+/**
+ * A changed file is reported once it has been quiet this long, so a burst of saves (autosave after each pause in typing,
+ * an agent's run of edits) redraws the document once, not once per save.
+ */
+export const QUIET_MS = 5000
+/** ...but no later than this after the first change of a burst, so a long run of edits still shows as it goes. */
+export const MAX_WAIT_MS = 20_000
 const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p)
-const dirs = new Map<string, { w: fs.FSWatcher; files: Map<string, string>; timers: Map<string, NodeJS.Timeout> }>()
+const dirs = new Map<string, { w: fs.FSWatcher; files: Map<string, string>; timers: Map<string, NodeJS.Timeout>; since: Map<string, number> }>()
 
-export function watchLinked(files: string[], send: Send) {
+export function watchLinked(files: string[], send: Send, timing: { quietMs?: number; maxWaitMs?: number } = {}) {
+  const quiet = timing.quietMs ?? QUIET_MS
+  const maxWait = timing.maxWaitMs ?? MAX_WAIT_MS
   const want = new Map<string, Map<string, string>>() // folder -> folded name -> path
   for (const f of files) {
     if (typeof f !== 'string' || !f) continue
@@ -36,15 +44,21 @@ export function watchLinked(files: string[], send: Send) {
     }
     const dir = path.dirname([...names.values()][0])
     try {
-      const entry = { w: null as unknown as fs.FSWatcher, files: names, timers: new Map<string, NodeJS.Timeout>() }
+      const entry = { w: null as unknown as fs.FSWatcher, files: names, timers: new Map<string, NodeJS.Timeout>(), since: new Map<string, number>() }
+      const fire = (file: string) => {
+        clearTimeout(entry.timers.get(file))
+        entry.timers.delete(file)
+        entry.since.delete(file)
+        send(file)
+      }
       entry.w = fs.watch(dir, (_ev, name) => {
         const file = name ? entry.files.get(fold(String(name))) : undefined
         if (!file) return
+        const now = Date.now()
+        if (!entry.since.has(file)) entry.since.set(file, now)
         clearTimeout(entry.timers.get(file))
-        entry.timers.set(file, setTimeout(() => {
-          entry.timers.delete(file)
-          send(file)
-        }, SETTLE_MS))
+        const left = entry.since.get(file)! + maxWait - now
+        entry.timers.set(file, setTimeout(() => fire(file), Math.max(0, Math.min(quiet, left))))
       })
       entry.w.on('error', () => {
         entry.w.close()

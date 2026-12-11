@@ -10,7 +10,7 @@ import { BackgroundColor, Color, FontFamily, FontSize, TextStyle } from '@tiptap
 import StarterKit from '@tiptap/starter-kit'
 import { common, createLowlight } from 'lowlight'
 import { BlockAttrs, PageBreak } from './extensions'
-import { CHART_ATTR } from '../../../shared/sheet/docChart'
+import { CHART_ATTR, DESIGN_ATTR } from '../../../shared/sheet/docChart'
 
 /**
  * The document schema: every extension that decides what a document can hold. The editor adds its UI-only
@@ -71,6 +71,30 @@ export const SheetChart = Node.create({
   }
 })
 
+/** A design's artboard linked to its file (shared/sheet/docChart.ts, "designs"); the editor's view is LinkedDesignView. */
+export const LinkedDesign = Node.create({
+  name: 'linkedDesign',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: true,
+  addAttributes() {
+    return {
+      src: { default: '' },
+      alt: { default: '' },
+      width: { default: null },
+      link: { default: '', parseHTML: el => el.getAttribute(DESIGN_ATTR) || '', rendered: false }
+    }
+  },
+  parseHTML() {
+    return [{ tag: `img[${DESIGN_ATTR}]`, priority: 100 }]
+  },
+  renderHTML({ node }) {
+    const a = node.attrs as { src: string; alt: string; width: number | string | null; link: string }
+    return ['img', { src: a.src, alt: a.alt, ...(a.width ? { width: String(a.width) } : {}), [DESIGN_ATTR]: a.link }]
+  }
+})
+
 export function schemaExtensions() {
   return [
     StarterKit.configure({ codeBlock: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
@@ -92,6 +116,7 @@ export function schemaExtensions() {
     BlockAttrs,
     PageBreak,
     FrontMatter,
-    SheetChart
+    SheetChart,
+    LinkedDesign
   ]
 }

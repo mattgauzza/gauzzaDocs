@@ -20,14 +20,18 @@ type Book = { wb?: Workbook; error?: string }
 type Entry = Book & { file: string; seq: number; subs: Set<() => void> }
 
 const books = new Map<string, Entry>()
+/** Other linked files (designs, designLinks.ts): only told when the file changed, each reads it its own way. */
+const others = new Map<string, { file: string; subs: Set<() => void> }>()
 const key = (file: string) => file.replace(/\//g, '\\').toLowerCase()
 
 let watchTimer = 0
-/** Tells main which sheets to watch: the ones a chart on screen follows. */
+/** Tells main which files to watch: the ones a chart or design on screen follows. */
 function syncWatch() {
   window.clearTimeout(watchTimer)
   watchTimer = window.setTimeout(() => {
-    api.watchLinked([...books.values()].filter(e => e.subs.size).map(e => e.file)).catch(() => {})
+    const files = new Map<string, string>()
+    for (const [k, e] of [...books, ...others]) if (e.subs.size) files.set(k, e.file)
+    api.watchLinked([...files.values()]).catch(() => {})
   }, 50)
 }
 
@@ -57,7 +61,24 @@ function listen() {
   api.onLinkedChanged(file => {
     const e = books.get(key(file))
     if (e?.subs.size) void read(e)
+    for (const cb of [...(others.get(key(file))?.subs ?? [])]) cb()
   })
+}
+
+/** Runs `cb` whenever main says the file changed on disk (after a quiet spell, see main/linkedFiles.ts). */
+export function onFileChanged(file: string, cb: () => void): () => void {
+  listen()
+  const k = key(file)
+  let e = others.get(k)
+  if (!e) others.set(k, (e = { file, subs: new Set() }))
+  const entry = e
+  entry.subs.add(cb)
+  syncWatch()
+  return () => {
+    entry.subs.delete(cb)
+    if (!entry.subs.size) others.delete(k)
+    syncWatch()
+  }
 }
 
 /** Follows a sheet: `cb` runs whenever it was read again. Returns the way to stop, and what is known of it now. */

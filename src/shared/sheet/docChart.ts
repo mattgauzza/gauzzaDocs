@@ -19,6 +19,10 @@ import { type ChartType, type SheetChart, chartData, chartSvg, checkChart } from
  */
 
 export const CHART_ATTR = 'data-sheet-chart'
+/** A design's artboard in a document, linked to the design the same way (see "designs" below). */
+export const DESIGN_ATTR = 'data-linked-design'
+/** Every attribute that links a picture to the file it was drawn from: what an export takes off. */
+export const LINK_ATTRS = [CHART_ATTR, DESIGN_ATTR] as const
 
 export interface ChartLink {
   /** The sheet file: relative to the document's folder ("data/sales.xlsx") when it is in or under it, else absolute. */
@@ -199,11 +203,15 @@ export function listCharts(html: string): (Omit<ChartLink, 'hash'> & { n: number
   return out
 }
 
-/** The html with every chart baked in: the pictures as they are now, the links gone (an export, print or convert). */
-export function bakeCharts(html: string): string {
-  if (!html.includes(CHART_ATTR)) return html
-  return html.replace(IMG, tag => tag.replace(new RegExp(`\\s${CHART_ATTR}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'i'), ''))
+/**
+ * The html with every linked chart and design baked in: the pictures as they are now, the links gone (an export, print
+ * or convert).
+ */
+export function bakeLinks(html: string): string {
+  if (!LINK_ATTRS.some(a => html.includes(a))) return html
+  return html.replace(IMG, tag => LINK_ATTRS.reduce((t, a) => t.replace(new RegExp(`\\s${a}\\s*=\\s*(?:"[^"]*"|'[^']*')`, 'i'), ''), tag))
 }
+export const bakeCharts = bakeLinks
 
 /**
  * The html with each linked chart's picture drawn again from its sheet when the sheet changed it (by hash). `draw`
@@ -237,8 +245,102 @@ export async function refreshCharts(
   return { html: html.replace(IMG, t => swaps.get(t) ?? t), changed, missing }
 }
 
-/** The raw tag Markdown keeps for a linked chart (marked passes it back through and the editor reads it). */
-export function chartTagFor(attrs: { src: string; alt?: string; width?: string | number | null; link: string }): string {
+/** The raw tag Markdown keeps for a linked chart or design (marked passes it back through and the editor reads it). */
+export function chartTagFor(attrs: { src: string; alt?: string; width?: string | number | null; link: string }, attr: string = CHART_ATTR): string {
   const w = attrs.width ? ` width="${attrEsc(String(attrs.width))}"` : ''
-  return `<img src="${attrEsc(attrs.src)}" alt="${attrEsc(attrs.alt || '')}"${w} ${CHART_ATTR}="${attrEsc(attrs.link)}">`
+  return `<img src="${attrEsc(attrs.src)}" alt="${attrEsc(attrs.alt || '')}"${w} ${attr}="${attrEsc(attrs.link)}">`
+}
+
+// ---------- designs ----------
+//
+// Insert > Design (and `gdocs doc design`) can keep the picture linked to its design: one artboard, drawn as SVG or
+// PNG, stored as `<img src="..." data-linked-design='{"design":"logo.gdesign","artboard":"ab1","format":"svg","hash":"..."}'>`.
+// The open document draws it again when the design is saved (not while it is being drawn: a save is the event), and
+// only puts the new picture in when the drawing changed. Exports bake it in like a chart.
+
+export interface DesignLink {
+  /** The design file, relative to the document's folder when it is in or under it, else absolute (as `sheet` is). */
+  design: string
+  /** The artboard, by id; the first when left out. */
+  artboard?: string
+  /** How the picture is stored: SVG (Markdown, HTML) or PNG (Word, or when the person picked it). */
+  format?: 'svg' | 'png'
+  /** What the stored picture shows (designHash of its SVG drawing). */
+  hash?: string
+}
+
+export function parseDesignLink(raw: string | null | undefined): DesignLink | null {
+  if (!raw) return null
+  try {
+    const o = JSON.parse(raw) as Record<string, unknown>
+    if (!o || typeof o !== 'object' || typeof o.design !== 'string' || !o.design.trim()) return null
+    const link: DesignLink = { design: o.design }
+    if (typeof o.artboard === 'string' && o.artboard) link.artboard = o.artboard
+    if (o.format === 'svg' || o.format === 'png') link.format = o.format
+    if (typeof o.hash === 'string' && o.hash) link.hash = o.hash
+    return link
+  } catch {
+    return null
+  }
+}
+
+export function designLinkText(link: DesignLink): string {
+  const o: Record<string, unknown> = { design: link.design }
+  for (const k of ['artboard', 'format', 'hash'] as const) if (link[k]) o[k] = link[k]
+  return JSON.stringify(o)
+}
+
+/**
+ * A design drawing's hash. Every drawing for a document gets fresh ids (`i1a2b3c-...`, so two pictures of one design
+ * in a page never clash); they are taken out first, so the same design gives the same hash however often it is drawn.
+ */
+export function designHash(svg: string): string {
+  const prefix = svg.match(/\sid="([A-Za-z0-9_]*[0-9a-f]{6}-)/)?.[1]
+  return chartHash(prefix ? svg.split(prefix).join('') : svg)
+}
+
+/** The picture a linked design goes into a document as. */
+export function designImgHtml(link: DesignLink, d: { src: string; alt: string; width?: number; hash: string }): string {
+  const w = d.width ? ` width="${d.width}"` : ''
+  return `<img src="${attrEsc(d.src)}" alt="${attrEsc(d.alt)}"${w} ${DESIGN_ATTR}="${attrEsc(designLinkText({ ...link, hash: d.hash }))}">`
+}
+
+/** The linked designs in a document's html, in order, numbered from 1. */
+export function listDesigns(html: string): (Omit<DesignLink, 'hash'> & { n: number; alt: string })[] {
+  const out: (Omit<DesignLink, 'hash'> & { n: number; alt: string })[] = []
+  for (const tag of html.match(IMG) || []) {
+    const link = parseDesignLink(attrOf(tag, DESIGN_ATTR))
+    if (!link) continue
+    const { hash: _h, ...rest } = link
+    out.push({ n: out.length + 1, ...rest, alt: attrOf(tag, 'alt') || '' })
+  }
+  return out
+}
+
+/**
+ * The html with each linked design's picture drawn again when the design changed it (by hash), as refreshCharts does.
+ * `draw` gives the drawing's hash and the picture's source, or null when it can't (the design is gone, or the picture
+ * is a PNG and nothing here can draw one): that picture stays.
+ */
+export async function refreshDesigns(
+  html: string,
+  draw: (link: DesignLink) => Promise<{ hash: string; src: () => Promise<string> | string } | null>
+): Promise<{ html: string; changed: number; missing: number }> {
+  if (!html.includes(DESIGN_ATTR)) return { html, changed: 0, missing: 0 }
+  const swaps = new Map<string, string>()
+  let changed = 0, missing = 0
+  for (const tag of html.match(IMG) || []) {
+    const link = parseDesignLink(attrOf(tag, DESIGN_ATTR))
+    if (!link || swaps.has(tag)) continue
+    const d = await draw(link)
+    if (!d) {
+      missing++
+      continue
+    }
+    if (d.hash === link.hash) continue
+    swaps.set(tag, setAttr(setAttr(tag, 'src', await d.src()), DESIGN_ATTR, designLinkText({ ...link, hash: d.hash })))
+    changed++
+  }
+  if (!swaps.size) return { html, changed, missing }
+  return { html: html.replace(IMG, t => swaps.get(t) ?? t), changed, missing }
 }
