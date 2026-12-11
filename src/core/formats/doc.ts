@@ -3,6 +3,7 @@ import path from 'node:path'
 import { extOf, stem } from '../../shared/kinds'
 import { bodyOf, htmlToMarkdown, joinFrontMatter, markdownToHtml, splitFrontMatter, wrapHtml } from '../../shared/convert'
 import { splitInstructions, withInstructions } from '../instructions'
+import { CHART_ATTR, parseLink } from '../../shared/sheet/docChart'
 
 type DocPayload = { kind: 'doc'; html: string; lossy?: boolean; lossyReasons?: string[] }
 
@@ -181,16 +182,27 @@ const DRAWING = /<w:drawing\b[\s\S]*?<\/w:drawing>/g
 /** Text boxes, shapes, charts and SmartArt are drawings too, but they never become an <img>. */
 const isPicture = (drawing: string) => /<pic:pic\b/.test(drawing) && /\br:embed="/.test(drawing)
 
-/** Each picture's alt text and width in pixels, in document order (wp:docPr descr, wp:extent cx). */
-export function imageFacts(documentXml: string): { alt: string; width: number }[] {
+/**
+ * A chart linked to a sheet (shared/sheet/docChart.ts) keeps its link in the picture's title, which Word keeps and
+ * doesn't show (the alt text is the description); this marks it as ours.
+ */
+const LINK_TITLE = 'gdocs-chart:'
+
+type ImageFact = { alt: string; width: number; link?: string }
+
+/** Each picture's alt text, width in pixels and chart link, in document order (wp:docPr descr and title, wp:extent cx). */
+export function imageFacts(documentXml: string): ImageFact[] {
   return (documentXml.match(DRAWING) || []).filter(isPicture).map((d) => {
     const cx = Number(d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/)?.[1] || 0)
-    return { alt: unXml(d.match(/<wp:docPr\b[^>]*\bdescr="([^"]*)"/)?.[1] || ''), width: Math.round(cx / EMU_PER_PX) }
+    const f: ImageFact = { alt: unXml(d.match(/<wp:docPr\b[^>]*\bdescr="([^"]*)"/)?.[1] || ''), width: Math.round(cx / EMU_PER_PX) }
+    const title = unXml(d.match(/<wp:docPr\b[^>]*\btitle="([^"]*)"/)?.[1] || '')
+    if (title.startsWith(LINK_TITLE) && parseLink(title.slice(LINK_TITLE.length))) f.link = title.slice(LINK_TITLE.length)
+    return f
   })
 }
 
 /** Sets alt and width on the nth <img> that lacks them (mammoth keeps alt only sometimes, and never the width). */
-export function withImageFacts(html: string, facts: { alt: string; width: number }[]): string {
+export function withImageFacts(html: string, facts: ImageFact[]): string {
   // Pairing is by position, so a count mismatch means some picture was skipped: a missing alt beats a wrong one.
   if ((html.match(/<img\b/g) || []).length !== facts.length) return html
   let n = 0
@@ -201,16 +213,20 @@ export function withImageFacts(html: string, facts: { alt: string; width: number
     if (f.alt && !/\salt="[^"]*"/.test(a)) a += ` alt="${toXml(f.alt)}"`
     else if (f.alt && /\salt=""/.test(a)) a = a.replace(/\salt=""/, ` alt="${toXml(f.alt)}"`)
     if (f.width > 1 && !/\swidth="/.test(a)) a += ` width="${f.width}"`
+    if (f.link && !a.includes(CHART_ATTR)) a += ` ${CHART_ATTR}="${toXml(f.link)}"`
     return `<img${a}${end}>`
   })
 }
 
-/** The pictures' alt text and widths as written in the editor html, in order. */
-function htmlImageFacts(html: string): { alt: string; width: number }[] {
+/** The pictures' alt text, widths and chart links as written in the editor html, in order. */
+function htmlImageFacts(html: string): ImageFact[] {
   return (html.match(/<img\b[^>]*>/g) || []).map((tag) => {
     const w = tag.match(/\swidth="?(\d+(?:\.\d+)?)(?:px)?"?/) || tag.match(/\bwidth:\s*(\d+(?:\.\d+)?)px/)
     const alt = tag.match(/\salt="([^"]*)"/)?.[1] || ''
-    return { alt: unXml(alt), width: w ? Math.round(Number(w[1])) : 0 }
+    const f: ImageFact = { alt: unXml(alt), width: w ? Math.round(Number(w[1])) : 0 }
+    const link = tag.match(new RegExp(`\\s${CHART_ATTR}="([^"]*)"`))?.[1]
+    if (link && parseLink(unXml(link))) f.link = unXml(link)
+    return f
   })
 }
 
@@ -231,7 +247,7 @@ export async function sectionLast(bytes: Buffer): Promise<Buffer> {
 /** html-to-docx puts alt text only on pic:cNvPr, where Word ignores it. Sets wp:docPr descr (and the width when wrong). */
 export async function patchImageFacts(bytes: Buffer, html: string): Promise<Buffer> {
   const want = htmlImageFacts(html)
-  if (!want.some((f) => f.alt || f.width)) return bytes
+  if (!want.some((f) => f.alt || f.width || f.link)) return bytes
   const zip = await loadZip(bytes)
   const docXml = await zip.file('word/document.xml')?.async('string')
   if (!docXml) return bytes
@@ -246,6 +262,11 @@ export async function patchImageFacts(bytes: Buffer, html: string): Promise<Buff
       const descr = toXml(f.alt)
       d = d.replace(/<wp:docPr\b([^>]*?)(\/?)>/, (_m, a: string, end: string) =>
         `<wp:docPr${/\bdescr="/.test(a) ? a.replace(/\bdescr="[^"]*"/, `descr="${descr}"`) : `${a} descr="${descr}"`}${end}>`)
+    }
+    if (f.link) {
+      const title = toXml(LINK_TITLE + f.link)
+      d = d.replace(/<wp:docPr\b([^>]*?)(\/?)>/, (_m, a: string, end: string) =>
+        `<wp:docPr${/\btitle="/.test(a) ? a.replace(/\btitle="[^"]*"/, `title="${title}"`) : `${a} title="${title}"`}${end}>`)
     }
     const ext = d.match(/<wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/)
     if (f.width && ext && Number(ext[1]) > 0) {

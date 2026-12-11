@@ -10,6 +10,7 @@ import { BackgroundColor, Color, FontFamily, FontSize, TextStyle } from '@tiptap
 import StarterKit from '@tiptap/starter-kit'
 import { common, createLowlight } from 'lowlight'
 import { BlockAttrs, PageBreak } from './extensions'
+import { CHART_ATTR } from '../../../shared/sheet/docChart'
 
 /**
  * The document schema: every extension that decides what a document can hold. The editor adds its UI-only
@@ -42,6 +43,34 @@ export const FrontMatter = Node.create({
   }
 })
 
+/**
+ * A chart linked to a sheet (shared/sheet/docChart.ts): stored as a picture of the chart with the link beside it, so
+ * it reads back from every format. The editor draws it live from the sheet (SheetChartView); here it is only the shape.
+ */
+export const SheetChart = Node.create({
+  name: 'sheetChart',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: true,
+  addAttributes() {
+    return {
+      src: { default: '' },
+      alt: { default: '' },
+      width: { default: null },
+      link: { default: '', parseHTML: el => el.getAttribute(CHART_ATTR) || '', rendered: false }
+    }
+  },
+  parseHTML() {
+    // before the image rule, which would take it as a plain picture
+    return [{ tag: `img[${CHART_ATTR}]`, priority: 100 }]
+  },
+  renderHTML({ node }) {
+    const a = node.attrs as { src: string; alt: string; width: number | string | null; link: string }
+    return ['img', { src: a.src, alt: a.alt, ...(a.width ? { width: String(a.width) } : {}), [CHART_ATTR]: a.link }]
+  }
+})
+
 export function schemaExtensions() {
   return [
     StarterKit.configure({ codeBlock: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
@@ -62,6 +91,7 @@ export function schemaExtensions() {
     TaskItem.configure({ nested: true }),
     BlockAttrs,
     PageBreak,
-    FrontMatter
+    FrontMatter,
+    SheetChart
   ]
 }

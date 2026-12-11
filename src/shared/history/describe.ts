@@ -15,6 +15,7 @@ const PHRASES: Record<string, Phrase> = {
   append: 'Added text at the end',
   prepend: 'Added text at the start',
   insert: 'Inserted text',
+  refreshCharts: 'Redrew the linked charts',
   replace: 'Replaced text',
   // text and code
   replaceLines: 'Replaced lines',

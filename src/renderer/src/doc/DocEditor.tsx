@@ -9,7 +9,7 @@ import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { AgentFlash, CommentMarks, FindMatches, commentKey, findKey } from './extensions'
 import { api } from '../lib'
 import { focusThread, useQuotedThreads } from '../shell/Comments'
-import { FrontMatter, schemaExtensions } from './schema'
+import { FrontMatter, SheetChart, schemaExtensions } from './schema'
 import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type SourceApi, loadMode, saveMode } from './MdViews'
 import { pageToSource, sourceToPage } from './mdMirror'
 import { foldText } from '../quote'
@@ -20,6 +20,9 @@ import { FONTS, Toolbar, ZOOMS, applyStyle, currentSize } from './Toolbar'
 import { stepZoom } from '../shell/zoom'
 import { marginPress } from './marginSelect'
 import { InsertDesign } from './InsertDesign'
+import { InsertChart } from './InsertChart'
+import { SheetChartView, chartAttrs } from './sheetCharts'
+import { bakeCharts } from '../../../shared/sheet/docChart'
 import { LinkChip, type LinkAt, linkAt, openable } from './LinkChip'
 import './doc.css'
 import { usePanelSize } from '../shell/resize'
@@ -185,6 +188,7 @@ export default function DocEditor(props: EditorProps) {
   const [linkPos, setLinkPos] = useState<LinkAt | null>(null)
   const [wc, setWc] = useState(false)
   const [designOpen, setDesignOpen] = useState(false)
+  const [chartOpen, setChartOpen] = useState(false)
   const [heads, setHeads] = useState<{ level: number; text: string; pos: number }[]>([])
   const [outlineOpen, setOutlineOpen] = useState<boolean | null>(null)
   const [outlineW, outlineHandle] = usePanelSize('outline', 240, { min: 160, max: 480, edge: 'right' })
@@ -271,7 +275,7 @@ export default function DocEditor(props: EditorProps) {
 
   const editor = useEditor({
     extensions: [
-      ...schemaExtensions().map(e => (e === FrontMatter ? FrontMatterView : e)),
+      ...schemaExtensions().map(e => (e === FrontMatter ? FrontMatterView : e === SheetChart ? SheetChartView.configure({ docPath: () => pathRef.current }) : e)),
       Placeholder.configure({ placeholder: 'Type here, or ask an agent: gdocs append <file> --md "..."' }),
       AgentFlash,
       FindMatches,
@@ -426,7 +430,8 @@ export default function DocEditor(props: EditorProps) {
       zoomBy: dir => setZoom(z => stepZoom(ZOOMS, z, dir)),
       status: () => statusItems.current,
       getPayload: () => (live.current.flushSource(), { kind: 'doc', html: editor.getHTML() }),
-      getPrintHtml: () => wrapHtml(editor.getHTML(), title).replace('</style>', `${PRINT_CSS}</style>`),
+      // printed as the pictures they show now: a print isn't linked to the sheets
+      getPrintHtml: () => wrapHtml(bakeCharts(editor.getHTML()), title).replace('</style>', `${PRINT_CSS}</style>`),
       agent: async op => (live.current.flushSource(), runDocOp(editor, op)),
       getText: () => (isMd ? htmlToMarkdown(editor.getHTML()) : editor.getHTML()),
       setText: text => {
@@ -489,6 +494,7 @@ export default function DocEditor(props: EditorProps) {
         const insert: MenuItem[] = [
           { label: 'Image…', run: pickImage },
           { label: 'Design...', run: () => setDesignOpen(true) },
+          { label: 'Chart from sheet...', title: 'A chart that stays linked to its spreadsheet and changes when the sheet does', run: () => setChartOpen(true) },
           { label: 'Table', grid: { rows: 8, cols: 10, pick: (rr, cc) => insertTable(rr, cc) } },
           { label: 'Link', shortcut: 'Ctrl+K', run: () => setLinkOpen(true) },
           { sep: true, label: '' },
@@ -715,6 +721,16 @@ export default function DocEditor(props: EditorProps) {
           docPath={props.path}
           onInsert={img => editor.chain().focus().setImage(img).run()}
           onClose={() => setDesignOpen(false)}
+        />
+      )}
+      {chartOpen && (
+        <InsertChart
+          docPath={props.path}
+          onInsert={async ({ link, drawing }) => {
+            const attrs = await chartAttrs(pathRef.current, link, drawing)
+            if (!editor.isDestroyed) editor.chain().focus().insertContent({ type: 'sheetChart', attrs }).run()
+          }}
+          onClose={() => setChartOpen(false)}
         />
       )}
     </div>

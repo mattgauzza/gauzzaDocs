@@ -66,6 +66,16 @@
 .doc-prose hr.ProseMirror-selectednode { border-top-color: #1a73e8; }
 .doc-prose img { max-width: 100%; height: auto; }
 .doc-prose img.ProseMirror-selectednode { outline: 2px solid #1a73e8; }
+/* A chart linked to a sheet (sheetCharts.ts): drawn live in the page's colors, its source in a note under it */
+.doc-prose figure.sheet-chart { margin: 12px 0; max-width: 100%; position: relative; }
+.doc-prose .sheet-chart-art svg, .doc-prose .sheet-chart-art img { display: block; width: 100%; height: auto; }
+.doc-prose figure.sheet-chart.selected { outline: 2px solid #1a73e8; outline-offset: 2px; }
+.doc-prose .sheet-chart-note { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; line-height: 1.4; color: #5f6368; opacity: 0; transition: opacity .12s; user-select: none; }
+.doc-prose figure.sheet-chart:hover .sheet-chart-note, .doc-prose figure.sheet-chart.selected .sheet-chart-note, .doc-prose .sheet-chart-note.warn { opacity: 1; }
+.doc-prose .sheet-chart-note.warn { color: #c5221f; } /* on the page, which stays white in dark mode */
+.doc-prose .sheet-chart-open { border: 0; background: none; padding: 0; font: inherit; color: #0b57d0; cursor: pointer; }
+.doc-prose .sheet-chart-open:hover { text-decoration: underline; }
+@media print { .doc-prose .sheet-chart-note { display: none; } }
 .doc-prose mark { padding: 0; border-radius: 0; color: inherit; }
 .doc-prose .page-break { position: relative; height: 0; margin: 24px -96px; border-top: 1px dashed #bdc1c6; }
 .doc-prose .page-break::after { content: 'Page break'; position: absolute; right: 8px; top: -9px; padding: 0 6px; font: 11px var(--font); color: #80868b; background: #fff; }
@@ -132,6 +142,15 @@
 .ins-board { display: block; border: 1px solid var(--line); border-radius: 2px; background: var(--surface); box-shadow: var(--page-shadow); }
 .ins-format { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
 .ins-status { margin: 12px 0 0; }
+/* Insert > Chart from sheet (InsertChart.tsx) */
+.ins-chart .file-card-art { height: 120px; color: var(--text); }
+.ins-chart-art { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.ins-chart-art svg { max-width: 100%; max-height: 100%; width: auto; height: auto; }
+.ins-chart-new { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+.ins-chart-form { display: flex; flex-direction: column; gap: 10px; }
+.ins-chart-form label { display: flex; flex-direction: column; gap: 4px; }
+.ins-chart-preview { min-height: 200px; border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px; color: var(--text); display: flex; align-items: center; justify-content: center; }
+.ins-chart-preview .ins-chart-art { height: 220px; }
 
 @media print {
   .doc-toolbar, .doc-outline, .doc-floating { display: none !important; }

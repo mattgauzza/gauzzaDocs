@@ -5,6 +5,7 @@ import { bodyStyle, countWords, withBodyStyle } from '../../../shared/ops/doc'
 import type { AgentOp } from '../../../shared/types'
 import { type Fold, findExact, findFolded, foldText, quoteAt, quoteLine } from '../quote'
 import { flashKey } from './extensions'
+import { listCharts } from '../../../shared/sheet/docChart'
 import { scrollHeld } from '../shell/scrollHold'
 
 /**
@@ -236,11 +237,16 @@ export function runDocOp(editor: Editor, op: AgentOp): unknown {
     }
     case 'outline':
       return { headings: outline(doc).map(({ level, text }) => ({ level, text })) }
+    case 'charts':
+      return { charts: listCharts(editor.getHTML()) }
+    // The open document draws its linked charts from their sheets by itself whenever a sheet changes on disk.
+    case 'refreshCharts':
+      return { charts: listCharts(editor.getHTML()).length, changed: 0, missing: 0, live: true }
     case 'info': {
       const text = editor.getText({ blockSeparator: '\n' })
       return { words: countWords(text), chars: text.length, blocks: doc.childCount, headings: outline(doc).length }
     }
     default:
-      throw new Error(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info`)
+      throw new Error(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info, charts, refreshCharts`)
   }
 }

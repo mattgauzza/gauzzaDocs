@@ -113,6 +113,15 @@ gdocs write notes.md - --format md       # whole-file replace, only when asked
 
 \`gdocs --help\`, \`gdocs <command> --help\` and \`gdocs ops\` list everything.
 
+A chart from a spreadsheet can go into a document linked to the sheet: when the sheet changes (your \`gdocs sheet\`
+edits included), the open document draws it again. Exports, prints and \`gdocs convert\` keep it as a picture.
+
+\`\`\`
+gdocs doc chart report.docx sales.xlsx --chart chart1 --after "Revenue"   # one of the sheet's charts (gdocs sheet chart list)
+gdocs doc chart report.md sales.xlsx --range A1:C13 --type line --title "Costs" --series Costs
+gdocs doc charts report.docx [--refresh]  # list them; --refresh redraws them on a closed document
+\`\`\`
+
 \`gdocs history <file>\` shows who changed what; \`gdocs history diff <file> v7\` shows a change; restore only when the person asks.
 
 PDFs: \`gdocs replace contract.pdf "old words" "new words"\` changes text that's already on the page, even when the

@@ -19,6 +19,11 @@ See src/shared/ops/text.ts.
 - `find { query, ignoreCase? }` -> `{ matches: [{ block, text }] }`
 - `outline` -> `{ headings: [{ level, text }] }`
 - `info` -> `{ words, chars, blocks, headings }`
+- `charts` -> `{ charts: [{ n, sheet, tab?, chart? | range?, type?, title?, alt }] }`: the charts linked to spreadsheets
+  (`gdocs doc chart` puts one in). In the file each is a picture with its link in `data-sheet-chart`; the open document
+  draws them again when their sheets change, and exports, prints and convert keep them as pictures.
+- `refreshCharts` -> `{ charts, changed, missing }` draws them again from their sheets on disk (the open document does
+  this by itself); a chart whose sheet or chart is gone keeps its last picture
 
 ## sheet
 Addresses are A1 style; `sheet` picks a sheet by name or 0-based index (default: active / first).
@@ -36,6 +41,8 @@ Addresses are A1 style; `sheet` picks a sheet by name or 0-based index (default:
 - `rules`, `addRule { range, rule }`, `updateRule { index, rule }`, `deleteRule { index }` conditional formatting
   (greater/less/between/equal/contains/empty/custom formula with style, or a two-color scale)
 - `charts`, `addChart { range, type: "column" | "bar" | "line" | "pie" | "scatter", title? }`, `updateChart { id, ... }`, `deleteChart { id }`
+- `drawChart { id } | { range, type?, title?, series? }` -> `{ sheet, chart, svg, still, hash, alt }`: a chart drawn for a
+  document (read only; `gdocs doc chart` uses it)
 
 ## design (.gdesign)
 Every op takes `artboard`: an id or a name only one artboard has (default: the first). Layers are named by `layer` (or

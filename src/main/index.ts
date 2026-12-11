@@ -20,6 +20,8 @@ import * as subs from '../core/subscriptions'
 import { attachContextMenu, setupSpelling } from './contextMenu'
 import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
+import { stopWatchingLinked, watchLinked } from './linkedFiles'
+import { bakeCharts } from '../shared/sheet/docChart'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { listPrinters, printerProblem } from './printers'
@@ -1008,6 +1010,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
   openWithSystem: (p: string) => shell.openPath(p),
   /** The window says which project folders it is showing; only those are watched. */
   watchFolders: (roots: string[]) => watchFolders(roots, folderChanged),
+  /** The files open documents link to (the sheets behind their charts); 'linked-changed' says when one changes. */
+  watchLinked: (files: string[]) => watchLinked(Array.isArray(files) ? files : [], file => sendToWindow('linked-changed', file)),
   openDialog: async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'], filters: OPEN_FILTERS })
     return r.canceled ? [] : r.filePaths
@@ -1031,6 +1035,9 @@ const api: Record<string, (...a: any[]) => unknown> = {
       filters: [{ name: format.toUpperCase(), extensions: [format] }]
     })
     if (r.canceled || !r.filePath) return null
+    // Charts linked to a sheet go out as the pictures they show now: an exported file isn't linked.
+    if (payload.kind === 'doc') payload = { kind: 'doc', html: bakeCharts(payload.html) }
+    if (html) html = bakeCharts(html)
     // A save like any other: exporting over an existing file keeps a version of it, credited to the person.
     if (format === 'pdf' && payload.kind !== 'pdf') await work('saveFile', [r.filePath, { kind: 'pdf', bytes: await htmlToPdf(html || '', stem(file)) }, person()])
     else await work('saveFile', [r.filePath, await withPicture(r.filePath, payload), person()])
@@ -1417,6 +1424,7 @@ else {
     runner?.shutdown()
     stopWorker()
     stopWatching()
+    stopWatchingLinked()
     bridge?.close()
   })
   app.on('window-all-closed', () => app.quit())

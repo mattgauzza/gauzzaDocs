@@ -1,4 +1,5 @@
 import { escapeHtml, htmlToMarkdown, htmlToText, toHtml } from '../convert'
+import { listCharts } from '../sheet/docChart'
 import type { AgentOp } from '../types'
 import { OpError, need, str } from './types'
 
@@ -157,11 +158,13 @@ export function applyDocOp(html: string, op: AgentOp): { result: unknown; html?:
     }
     case 'outline':
       return { result: { headings: outlineOf(html) } }
+    case 'charts':
+      return { result: { charts: listCharts(html) } }
     case 'info': {
       const text = htmlToText(html)
       return { result: { words: countWords(text), chars: text.length, blocks: splitBlocks(html).length, headings: outlineOf(html).length } }
     }
     default:
-      throw new OpError(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info`)
+      throw new OpError(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info, charts, refreshCharts`)
   }
 }

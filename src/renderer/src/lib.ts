@@ -101,6 +101,9 @@ export const api = {
   dropIfBlank: (p: string) => window.gd.call<boolean>('dropIfBlank', p),
   openWithSystem: (p: string) => window.gd.call<string>('openWithSystem', p),
   watchFolders: (roots: string[]) => window.gd.call('watchFolders', roots),
+  /** The files open documents link to (the sheets behind their charts); onLinkedChanged hears when one changes on disk. */
+  watchLinked: (files: string[]) => window.gd.call('watchLinked', files),
+  onLinkedChanged: (callback: (file: string) => void) => window.gd.on('linked-changed', callback),
   openDialog: () => window.gd.call<string[]>('openDialog'),
   saveAsDialog: (path: string) => window.gd.call<string | null>('saveAsDialog', path),
   exportFile: (path: string, payload: FilePayload, format: string, html?: string) => window.gd.call<string | null>('exportFile', path, payload, format, html),
