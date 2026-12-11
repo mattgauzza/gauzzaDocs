@@ -220,7 +220,8 @@ export default function App() {
     // Tell main what kind of editor a right-click landed in, so the native menu can offer the right actions.
     const onContext = (e: MouseEvent) => {
       const el = e.target as HTMLElement | null
-      window.gd.contextTarget(el?.closest('.ProseMirror') ? 'doc' : el?.closest('.cm-content') ? 'text' : 'other')
+      // The rendered page of a Markdown file (Read and Split views) takes comments like the source beside it.
+      window.gd.contextTarget(el?.closest('.ProseMirror') ? 'doc' : el?.closest('.cm-content, .md-reader') ? 'text' : 'other')
     }
     window.addEventListener('contextmenu', onContext, true)
     const offCmd = window.gd.on('context-command', (c: { id: string; prompt?: string }) => {

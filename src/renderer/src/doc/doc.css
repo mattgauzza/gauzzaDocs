@@ -164,6 +164,9 @@
 .md-source { flex: 1; min-width: 0; min-height: 0; height: 100%; background: var(--surface); overflow: hidden; }
 .md-source .cm-editor { height: 100%; }
 .md-source .cm-editor.cm-focused { outline: none; }
+/* Split view: what is picked on one side, shown on the other. */
+.md-source .cm-md-mirror { background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; }
+::highlight(md-mirror) { background-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 
 /* ---------- Markdown: reading (GitHub-like) ---------- */
 .md-reader-scroll { flex: 1; min-width: 0; overflow-y: auto; background: var(--surface); }

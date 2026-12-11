@@ -11,6 +11,8 @@ import { api } from '../lib'
 import { focusThread, useQuotedThreads } from '../shell/Comments'
 import { FrontMatter, schemaExtensions } from './schema'
 import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type SourceApi, loadMode, saveMode } from './MdViews'
+import { pageToSource, sourceToPage } from './mdMirror'
+import { foldText } from '../quote'
 import { GAP, PAGE_H, type PageInfo, Pagination, pageAt, setPageless } from './pagination'
 import { Icon } from './icons'
 import { findQuoteInDoc, flash, outline, replaceRanges, runDocOp, searchDoc } from './live'
@@ -205,6 +207,29 @@ export default function DocEditor(props: EditorProps) {
   const pendingSource = useRef<string | null>(null)
   const regenTimer = useRef(0)
   const previewTimer = useRef(0)
+  /** In Read, Split and Source: the words picked in either pane, as the page shows them, for a comment to quote. */
+  const mdSel = useRef('')
+
+  // Split view: text picked on one side is picked on the other too, and either side can be commented on.
+  const onSourceSelect = (from: number, to: number) => {
+    const src = sourceRef.current?.getText() ?? ''
+    if (from === to) {
+      mdSel.current = ''
+      readerRef.current?.mirror(null)
+      return
+    }
+    const body = modeRef.current === 'split' ? readerRef.current?.body() : null
+    const hit = body ? sourceToPage(src, from, to, body) : null
+    readerRef.current?.mirror(hit?.range ?? null)
+    // The page's words match the rich document and both panes; the source's own words are the fallback.
+    mdSel.current = hit?.text ?? foldText(src.slice(from, to)).s.trim()
+  }
+  const onPageSelect = (range: Range | null) => {
+    mdSel.current = range?.toString() ?? ''
+    if (modeRef.current !== 'split') return
+    const body = readerRef.current?.body()
+    sourceRef.current?.mirror(range && body ? pageToSource(sourceRef.current.getText(), range, body) : null)
+  }
 
   // Status bar counts: recomputed shortly after typing stops; the selection count follows the cursor.
   const [stats, setStats] = useState({ words: 0, chars: 0, charsNoSpaces: 0, paras: 0, tables: 0, images: 0 })
@@ -333,6 +358,7 @@ export default function DocEditor(props: EditorProps) {
     if (!isMd || !editor || m === modeRef.current) return
     flushSource()
     setMdText(htmlToMarkdown(editor.getHTML()))
+    mdSel.current = ''
     setModeState(m)
     saveMode(props.path, m)
     if (m === 'edit') requestAnimationFrame(() => {
@@ -408,6 +434,7 @@ export default function DocEditor(props: EditorProps) {
         editor.chain().setContent(html, { emitUpdate: true }).run()
       },
       getSelection: () => {
+        if (modeRef.current !== 'edit') return readerRef.current?.selection()?.toString() || mdSel.current
         const { from, to } = editor.state.selection
         return editor.state.doc.textBetween(from, to, '\n')
       },
@@ -415,7 +442,12 @@ export default function DocEditor(props: EditorProps) {
         const { quote } = q
         const m = modeRef.current
         if (m === 'read') return readerRef.current?.showQuote(quote) ?? false
-        if (m === 'source' || m === 'split') return sourceRef.current?.showQuote(quote) ?? false
+        if (m === 'split') {
+          // Both sides show the comment's words: the page highlights them, the source selects them.
+          const onPage = readerRef.current?.showQuote(quote) ?? false
+          return (sourceRef.current?.showQuote(quote) ?? false) || onPage
+        }
+        if (m === 'source') return sourceRef.current?.showQuote(quote) ?? false
         const { view } = editor
         const found = !!findQuoteInDoc(view.state.doc, quote, q.before)
         view.dispatch(view.state.tr.setMeta(commentKey, { active: found ? { ...q, n: ++shownQuotes.current } : null }).setMeta('addToHistory', false))
@@ -665,17 +697,17 @@ export default function DocEditor(props: EditorProps) {
             <EditorContent editor={editor} />
           </div>
         </div>
-        {mode === 'read' && <MdReader ref={readerRef} markdown={mdText} zoom={zoom} />}
+        {mode === 'read' && <MdReader ref={readerRef} markdown={mdText} zoom={zoom} onSelect={onPageSelect} />}
         {mode === 'split' && (
           <div className="md-split" style={{ gridTemplateColumns: `minmax(0, ${splitAt}fr) minmax(0, ${1 - splitAt}fr)` }}>
             <div className="md-split-left">
-              <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onTopLine={line => readerRef.current?.scrollToLine(line)} />
+              <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} onTopLine={line => readerRef.current?.scrollToLine(line)} />
               {splitHandle}
             </div>
-            <MdReader ref={readerRef} markdown={mdText} wide />
+            <MdReader ref={readerRef} markdown={mdText} wide onSelect={onPageSelect} />
           </div>
         )}
-        {mode === 'source' && <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} />}
+        {mode === 'source' && <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} />}
       </div>
       {wc && <WordCount editor={editor} onClose={() => setWc(false)} />}
       {designOpen && (

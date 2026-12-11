@@ -4,13 +4,14 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
 import { searchKeymap } from '@codemirror/search'
 import { findWidget, openFind } from '../text/findWidget'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
-import { EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view'
+import { Decoration, type DecorationSet, EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view'
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter } from '@codemirror/language'
 import { findQuote, quoteLine } from '../quote'
 import { FrontMatter } from './schema'
 import { propertiesHtml, renderMarkdown } from './markdown'
+import { showOnPage } from './mdMirror'
 
 export type MdMode = 'edit' | 'read' | 'split' | 'source'
 export const MODES: { id: MdMode; label: string; title: string }[] = [
@@ -81,9 +82,31 @@ export interface SourceApi {
   scrollToLine(line: number): void
   /** Selects the text a comment quotes and scrolls to it; false when it isn't there. */
   showQuote(quote: string): boolean
+  /** Marks text picked on the other side of Split view (null clears it), scrolling it into view. */
+  mirror(span: [number, number] | null): void
 }
 
-export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: string): void; onTopLine?(line: number): void; fontSize?: number }>(
+// Text picked on the rendered side of Split view, drawn like a selection.
+const mirrorEffect = StateEffect.define<[number, number] | null>()
+const mirrorField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) {
+      if (e.is(mirrorEffect)) return e.value ? Decoration.set([Decoration.mark({ class: 'cm-md-mirror' }).range(e.value[0], e.value[1])]) : Decoration.none
+    }
+    return deco.map(tr.changes)
+  },
+  provide: f => EditorView.decorations.from(f)
+})
+
+export const MdSource = forwardRef<SourceApi, {
+  initial: string
+  onChange(text: string): void
+  onTopLine?(line: number): void
+  /** The selection changed while the person was in the source: [from, to) of the text, equal when nothing is picked. */
+  onSelect?(from: number, to: number): void
+  fontSize?: number
+}>(
   function MdSource(props, ref) {
     const host = useRef<HTMLDivElement>(null)
     const view = useRef<EditorView | null>(null)
@@ -104,6 +127,7 @@ export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: 
             highlightActiveLine(),
             bracketMatching(),
             findWidget(),
+            mirrorField,
             syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
             markdown({ base: markdownLanguage, codeLanguages: languages }),
             EditorView.lineWrapping,
@@ -117,6 +141,10 @@ export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: 
             }),
             EditorView.updateListener.of(u => {
               if (u.docChanged && !external.current) cb.current.onChange(u.state.doc.toString())
+              if (u.selectionSet && u.view.hasFocus) {
+                const { from, to } = u.state.selection.main
+                cb.current.onSelect?.(from, to)
+              }
             }),
             EditorView.domEventHandlers({
               scroll: (_e, vw) => {
@@ -178,6 +206,13 @@ export const MdSource = forwardRef<SourceApi, { initial: string; onChange(text: 
         v.dispatch({ selection: { anchor: hit[0], head: hit[1] }, effects: EditorView.scrollIntoView(hit[0], { y: 'center' }) })
         v.focus()
         return true
+      },
+      mirror: span => {
+        const v = view.current
+        if (!v) return
+        const len = v.state.doc.length
+        const s = span && span[1] > span[0] && span[1] <= len ? span : null
+        v.dispatch({ effects: [mirrorEffect.of(s), ...(s ? [EditorView.scrollIntoView(s[0], { y: 'nearest' })] : [])] })
       }
     }))
 
@@ -193,6 +228,19 @@ export interface ReaderApi {
   scrollToHeading(index: number): void
   /** Highlights the text a comment quotes and scrolls to it; false when it isn't there. */
   showQuote(quote: string): boolean
+  /** The rendered page, for mapping a selection to the source. */
+  body(): HTMLElement | null
+  /** Marks text picked on the other side of Split view (null clears it). */
+  mirror(range: Range | null): void
+  /** The words picked on the page, if any. */
+  selection(): Range | null
+}
+
+const pageSelection = (body: HTMLElement | null) => {
+  const s = getSelection()
+  if (!body || !s || s.rangeCount === 0 || s.isCollapsed) return null
+  const r = s.getRangeAt(0)
+  return body.contains(r.commonAncestorContainer) ? r : null
 }
 
 const clearShown = (el: HTMLElement | null) => {
@@ -200,12 +248,41 @@ const clearShown = (el: HTMLElement | null) => {
   el?.querySelector('.comment-active')?.classList.remove('comment-active')
 }
 
-export const MdReader = forwardRef<ReaderApi, { markdown: string; wide?: boolean; zoom?: number }>(function MdReader(props, ref) {
+export const MdReader = forwardRef<ReaderApi, {
+  markdown: string
+  wide?: boolean
+  zoom?: number
+  /** The person picked text on the page (a Range), or let go of it (null). */
+  onSelect?(range: Range | null): void
+}>(function MdReader(props, ref) {
   const box = useRef<HTMLDivElement>(null)
   const body = useRef<HTMLDivElement>(null)
+  const onSelect = useRef(props.onSelect)
+  onSelect.current = props.onSelect
   useEffect(() => {
     if (body.current) body.current.innerHTML = renderMarkdown(props.markdown)
   }, [props.markdown])
+  // Selections made on the page (not ones elsewhere that happen to change the document's selection).
+  useEffect(() => {
+    let had = false
+    const on = () => {
+      const s = getSelection()
+      const inside = !!s && !!s.anchorNode && !!body.current?.contains(s.anchorNode)
+      const r = pageSelection(body.current)
+      if (r) {
+        had = true
+        onSelect.current?.(r)
+      } else if (inside && had) {
+        had = false
+        onSelect.current?.(null)
+      }
+    }
+    document.addEventListener('selectionchange', on)
+    return () => {
+      document.removeEventListener('selectionchange', on)
+      showOnPage(null)
+    }
+  }, [])
 
   useImperativeHandle(ref, () => ({
     scrollToLine: (line, smooth) => {
@@ -249,7 +326,10 @@ export const MdReader = forwardRef<ReaderApi, { markdown: string; wide?: boolean
       CSS.highlights.set('comment-active', new Highlight(range))
       start.node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return true
-    }
+    },
+    body: () => body.current,
+    mirror: range => showOnPage(range),
+    selection: () => pageSelection(body.current)
   }))
   useEffect(() => () => clearShown(null), [])
 
