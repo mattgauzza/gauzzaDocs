@@ -37,7 +37,7 @@ gdocs format query.sql               # formatters work from the terminal too
 
 ## Running an article workflow
 
-Install **Article Studio** from the marketplace. Open the article, choose **Add agent**, select a local provider and **Article Studio**, enter the assignment, then choose **Start workflow**. The managing editor starts first. The reporter, headline editor, visual editor and copy desk take turns through named comments. Use the document's participant controls to see each brief, pause a participant or inspect a run.
+Install **Article Studio** from the marketplace. Open the article, choose **Add agent**, select a local provider and **Article Studio**, enter the assignment, then choose **Start workflow**. The managing editor starts first. The reporter, headline editor, visual editor and copy desk take turns through named comments. Use the document's participant controls to see each brief, pause a participant or inspect a run. **Stop workflow** on any team member's avatar removes the whole team.
 
 To lead from an agent you already have open, choose **Plugins → Copy Article Studio assignment for my agent** and paste it into your session with the topic. The session signs as ManagingEditor and listens for handoffs. The CLI supports either mode and named provider overrides.
 

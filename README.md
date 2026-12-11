@@ -182,6 +182,22 @@ There are limits so they can't run away. Each agent gets one turn at a time and 
 turn can't run longer than ten minutes. If they keep waking each other without anything from me in between, every agent on that doc pauses.
 Each turn is logged, and View last run on an agent's avatar shows what it did.
 
+#### Whole teams from the marketplace
+
+A workflow plugin brings a whole team with its briefs. **Article Studio** puts a managing editor, reporter, headline
+editor, visual editor and copy desk on an article. The managing editor starts first and hands work to the others in
+named comments. In the app, choose Add agent, pick the plugin under Assignment, write the assignment and choose Start
+workflow. Stop workflow on any team member's avatar removes the whole team.
+
+```
+gdocs plugins install article-studio
+gdocs workflow start article-studio story.md --provider claude --assign Reporter=codex --brief "Explain why the Sunday train disappeared."
+gdocs workflow stop article-studio story.md
+```
+
+`--listening` lets an agent you already have open be the managing editor. [plugins/README.md](plugins/README.md#running-an-article-workflow)
+has the details and how to package a team of your own.
+
 ### Your writing voice with Empirical
 
 I also build [Empirical](https://empirical.gauzza.com), a shared memory for AI agents. Its command line tool is

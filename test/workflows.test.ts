@@ -11,7 +11,7 @@ test('install a marketplace team and route handoffs through the document', async
     const plugins = await import('../src/core/plugins')
     const { setSettings } = await import('../src/core/paths')
     const { attachWorkflow } = await import('../src/core/workflows')
-    const { subscribe, listSubscriptions, routeEvent } = await import('../src/core/subscriptions')
+    const { subscribe, listSubscriptions, routeEvent, removeWorkflowSubscriptions } = await import('../src/core/subscriptions')
     setSettings({ registry: path.resolve('plugins') })
     const id = 'article-studio'
     await plugins.install(id)
@@ -40,6 +40,12 @@ test('install a marketplace team and route handoffs through the document', async
     assert.ok(!external.added.some(m => m.name === lead.name))
     assert.deepEqual(routeEvent(external.added, { type: 'comment', by: 'user', thread: { text: 'Change the opening' } }), [])
     assert.deepEqual(routeEvent(added, { type: 'comment', by: 'user', thread: { text: 'Change the opening' } }), [{ id: added[0].id, settle: false }])
+    // Stop removes this workflow's team and nothing else on the document
+    const own = subscribe(next, { name: 'Helper', agent: 'claude' })
+    assert.deepEqual(removeWorkflowSubscriptions(next, id).map(m => m.name).sort(), added.map(m => m.name).sort())
+    assert.deepEqual(listSubscriptions(next), [own])
+    assert.deepEqual(removeWorkflowSubscriptions(next, id), [])
+    assert.equal(listSubscriptions(joined).length, 4)
     plugins.setEnabled(id, false)
     assert.throws(() => attachWorkflow(doc, id, opts), /enable/)
   } finally {

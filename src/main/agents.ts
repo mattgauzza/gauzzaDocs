@@ -25,6 +25,7 @@ export interface AgentStatus {
   agent: AgentKind
   role: Subscription['role']
   brief: string
+  workflow?: string
   state: AgentRunState
   pausedReason?: string
   error?: string
@@ -248,6 +249,7 @@ export class AgentRunner {
       agent: s.agent,
       role: s.role,
       brief: s.brief,
+      workflow: s.workflow,
       access: ACCESS[s.agent],
       state: s.paused ? 'paused' : this.procs.has(s.id) ? 'working' : this.errors.has(s.id) ? 'error' : this.pending.get(s.id)?.length || this.nextAt.has(s.id) ? 'waiting' : 'idle',
       pausedReason: s.pausedReason,

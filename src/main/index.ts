@@ -332,16 +332,9 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
     // ---------- agents subscribed to a document ----------
     case 'workflowStart':
       return startWorkflow(file, String(params.id), params.options as WorkflowOptions, agent.name)
-    case 'workflowStop': {
+    case 'workflowStop':
       if (!file || typeof params.id !== 'string' || !params.id) throw new Error('Choose a document and workflow to stop')
-      const team = subs.removeWorkflowSubscriptions(file, params.id)
-      for (const member of team) {
-        runner?.stop(member.id)
-        logHistory(file, 'unsubscribed', agent.name, `removed ${member.name} from ${params.id}`)
-      }
-      agentsChanged()
-      return team.map(s => s.name)
-    }
+      return stopWorkflow(file, params.id, agent.name)
     case 'subscribe': {
       const sub = subs.subscribe(file, { agent: params.agent_kind as subs.AgentKind, name: params.name as string, role: params.role as subs.Role, brief: params.brief as string })
       if (params.start) runner?.wake(sub.id)
@@ -574,6 +567,17 @@ function startWorkflow(file: string, id: string, options: WorkflowOptions, by: s
   agentsChanged()
   if (!options.listening) runner.wake(added[0].id)
   return { members: added.map(s => s.name), lead: lead.name, instructions: options.listening ? lead.brief : undefined }
+}
+
+/** Removes only this workflow's subscribed agents; an external lead listening through gdocs listen is not touched. */
+function stopWorkflow(file: string, id: string, by: string) {
+  const team = subs.removeWorkflowSubscriptions(file, id)
+  for (const member of team) {
+    runner?.stop(member.id)
+    logHistory(file, 'unsubscribed', by, `removed ${member.name} from ${id}`)
+  }
+  agentsChanged()
+  return team.map(s => s.name)
 }
 
 function agentsChanged() {
@@ -1253,6 +1257,7 @@ const api: Record<string, (...a: any[]) => unknown> = {
   // Agents subscribed to documents (Add agent, the participant strip).
   agentsOn: (file: string) => runner?.states(file) || [],
   workflowStart: (file: string, id: string, options: WorkflowOptions) => startWorkflow(file, id, options, userName()),
+  workflowStop: (file: string, id: string) => stopWorkflow(file, id, userName()),
   agentSubscribe: (file: string, s: { agent: subs.AgentKind; name?: string; role?: subs.Role; brief?: string; start?: boolean }) => {
     const sub = subs.subscribe(file, s)
     if (s.start) runner?.wake(sub.id)

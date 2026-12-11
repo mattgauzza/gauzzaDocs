@@ -75,6 +75,14 @@ export function Participants({ path, say }: { path: string; say(msg: string, how
               <button className="menu-item" onClick={() => (setMenu(null), setBriefFor(a))}><span className="menu-check" /><span className="menu-label">Edit brief</span></button>
               <div className="menu-sep" />
               <button className="menu-item" onClick={act(() => api.agentRemove(a.id))}><span className="menu-check" /><span className="menu-label">Remove from this document</span></button>
+              {a.workflow && (
+                <button className="menu-item" onClick={act(async () => {
+                  const removed = await api.workflowStop(path, a.workflow!)
+                  say(removed.length ? `Stopped the workflow and removed ${removed.join(', ')}.` : 'No agents from this workflow are on the document.')
+                })}>
+                  <span className="menu-check" /><span className="menu-label">Stop workflow ({agents.filter(x => x.workflow === a.workflow).length} agents)</span>
+                </button>
+              )}
             </div>
           )}
         </div>

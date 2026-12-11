@@ -48,6 +48,7 @@ export interface AgentStatus {
   agent: 'claude' | 'codex' | 'gemini' | 'copilot'
   role: 'writer' | 'reviewer' | 'editor' | 'custom'
   brief: string
+  workflow?: string // plugin id of the team this agent joined with
   state: 'idle' | 'working' | 'waiting' | 'paused' | 'error'
   pausedReason?: string
   error?: string
@@ -139,6 +140,7 @@ export const api = {
   listenerUnblock: (agent: string, path?: string) => window.gd.call('listenerUnblock', agent, path),
   agentsOn: (path: string) => window.gd.call<AgentStatus[]>('agentsOn', path),
   workflowStart: (path: string, id: string, provider: AgentStatus['agent'], brief: string) => window.gd.call('workflowStart', path, id, { provider, brief }),
+  workflowStop: (path: string, id: string) => window.gd.call<string[]>('workflowStop', path, id),
   agentSubscribe: (path: string, s: { agent: AgentStatus['agent']; name?: string; role?: AgentStatus['role']; brief?: string; start?: boolean }) => window.gd.call('agentSubscribe', path, s),
   agentUpdate: (id: string, patch: { brief?: string; role?: AgentStatus['role']; paused?: boolean }) => window.gd.call('agentUpdate', id, patch),
   agentRemove: (id: string) => window.gd.call('agentRemove', id),
