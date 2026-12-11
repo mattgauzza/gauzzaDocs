@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { INSERT_SCALE, type InsertFormat, insertFormat, insertFormats } from '../../../shared/design/insert'
+import { designHash, designLinkText, linkSheetPath } from '../../../shared/sheet/docChart'
 import { baseName, extOf, stem } from '../../../shared/kinds'
 import type { RecentFile } from '../../../shared/types'
 import { type DesignArtboard, type DesignImage, api, dirOf } from '../lib'
@@ -9,7 +10,7 @@ import { errorText } from '../shell/historyView'
 import { KindIcon } from '../shell/icons'
 
 /** What goes into the document: the image as a data URL, as Insert > Image puts one in. */
-export interface DesignPick { src: string; alt: string; width?: number }
+export interface DesignPick { src: string; alt: string; width?: number; /** the link (data-linked-design) when it stays linked to the design */ link?: string }
 
 /** The drawing as a data URL, read the way Insert > Image reads a picked file. */
 function dataUrl(data: string | Uint8Array, format: InsertFormat): Promise<string> {
@@ -67,6 +68,8 @@ export function InsertDesign(props: { docPath: string; onInsert(pick: DesignPick
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [done, setDone] = useState<{ name: string; notes: string[] } | null>(null)
+  // linked: the document draws it again whenever the design is saved (designLinks.ts)
+  const [linked, setLinked] = useState(true)
   const fileInput = useRef<HTMLInputElement>(null)
   // closed while a design was being read or drawn: it never goes in
   const gone = useRef(false)
@@ -100,8 +103,12 @@ export function InsertDesign(props: { docPath: string; onInsert(pick: DesignPick
     setBusy(`Drawing ${a.name}...`)
     const img = await api.designImage(path, a.id, format)
     const src = await dataUrl(img.data, format)
+    // the hash is always of the SVG drawing, so a PNG's link says the same thing as an SVG's would
+    const svg = !linked ? '' : format === 'svg' ? (typeof img.data === 'string' ? img.data : new TextDecoder().decode(img.data))
+      : String((await api.designImage(path, a.id, 'svg')).data)
     if (gone.current) return
-    props.onInsert({ src, alt: img.artboard.name, width: format === 'png' ? Math.round(img.width / INSERT_SCALE) : undefined })
+    const link = linked ? designLinkText({ design: linkSheetPath(props.docPath, path), artboard: img.artboard.id, format, hash: designHash(svg) }) : undefined
+    props.onInsert({ src, alt: img.artboard.name, width: format === 'png' ? Math.round(img.width / INSERT_SCALE) : undefined, link })
     const notes = notesOf(img)
     if (notes.length) setDone({ name: img.artboard.name, notes })
     else props.onClose()
@@ -191,6 +198,12 @@ export function InsertDesign(props: { docPath: string; onInsert(pick: DesignPick
               </div>
               <span className="small muted">{format === 'svg' ? 'Stays sharp at any size.' : 'Drawn at twice the size, so it stays sharp in print.'}</span>
             </div>
+          )}
+          {!done && (
+            <label className="ins-format small">
+              <input type="checkbox" checked={linked} disabled={!!busy} onChange={e => setLinked(e.target.checked)} />
+              <span>Keep it linked to the design: it changes here when the design is saved. Exports keep it as a picture.</span>
+            </label>
           )}
           {busy && <p className="small muted ins-status">{busy}</p>}
           {error && <p className="small error ins-status">{error}</p>}

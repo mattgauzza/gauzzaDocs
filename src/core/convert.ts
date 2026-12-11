@@ -10,6 +10,8 @@ import { loadSheet, sheetFromText } from './formats/sheet'
 import { saveFile } from './files'
 import type { WriteContext } from './history'
 import { freeName } from './paths'
+import { bakeLinks } from '../shared/sheet/docChart'
+import { refreshFromDisk } from './docCharts'
 
 /**
  * `gdocs convert` and File > Convert to…: a document (html, md, docx) or spreadsheet (xlsx, csv, tsv) written as
@@ -308,7 +310,8 @@ export async function convertPayload(
   let pictures: { folder: string; files: { name: string; bytes: Buffer }[] } | undefined
 
   if (payload.kind === 'doc') {
-    let html = payload.html
+    // Charts linked to a sheet go in as the sheet shows them now, and as pictures only: the new file isn't linked.
+    let html = bakeLinks((await refreshFromDisk(payload.html, src)).html)
     if (to === 'docx') html = embedPictures(html, srcDir, notes)
     else {
       html = rebaseLinks(html, srcDir, outDir)

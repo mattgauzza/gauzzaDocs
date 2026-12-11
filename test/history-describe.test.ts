@@ -40,7 +40,7 @@ test('describeOps joins once each, in order, without an Oxford comma', () => {
 
 test('every op that changes a file has its own phrase, never the fallback', () => {
   // Op names from the op modules (src/shared/ops/*.ts and src/core/ops/pdf.ts), minus the ones that only read.
-  const reads = new Set(['read', 'get', 'find', 'outline', 'info', 'sheets', 'charts', 'rules', 'merges', 'formFields', 'textLines', 'slide', 'save'])
+  const reads = new Set(['read', 'get', 'find', 'outline', 'info', 'sheets', 'charts', 'links', 'drawChart', 'rules', 'merges', 'formFields', 'textLines', 'slide', 'save'])
   const names = new Set<string>()
   for (const f of ['src/shared/ops/doc.ts', 'src/shared/ops/sheet.ts', 'src/shared/ops/slides.ts', 'src/shared/ops/text.ts', 'src/shared/ops/pdf.ts', 'src/core/ops/pdf.ts'])
     for (const m of fs.readFileSync(f, 'utf8').matchAll(/case '([a-zA-Z]+)'/g)) names.add(m[1])

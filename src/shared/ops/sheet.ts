@@ -5,6 +5,7 @@ import { type MergeMode, applyMerge, checkChart, checkRule, chartData, describeR
 import { type RefTok, mapRefs, recalc } from '../sheet/formula'
 import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../types'
 import { OpError, type OpHandler, need, num, str } from './types'
+import { drawLinked } from '../sheet/docChart'
 
 /** Copy of the workbook whose sheets and cells maps may be changed without touching the original. */
 export function cloneWb(wb: Workbook): Workbook {
@@ -440,6 +441,19 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
         return { result: { ok: true, deleted: id } }
       }, 'none')
     }
+    // A chart drawn for a document (Insert > Chart from sheet, `gdocs doc chart`): one of the sheet's by id, or one over
+    // a range. Live when the sheet is open, so unsaved changes show.
+    case 'drawChart': {
+      const id = str(op, 'id')
+      if (!id && !str(op, 'range')) throw new OpError('"drawChart" needs id (a chart, see "charts") or range')
+      const series = Array.isArray(op.series) ? op.series.map(String) : typeof op.series === 'string' ? op.series.split(',').map(x => x.trim()).filter(Boolean) : undefined
+      const d = drawLinked(wb, {
+        sheet: '', tab: sheet.name, chart: id || undefined, range: id ? undefined : str(op, 'range'),
+        type: (str(op, 'type') || undefined) as never, title: str(op, 'title') || undefined, series
+      })
+      if ('error' in d) throw new OpError(d.error)
+      return { result: { sheet: sheet.name, ...d } }
+    }
     case 'sheets':
       return { result: { sheets: wb.sheets.map(s => s.name) } }
     case 'addSheet': {
@@ -491,7 +505,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
       }
     default:
       throw new OpError(
-        `Unknown op "${op.op}" for spreadsheets. Try: read, get, set, setRange, append, write, clear, format, insertRows, deleteRows, insertCols, deleteCols, merge, unmerge, merges, rules, addRule, updateRule, deleteRule, charts, addChart, updateChart, deleteChart, sheets, addSheet, renameSheet, deleteSheet, info`
+        `Unknown op "${op.op}" for spreadsheets. Try: read, get, set, setRange, append, write, clear, format, insertRows, deleteRows, insertCols, deleteCols, merge, unmerge, merges, rules, addRule, updateRule, deleteRule, charts, addChart, updateChart, deleteChart, drawChart, sheets, addSheet, renameSheet, deleteSheet, info`
       )
   }
 }

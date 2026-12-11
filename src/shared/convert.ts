@@ -1,6 +1,7 @@
 import { Marked } from 'marked'
 import TurndownService from 'turndown'
 import { gfm } from 'turndown-plugin-gfm'
+import { CHART_ATTR, LINK_ATTRS, chartTagFor } from './sheet/docChart'
 
 /**
  * Markdown <-> HTML for documents. Isomorphic: the window, main and the CLI use the same rules.
@@ -139,6 +140,15 @@ function turndown() {
   td.addRule('bareLink', {
     filter: node => node.nodeName === 'A' && !!(node as HTMLElement).getAttribute('href') && (node as HTMLElement).getAttribute('href') === node.textContent && !(node as HTMLElement).getAttribute('title'),
     replacement: (_c, node) => (node as HTMLElement).getAttribute('href') || ''
+  })
+  // A chart linked to a sheet, or a design linked to its file, stays the raw tag, link and all (shared/sheet/docChart.ts); an export bakes it first.
+  td.addRule('linkedPicture', {
+    filter: node => node.nodeName === 'IMG' && LINK_ATTRS.some(a => (node as HTMLElement).hasAttribute(a)),
+    replacement: (_c, node) => {
+      const el = node as HTMLElement
+      const attr = LINK_ATTRS.find(a => el.hasAttribute(a)) ?? CHART_ATTR
+      return `\n\n${chartTagFor({ src: el.getAttribute('src') || '', alt: el.getAttribute('alt') || '', width: el.getAttribute('width'), link: el.getAttribute(attr) || '' }, attr)}\n\n`
+    }
   })
   td.addRule('frontMatter', {
     filter: node => node.nodeName === 'DIV' && (node as HTMLElement).hasAttribute('data-front-matter'),
