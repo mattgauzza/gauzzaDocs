@@ -28,6 +28,7 @@ import { Explorer } from './shell/Explorer'
 import { TabBoundary } from './shell/TabBoundary'
 import { CommentsForTab } from './shell/Comments'
 import { holdScroll } from './shell/scrollHold'
+import { useTabScroll } from './shell/tabScroll'
 import { HistoryPanel } from './shell/History'
 import { errorText, saveContext } from './shell/historyView'
 import { diffLines } from './shell/diff'
@@ -100,6 +101,7 @@ export default function App() {
   const [tabMenu, setTabMenu] = useState<null | { id: number; x: number; y: number }>(null)
   const [dlMenu, setDlMenu] = useState<null | { x: number; y: number }>(null) // the Export button's menu
   const dragTab = useRef<number | null>(null)
+  const tabScroll = useTabScroll(active, tabs.length)
 
   /** A problem: its border glows red, then it fades. `title` heads it; left out, the kind of problem may give one. */
   const warn = (msg: ReactNode, title?: string) => say(msg, { tone: 'problem', title })
@@ -1250,45 +1252,57 @@ export default function App() {
         <button className={`tab home-tab${active === HOME ? ' on' : ''}`} onClick={() => setActive(HOME)} title="Home">
           <Logo size={22} />
         </button>
-        <div className="tabs">
-          {tabs.map(t => (
-            <div
-              key={t.id}
-              className={`tab${t.id === active ? ' on' : ''}`}
-              onMouseDown={e => e.button === 1 && (e.preventDefault(), close(t.id))}
-              onClick={() => setActive(t.id)}
-              onContextMenu={e => (e.preventDefault(), setTabMenu({ id: t.id, x: e.clientX, y: e.clientY }))}
-              draggable
-              onDragStart={() => (dragTab.current = t.id)}
-              onDragOver={e => {
-                e.preventDefault()
-                const from = dragTab.current
-                if (from == null || from === t.id) return
-                setTabs(ts => {
-                  const a = ts.findIndex(x => x.id === from)
-                  const b = ts.findIndex(x => x.id === t.id)
-                  if (a < 0 || b < 0) return ts
-                  const next = [...ts]
-                  next.splice(b, 0, ...next.splice(a, 1))
-                  return next
-                })
-              }}
-              onDragEnd={() => (dragTab.current = null)}
-              title={t.path}
-            >
-              <KindIcon kind={t.kind} size={16} />
-              <span className="tab-name">{baseName(t.path)}</span>
-              {needsYouIn(t.path) && <span className="tab-ask" title="An agent asked you something in this file" />}
-              {t.agent && t.agent.until > Date.now() && <span className="tab-agent" style={{ background: t.agent.color }} title={`${t.agent.name} is editing`} />}
-              <button className={`tab-close${t.dirty ? ' dirty' : ''}`} onClick={e => (e.stopPropagation(), close(t.id))} title="Close (Ctrl+W)">
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-          ))}
-          <button className="tab-new" title="New document (Ctrl+N)" onClick={() => newFile('doc')}>
-            <Icon name="plus" size={18} />
-          </button>
+        <div className="tabs-wrap">
+          {tabScroll.canLeft && (
+            <button className="tab-scroll left" title="Scroll tabs left" onClick={() => tabScroll.scrollBy(-1)} onDragOver={e => (e.preventDefault(), tabScroll.scrollBy(-1, false))}>
+              <Icon name="chevronLeft" size={18} />
+            </button>
+          )}
+          <div className="tabs" ref={tabScroll.ref}>
+            {tabs.map(t => (
+              <div
+                key={t.id}
+                className={`tab${t.id === active ? ' on' : ''}`}
+                onMouseDown={e => e.button === 1 && (e.preventDefault(), close(t.id))}
+                onClick={() => setActive(t.id)}
+                onContextMenu={e => (e.preventDefault(), setTabMenu({ id: t.id, x: e.clientX, y: e.clientY }))}
+                draggable
+                onDragStart={() => (dragTab.current = t.id)}
+                onDragOver={e => {
+                  e.preventDefault()
+                  const from = dragTab.current
+                  if (from == null || from === t.id) return
+                  setTabs(ts => {
+                    const a = ts.findIndex(x => x.id === from)
+                    const b = ts.findIndex(x => x.id === t.id)
+                    if (a < 0 || b < 0) return ts
+                    const next = [...ts]
+                    next.splice(b, 0, ...next.splice(a, 1))
+                    return next
+                  })
+                }}
+                onDragEnd={() => (dragTab.current = null)}
+                title={t.path}
+              >
+                <KindIcon kind={t.kind} size={16} />
+                <span className="tab-name">{baseName(t.path)}</span>
+                {needsYouIn(t.path) && <span className="tab-ask" title="An agent asked you something in this file" />}
+                {t.agent && t.agent.until > Date.now() && <span className="tab-agent" style={{ background: t.agent.color }} title={`${t.agent.name} is editing`} />}
+                <button className={`tab-close${t.dirty ? ' dirty' : ''}`} onClick={e => (e.stopPropagation(), close(t.id))} title="Close (Ctrl+W)">
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+          {tabScroll.canRight && (
+            <button className="tab-scroll right" title="Scroll tabs right" onClick={() => tabScroll.scrollBy(1)} onDragOver={e => (e.preventDefault(), tabScroll.scrollBy(1, false))}>
+              <Icon name="chevronRight" size={18} />
+            </button>
+          )}
         </div>
+        <button className="tab-new" title="New document (Ctrl+N)" onClick={() => newFile('doc')}>
+          <Icon name="plus" size={18} />
+        </button>
         {/* always some empty strip to grab the window by, however many tabs are open */}
         <div className="tab-drag" />
         <div className="strip-actions">
