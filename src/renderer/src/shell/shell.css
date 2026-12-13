@@ -18,11 +18,18 @@
 
 /* ---------- tab strip (window drag handle; the OS buttons sit at the right) ---------- */
 .tabstrip { display: flex; align-items: flex-end; height: 40px; padding: 0 140px 0 6px; background: var(--canvas); -webkit-app-region: drag; flex: none; }
-.tabs { display: flex; align-items: flex-end; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; height: 100%; }
+.tabs-wrap { display: flex; align-items: flex-end; min-width: 0; flex: 0 1 auto; height: 100%; }
+.tabs { position: relative; display: flex; align-items: flex-end; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; height: 100%; }
+/* shown only when there is more strip that way; dragging a tab over one scrolls too */
+.tab-scroll { display: grid; place-items: center; width: 26px; height: 30px; margin-bottom: 2px; border-radius: 8px; color: var(--muted); -webkit-app-region: no-drag; flex: none; }
+.tab-scroll:hover { background: var(--hover); color: var(--text); }
+.tab-scroll.left { margin-right: 2px; }
+.tab-scroll.right { margin-left: 2px; }
 .tabs::-webkit-scrollbar { display: none; }
-.tab { position: relative; display: flex; align-items: center; gap: 8px; height: 34px; min-width: 60px; max-width: 220px; padding: 0 6px 0 12px; border-radius: 10px 10px 0 0; color: var(--muted); cursor: default; -webkit-app-region: no-drag; flex: 0 1 200px; user-select: none; }
+.tab { position: relative; display: flex; align-items: center; gap: 8px; height: 34px; min-width: 128px; max-width: 220px; padding: 0 6px 0 12px; border-radius: 10px 10px 0 0; color: var(--muted); cursor: default; -webkit-app-region: no-drag; flex: 0 1 200px; user-select: none; }
 .tab:hover { background: var(--hover); }
 .tab.on { background: var(--bg); color: var(--text); }
+.tabs .tab.on { min-width: 150px; }
 .tab:not(.on) + .tab:not(.on)::before { content: ''; position: absolute; left: 0; top: 9px; height: 16px; width: 1px; background: var(--line); }
 .tab-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .tab-close { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--muted); flex: none; position: relative; }
