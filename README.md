@@ -85,6 +85,9 @@ gdocs replace report.md "Q3" "Q4" --all   # keeps the formatting around each mat
 gdocs doc insert report.md --after "Summary" --md "A new paragraph."
 gdocs doc orientation report.docx landscape             # page orientation; --page 3 --live for one page
 gdocs doc page-setup report.docx --size a4 --margins 0.75   # paper size, margins, page color
+gdocs doc page-setup book.docx --size 6x9in                  # or any size, in in, mm, cm or pt
+gdocs new doc Flyer --size a4 --orientation landscape        # a new doc on any paper
+gdocs sizes                                                  # the presets docs and designs share
 gdocs doc chart report.docx sales.xlsx --chart chart1   # a chart that stays linked to the sheet
 gdocs doc design report.docx logo.gdesign             # a design artboard that stays linked to the design
 gdocs sheet set budget.xlsx B7 "=SUM(B2:B6)"

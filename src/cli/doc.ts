@@ -40,7 +40,7 @@ export function registerDocCommands(program: Command, ctx: Ctx) {
       .command('page-setup <file>')
       .description('show or change the page setup (File > Page setup): paper size, orientation, margins and page color, for the whole document or one page')
       .option('--orientation <orientation>', 'portrait or landscape')
-      .option('--size <paper>', `paper size: ${PAPER.map(p => p.id).join(', ')}`)
+      .option('--size <paper>', `paper size: ${PAPER.map(p => p.id).join(', ')}, or any size as <w>x<h> with a unit (6x9in, 210x297mm; inches when none)`)
       .option('--margins <inches>', 'all four margins, in inches')
       .option('--top <inches>', 'the top margin')
       .option('--bottom <inches>', 'the bottom margin')

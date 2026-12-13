@@ -560,15 +560,18 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
 
   // ---------- artboards ----------
   const ab = d.command('artboard').description('add, resize, rename or delete artboards')
-  const SIZE = '<w>x<h> or a preset: instagram, portrait, story, linkedin, x, youtube, logo, letter'
+  const SIZE = 'a preset (gdocs sizes --for design: instagram, story, a4, letter, hd ...) or <w>x<h> in px, or with a unit (6x9in, 210x297mm)'
   liveOptions(
     ab.command('add <file>').description('add an artboard at the end').option('--name <name>', 'its name').option('--size <size>', `${SIZE} (default: the first artboard's)`)
+      .option('--orientation <orientation>', 'portrait or landscape')
   ).action(async (file: string, o) => {
-    const r = (await ctx.run(design(file), { op: 'artboard', action: 'add', name: o.name, size: o.size }, o)) as Ids
+    const r = (await ctx.run(design(file), { op: 'artboard', action: 'add', name: o.name, size: o.size, orientation: o.orientation }, o)) as Ids
     ctx.out(r, () => `Added artboard ${r.id}.`)
   })
-  liveOptions(onArtboard(ab.command('resize <file>').description('change an artboard\'s size').requiredOption('--size <size>', SIZE))).action(async (file: string, o) => {
-    const r = (await ctx.run(design(file), { op: 'artboard', action: 'resize', size: o.size, artboard: o.artboard }, o)) as Ids
+  liveOptions(onArtboard(ab.command('resize <file>').description('change an artboard\'s size, or turn it with --orientation alone').option('--size <size>', SIZE)
+    .option('--orientation <orientation>', 'portrait or landscape'))).action(async (file: string, o) => {
+    if (o.size === undefined && o.orientation === undefined) throw new Error('Give --size, --orientation or both')
+    const r = (await ctx.run(design(file), { op: 'artboard', action: 'resize', size: o.size, orientation: o.orientation, artboard: o.artboard }, o)) as Ids
     ctx.out(r, () => `Resized artboard ${r.id}.`)
   })
   liveOptions(onArtboard(ab.command('rename <file>').description('rename an artboard').requiredOption('--name <name>', 'its new name'))).action(async (file: string, o) => {

@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { Command } from 'commander'
-import { DEFAULT_DESIGN_PRESET, createFile } from '../core/files'
-import { PRESETS, newDesign } from '../shared/design/model'
+import { DEFAULT_DESIGN_PRESET, createFile, newDocHtml } from '../core/files'
+import { newDesign } from '../shared/design/model'
+import { CATEGORY_NAMES, CATEGORY_ORDER, SIZE_PRESETS, presetIn } from '../shared/pageSizes'
 import { HOME, freeName, getRecent, getSettings, readServer } from '../core/paths'
 import { DOC_ID, docId } from '../shared/docId'
 import { resolveDocId } from './docIds'
@@ -126,20 +127,49 @@ program
   .description('create a new file: doc | sheet | slides | design | text (in the docs folder, or --dir). Opens it if the app is running')
   .option('--ext <ext>', 'file extension, e.g. md, docx, csv, py')
   .option('--dir <dir>', 'folder to create it in (default: the app\'s docs folder)')
-  .option('--size <size>', `a design's size: ${Object.keys(PRESETS).join(', ')} or <w>x<h> (default ${DEFAULT_DESIGN_PRESET})`)
+  .option('--size <size>', 'a doc\'s paper or a design\'s artboard: a preset (gdocs sizes lists them: a4, letter, instagram, story, hd ...) or <w>x<h> with a unit (6x9in, 210x297mm, 1080x1350px; a design\'s default unit is px, a doc\'s inches). Default: Letter for a doc, ' + DEFAULT_DESIGN_PRESET + ' for a design')
+  .option('--orientation <orientation>', 'portrait or landscape (a doc or a design)')
+  .option('--margins <inches>', 'a doc\'s margins, all four sides, in inches')
   .option('--no-open', 'do not open it in the app')
   .action(async (kind: Kind, name: string | undefined, o) => {
     if (!['doc', 'sheet', 'slides', 'design', 'text'].includes(kind)) throw new Error('kind must be doc, sheet, slides, design or text')
-    if (o.size !== undefined && kind !== 'design') throw new Error('Only a design takes --size')
+    if ((o.size !== undefined || o.orientation !== undefined) && kind !== 'design' && kind !== 'doc') throw new Error('Only a doc or a design takes --size and --orientation')
+    if (o.margins !== undefined && kind !== 'doc') throw new Error('Only a doc takes --margins')
+    const orientation = o.orientation === undefined ? undefined : String(o.orientation).toLowerCase()
+    if (orientation !== undefined && orientation !== 'portrait' && orientation !== 'landscape') throw new Error('--orientation must be portrait or landscape')
+    const margins = o.margins === undefined ? undefined : Number(o.margins)
+    if (margins !== undefined && !(Number.isFinite(margins) && margins >= 0)) throw new Error('--margins must be a number of inches, 0 or more')
+    const page = { orientation: orientation as 'portrait' | 'landscape' | undefined, margins }
     if (kind === 'design' && o.ext && o.ext.replace(/^\./, '').toLowerCase() !== 'gdesign') throw new Error('A design is always a .gdesign file')
     const s = getSettings()
     const ext = o.ext || { doc: s.newDocFormat, sheet: 'xlsx', text: 'txt', pdf: 'pdf', slides: 'pptx', design: 'gdesign' }[kind]
     const stemName = name || { doc: 'Untitled document', sheet: 'Untitled spreadsheet', text: 'Untitled', pdf: 'Untitled', slides: 'Untitled presentation', design: 'Untitled design' }[kind]
-    if (kind === 'design') newDesign(o.size || DEFAULT_DESIGN_PRESET) // an unknown size fails here, before any file is named
+    // an unknown size fails here, before any file is named
+    if (kind === 'design') newDesign(o.size || DEFAULT_DESIGN_PRESET, page.orientation)
+    if (kind === 'doc') newDocHtml(o.size, page)
     const file = freeName(path.resolve(o.dir || s.docsDir), stemName, ext)
-    await createFile(file, asAgent(), kind === 'design' ? o.size : undefined)
+    await createFile(file, asAgent(), kind === 'design' || kind === 'doc' ? o.size : undefined, page)
     if (o.open) await call('open', { path: file }).catch(() => null)
     out({ path: file }, () => file)
+  })
+
+program
+  .command('sizes')
+  .description('list the size presets for docs and designs (paper, print, social media, screen, presentation); any other size works as <w>x<h> with a unit')
+  .option('--for <kind>', 'only the presets a doc or a design offers')
+  .action((o) => {
+    const use = o.for === undefined ? undefined : String(o.for).toLowerCase()
+    if (use !== undefined && use !== 'doc' && use !== 'design') throw new Error('--for must be doc or design')
+    const list = SIZE_PRESETS.filter(p => !use || p.uses.includes(use as 'doc' | 'design'))
+    const rows = list.map(p => {
+      const px = presetIn(p, 'px')
+      return { id: p.id, name: p.name, category: p.category, width: p.w, height: p.h, unit: p.unit, px: { width: Math.round(px.w), height: Math.round(px.h) }, for: p.uses.filter(u => u !== 'slides') }
+    })
+    out({ presets: rows }, () => CATEGORY_ORDER.flatMap(c => {
+      const group = rows.filter(r => r.category === c)
+      if (!group.length) return []
+      return [`${CATEGORY_NAMES[c]}:`, ...group.map(r => `  ${r.id.padEnd(14)} ${r.name.padEnd(20)} ${`${r.width} x ${r.height} ${r.unit}`.padEnd(18)} ${r.px.width} x ${r.px.height} px  (${r.for.join(', ')})`)]
+    }).join('\n') + '\nAny other size: <w>x<h> with a unit, e.g. 6x9in, 210x297mm, 1080x1350px.')
   })
 
 program

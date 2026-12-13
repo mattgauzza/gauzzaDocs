@@ -282,6 +282,8 @@
 .page-tabs button:hover:not(.on) { background: var(--hover); }
 .page-row { display: flex; align-items: flex-start; gap: 16px; }
 .page-row .grow { flex: 1; min-width: 0; }
+.page-custom label { flex: 1; min-width: 0; }
+.page-custom input, .page-custom select { width: 100%; box-sizing: border-box; }
 .page-margins { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 12px; }
 .page-margins legend { grid-column: 1 / -1; }
 .page-margins label { min-width: 0; }

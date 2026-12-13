@@ -1868,6 +1868,8 @@ export default function DesignEditor(props: EditorProps) {
             fps: animation?.fps ?? 30
           } : undefined}
           design={file.design}
+          board={board ? { width: board.width, height: board.height } : undefined}
+          onBoardSize={board ? size => void userOps(board.id, [{ op: 'artboard', action: 'resize', artboard: board.id, size }]) : undefined}
           layers={picked}
           brushes={choices}
           pencil={tool === 'pencil' ? pencil : undefined}

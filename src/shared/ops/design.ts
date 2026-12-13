@@ -4,7 +4,7 @@ import { arrangeRows, isArrangeDirection } from '../design/arrange'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex, union } from '../design/geometry'
-import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, PRESETS, artboardOf, eachPaint, findLayers, newId, walk } from '../design/model'
+import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE, artboardOf, designSize, eachPaint, findLayers, newId, walk } from '../design/model'
 import { IDENTITY, type Matrix, apply, invert, mul, parsePath, pathBounds, pathMeasure, pathToString, transformPath, translate } from '../design/path'
 import { type Downgrade, type RasterPicture, designToSvg, rasterBox } from '../design/render'
 import { PDF_PICTURE_SCALE, SHAPES_NOTE, designPdfHtml, labelFont, pdfFaceKey, pdfPlan } from '../design/pdf'
@@ -99,7 +99,10 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 bottom and runs clockwise, so the text sits on top (Ruling 23). The
  *                                                 shape goes unless `keep` (R28)
  *   duplicate { layer, dx?, dy? }               -> { ids }
- *   artboard { action: add|resize|rename|delete, name?, size? } -> { id }
+ *   artboard { action: add|resize|rename|delete, name?, size?, orientation? } -> { id }: size is a preset (a4, instagram,
+ *                                               story, hd ...; shared/pageSizes.ts), <w>x<h> in px, or <w>x<h> with a unit
+ *                                               (6x9in, 210x297mm); orientation portrait|landscape turns it (alone on
+ *                                               resize it turns the artboard)
  *   reference { data?, placement?: beside|beneath, opacity?, remove? } -> { reference }: editor-only painting aid
  *   guide { action: add, axis: x|y, at } -> { index }    { action: move, index, at }    { action: remove, index }
  *                                               { action: clear }: the artboard's ruler guides (R25), numbered from 0
@@ -1535,25 +1538,38 @@ function duplicateOp(d: Draft, op: AgentOp): unknown {
   return { ids: [copy.id] }
 }
 
-/** A size from a preset name, "<w>x<h>" or { width, height }, at most 8192 px per side. */
-function sizeOf(v: unknown): { width: number; height: number } {
-  let width: number
-  let height: number
+/**
+ * A size from a preset (shared/pageSizes.ts), "<w>x<h>" with an optional unit (px when none: 1080x1350, 6x9in,
+ * 210x297mm) or { width, height } in px, at most 8192 px per side. `orientation` turns it.
+ */
+function sizeOf(v: unknown, orientation?: unknown): { width: number; height: number } {
+  if (orientation !== undefined) oneOf('orientation', orientation, ['portrait', 'landscape'] as const)
+  const turn = orientation as 'portrait' | 'landscape' | undefined
   if (typeof v === 'string') {
-    const key = v.trim().toLowerCase()
-    const p = Object.prototype.hasOwnProperty.call(PRESETS, key) ? PRESETS[key] : undefined
-    const m = /^(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)$/.exec(key)
-    if (p) ({ width, height } = p)
-    else if (m) [width, height] = [Number(m[1]), Number(m[2])]
-    else throw new OpError(`size must be <w>x<h> or one of ${Object.keys(PRESETS).join(', ')}`)
-  } else if (v && typeof v === 'object') {
+    try {
+      const { width, height } = designSize(v, turn)
+      return { width, height }
+    } catch (e) {
+      throw new OpError((e as Error).message)
+    }
+  }
+  if (v && typeof v === 'object') {
     const s = v as Record<string, unknown>
-    width = number('width', s.width)
-    height = number('height', s.height)
-  } else throw new OpError('artboard needs size (<w>x<h> or a preset name)')
-  if (!(width >= 1 && height >= 1)) throw new OpError('An artboard must be at least 1 px per side')
-  if (width > MAX_ARTBOARD_SIDE || height > MAX_ARTBOARD_SIDE) throw new OpError(ARTBOARD_TOO_LARGE)
-  return { width, height }
+    let width = number('width', s.width)
+    let height = number('height', s.height)
+    if ((turn === 'landscape' && height > width) || (turn === 'portrait' && width > height)) [width, height] = [height, width]
+    if (!(width >= 1 && height >= 1)) throw new OpError('An artboard must be at least 1 px per side')
+    if (width > MAX_ARTBOARD_SIDE || height > MAX_ARTBOARD_SIDE) throw new OpError(ARTBOARD_TOO_LARGE)
+    return { width, height }
+  }
+  throw new OpError('artboard needs size (a preset such as a4 or instagram, or <w>x<h> such as 1080x1350 or 6x9in)')
+}
+
+/** A board's size turned to an orientation (its own when left out). */
+function turned(b: { width: number; height: number }, orientation: unknown): { width: number; height: number } {
+  const o = orientation === undefined ? undefined : oneOf('orientation', orientation, ['portrait', 'landscape'] as const)
+  const flip = (o === 'landscape' && b.height > b.width) || (o === 'portrait' && b.width > b.height)
+  return flip ? { width: b.height, height: b.width } : { width: b.width, height: b.height }
 }
 
 function artboardOp(d: Draft, op: AgentOp): unknown {
@@ -1566,7 +1582,7 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
   }
   if (action === 'add') {
     const first = boards[0]
-    const size = op.size === undefined && first ? { width: first.width, height: first.height } : sizeOf(op.size)
+    const size = op.size === undefined && first ? turned(first, op.orientation) : sizeOf(op.size, op.orientation)
     let n = boards.length + 1
     while (boards.some(a => a.name === `Artboard ${n}`)) n++
     const board: Artboard = {
@@ -1578,7 +1594,7 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
   }
   const board = boardOf(d, op)
   if (action === 'resize') {
-    const size = sizeOf(op.size)
+    const size = op.size === undefined && op.orientation !== undefined ? turned(board, op.orientation) : sizeOf(op.size, op.orientation)
     Object.assign(board, size)
     d.changes.push({ verb: `resized ${named(board.name)} to ${fmt(size.width)}x${fmt(size.height)}`, names: [] })
   } else if (action === 'rename') {

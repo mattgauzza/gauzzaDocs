@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { DEFAULT_COLOR, DEFAULT_PAGE, type Orientation, PAPER, type PageSetup, mergeSetup, pageColor, paperLabel } from '../../../shared/pageSetup'
+import { DEFAULT_COLOR, DEFAULT_PAGE, type Orientation, PAPER, type PageSetup, mergeSetup, pageColor, pageInches, paperLabel } from '../../../shared/pageSetup'
+import { type SizeUnit, convert } from '../../../shared/pageSizes'
 import { Modal } from '../shell/Dialogs'
 
 /** What a change applies to: every page, or the page the cursor is on. */
@@ -112,8 +113,18 @@ function ColorPick(props: { value: string; onChange(c: string): void }) {
 }
 
 const SIDES = ['top', 'bottom', 'left', 'right'] as const
-type Fields = { size: string; orientation: Orientation; top: string; bottom: string; left: string; right: string }
-const fieldsOf = (s: PageSetup): Fields => ({ size: s.size, orientation: s.orientation, top: String(s.margins.top), bottom: String(s.margins.bottom), left: String(s.margins.left), right: String(s.margins.right) })
+type Fields = { size: string; orientation: Orientation; top: string; bottom: string; left: string; right: string; width: string; height: string; unit: SizeUnit }
+/** Units a custom page can be typed in. */
+const PAGE_UNITS: [SizeUnit, string][] = [['in', 'in'], ['mm', 'mm'], ['cm', 'cm'], ['pt', 'pt']]
+const num3 = (v: number) => String(Math.round(v * 1000) / 1000)
+const fieldsOf = (s: PageSetup): Fields => {
+  // the custom fields start at the page's own size (portrait), so picking Custom begins from what is there
+  const { w, h } = pageInches({ ...s, orientation: 'portrait' })
+  return {
+    size: s.size, orientation: s.orientation, top: String(s.margins.top), bottom: String(s.margins.bottom), left: String(s.margins.left), right: String(s.margins.right),
+    width: num3(w), height: num3(h), unit: 'in'
+  }
+}
 
 /**
  * File > Page setup: orientation, paper size, page color and margins, for the whole document or the page the cursor is
@@ -145,7 +156,12 @@ export function PageSetupDialog(props: PageDialogProps & {
       if (f[s].trim() === '' || !Number.isFinite(v) || v < 0) throw new Error(`The ${s} margin must be a number of inches, 0 or more`)
       return [s, v]
     })) as unknown as PageSetup['margins']
-    return mergeSetup(DEFAULT_PAGE, { size: f.size, orientation: f.orientation, margins })
+    if (f.size !== 'custom') return mergeSetup(DEFAULT_PAGE, { size: f.size, orientation: f.orientation, margins })
+    const [w, h] = [Number(f.width), Number(f.height)]
+    if (!(w > 0 && h > 0)) throw new Error('A custom page needs a width and a height more than 0')
+    const inches = (v: number) => convert(v, f.unit, 'in')
+    // typed as width x height: the orientation buttons still say which way round it goes
+    return mergeSetup(DEFAULT_PAGE, { size: `${inches(w)}x${inches(h)}in`, orientation: f.orientation, margins })
   }
   const attempt = (then: (s: PageSetup) => void) => {
     try {
@@ -189,12 +205,33 @@ export function PageSetupDialog(props: PageDialogProps & {
             <label className="grow">Paper size
               <select value={f.size} onChange={e => set({ size: e.target.value })}>
                 {PAPER.map(p => <option key={p.id} value={p.id}>{paperLabel(p)}</option>)}
+                <option value="custom">Custom size…</option>
               </select>
             </label>
             <label>Page color
               <ColorPick value={color} onChange={c => (setColor(c), setSavedDefault(false))} />
             </label>
           </div>
+          {f.size === 'custom' && (
+            <div className="page-row page-custom">
+              <label>Width
+                <input type="number" min={0} step={0.125} value={f.width} onChange={e => set({ width: e.target.value })} />
+              </label>
+              <label>Height
+                <input type="number" min={0} step={0.125} value={f.height} onChange={e => set({ height: e.target.value })} />
+              </label>
+              <label>Unit
+                <select value={f.unit} onChange={e => {
+                  // the numbers follow the unit, so the page stays the same size
+                  const unit = e.target.value as SizeUnit
+                  const to = (v: string) => (Number.isFinite(Number(v)) && v.trim() ? num3(convert(Number(v), f.unit, unit)) : v)
+                  set({ unit, width: to(f.width), height: to(f.height) })
+                }}>
+                  {PAGE_UNITS.map(([u, label]) => <option key={u} value={u}>{label}</option>)}
+                </select>
+              </label>
+            </div>
+          )}
           {scope === 'page' && color !== (props.color ?? DEFAULT_COLOR) && <p className="page-note muted small">The page color is the whole document's.</p>}
           <fieldset className="page-margins">
             <legend>Margins (inches)</legend>
