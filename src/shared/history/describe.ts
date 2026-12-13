@@ -60,6 +60,7 @@ const PHRASES: Record<string, Phrase> = {
 
 /** Where the same op means something else for one kind. */
 const BY_KIND: Record<string, Record<string, Phrase>> = {
+  doc: { pageSetup: 'Changed the page setup' },
   sheet: { append: 'Added rows at the end', prepend: 'Added rows at the start', write: 'Rewrote the sheet', merge: 'Merged cells' },
   slides: { append: 'Added slides at the end', prepend: 'Added slides at the start' },
   pdf: { merge: 'Added pages from other PDFs' },

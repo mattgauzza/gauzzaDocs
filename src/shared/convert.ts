@@ -2,6 +2,7 @@ import { Marked } from 'marked'
 import TurndownService from 'turndown'
 import { gfm } from 'turndown-plugin-gfm'
 import { CHART_ATTR, LINK_ATTRS, chartTagFor } from './sheet/docChart'
+import { pageColor, pageSetupHtml, setupAttrs, setupFromAttrs } from './pageSetup'
 
 /**
  * Markdown <-> HTML for documents. Isomorphic: the window, main and the CLI use the same rules.
@@ -89,10 +90,20 @@ function turndown() {
     hr: '---',
     // A page break is an empty div, and turndown drops empty elements before any rule sees them. Keep it as the raw
     // HTML that Markdown to PDF tools understand; marked passes it back through and the editor reads it as a break.
-    blankReplacement: (_c, node) =>
-      node.nodeName === 'DIV' && /page-break/.test(`${(node as HTMLElement).getAttribute('class')} ${(node as HTMLElement).getAttribute('style')}`)
-        ? `\n\n${PAGE_BREAK_MD}\n\n`
-        : (node as unknown as { isBlock: boolean }).isBlock ? '\n\n' : ''
+    // A break that starts a section keeps its page setup, and so does the document's own setup marker
+    // (shared/pageSetup.ts): both are raw HTML the editor reads back.
+    blankReplacement: (_c, node) => {
+      const el = node as HTMLElement
+      if (node.nodeName === 'DIV' && el.hasAttribute('data-page-setup'))
+        return `\n\n${pageSetupHtml(setupFromAttrs(n => el.getAttribute(n)), pageColor(el.getAttribute('data-color')))}\n\n`
+      if (node.nodeName === 'DIV' && /page-break/.test(`${el.getAttribute('class')} ${el.getAttribute('style')}`)) {
+        const setup = setupFromAttrs(n => el.getAttribute(n))
+        if (!setup) return `\n\n${PAGE_BREAK_MD}\n\n`
+        const attrs = Object.entries(setupAttrs(setup)).map(([k, v]) => ` ${k}="${v}"`).join('')
+        return `\n\n<div${attrs}${el.hasAttribute('data-auto') ? ' data-auto=""' : ''} style="page-break-after: always"></div>\n\n`
+      }
+      return (node as unknown as { isBlock: boolean }).isBlock ? '\n\n' : ''
+    }
   })
   td.use(gfm)
   ;(td as unknown as { escape: (s: string) => string }).escape = escapeMarkdown

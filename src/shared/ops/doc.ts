@@ -2,6 +2,7 @@ import { escapeHtml, htmlToMarkdown, htmlToText, toHtml } from '../convert'
 import { listCharts, listDesigns } from '../sheet/docChart'
 import type { AgentOp } from '../types'
 import { OpError, need, str } from './types'
+import { type BreakState, DEFAULT_PAGE, breakHtml, breakSetup, isBreakTag, pageOp, pageReport, patchDocument, printSections, splitPageSetup, withPageSetup } from '../pageSetup'
 
 /**
  * Pure helpers for documents held as an HTML string (the offline path; the live editor works on TipTap's model).
@@ -92,7 +93,6 @@ const fmtOf = (op: AgentOp) => {
   return f
 }
 
-/** Applies a doc op to an HTML string. Returns the result and the new HTML if it changed. */
 /**
  * The run style of the document's body text: the inline style on the span that opens a paragraph, the one covering the
  * most paragraph text. Files from Word set their font on every run, so this is what new text should look like.
@@ -116,7 +116,62 @@ export function withBodyStyle(html: string, style: string | undefined): string {
     !inner.trim() || /^\s*<span style=/.test(inner) ? all : `<${tag}${attrs}><span style="${escapeHtml(style)}">${inner}</span></${tag}>`)
 }
 
-export function applyDocOp(html: string, op: AgentOp): { result: unknown; html?: string } {
+/** The print page's body and CSS for a document's HTML: its sections on pages of their own size (shared/pageSetup.ts). */
+export function printLayout(html: string): { css: string; body: string } {
+  const page = splitPageSetup(html)
+  return printSections(splitBlocks(page.html), page.setup, page.color)
+}
+
+/**
+ * The `pageSetup` op on a document's HTML: with nothing to change it reports the setup; otherwise the change goes over
+ * the whole document (its own setup and every section's). One page's setup needs the open editor, which knows where
+ * the pages fall.
+ */
+export function applyPageSetup(html: string, op: AgentOp): { result: unknown; html?: string } {
+  const page = splitPageSetup(html)
+  const ask = pageOp(op)
+  const blocks = splitBlocks(page.html)
+  const at = blocks.map((b, i) => (isBreakTag(b) ? i : -1)).filter(i => i >= 0)
+  const states: BreakState[] = at.map(i => breakSetup(blocks[i]))
+  const doc = page.setup ?? DEFAULT_PAGE
+  const report = (d = doc, color = page.color, list = blocks) => {
+    let n = 0
+    const sections: { block: number; setup: NonNullable<BreakState['setup']> }[] = []
+    for (const b of list) {
+      n++
+      const s = isBreakTag(b) ? breakSetup(b).setup : null
+      if (s) sections.push({ block: n + 1, setup: s })
+    }
+    return pageReport(d, color, sections)
+  }
+  if (!ask.changes) return { result: report() }
+  if (ask.page !== undefined) throw new OpError('Setting up one page needs the document open in gauzzaDocs, which knows where its pages fall. Add --live, or leave --page out to set up the whole document.')
+  const plan = patchDocument(doc, states, ask.patch)
+  const next = [...blocks]
+  for (let k = at.length - 1; k >= 0; k--) {
+    const p = plan.breaks[k]
+    if (p.remove && next.length > 1) next.splice(at[k], 1)
+    else next[at[k]] = breakHtml(p.setup, states[k].auto)
+  }
+  const color = ask.color ?? page.color
+  return { result: { ok: true, ...report(plan.doc, color, next) }, html: withPageSetup(next.join('\n'), plan.doc, color) }
+}
+
+/** Applies a doc op to an HTML string. Returns the result and the new HTML if it changed. */
+export function applyDocOp(full: string, op: AgentOp): { result: unknown; html?: string } {
+  if (op.op === 'pageSetup') return applyPageSetup(full, op)
+  // The page setup marker (shared/pageSetup.ts) isn't text: ops work on the rest, and it is put back after, so a
+  // rewrite keeps the document's page setup unless the new content brings its own.
+  const page = splitPageSetup(full)
+  // as HTML it is the file's own, page setup and all, so writing it back changes nothing
+  if (op.op === 'read' && op.format === 'html') return { result: { content: full } }
+  const r = applyBodyOp(page.html, op)
+  if (r.html === undefined || (!page.setup && !page.color)) return r
+  const own = splitPageSetup(r.html)
+  return { result: r.result, html: own.setup || own.color ? r.html : withPageSetup(r.html, page.setup, page.color) }
+}
+
+function applyBodyOp(html: string, op: AgentOp): { result: unknown; html?: string } {
   switch (op.op) {
     case 'read': {
       const f = str(op, 'format', 'md')
@@ -167,6 +222,6 @@ export function applyDocOp(html: string, op: AgentOp): { result: unknown; html?:
       return { result: { words: countWords(text), chars: text.length, blocks: splitBlocks(html).length, headings: outlineOf(html).length } }
     }
     default:
-      throw new OpError(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info, charts, links, refreshCharts, refreshLinks`)
+      throw new OpError(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info, pageSetup, charts, links, refreshCharts, refreshLinks`)
   }
 }

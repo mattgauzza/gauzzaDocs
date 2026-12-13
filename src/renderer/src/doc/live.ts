@@ -7,6 +7,7 @@ import { type Fold, findExact, findFolded, foldText, quoteAt, quoteLine } from '
 import { flashKey } from './extensions'
 import { listCharts, listDesigns } from '../../../shared/sheet/docChart'
 import { scrollHeld } from '../shell/scrollHold'
+import { docHtml, runPageSetupOp, setDocHtml } from './pageSetup'
 
 /**
  * Text search over the live document. Inside a textblock every character and every inline leaf (image, hard break)
@@ -175,19 +176,25 @@ function insertAt(editor: Editor, pos: number, html: string) {
   flash(editor, pos, pos + Math.max(1, added))
 }
 
-/** Agent ops on the live editor; same contract as the offline ops in src/shared/ops/doc.ts. */
-export function runDocOp(editor: Editor, op: AgentOp): unknown {
+/**
+ * Agent ops on the live editor; same contract as the offline ops in src/shared/ops/doc.ts. `starts` says where each
+ * page begins (null when pages aren't shown), for an op on one page.
+ */
+export function runDocOp(editor: Editor, op: AgentOp, starts: () => number[] | null = () => null): unknown {
   const doc = editor.state.doc
   switch (op.op) {
+    case 'pageSetup':
+      return runPageSetupOp(editor, op, starts())
     case 'read': {
       const f = fmt(op)
       const html = editor.getHTML()
-      if (f === 'html') return { content: html }
+      // as HTML it is the file's own, page setup and all, so writing it back changes nothing
+      if (f === 'html') return { content: docHtml(editor) }
       if (f === 'text') return { content: editor.getText({ blockSeparator: '\n\n' }) }
       return { content: htmlToMarkdown(html) }
     }
     case 'write': {
-      editor.chain().setContent(content(op) || '<p></p>', { emitUpdate: true }).run()
+      setDocHtml(editor, content(op))
       flash(editor, 0, editor.state.doc.content.size)
       return { ok: true }
     }
@@ -253,6 +260,6 @@ export function runDocOp(editor: Editor, op: AgentOp): unknown {
       return { words: countWords(text), chars: text.length, blocks: doc.childCount, headings: outline(doc).length }
     }
     default:
-      throw new Error(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info, charts, links, refreshCharts, refreshLinks`)
+      throw new Error(`Unknown op "${op.op}" for documents. Try: read, write, append, prepend, insert, replace, find, outline, info, pageSetup, charts, links, refreshCharts, refreshLinks`)
   }
 }

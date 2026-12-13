@@ -4,7 +4,8 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import Placeholder from '@tiptap/extension-placeholder'
 import { htmlToMarkdown, markdownToHtml, wrapHtml } from '../../../shared/convert'
 import { extOf, stem } from '../../../shared/kinds'
-import { countWords } from '../../../shared/ops/doc'
+import { countWords, printLayout } from '../../../shared/ops/doc'
+import { DEFAULT_COLOR, DEFAULT_PAGE, type PagePatch, describePage, pageBox, splitPageSetup } from '../../../shared/pageSetup'
 import type { EditorHandle, EditorProps, MenuItem, StatusItem } from '../editor'
 import { AgentFlash, CommentMarks, FindMatches, commentKey, findKey } from './extensions'
 import { api } from '../lib'
@@ -13,7 +14,9 @@ import { FrontMatter, LinkedDesign, SheetChart, schemaExtensions } from './schem
 import { MODES, type MdMode, MdReader, MdSource, ModeSwitch, FrontMatterView, type ReaderApi, type ScrollAt, type SourceApi, loadMode, saveMode } from './MdViews'
 import { pageToSource, sourceToPage } from './mdMirror'
 import { foldText } from '../quote'
-import { GAP, PAGE_H, type PageInfo, Pagination, pageAt, setPageless } from './pagination'
+import { GAP, type PageInfo, Pagination, docSetup, pageAt, pageStarts, setPageless } from './pagination'
+import { applyPageSetup, docColor, docHtml, loadPageSetup, setDocHtml, setupAt } from './pageSetup'
+import { PageOrientationDialog, type PageScope, PageSetupDialog, savedPageDefault } from './PageSetupDialog'
 import { Icon } from './icons'
 import { findQuoteInDoc, flash, outline, replaceRanges, runDocOp, searchDoc } from './live'
 import { FONTS, Toolbar, ZOOMS, applyStyle, currentSize } from './Toolbar'
@@ -244,7 +247,13 @@ export default function DocEditor(props: EditorProps) {
   const [stats, setStats] = useState({ words: 0, chars: 0, charsNoSpaces: 0, paras: 0, tables: 0, images: 0 })
   const [sel, setSel] = useState({ words: 0, chars: 0, pos: 0 })
   // Pages as laid out on screen (see pagination.ts), and whether pages are drawn at all.
-  const [pageInfo, setPageInfo] = useState<PageInfo>({ pages: 1, breaks: [] })
+  // The file's page setup (shared/pageSetup.ts) rides in its HTML as a marker: it goes on the document node, not in the text.
+  const opened = useMemo(() => splitPageSetup(props.payload.kind === 'doc' ? props.payload.html : ''), [])
+  const [pageInfo, setPageInfo] = useState<PageInfo>(() => {
+    const b = pageBox(opened.setup ?? DEFAULT_PAGE)
+    return { pages: 1, breaks: [], sheets: [{ width: b.width, height: b.height }], frame: { width: b.width, top: b.top, right: b.right, bottom: b.bottom, left: b.left } }
+  })
+  const [pageDlg, setPageDlg] = useState<null | 'setup' | 'orientation'>(null)
   const [pageless, setPagelessState] = useState(() => {
     try {
       return localStorage.getItem('docPageless') === '1'
@@ -288,10 +297,16 @@ export default function DocEditor(props: EditorProps) {
       CommentMarks.configure({ onOpen: id => focusThread(pathRef.current, id), onResize: (id, q) => api.commentRequote(pathRef.current, id, q) }),
       Pagination.configure({ onPages: info => setPageInfo(info) })
     ],
-    content: props.payload.kind === 'doc' ? props.payload.html : '',
+    content: opened.html,
     shouldRerenderOnTransaction: true,
     immediatelyRender: true,
-    onCreate: ({ editor: e }) => measure(e),
+    onCreate: ({ editor: e }) => {
+      // a new, empty document starts with the person's default page setup (Page setup > Set as default)
+      const d = e.state.doc
+      const fresh = !opened.setup && !opened.color && d.childCount === 1 && d.firstChild!.isTextblock && d.firstChild!.content.size === 0 ? savedPageDefault() : null
+      loadPageSetup(e, fresh ? fresh.setup : opened.setup, fresh ? fresh.color : opened.color)
+      measure(e)
+    },
     onSelectionUpdate: ({ editor: e }) => {
       const { from, to } = e.state.selection
       const t = from === to ? '' : e.state.doc.textBetween(from, to, ' ', ' ')
@@ -440,14 +455,17 @@ export default function DocEditor(props: EditorProps) {
       language: isMd ? 'markdown' : 'html',
       zoomBy: dir => setZoom(z => stepZoom(ZOOMS, z, dir)),
       status: () => statusItems.current,
-      getPayload: () => (live.current.flushSource(), { kind: 'doc', html: editor.getHTML() }),
-      // printed as the pictures they show now: a print isn't linked to the sheets
-      getPrintHtml: () => wrapHtml(bakeLinks(editor.getHTML()), title).replace('</style>', `${PRINT_CSS}</style>`),
-      agent: async op => (live.current.flushSource(), runDocOp(editor, op)),
+      getPayload: () => (live.current.flushSource(), { kind: 'doc', html: docHtml(editor) }),
+      // printed as the pictures they show now: a print isn't linked to the sheets. Each section prints on pages of its
+      // own size and margins (shared/pageSetup.ts).
+      getPrintHtml: () => {
+        const { css, body } = printLayout(bakeLinks(docHtml(editor)))
+        return wrapHtml(body, title).replace('</style>', `${PRINT_CSS}${css}\n</style>`)
+      },
+      agent: async op => (live.current.flushSource(), runDocOp(editor, op, () => pageStarts(editor.state))),
       getText: () => (isMd ? htmlToMarkdown(editor.getHTML()) : editor.getHTML()),
       setText: text => {
-        const html = text.trimStart().startsWith('<') ? text : markdownToHtml(text)
-        editor.chain().setContent(html, { emitUpdate: true }).run()
+        setDocHtml(editor, text.trimStart().startsWith('<') ? text : markdownToHtml(text))
       },
       getSelection: () => {
         if (modeRef.current !== 'edit') return readerRef.current?.selection()?.toString() || mdSel.current
@@ -564,6 +582,7 @@ export default function DocEditor(props: EditorProps) {
               { label: 'Checklist', shortcut: 'Ctrl+Shift+9', run: r(c => c.toggleTaskList()) }
             ]
           },
+          { label: 'Page orientation', title: 'Portrait or landscape, for the whole document or this page', run: () => setPageDlg('orientation') },
           {
             label: 'Table',
             disabled: !inTable,
@@ -590,7 +609,8 @@ export default function DocEditor(props: EditorProps) {
           { label: 'Pageless', checked: pageless, run: () => setPagelessPref(!pageless) }
         ]
         const tools: MenuItem[] = [{ label: 'Word count', shortcut: 'Ctrl+Shift+C', run: () => setWc(true) }]
-        return { Insert: insert, Format: format, View: view, Tools: tools }
+        const file: MenuItem[] = [{ label: 'Page setup', title: 'Paper size, orientation, margins and page color', run: () => setPageDlg('setup') }]
+        return { File: file, Insert: insert, Format: format, View: view, Tools: tools }
       }
     }
     props.setHandle(handle)
@@ -628,7 +648,7 @@ export default function DocEditor(props: EditorProps) {
     { text: `${n(stats.paras)} ${stats.paras === 1 ? 'paragraph' : 'paragraphs'}` },
     pageless
       ? { text: `~${Math.max(1, Math.ceil(stats.words / 500))} ${stats.words > 500 ? 'pages' : 'page'}`, title: 'Pageless view; at about 500 words a page', run: () => setPagelessPref(false) }
-      : { text: `Page ${pageAt(pageInfo.breaks, sel.pos)} of ${pageInfo.pages}`, title: 'Letter, 1in margins. View → Pageless to turn pages off', run: () => setPagelessPref(true) },
+      : { text: `Page ${pageAt(pageInfo.breaks, sel.pos)} of ${pageInfo.pages}`, title: `${editor ? describePage(setupAt(editor.state.doc, sel.pos)) : 'Letter'}. File → Page setup to change it; View → Pageless to turn pages off`, run: () => setPagelessPref(true) },
     { text: `${mins} min read` },
     ...(heads.length ? [{ text: `${heads.length} ${heads.length > 1 ? 'headings' : 'heading'}`, title: 'Show the outline', run: () => setOutlineOpen(true) }] : []),
     ...(stats.tables ? [{ text: `${stats.tables} ${stats.tables > 1 ? 'tables' : 'table'}` }] : []),
@@ -637,6 +657,26 @@ export default function DocEditor(props: EditorProps) {
   ]
 
   if (!editor) return null
+
+  // ---------- page setup (File > Page setup, Format > Page orientation) ----------
+  const here = Math.min(editor.state.selection.from, editor.state.doc.content.size)
+  const pageNow = pageless ? 1 : pageAt(pageInfo.breaks, here)
+  const color = docColor(editor.state.doc)
+  /** Applies a dialog's choice; returns what is wrong with it when it can't be. */
+  const changePage = (patch: PagePatch, newColor: string | null | undefined, scope: PageScope): string | void => {
+    try {
+      applyPageSetup(editor, { patch, color: newColor, page: scope === 'page' ? pageNow : undefined }, pageStarts(editor.state))
+    } catch (e) {
+      return (e as Error).message
+    }
+    // a page setup only shows on pages
+    if (pageless) setPagelessPref(false)
+    setPageDlg(null)
+    editor.commands.focus()
+  }
+  const dlg = { doc: docSetup(editor.state.doc), here: setupAt(editor.state.doc, here), color, page: pageNow, pages: pageless ? 1 : pageInfo.pages, onClose: () => setPageDlg(null) }
+  const fr = pageInfo.frame
+  let sheetTop = 0
 
   return (
     <div className={`doc-editor md-mode-${mode}`} onKeyDown={onKeyDown}>
@@ -703,7 +743,13 @@ export default function DocEditor(props: EditorProps) {
           {mode === 'edit' && <LinkChip editor={editor} hidden={linkOpen} onEdit={() => setLinkOpen(true)} />}
           <div
             className={`doc-page${pageless ? '' : ' paged'}`}
-            style={{ zoom: zoom / 100, ...(pageless ? {} : { minHeight: pageInfo.pages * PAGE_H + (pageInfo.pages - 1) * GAP }) }}
+            style={{
+              zoom: zoom / 100,
+              ...(pageless ? (color ? { background: color } : {}) : {
+                width: fr.width, padding: `${fr.top}px ${fr.right}px ${fr.bottom}px ${fr.left}px`,
+                minHeight: pageInfo.sheets.reduce((h, s) => h + s.height, 0) + (pageInfo.sheets.length - 1) * GAP
+              })
+            }}
             onMouseDown={e => {
             // Clicks in the page margins put the cursor on the line beside them, as in Google Docs.
             if (e.target === e.currentTarget && e.button === 0) {
@@ -711,6 +757,20 @@ export default function DocEditor(props: EditorProps) {
               marginPress(editor, e)
             }
           }}>
+            {/* The sheets of paper, behind the text: each page at its own size (pagination.ts says where they fall). */}
+            {!pageless && (
+              <div className="gd-sheets" aria-hidden="true">
+                {pageInfo.sheets.map((s, i) => {
+                  const top = sheetTop
+                  sheetTop += s.height + GAP
+                  return (
+                    <div key={i} className="gd-sheet" style={{ top, left: (fr.width - s.width) / 2, width: s.width, height: s.height, background: color ?? DEFAULT_COLOR }}>
+                      {i > 0 && <span>{i + 1}</span>}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
             <EditorContent editor={editor} />
           </div>
         </div>
@@ -727,6 +787,15 @@ export default function DocEditor(props: EditorProps) {
         {mode === 'source' && <MdSource ref={sourceRef} initial={mdText} onChange={onSourceChange} onSelect={onSourceSelect} threads={quoted} onOpenThread={openThread} />}
       </div>
       {wc && <WordCount editor={editor} onClose={() => setWc(false)} />}
+      {pageDlg === 'orientation' && <PageOrientationDialog {...dlg} onApply={(orientation, scope) => changePage({ orientation }, undefined, scope)} />}
+      {pageDlg === 'setup' && (
+        <PageSetupDialog
+          {...dlg}
+          pageless={pageless}
+          onApply={(setup, c, scope) => changePage(setup, c, scope)}
+          onPageless={() => (setPagelessPref(true), setPageDlg(null))}
+        />
+      )}
       {designOpen && (
         <InsertDesign
           docPath={props.path}

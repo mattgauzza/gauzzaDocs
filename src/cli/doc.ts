@@ -5,6 +5,7 @@ import { type ChartLink, type DesignLink, type LinkedDrawing, altOf, chartImgHtm
 import { insertFormat } from '../shared/design/insert'
 import { call } from './common'
 import { type Ctx, liveOptions, readStdin } from './common'
+import { PAPER, describePage, type PageSetup } from '../shared/pageSetup'
 
 /** Content from --md / --html / --text (each may be "-" for stdin or "@file"), else standard input as markdown. */
 function content(ctx: Ctx, o: { md?: string; html?: string; text?: string }) {
@@ -15,9 +16,63 @@ function content(ctx: Ctx, o: { md?: string; html?: string; text?: string }) {
   return { content: readStdin(), format: 'md' }
 }
 
+type PageReport = { document: PageSetup & { color: string; width: number; height: number }; sections: (PageSetup & { block: number })[]; pages?: number }
+
+/** The page setup as lines: the document's own, then each section that has another. */
+const pageLines = (r: PageReport) => [
+  `${describePage(r.document)}${r.document.color !== '#ffffff' ? `, page color ${r.document.color}` : ''}${r.pages ? ` (${r.pages} page${r.pages === 1 ? '' : 's'})` : ''}`,
+  ...r.sections.map(s => `  from block ${s.block}: ${describePage(s)}`)
+].join('\n')
+
+const inches = (v: string, name: string) => {
+  const n = Number(v)
+  if (v.trim() === '' || !Number.isFinite(n) || n < 0) throw new Error(`${name} takes a number of inches, 0 or more (got "${v}")`)
+  return n
+}
+
 /** gdocs doc ...: commands that only make sense for documents (.html .md .docx). */
 export function registerDocCommands(program: Command, ctx: Ctx) {
-  const doc = program.command('doc').description('document commands (.html .md .docx): outline, insert, find')
+  const doc = program.command('doc').description('document commands (.html .md .docx): outline, insert, find, page setup')
+
+  // File > Page setup. With nothing to set it shows the setup.
+  liveOptions(
+    doc
+      .command('page-setup <file>')
+      .description('show or change the page setup (File > Page setup): paper size, orientation, margins and page color, for the whole document or one page')
+      .option('--orientation <orientation>', 'portrait or landscape')
+      .option('--size <paper>', `paper size: ${PAPER.map(p => p.id).join(', ')}`)
+      .option('--margins <inches>', 'all four margins, in inches')
+      .option('--top <inches>', 'the top margin')
+      .option('--bottom <inches>', 'the bottom margin')
+      .option('--left <inches>', 'the left margin')
+      .option('--right <inches>', 'the right margin')
+      .option('--color <hex>', 'the page color, e.g. "#fff8e1" (always the whole document\'s)')
+      .option('--page <n>', 'only this page (1 is the first) instead of the whole document; needs the document open in the app (--live opens it)')
+  ).action(async (file: string, o) => {
+    const margins: Record<string, number> = {}
+    if (o.margins !== undefined) for (const s of ['top', 'right', 'bottom', 'left']) margins[s] = inches(o.margins, '--margins')
+    for (const s of ['top', 'right', 'bottom', 'left']) if (o[s] !== undefined) margins[s] = inches(o[s], `--${s}`)
+    const op = {
+      op: 'pageSetup', orientation: o.orientation, size: o.size, color: o.color,
+      margins: Object.keys(margins).length ? margins : undefined, page: o.page === undefined ? undefined : Number(o.page)
+    }
+    const changes = op.orientation !== undefined || op.size !== undefined || op.color !== undefined || op.margins !== undefined
+    if (!changes && op.page !== undefined) throw new Error('--page says which page to change: add --orientation, --size, --margins or a side\'s margin')
+    const r = (await ctx.run(file, op, o)) as PageReport
+    ctx.out(r, () => (changes ? `${op.page ? `Page ${op.page}` : 'Page setup'} changed.\n` : '') + pageLines(r))
+  })
+
+  // Format > Page orientation.
+  liveOptions(
+    doc
+      .command('orientation <file> [orientation]')
+      .description('show or set the page orientation (Format > Page orientation): portrait or landscape, for the whole document or one page')
+      .option('--page <n>', 'only this page (1 is the first) instead of the whole document; needs the document open in the app (--live opens it)')
+  ).action(async (file: string, orientation: string | undefined, o) => {
+    if (orientation === undefined && o.page !== undefined) throw new Error('Say which orientation: portrait or landscape')
+    const r = (await ctx.run(file, { op: 'pageSetup', orientation, page: o.page === undefined ? undefined : Number(o.page) }, o)) as PageReport
+    ctx.out(r, () => (orientation === undefined ? '' : `${o.page ? `Page ${o.page} is` : 'The document is'} now ${orientation.toLowerCase()}.\n`) + pageLines(r))
+  })
 
   liveOptions(
     doc.command('outline <file>').description('list the headings of a document')

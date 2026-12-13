@@ -19,6 +19,20 @@ import { CHART_ATTR, DESIGN_ATTR } from '../../../shared/sheet/docChart'
  */
 export const lowlight = createLowlight(common)
 
+/**
+ * The document node, with the whole document's page setup on it (shared/pageSetup.ts): `page` is its paper size,
+ * orientation and margins (null: Letter, portrait, 1in) and `pageColor` its page color (null: white). They are set with
+ * tr.setDocAttribute, so undo covers them, and travel in the file as a marker the editor adds on save (DocEditor).
+ */
+export const Doc = Node.create({
+  name: 'doc',
+  topNode: true,
+  content: 'block+',
+  addAttributes() {
+    return { page: { default: null, rendered: false }, pageColor: { default: null, rendered: false } }
+  }
+})
+
 /** YAML front matter, kept as an opaque block at the top and shown as a "Properties" table (see markdown.ts). */
 export const FrontMatter = Node.create({
   name: 'frontMatter',
@@ -97,7 +111,8 @@ export const LinkedDesign = Node.create({
 
 export function schemaExtensions() {
   return [
-    StarterKit.configure({ codeBlock: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
+    Doc,
+    StarterKit.configure({ document: false, codeBlock: false, link: { openOnClick: false, autolink: true, defaultProtocol: 'https' } }),
     CodeBlockLowlight.configure({ lowlight, defaultLanguage: null }),
     TextStyle,
     Color,

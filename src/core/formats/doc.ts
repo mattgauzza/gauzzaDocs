@@ -4,6 +4,8 @@ import { extOf, stem } from '../../shared/kinds'
 import { bodyOf, htmlToMarkdown, joinFrontMatter, markdownToHtml, splitFrontMatter, wrapHtml } from '../../shared/convert'
 import { splitInstructions, withInstructions } from '../instructions'
 import { CHART_ATTR, DESIGN_ATTR, parseDesignLink, parseLink } from '../../shared/sheet/docChart'
+import { splitBlocks } from '../../shared/ops/doc'
+import { DEFAULT_PAGE, PAPER, type PageSetup, breakHtml, breakSetup, isBreakTag, mergeSetup, pageColor, pageInches, sameSetup, splitPageSetup, withPageSetup } from '../../shared/pageSetup'
 
 type DocPayload = { kind: 'doc'; html: string; lossy?: boolean; lossyReasons?: string[] }
 
@@ -129,12 +131,152 @@ export async function docxLoss(zip: JSZipT, messages: { type: string; message: s
   if (/<w:instrText[^>]*>\s*TOC\b/.test(doc) || /<w:docPartGallery w:val="Table of Contents"/.test(doc)) reasons.add('a table of contents')
   else if (/<w:fldSimple\b|<w:instrText\b/.test(doc)) reasons.add('fields (page numbers, cross-references)')
   if (/<w:sdt>[\s\S]*?<w:(text|dropDownList|comboBox|date|checkbox|w14:checkbox)\b/.test(doc)) reasons.add('form fields')
-  if ((doc.match(/<w:sectPr\b/g) || []).length > 1) reasons.add('multiple sections')
+  // Sections that start a new page keep their page size, orientation and margins (docxSections); one that starts
+  // mid-page can't, since a page here has one setup.
+  if (/<w:sectPr\b(?:(?!<\/w:sectPr>)[\s\S])*?<w:type w:val="(continuous|nextColumn)"/.test(doc)) reasons.add('section breaks inside a page')
+  if (docxSections(doc).some(s => s.custom)) reasons.add('a custom page size')
   const cols = doc.match(/<w:cols\b[^>]*w:num="(\d+)"/)
   if (cols && Number(cols[1]) > 1) reasons.add('columns')
   if (/<w:framePr\b/.test(doc)) reasons.add('positioned frames')
   for (const m of messages) if (/unrecognised element/i.test(m.message) && !/w:(proofErr|lastRenderedPageBreak|bookmark)/.test(m.message)) reasons.add('content this editor does not support')
   return [...reasons]
+}
+
+// ---------- page setup: sections (w:sectPr) <-> the document's setup and its section breaks (shared/pageSetup.ts) ----------
+
+const TWIP = 1440
+/** A paragraph only this code writes: it marks where a section ends, through mammoth and html-to-docx. */
+const SECTION_MARK = 'gdsec-7f3a91-'
+const SECT = /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g
+
+interface DocxSection { setup: PageSetup; custom: boolean; inPage: boolean; end: number; inParagraph: boolean }
+
+/** A section's page setup from its w:sectPr. `custom`: its paper isn't one this editor has, so the nearest stands in. */
+function sectionSetup(xml: string): { setup: PageSetup; custom: boolean } {
+  const num = (tag: string, name: string) => {
+    const v = Number(attr(xml, tag, name))
+    return Number.isFinite(v) && attr(xml, tag, name) !== undefined ? v / TWIP : null
+  }
+  const w = num('w:pgSz', 'w:w')
+  const h = num('w:pgSz', 'w:h')
+  let size = DEFAULT_PAGE.size
+  let orientation = DEFAULT_PAGE.orientation
+  let custom = false
+  if (w && h) {
+    orientation = w > h ? 'landscape' : 'portrait'
+    const [pw, ph] = [Math.min(w, h), Math.max(w, h)]
+    const near = PAPER.map(p => ({ id: p.id, d: Math.abs(p.w - pw) + Math.abs(p.h - ph) })).sort((a, b) => a.d - b.d)[0]
+    size = near.id
+    custom = near.d > 0.08
+  }
+  const side = (name: string, fallback: number) => {
+    const v = num('w:pgMar', name)
+    return v === null ? fallback : Math.round(Math.abs(v) * 1000) / 1000
+  }
+  const margins = { top: side('w:top', 1), right: side('w:right', 1), bottom: side('w:bottom', 1), left: side('w:left', 1) }
+  try {
+    return { setup: mergeSetup(DEFAULT_PAGE, { size, orientation, margins }), custom }
+  } catch {
+    return { setup: mergeSetup(DEFAULT_PAGE, { size, orientation }), custom }
+  }
+}
+
+/** The document's sections in order. All but the last end in a paragraph (their w:sectPr sits in its w:pPr). */
+export function docxSections(documentXml: string): DocxSection[] {
+  const out: DocxSection[] = []
+  for (const m of documentXml.matchAll(SECT)) {
+    const at = m.index!
+    // inside a paragraph when a w:pPr is open at this point
+    const before = documentXml.slice(Math.max(0, at - 4000), at)
+    const inParagraph = before.lastIndexOf('<w:pPr') > before.lastIndexOf('</w:pPr>')
+    out.push({ ...sectionSetup(m[0]), inPage: /<w:type w:val="(continuous|nextColumn)"/.test(m[0]), end: at + m[0].length, inParagraph })
+  }
+  return out
+}
+
+/** document.xml with a marker paragraph after each paragraph that ends a section, for docxSectionHtml to find. */
+function markSections(xml: string): string {
+  const sections = docxSections(xml)
+  for (let k = sections.length - 2; k >= 0; k--) {
+    if (!sections[k].inParagraph) continue
+    const close = xml.indexOf('</w:p>', sections[k].end)
+    if (close < 0) continue
+    const at = close + '</w:p>'.length
+    xml = `${xml.slice(0, at)}<w:p><w:r><w:t>${SECTION_MARK}${k}</w:t></w:r></w:p>${xml.slice(at)}`
+  }
+  return xml
+}
+
+/** The loaded HTML with each marker turned into the break that starts the next section, and the document's setup marker. */
+function docxSectionHtml(html: string, documentXml: string): string {
+  const sections = docxSections(documentXml)
+  let now = sections[0]?.setup ?? DEFAULT_PAGE
+  html = html.replace(new RegExp(`<p[^>]*>(?:<[^>]+>)*${SECTION_MARK}(\\d+)(?:<[^>]+>)*</p>`, 'g'), (_m, n: string) => {
+    const next = sections[Number(n) + 1]
+    if (!next || next.inPage) return ''
+    const same = sameSetup(next.setup, now)
+    now = next.setup
+    return breakHtml(same ? null : next.setup)
+  })
+  const color = pageColor(attr(documentXml, 'w:background', 'w:color'))
+  return withPageSetup(html, sections[0]?.setup ?? null, color)
+}
+
+const sectPrInner = (s: PageSetup) => {
+  const { w, h } = pageInches(s)
+  const t = (v: number) => Math.round(v * TWIP)
+  const m = s.margins
+  return {
+    size: `<w:pgSz w:w="${t(w)}" w:h="${t(h)}"${s.orientation === 'landscape' ? ' w:orient="landscape"' : ''}/>`,
+    margins: `<w:pgMar w:top="${t(m.top)}" w:right="${t(m.right)}" w:bottom="${t(m.bottom)}" w:left="${t(m.left)}" w:header="${Math.min(720, t(m.top))}" w:footer="${Math.min(720, t(m.bottom))}" w:gutter="0"/>`
+  }
+}
+
+/**
+ * The document's HTML for html-to-docx, with each break that starts a section swapped for a marker paragraph, and the
+ * setup of every section in order (the first is the document's own).
+ */
+function docxSectionsOut(html: string): { html: string; setups: PageSetup[]; color: string | null; any: boolean } {
+  const page = splitPageSetup(html)
+  const setups: PageSetup[] = [page.setup ?? DEFAULT_PAGE]
+  const blocks = splitBlocks(page.html).map(b => {
+    const s = isBreakTag(b) ? breakSetup(b).setup : null
+    if (!s) return b
+    setups.push(s)
+    return `<p>${SECTION_MARK}${setups.length - 2}</p>`
+  })
+  const any = !!page.setup || !!page.color || setups.length > 1
+  return { html: any ? blocks.join('\n') : page.html, setups, color: page.color, any }
+}
+
+/** Writes the sections into a saved Word file: a w:sectPr where each marker is, the last section's on the body's own. */
+async function patchSections(bytes: Buffer, setups: PageSetup[], color: string | null): Promise<Buffer> {
+  const zip = await loadZip(bytes)
+  let xml = await zip.file('word/document.xml')?.async('string')
+  if (!xml) return bytes
+  // a section's settings sit in the paragraph that ends it, so marker k carries the setup of section k
+  xml = xml.replace(new RegExp(`<w:p\\b(?:(?!</w:p>)[\\s\\S])*?${SECTION_MARK}(\\d+)(?:(?!</w:p>)[\\s\\S])*?</w:p>`, 'g'), (_m, n: string) => {
+    const s = sectPrInner(setups[Number(n)] ?? DEFAULT_PAGE)
+    return `<w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:sectPr>${s.size}${s.margins}</w:sectPr></w:pPr></w:p>`
+  })
+  const last = sectPrInner(setups[setups.length - 1])
+  const at = xml.lastIndexOf('<w:sectPr')
+  if (at >= 0) {
+    let tail = xml.slice(at)
+    tail = /<w:pgSz\b[^>]*\/>/.test(tail) ? tail.replace(/<w:pgSz\b[^>]*\/>/, last.size) : tail.replace(/(<w:sectPr\b[^>]*>)/, `$1${last.size}`)
+    tail = /<w:pgMar\b[^>]*\/>/.test(tail) ? tail.replace(/<w:pgMar\b[^>]*\/>/, last.margins) : tail.replace(/(<w:pgSz\b[^>]*\/>)/, `$1${last.margins}`)
+    xml = xml.slice(0, at) + tail
+  }
+  if (color) {
+    xml = xml.replace(/<w:background\b[^>]*\/>/, '').replace(/<w:body>/, `<w:background w:color="${color.slice(1).toUpperCase()}"/><w:body>`)
+    // Word draws the page color only when the settings say to
+    const settings = await zip.file('word/settings.xml')?.async('string')
+    if (settings && !/<w:displayBackgroundShape\b/.test(settings)) {
+      zip.file('word/settings.xml', settings.replace(/(<w:settings\b[^>]*>)((?:\s*<w:(?:writeProtection|view|zoom|removePersonalInformation|removeDateAndTime|doNotDisplayPageBoundaries)\b[^>]*\/>)*)/, '$1$2<w:displayBackgroundShape/>'))
+    }
+  }
+  zip.file('word/document.xml', xml)
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
 async function loadDocx(file: string): Promise<DocPayload> {
@@ -143,7 +285,7 @@ async function loadDocx(file: string): Promise<DocPayload> {
   const docXml = await zip.file('word/document.xml')?.async('string')
   if (!docXml) throw new Error('This .docx has no document body')
   const { xml, runStyles } = encodeFormatting(docXml)
-  zip.file('word/document.xml', xml)
+  zip.file('word/document.xml', markSections(xml))
   const styles = await zip.file('word/styles.xml')?.async('string')
   if (styles) zip.file('word/styles.xml', addStyles(styles, runStyles))
   else zip.file('word/styles.xml', addStyles('<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:styles>', runStyles))
@@ -171,6 +313,7 @@ async function loadDocx(file: string): Promise<DocPayload> {
     return `<${tag}${at}>${inner}`
   })
   html = html.replace(/⟦gda:\w+⟧/g, '')
+  html = docxSectionHtml(html, docXml)
   const lossyReasons = await docxLoss(await loadZip(fs.readFileSync(file)), result.messages as any)
   return { kind: 'doc', html, lossy: lossyReasons.length > 0, lossyReasons }
 }
@@ -308,18 +451,25 @@ export async function docBytes(file: string, html: string): Promise<Buffer> {
   const ext = extOf(file)
   if (ext === 'docx') {
     const { default: htmlToDocx } = await import('@turbodocx/html-to-docx')
+    const sections = docxSectionsOut(html)
+    const first = sections.setups[0]
+    const paper = pageInches(first)
+    const tw = (v: number) => Math.round(v * TWIP)
     // html-to-docx turns the <!doctype> line into an empty first paragraph, which Word shows as a blank line at the top.
-    const page = wrapHtml(forDocx(html), stem(file)).replace(/^\s*<!doctype[^>]*>\s*/i, '')
+    const page = wrapHtml(forDocx(sections.html), stem(file)).replace(/^\s*<!doctype[^>]*>\s*/i, '')
     const out = await htmlToDocx(page, null, {
       title: stem(file),
       font: 'Arial',
       fontSize: 22, // half-points: 11pt, the editor's default
-      margins: { top: 1440, right: 1440, bottom: 1440, left: 1440, header: 720, footer: 720, gutter: 0 },
+      orientation: first.orientation,
+      pageSize: { width: tw(paper.w), height: tw(paper.h) },
+      margins: { top: tw(first.margins.top), right: tw(first.margins.right), bottom: tw(first.margins.bottom), left: tw(first.margins.left), header: 720, footer: 720, gutter: 0 },
       table: { row: { cantSplit: true } },
       pageBreak: true
     })
     const bytes = Buffer.isBuffer(out) ? out : out instanceof ArrayBuffer ? Buffer.from(out) : Buffer.from(await (out as Blob).arrayBuffer())
-    return patchImageFacts(await sectionLast(bytes), html)
+    const done = await patchImageFacts(await sectionLast(bytes), html)
+    return sections.any ? patchSections(done, sections.setups, sections.color) : done
   }
   if (ext === 'md' || ext === 'markdown') {
     let instructions = ''
