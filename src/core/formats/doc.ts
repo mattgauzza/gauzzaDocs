@@ -5,7 +5,7 @@ import { bodyOf, htmlToMarkdown, joinFrontMatter, markdownToHtml, splitFrontMatt
 import { splitInstructions, withInstructions } from '../instructions'
 import { CHART_ATTR, DESIGN_ATTR, parseDesignLink, parseLink } from '../../shared/sheet/docChart'
 import { splitBlocks } from '../../shared/ops/doc'
-import { DEFAULT_PAGE, PAPER, type PageSetup, breakHtml, breakSetup, isBreakTag, mergeSetup, pageColor, pageInches, sameSetup, splitPageSetup, withPageSetup } from '../../shared/pageSetup'
+import { DEFAULT_PAGE, MAX_PAGE_INCHES, MIN_PAGE_INCHES, PAPER, type PageSetup, breakHtml, breakSetup, isBreakTag, mergeSetup, pageColor, pageInches, sameSetup, splitPageSetup, withPageSetup } from '../../shared/pageSetup'
 
 type DocPayload = { kind: 'doc'; html: string; lossy?: boolean; lossyReasons?: string[] }
 
@@ -134,7 +134,7 @@ export async function docxLoss(zip: JSZipT, messages: { type: string; message: s
   // Sections that start a new page keep their page size, orientation and margins (docxSections); one that starts
   // mid-page can't, since a page here has one setup.
   if (/<w:sectPr\b(?:(?!<\/w:sectPr>)[\s\S])*?<w:type w:val="(continuous|nextColumn)"/.test(doc)) reasons.add('section breaks inside a page')
-  if (docxSections(doc).some(s => s.custom)) reasons.add('a custom page size')
+  if (docxSections(doc).some(s => s.custom)) reasons.add(`a page bigger than ${MAX_PAGE_INCHES} inches`)
   const cols = doc.match(/<w:cols\b[^>]*w:num="(\d+)"/)
   if (cols && Number(cols[1]) > 1) reasons.add('columns')
   if (/<w:framePr\b/.test(doc)) reasons.add('positioned frames')
@@ -151,7 +151,10 @@ const SECT = /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g
 
 interface DocxSection { setup: PageSetup; custom: boolean; inPage: boolean; end: number; inParagraph: boolean }
 
-/** A section's page setup from its w:sectPr. `custom`: its paper isn't one this editor has, so the nearest stands in. */
+/**
+ * A section's page setup from its w:sectPr: a paper preset when it is one, else a custom size. `custom` (lossy): the
+ * page is bigger than a document's page can be, so the nearest paper stands in.
+ */
 function sectionSetup(xml: string): { setup: PageSetup; custom: boolean } {
   const num = (tag: string, name: string) => {
     const v = Number(attr(xml, tag, name))
@@ -162,12 +165,16 @@ function sectionSetup(xml: string): { setup: PageSetup; custom: boolean } {
   let size = DEFAULT_PAGE.size
   let orientation = DEFAULT_PAGE.orientation
   let custom = false
+  let dims: { width: number; height: number } | undefined
   if (w && h) {
     orientation = w > h ? 'landscape' : 'portrait'
     const [pw, ph] = [Math.min(w, h), Math.max(w, h)]
     const near = PAPER.map(p => ({ id: p.id, d: Math.abs(p.w - pw) + Math.abs(p.h - ph) })).sort((a, b) => a.d - b.d)[0]
     size = near.id
-    custom = near.d > 0.08
+    if (near.d > 0.08) {
+      if (pw >= MIN_PAGE_INCHES && ph <= MAX_PAGE_INCHES) (size = 'custom'), (dims = { width: Math.round(pw * 1000) / 1000, height: Math.round(ph * 1000) / 1000 })
+      else custom = true
+    }
   }
   const side = (name: string, fallback: number) => {
     const v = num('w:pgMar', name)
@@ -175,9 +182,9 @@ function sectionSetup(xml: string): { setup: PageSetup; custom: boolean } {
   }
   const margins = { top: side('w:top', 1), right: side('w:right', 1), bottom: side('w:bottom', 1), left: side('w:left', 1) }
   try {
-    return { setup: mergeSetup(DEFAULT_PAGE, { size, orientation, margins }), custom }
+    return { setup: mergeSetup(DEFAULT_PAGE, { size, ...dims, orientation, margins }), custom }
   } catch {
-    return { setup: mergeSetup(DEFAULT_PAGE, { size, orientation }), custom }
+    return { setup: mergeSetup(DEFAULT_PAGE, { size, ...dims, orientation }), custom }
   }
 }
 

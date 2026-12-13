@@ -377,7 +377,7 @@ test('the diagram op takes text, and checks the spec before laying anything out'
   await assert.rejects(applyDesignOp(file, { op: 'diagram', spec: proposal() }, { fonts: services.fonts }), {
     message: "Diagram layout isn't available here. Run this with the gdocs command or in gauzzaDocs."
   })
-  await assert.rejects(applyDesignOp(file, { op: 'tidy', diagram: 'Nope' }, services), { message: 'No diagram "Nope" on Letter page' })
+  await assert.rejects(applyDesignOp(file, { op: 'tidy', diagram: 'Nope' }, services), { message: 'No diagram "Nope" on Letter' })
   // a layout past 100,000 px per side would be cut on reading, so it's refused
   const wide: OpServices = { ...services, layout: async g => ({ ...(await layoutDiagram(g)), width: 100_001 }) }
   await assert.rejects(applyDesignOp(file, { op: 'diagram', spec: proposal() }, wide), {

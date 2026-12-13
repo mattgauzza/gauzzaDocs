@@ -21,13 +21,16 @@ See src/shared/ops/text.ts.
 - `info` -> `{ words, chars, blocks, headings }`
 - `pageSetup { orientation?: "portrait" | "landscape", size?, margins?, color?, page? }` -> `{ document: { size,
   orientation, margins, width, height, color }, sections: [{ block, size, orientation, margins, width, height }], pages? }`:
-  the page setup (File > Page setup, Format > Page orientation). With nothing to set it only reports. `size` is a paper:
-  letter, tabloid, legal, statement, executive, folio, a3, a4, a5, b4, b5. `margins` is inches, one number for all four
+  the page setup (File > Page setup, Format > Page orientation). With nothing to set it only reports. `size` is a paper preset (`gdocs sizes --for doc`: letter, legal,
+  tabloid, statement, executive, folio, a3, a4, a5, a6, b4, b5, trade, envelope10) or any size as `"<w>x<h>"` with a unit
+  (`"6x9in"`, `"210x297mm"`; inches when none), 1in to 22in a side; a hand size wider than tall is landscape unless
+  `orientation` says otherwise, and one that is a preset's becomes that preset. `margins` is inches, one number for all four
   sides or `{ top?, right?, bottom?, left? }`; they must leave 1in for text. `color` is the page color (hex), always the
   whole document's. Without `page` the change goes over the whole document, every section included. `page: n` changes
   only that page: it becomes a section of its own (a page break that carries a setup starts one; `sections` lists them
   by the block they start at). That needs the open document, which knows where its pages fall (`pages` says how many),
-  so on a closed file it is refused. In the file the document's setup is `<div data-page-setup data-size
+  so on a closed file it is refused. A custom page is stored as `data-size="custom" data-width data-height` (inches, portrait).
+  In the file the document's setup is `<div data-page-setup data-size
   data-orientation data-margins="top,right,bottom,left" data-color>` at the end, and a section starts at
   `<div class="page-break" data-size data-orientation data-margins>`. Markdown and HTML keep both; Word files keep them
   as Word sections. `gdocs doc page-setup <file> [--orientation --size --margins --top --bottom --left --right --color
@@ -205,8 +208,12 @@ edit, or a whole `apply` batch, is one undo step.
   you can edit, and `onPath` changes it later. The shape goes unless `keep`. Anything else is refused ("Text goes along
   a rectangle, an ellipse or a path."). `read` flags it "along a path"
 - `duplicate { layer, dx?, dy? }` -> `{ ids }`
-- `artboard { action: "add" | "resize" | "rename" | "delete", name?, size? }` -> `{ id }`; size is `"<w>x<h>"` or a
-  preset (instagram, portrait, story, linkedin, x, youtube, logo, letter), at most 8192 px per side
+- `artboard { action: "add" | "resize" | "rename" | "delete", name?, size?, orientation? }` -> `{ id }`; size is a preset
+  from the shared size catalog (src/shared/pageSizes.ts, `gdocs sizes --for design`: instagram, portrait, story,
+  linkedin, x, facebook, pinterest, youtube, logo, letter, a4 and the other paper, business-card, postcard, flyer,
+  poster-18x24, poster-24x36, hd, 4k, desktop, tablet, phone, slide-16x9, slide-4x3), `"<w>x<h>"` in px, `"<w>x<h><unit>"`
+  (6x9in, 210x297mm; 96 px per inch) or `{ width, height }` in px, at most 8192 px per side. `orientation`
+  ("portrait" | "landscape") turns it; on resize, alone, it turns the artboard
 - `guide { action: "add", axis: "x" | "y", at }` -> `{ index }`, `{ action: "move", index, at }` -> `{ index }`,
   `{ action: "remove", index }` -> `{ index }`, `{ action: "clear" }`: the artboard's ruler guides, at most 1,000. x is a
   vertical line `at` px from the left, y a horizontal one `at` px down; `at` is rounded to 0.01. They're numbered from

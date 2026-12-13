@@ -106,6 +106,9 @@ gdocs replace report.md "old text" "new text" [--all]
 gdocs doc insert report.md --after "Heading or text" --md "New paragraph"
 gdocs doc orientation report.docx landscape            # Format > Page orientation; add --page 3 --live for one page
 gdocs doc page-setup report.docx --size a4 --margins 0.75   # File > Page setup; with no options it shows the setup
+gdocs doc page-setup book.docx --size 6x9in                  # any size: <w>x<h> with a unit (in, mm, cm, pt)
+gdocs new doc "Flyer" --size a4 --orientation landscape --margins 0.5   # a new doc on any paper
+gdocs sizes [--for doc|design]           # the size presets docs and designs share
 gdocs append report.md - --live          # content from stdin; --live opens it so they can watch
 gdocs sheet set budget.xlsx B7 "=SUM(B2:B6)"
 gdocs sheet set-range budget.xlsx A1 --values '[["Item","Cost"],["Desk",300]]'
@@ -180,7 +183,10 @@ SmartArt or animations open with those parts simplified; the first save keeps th
 
 A design is vector art in layers on one or more artboards: a social post, a logo, a diagram for a document.
 \`gdocs new design post --size instagram --dir .\` makes post.gdesign in this folder (without --dir it goes in the
-docs folder; it prints the path). Sizes: instagram, portrait, story, linkedin, x, youtube, logo (transparent), letter
+docs folder; it prints the path). \`--size\` takes a preset (\`gdocs sizes --for design\` lists them: social posts, paper
+such as a4 and letter, print pieces such as business-card and poster-18x24, screens such as hd and phone; logo is
+transparent) or any size as <w>x<h> in px or with a unit (1080x1350, 6x9in, 210x297mm); \`--orientation landscape\` turns
+it. \`gdocs design artboard resize post.gdesign --size story\` (or \`--orientation landscape\` alone) changes it later.
 PNG and JPG pictures open as designs too: one artboard the picture's size holding the picture as one image layer.
 \`gdocs design\` commands work on them, and an edit opens the picture in the app, which starts if it isn't running.
 Saving draws the design flat back into the picture, so layers don't survive it. A picture isn't autosaved: run

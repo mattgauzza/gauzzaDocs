@@ -51,10 +51,10 @@ test('pageSetup op on a closed document: reports, changes the whole document, an
   const read = applyDocOp(html, { op: 'pageSetup' })
   assert.equal(read.html, undefined)
   assert.deepEqual(read.result, {
-    document: { size: 'letter', orientation: 'portrait', margins: DEFAULT_PAGE.margins, width: 8.5, height: 11, color: '#ffffff' },
+    document: { size: 'letter', name: 'Letter', orientation: 'portrait', margins: DEFAULT_PAGE.margins, width: 8.5, height: 11, color: '#ffffff' },
     sections: [
-      { block: 4, size: 'letter', orientation: 'landscape', margins: DEFAULT_PAGE.margins, width: 11, height: 8.5 },
-      { block: 6, size: 'letter', orientation: 'portrait', margins: DEFAULT_PAGE.margins, width: 8.5, height: 11 }
+      { block: 4, size: 'letter', name: 'Letter', orientation: 'landscape', margins: DEFAULT_PAGE.margins, width: 11, height: 8.5 },
+      { block: 6, size: 'letter', name: 'Letter', orientation: 'portrait', margins: DEFAULT_PAGE.margins, width: 8.5, height: 11 }
     ]
   })
   assert.equal(isReadOp({ op: 'pageSetup' }), true)
@@ -231,7 +231,7 @@ test('gdocs doc orientation and page-setup: show, change, and say why one page n
 
   const r = await gdocs('doc', 'page-setup', f, '--size', 'a4', '--margins', '0.75', '--left', '1.25', '--color', '#fff8e1', '--json')
   assert.equal(r.code, 0, r.stderr)
-  assert.deepEqual(JSON.parse(r.stdout).document, { size: 'a4', orientation: 'landscape', margins: { top: 0.75, right: 0.75, bottom: 0.75, left: 1.25 }, width: 11.69, height: 8.27, color: '#fff8e1' })
+  assert.deepEqual(JSON.parse(r.stdout).document, { size: 'a4', name: 'A4', orientation: 'landscape', margins: { top: 0.75, right: 0.75, bottom: 0.75, left: 1.25 }, width: 11.69, height: 8.27, color: '#fff8e1' })
   assert.match((await gdocs('doc', 'page-setup', f)).stdout, /^A4, landscape, margins top 0\.75in, right 0\.75in, bottom 0\.75in, left 1\.25in, page color #fff8e1\n$/)
   // reading the document is still just its text
   assert.equal((await gdocs('read', f)).stdout.trim(), '# Notes\n\nHello.')

@@ -46,7 +46,7 @@ test('newDesign makes presets, logo and custom sizes', () => {
   const c = newDesign('640x480').artboards[0]
   assert.equal(c.width, 640)
   assert.equal(c.name, '640x480')
-  assert.throws(() => newDesign('poster'), /Unknown size "poster"\. Use one of: instagram, .*or <w>x<h>/)
+  assert.throws(() => newDesign('banner'), /Unknown size "banner"\. Use a preset \(.*instagram.*\) or <width>x<height> with a unit/)
   assert.throws(() => newDesign('9000x100'), /Artboards can be at most 8192 px per side\./)
   assert.notEqual(newDesign('x').id, newDesign('x').id)
 })

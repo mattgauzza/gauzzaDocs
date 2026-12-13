@@ -1,4 +1,5 @@
 import type { Artboard, Design, Layer, Override, Paint } from './types'
+import { type SizeCategory, parseSize, presetIn, presetsFor } from '../pageSizes'
 
 /** The outermost instance that supplies a part override wins, including when it omits fields. */
 export function instanceOverride(overrides: readonly Record<string, Override>[], id: string): Override | undefined {
@@ -10,19 +11,34 @@ export const MAX_ARTBOARD_SIDE = 8192
 /** How reading, the ops and saving all refuse an artboard over MAX_ARTBOARD_SIDE. */
 export const ARTBOARD_TOO_LARGE = `Artboards can be at most ${MAX_ARTBOARD_SIDE} px per side.`
 
-export const PRESETS: Record<string, { width: number; height: number; transparent?: boolean; label: string }> = {
-  instagram: { width: 1080, height: 1080, label: 'Instagram post' },
-  portrait: { width: 1080, height: 1350, label: 'Portrait post' },
-  story: { width: 1080, height: 1920, label: 'Story' },
-  linkedin: { width: 1200, height: 627, label: 'LinkedIn post' },
-  x: { width: 1600, height: 900, label: 'X post' },
-  youtube: { width: 1280, height: 720, label: 'YouTube thumbnail' },
-  logo: { width: 1000, height: 1000, transparent: true, label: 'Logo' },
-  letter: { width: 816, height: 1056, label: 'Letter page' }
-}
+/**
+ * The sizes a design can start at or be resized to: the shared catalog's design presets (shared/pageSizes.ts), in
+ * whole px at 96 px per inch. Kept as a map by id for the menus and older callers.
+ */
+export const PRESETS: Record<string, { width: number; height: number; transparent?: boolean; label: string; category: SizeCategory }> =
+  Object.fromEntries(presetsFor('design').map(p => {
+    const s = presetIn(p, 'px')
+    return [p.id, { width: Math.round(s.w), height: Math.round(s.h), label: p.name, category: p.category, ...(p.transparent ? { transparent: true } : {}) }]
+  }))
 
 /** A design's size when none is asked for. */
 export const DEFAULT_DESIGN_PRESET = 'instagram'
+
+/**
+ * An artboard size from a preset id or `<w>x<h>` with an optional unit (px when none: `1080x1350`, `6x9in`,
+ * `210x297mm`), in whole px; `orientation` turns it (a preset keeps its own way round when it is left out). Throws when
+ * it is unknown, under 1 px or over MAX_ARTBOARD_SIDE.
+ */
+export function designSize(text: string, orientation?: 'portrait' | 'landscape'): { width: number; height: number; name: string; transparent: boolean; preset?: string } {
+  const spec = parseSize(text, 'design', 'px')
+  let width = Math.round(spec.w)
+  let height = Math.round(spec.h)
+  if (orientation !== undefined && orientation !== 'portrait' && orientation !== 'landscape') throw new Error('orientation must be portrait or landscape')
+  if ((orientation === 'landscape' && height > width) || (orientation === 'portrait' && width > height)) [width, height] = [height, width]
+  if (width < 1 || height < 1) throw new Error('An artboard must be at least 1 px per side')
+  if (width > MAX_ARTBOARD_SIDE || height > MAX_ARTBOARD_SIDE) throw new Error(ARTBOARD_TOO_LARGE)
+  return { width, height, name: spec.preset?.name ?? `${width}x${height}`, transparent: !!spec.preset?.transparent, preset: spec.preset?.id }
+}
 
 const rand = (): string => Math.random().toString(36).slice(2, 10).padEnd(8, '0')
 
@@ -34,26 +50,8 @@ export function newId(taken?: Set<string>): string {
   return id
 }
 
-export function newDesign(preset: string): Design {
-  const key = preset.trim()
-  let width: number
-  let height: number
-  let name: string
-  let transparent = false
-  const p = Object.prototype.hasOwnProperty.call(PRESETS, key.toLowerCase()) ? PRESETS[key.toLowerCase()] : undefined
-  if (p) {
-    ;({ width, height } = p)
-    name = p.label
-    transparent = !!p.transparent
-  } else {
-    const m = /^(\d+)x(\d+)$/i.exec(key)
-    if (!m || +m[1] < 1 || +m[2] < 1) {
-      throw new Error(`Unknown size "${preset}". Use one of: ${Object.keys(PRESETS).join(', ')} or <w>x<h>`)
-    }
-    width = +m[1]
-    height = +m[2]
-    name = `${width}x${height}`
-  }
+export function newDesign(preset: string, orientation?: 'portrait' | 'landscape'): Design {
+  const { width, height, name, transparent, preset: key } = designSize(preset.trim(), orientation)
   if (width > MAX_ARTBOARD_SIDE || height > MAX_ARTBOARD_SIDE) throw new Error(ARTBOARD_TOO_LARGE)
   return {
     format: 1,
@@ -71,7 +69,7 @@ export function newDesign(preset: string): Design {
     components: [],
     styles: { colors: [], text: [] },
     // a logo's text exports as outlines, so it never depends on fonts the reader lacks
-    ...(key.toLowerCase() === 'logo' ? { textAsOutlines: true } : {})
+    ...(key === 'logo' ? { textAsOutlines: true } : {})
   }
 }
 

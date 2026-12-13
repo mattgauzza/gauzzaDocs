@@ -10,31 +10,35 @@
  *   `<div class="page-break" data-size=... data-orientation=... data-margins=... style="page-break-after: always"></div>`.
  *   `data-auto` marks a break the app put in to give one page its own setup; it goes again when it changes nothing.
  * Margins are inches in CSS order: top, right, bottom, left.
+ *
+ * The paper is a preset from the shared size catalog (shared/pageSizes.ts) or `custom`, which carries its own
+ * `data-width` and `data-height` in inches, portrait (width the shorter side; `data-orientation` turns it).
  */
+import { findPreset, matchPreset, parseSize, presetIn, presetsFor, sizeHelp } from './pageSizes'
 
 export type Orientation = 'portrait' | 'landscape'
 export interface Margins { top: number; right: number; bottom: number; left: number }
-export interface PageSetup { size: string; orientation: Orientation; margins: Margins }
-export interface PagePatch { size?: string; orientation?: Orientation; margins?: Partial<Margins> }
+/**
+ * `size` is a paper preset's id, or `custom` with `width` and `height`: inches, portrait (width <= height), so
+ * `orientation` turns a custom page the same way it turns a preset.
+ */
+export interface PageSetup { size: string; orientation: Orientation; margins: Margins; width?: number; height?: number }
+/**
+ * `size`: a preset id, or a size typed by hand (`6x9in`, `210x297mm`; inches when no unit). A hand size that is wider
+ * than tall makes the page landscape unless `orientation` says otherwise. `width`/`height` (inches) go with
+ * `size: "custom"`, as the file stores them.
+ */
+export interface PagePatch { size?: string; orientation?: Orientation; margins?: Partial<Margins>; width?: number; height?: number }
 
-const mm = (v: number) => v / 25.4
-/** Paper sizes, portrait, in inches. */
-export const PAPER: { id: string; name: string; w: number; h: number }[] = [
-  { id: 'letter', name: 'Letter', w: 8.5, h: 11 },
-  { id: 'tabloid', name: 'Tabloid', w: 11, h: 17 },
-  { id: 'legal', name: 'Legal', w: 8.5, h: 14 },
-  { id: 'statement', name: 'Statement', w: 5.5, h: 8.5 },
-  { id: 'executive', name: 'Executive', w: 7.25, h: 10.5 },
-  { id: 'folio', name: 'Folio', w: 8.5, h: 13 },
-  { id: 'a3', name: 'A3', w: mm(297), h: mm(420) },
-  { id: 'a4', name: 'A4', w: mm(210), h: mm(297) },
-  { id: 'a5', name: 'A5', w: mm(148), h: mm(210) },
-  { id: 'b4', name: 'B4', w: mm(250), h: mm(353) },
-  { id: 'b5', name: 'B5', w: mm(176), h: mm(250) }
-]
+/** The paper a document can use, portrait, in inches: the catalog's document presets. */
+export const PAPER: { id: string; name: string; w: number; h: number }[] = presetsFor('doc').map(p => ({ id: p.id, name: p.name, ...presetIn(p, 'in') }))
 const inch = (v: number) => String(Math.round(v * 100) / 100)
 export const paperLabel = (p: { name: string; w: number; h: number }) => `${p.name} (${inch(p.w)}" x ${inch(p.h)}")`
 export const paperOf = (id: string) => PAPER.find(p => p.id === id) ?? PAPER[0]
+/** The largest page side Word allows; documents stay inside it so they save to .docx. */
+export const MAX_PAGE_INCHES = 22
+/** The smallest page side. */
+export const MIN_PAGE_INCHES = 1
 
 export const DEFAULT_PAGE: PageSetup = { size: 'letter', orientation: 'portrait', margins: { top: 1, right: 1, bottom: 1, left: 1 } }
 export const DEFAULT_COLOR = '#ffffff'
@@ -44,13 +48,16 @@ const PX = 96
 
 const SIDES = ['top', 'right', 'bottom', 'left'] as const
 
-export const sameSetup = (a: PageSetup, b: PageSetup) =>
-  a.size === b.size && a.orientation === b.orientation && SIDES.every(s => Math.abs(a.margins[s] - b.margins[s]) < 0.005)
+export const sameSetup = (a: PageSetup, b: PageSetup) => {
+  const [pa, pb] = [pageInches(a), pageInches(b)]
+  return a.size === b.size && a.orientation === b.orientation && Math.abs(pa.w - pb.w) < 0.005 && Math.abs(pa.h - pb.h) < 0.005 &&
+    SIDES.every(s => Math.abs(a.margins[s] - b.margins[s]) < 0.005)
+}
 export const isDefaultPage = (s: PageSetup | null | undefined) => !s || sameSetup(s, DEFAULT_PAGE)
 
 /** The page's width and height in inches, turned for its orientation. */
 export function pageInches(s: PageSetup): { w: number; h: number } {
-  const p = paperOf(s.size)
+  const p = s.size === 'custom' && s.width && s.height ? { w: s.width, h: s.height } : paperOf(s.size)
   return s.orientation === 'landscape' ? { w: p.h, h: p.w } : { w: p.w, h: p.h }
 }
 
@@ -66,18 +73,55 @@ export function pageBox(s: PageSetup): PageBox {
 export function describePage(s: PageSetup): string {
   const m = s.margins
   const even = SIDES.every(k => Math.abs(m[k] - m.top) < 0.005)
-  return `${paperOf(s.size).name}, ${s.orientation}, ${even ? `${inch(m.top)}in margins` : `margins ${SIDES.map(k => `${k} ${inch(m[k])}in`).join(', ')}`}`
+  return `${paperName(s)}, ${s.orientation}, ${even ? `${inch(m.top)}in margins` : `margins ${SIDES.map(k => `${k} ${inch(m[k])}in`).join(', ')}`}`
+}
+
+/** The paper's name: a preset's, or `Custom 6" x 9"`. */
+export function paperName(s: PageSetup): string {
+  if (s.size !== 'custom') return paperOf(s.size).name
+  const { w, h } = pageInches({ ...s, orientation: 'portrait' })
+  return `Custom ${inch(w)}" x ${inch(h)}"`
 }
 
 /** `base` with `patch` over it, checked: a known paper size and margins that leave room for text. Throws otherwise. */
 export function mergeSetup(base: PageSetup, patch: PagePatch): PageSetup {
   let size = base.size
-  if (patch.size !== undefined) {
-    const id = String(patch.size).trim().toLowerCase()
-    if (!PAPER.some(p => p.id === id)) throw new Error(`Unknown paper size "${patch.size}". Use one of: ${PAPER.map(p => p.id).join(', ')}`)
-    size = id
+  let dims = size === 'custom' && base.width && base.height ? { w: base.width, h: base.height } : null
+  let implied: Orientation | undefined
+  // imply: a size typed by hand says its orientation by which side is longer; a stored one (portrait) doesn't
+  const custom = (w: number, h: number, imply = true) => {
+    if (!(w > 0 && h > 0) || !Number.isFinite(w) || !Number.isFinite(h)) throw new Error('A custom page needs a width and height in inches')
+    if (imply) implied = w > h ? 'landscape' : h > w ? 'portrait' : undefined
+    const [a, b] = [Math.min(w, h), Math.max(w, h)]
+    if (a < MIN_PAGE_INCHES - 1e-6) throw new Error(`A page must be at least ${MIN_PAGE_INCHES}in on each side`)
+    if (b > MAX_PAGE_INCHES + 1e-6) throw new Error(`A page can be at most ${MAX_PAGE_INCHES}in on a side (Word's largest). For bigger pieces such as posters, make a design.`)
+    // a hand size that is a preset's is that preset
+    const known = matchPreset(a * 96, b * 96, 'doc', 0.5)
+    if (known) return void ((size = known.id), (dims = null))
+    size = 'custom'
+    dims = { w: Math.round(a * 1000) / 1000, h: Math.round(b * 1000) / 1000 }
   }
-  let orientation = base.orientation
+  if (patch.size !== undefined) {
+    const text = String(patch.size).trim().toLowerCase()
+    if (text === 'custom') custom(Number(patch.width ?? dims?.w), Number(patch.height ?? dims?.h), false)
+    else {
+      const preset = findPreset(text, 'doc')
+      if (preset) (size = preset.id), (dims = null)
+      else {
+        let spec
+        try {
+          spec = parseSize(text, 'doc', 'in')
+        } catch {
+          throw new Error(`Unknown paper size "${patch.size}". ${sizeHelp('doc')}`)
+        }
+        custom(spec.w, spec.h)
+      }
+    }
+  } else if (patch.width !== undefined || patch.height !== undefined) {
+    const now = pageInches(base)
+    custom(Number(patch.width ?? now.w), Number(patch.height ?? now.h))
+  }
+  let orientation = implied ?? base.orientation
   if (patch.orientation !== undefined) {
     const o = String(patch.orientation).trim().toLowerCase()
     if (o !== 'portrait' && o !== 'landscape') throw new Error(`orientation must be portrait or landscape (got "${patch.orientation}")`)
@@ -90,7 +134,7 @@ export function mergeSetup(base: PageSetup, patch: PagePatch): PageSetup {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`The ${s} margin must be a number of inches, 0 or more`)
     margins[s] = Math.round(v * 1000) / 1000
   }
-  const out: PageSetup = { size, orientation, margins }
+  const out: PageSetup = dims ? { size, orientation, margins, width: dims.w, height: dims.h } : { size, orientation, margins }
   const { w, h } = pageInches(out)
   if (w - margins.left - margins.right < MIN_TEXT - 1e-6) throw new Error(`The left and right margins leave less than ${MIN_TEXT}in for text on a ${inch(w)}in wide page`)
   if (h - margins.top - margins.bottom < MIN_TEXT - 1e-6) throw new Error(`The top and bottom margins leave less than ${MIN_TEXT}in for text on a ${inch(h)}in tall page`)
@@ -142,7 +186,8 @@ export const tagAttr = (tag: string, name: string): string | null => {
 
 /** The data attributes that carry a setup. */
 export function setupAttrs(s: PageSetup): Record<string, string> {
-  return { 'data-size': s.size, 'data-orientation': s.orientation, 'data-margins': SIDES.map(k => String(Math.round(s.margins[k] * 1000) / 1000)).join(',') }
+  const custom: Record<string, string> = s.size === 'custom' && s.width && s.height ? { 'data-width': String(s.width), 'data-height': String(s.height) } : {}
+  return { 'data-size': s.size, ...custom, 'data-orientation': s.orientation, 'data-margins': SIDES.map(k => String(Math.round(s.margins[k] * 1000) / 1000)).join(',') }
 }
 
 /** A setup read back from those attributes; null when the element carries none. What it leaves out is the default. */
@@ -153,6 +198,11 @@ export function setupFromAttrs(get: (name: string) => string | null): PageSetup 
   if (size === null && orientation === null && margins === null) return null
   const patch: PagePatch = {}
   if (size && PAPER.some(p => p.id === size.trim().toLowerCase())) patch.size = size
+  else if (size?.trim().toLowerCase() === 'custom') {
+    const w = Number(get('data-width'))
+    const h = Number(get('data-height'))
+    if (w > 0 && h > 0) Object.assign(patch, { size: 'custom', width: w, height: h })
+  }
   if (orientation === 'landscape' || orientation === 'portrait') patch.orientation = orientation
   const nums = (margins ?? '').split(/[\s,]+/).filter(Boolean).map(Number)
   if (nums.length === 4 && nums.every(n => Number.isFinite(n) && n >= 0)) patch.margins = { top: nums[0], right: nums[1], bottom: nums[2], left: nums[3] }
@@ -160,7 +210,11 @@ export function setupFromAttrs(get: (name: string) => string | null): PageSetup 
     return mergeSetup(DEFAULT_PAGE, patch)
   } catch {
     // margins that leave no room on this paper: the paper and orientation still hold
-    return mergeSetup(DEFAULT_PAGE, { size: patch.size, orientation: patch.orientation })
+    try {
+      return mergeSetup(DEFAULT_PAGE, { size: patch.size, width: patch.width, height: patch.height, orientation: patch.orientation })
+    } catch {
+      return mergeSetup(DEFAULT_PAGE, { orientation: patch.orientation })
+    }
   }
 }
 
@@ -238,7 +292,7 @@ export function patchDocument(doc: PageSetup, breaks: BreakState[], patch: PageP
 
 /** The answer of the `pageSetup` op. */
 export function pageReport(doc: PageSetup, color: string | null, sections: { block: number; setup: PageSetup }[]) {
-  const one = (s: PageSetup) => ({ size: s.size, orientation: s.orientation, margins: s.margins, width: Math.round(pageInches(s).w * 100) / 100, height: Math.round(pageInches(s).h * 100) / 100 })
+  const one = (s: PageSetup) => ({ size: s.size, name: paperName(s), orientation: s.orientation, margins: s.margins, width: Math.round(pageInches(s).w * 100) / 100, height: Math.round(pageInches(s).h * 100) / 100 })
   return {
     document: { ...one(doc), color: color ?? DEFAULT_COLOR },
     sections: sections.map(s => ({ block: s.block, ...one(s.setup) }))

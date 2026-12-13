@@ -144,6 +144,8 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-props input:focus, .de-props select:focus, .de-props textarea:focus { outline: 0; border-color: var(--accent); }
 .de-props .de-name { font-weight: 500; }
 .de-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.de-grid > .de-span { grid-column: 1 / -1; }
+.de-artboard-size select { min-width: 0; width: 100%; }
 .de-num { position: relative; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .de-num:has(:disabled) { opacity: .55; }
 .de-num > span, .de-label { font-size: 12px; color: var(--muted); }

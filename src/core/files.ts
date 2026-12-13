@@ -13,6 +13,7 @@ import { withDesignLock } from './design/lock'
 import { type WriteContext, guardedWrite, writeAtomic } from './history'
 import { newDeck } from '../shared/slides/model' // slides
 import { DEFAULT_DESIGN_PRESET, newDesign } from '../shared/design/model'
+import { DEFAULT_PAGE, mergeSetup, withPageSetup } from '../shared/pageSetup'
 import { refreshKitForUse } from '../shared/design/kit'
 import { kitOf } from './design/kitStore'
 import { LARGE_BYTES } from './large'
@@ -266,16 +267,30 @@ export async function saveFile(file: string, payload: FilePayload, ctx: WriteCon
 
 export { DEFAULT_DESIGN_PRESET }
 
+/** A new, empty document's HTML with its page setup (none when it is the default). Throws on a size it can't use. */
+export function newDocHtml(size?: string, page?: NewPage): string {
+  const m = page?.margins
+  const setup = mergeSetup(DEFAULT_PAGE, {
+    size, orientation: page?.orientation, margins: m === undefined ? undefined : { top: m, right: m, bottom: m, left: m }
+  })
+  return withPageSetup('<p></p>', setup, null)
+}
+
+/** How a new document's pages or a new design's artboard are set up, beside its size. */
+export interface NewPage { orientation?: 'portrait' | 'landscape'; margins?: number }
+
 /**
- * A brand-new empty file of the given kind. `ctx` says who created it (its first version's authors). `preset` is a
- * design's size: a PRESETS name or `<w>x<h>` (Instagram post when left out); other kinds ignore it.
+ * A brand-new empty file of the given kind. `ctx` says who created it (its first version's authors). `preset` is the
+ * size from the shared catalog (shared/pageSizes.ts) or typed by hand: a document's paper (`a4`, `6x9in`; Letter when
+ * left out) or a design's artboard (`instagram`, `1080x1350`, `8.5x11in`; Instagram post when left out). `page` turns
+ * it and sets a document's margins (inches). Other kinds ignore both.
  */
-export async function createFile(file: string, ctx?: WriteContext, preset?: string) {
+export async function createFile(file: string, ctx?: WriteContext, preset?: string, page?: NewPage) {
   const kind = kindOf(file)
-  if (kind === 'doc') await saveFile(file, { kind, html: '<p></p>' }, ctx)
+  if (kind === 'doc') await saveFile(file, { kind, html: newDocHtml(preset, page) }, ctx)
   else if (kind === 'sheet') await saveFile(file, { kind, workbook: { sheets: [{ name: 'Sheet1', cells: {} }] } }, ctx)
   else if (kind === 'slides') await saveFile(file, { kind, deck: newDeck() }, ctx)
-  else if (kind === 'design') await saveFile(file, { kind, file: { design: newDesign(preset || DEFAULT_DESIGN_PRESET), assets: {} } }, ctx)
+  else if (kind === 'design') await saveFile(file, { kind, file: { design: newDesign(preset || DEFAULT_DESIGN_PRESET, page?.orientation), assets: {} } }, ctx)
   else if (kind === 'pdf') {
     const { PDFDocument } = await import('pdf-lib')
     const doc = await PDFDocument.create()

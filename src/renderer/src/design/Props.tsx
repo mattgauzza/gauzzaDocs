@@ -4,7 +4,8 @@ import { NO_BRUSH, sameBrush } from '../../../shared/design/brushes'
 import type { BooleanOp } from '../../../shared/design/boolean'
 import { fin } from '../../../shared/design/geometry'
 import type { KitPanel } from '../../../shared/design/kit'
-import { walk } from '../../../shared/design/model'
+import { PRESETS, walk } from '../../../shared/design/model'
+import { CATEGORY_NAMES, CATEGORY_ORDER } from '../../../shared/pageSizes'
 import { shadowsOf } from '../../../shared/design/effects'
 import type { BrushDef, Design, Ease, Keyframe, Layer, LayerEffect, Override, Paint, Shadow, TextEffect, TextRun, TrackProp } from '../../../shared/design/types'
 import { DEFAULT_STAR_RATIO, closedPath } from '../../../shared/design/shapes'
@@ -379,6 +380,10 @@ function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void
 
 interface Props {
   design: Design
+  /** The artboard shown, whose size the panel edits when no layer is selected. */
+  board?: { width: number; height: number }
+  /** Resizes the artboard: a preset id, or a size in px. One undo step. */
+  onBoardSize?(size: string | { width: number; height: number }): void
   kitColors?: KitPanel['colors']
   layers: Layer[]
   brushes: BrushChoice[]
@@ -642,7 +647,10 @@ export function Props(p: Props) {
       <div className="de-props-body">
         {!p.layers.length && (p.pencil && p.onPencil
           ? <PencilProps settings={p.pencil} brushes={p.brushes} onChange={p.onPencil} />
-          : <p className="de-empty">Select a layer to see its properties</p>)}
+          : <>
+            {p.board && p.onBoardSize && <ArtboardSize board={p.board} onSize={p.onBoardSize} />}
+            <p className="de-empty">Select a layer to see its properties</p>
+          </>)}
         {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}
         {p.layers.length > 1 && (
           <section>
@@ -761,6 +769,48 @@ const JOINS: [string, string][] = [['miter', 'Miter'], ['round', 'Round'], ['bev
 const ARROWS: [string, string][] = [['none', 'None'], ['start', 'Start'], ['end', 'End'], ['both', 'Both']]
 
 /** A labelled select of a few values, each shown by its own words. */
+/**
+ * The artboard's size: a preset from the shared catalog (grouped like a design app's New document presets), or any
+ * width and height in px, and a button that turns it between portrait and landscape.
+ */
+function ArtboardSize(p: { board: { width: number; height: number }; onSize(size: string | { width: number; height: number }): void }) {
+  const { width, height } = p.board
+  const match = Object.entries(PRESETS).find(([, s]) => (s.width === width && s.height === height) || (s.width === height && s.height === width))
+  return (
+    <section className="de-artboard-size">
+      <h4>Artboard</h4>
+      <div className="de-grid">
+        <label className="de-num de-span" title="Size preset">
+          <span>Size</span>
+          <select aria-label="Size preset" value={match?.[0] ?? ''} onChange={e => {
+            const s = PRESETS[e.target.value]
+            if (!s) return
+            // a preset keeps the artboard's orientation
+            const turn = (width > height) !== (s.width > s.height) && s.width !== s.height
+            p.onSize(turn ? { width: s.height, height: s.width } : { width: s.width, height: s.height })
+          }}>
+            <option value="" disabled>Custom</option>
+            {CATEGORY_ORDER.map(c => {
+              const items = Object.entries(PRESETS).filter(([, s]) => s.category === c)
+              return items.length ? (
+                <optgroup key={c} label={CATEGORY_NAMES[c]}>
+                  {items.map(([id, s]) => <option key={id} value={id}>{`${s.label} (${s.width} x ${s.height})`}</option>)}
+                </optgroup>
+              ) : null
+            })}
+          </select>
+        </label>
+        <Num label="W" name="Artboard width" suffix="px" value={width} onCommit={w => w >= 1 && p.onSize({ width: Math.round(w), height })} />
+        <Num label="H" name="Artboard height" suffix="px" value={height} onCommit={h => h >= 1 && p.onSize({ width, height: Math.round(h) })} />
+        <button type="button" className="btn sm de-span" disabled={width === height} title="Swap width and height"
+          onClick={() => p.onSize({ width: height, height: width })}>
+          {width > height ? 'Make portrait' : 'Make landscape'}
+        </button>
+      </div>
+    </section>
+  )
+}
+
 function Choice(p: { label: string; title: string; value: string; options: [string, string][]; disabled?: boolean; onPick(v: string): void }) {
   return (
     <label className="de-num" title={p.title}>
