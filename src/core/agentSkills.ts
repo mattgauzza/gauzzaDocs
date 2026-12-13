@@ -104,6 +104,8 @@ Prefer small, targeted edits over rewriting a whole file, so the person's format
 \`\`\`
 gdocs replace report.md "old text" "new text" [--all]
 gdocs doc insert report.md --after "Heading or text" --md "New paragraph"
+gdocs doc orientation report.docx landscape            # Format > Page orientation; add --page 3 --live for one page
+gdocs doc page-setup report.docx --size a4 --margins 0.75   # File > Page setup; with no options it shows the setup
 gdocs append report.md - --live          # content from stdin; --live opens it so they can watch
 gdocs sheet set budget.xlsx B7 "=SUM(B2:B6)"
 gdocs sheet set-range budget.xlsx A1 --values '[["Item","Cost"],["Desk",300]]'

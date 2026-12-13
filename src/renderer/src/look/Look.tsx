@@ -12,7 +12,7 @@ import type { VideoOptions } from '../../../core/design/export'
 import type { CompactRequest } from './compactRun'
 import { EDITORS } from '../editors'
 import { api } from '../lib'
-import { CONTENT_H, MARGIN } from '../doc/pagination'
+import { CONTENT_H } from '../doc/pagination'
 
 /**
  * The hidden window that lets agents see a file (`gdocs look`). Main sends the content (the open tab's, unsaved
@@ -64,9 +64,12 @@ function docNotes(): string[] {
   const notes: string[] = []
   let page = 1
   let last: HTMLElement | null = null
+  // how much text the page being walked holds: the document's own page, then each page's as its gap says
+  let textH = Number(pm.dataset.pageText) || CONTENT_H
   for (const el of pm.children as HTMLCollectionOf<HTMLElement>) {
     if (el.classList.contains('gd-page-gap')) {
-      const empty = (parseFloat(el.querySelector<HTMLElement>('.gd-page-fill')?.style.height || '0') - MARGIN) / CONTENT_H
+      const empty = Number(el.dataset.empty) || 0
+      textH = Number(el.dataset.nextText) || textH
       const next = el.nextElementSibling
       if (last && /^H[1-6]$/.test(last.tagName)) notes.push(`Page ${page} ends with the heading "${clip(last)}" and its section starts on page ${page + 1}.`)
       else if (empty > 0.5 && !last?.classList.contains('page-break') && next)
@@ -75,7 +78,7 @@ function docNotes(): string[] {
       last = null
       continue
     }
-    if (el.getBoundingClientRect().height / scale > CONTENT_H + 1) notes.push(`The ${whatIs(el)} "${clip(el)}" is taller than a page and runs past the bottom of page ${page}. Split it into smaller parts.`)
+    if (el.getBoundingClientRect().height / scale > textH + 1) notes.push(`The ${whatIs(el)} "${clip(el)}" is taller than a page and runs past the bottom of page ${page}. Split it into smaller parts.`)
     last = el
   }
   return notes

@@ -2,6 +2,7 @@ import { Extension, Node, mergeAttributes } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { ShownQuote } from '../editor'
+import { type PageSetup, setupAttrs, setupFromAttrs } from '../../../shared/pageSetup'
 import { type QuoteDrag, quoteHandle } from '../shell/quoteHandle'
 import { findQuoteInDoc, quoteInDoc } from './live' // used only inside functions, so the import cycle with live.ts is harmless
 
@@ -84,14 +85,32 @@ export const BlockAttrs = Extension.create({
   }
 })
 
-/** A page break: prints as a new page, shows as a dashed line. */
+/**
+ * A page break: prints as a new page, shows as a dashed line. With a `setup` it also starts a section: the pages after
+ * it use that paper size, orientation and margins (shared/pageSetup.ts). `auto` marks one the app put in to give a
+ * single page its own setup.
+ */
 export const PageBreak = Node.create({
   name: 'pageBreak',
   group: 'block',
   atom: true,
   selectable: true,
+  addAttributes() {
+    return {
+      setup: {
+        default: null,
+        parseHTML: el => setupFromAttrs(n => el.getAttribute(n)),
+        renderHTML: a => (a.setup ? setupAttrs(a.setup as PageSetup) : {})
+      },
+      auto: {
+        default: false,
+        parseHTML: el => el.hasAttribute('data-auto'),
+        renderHTML: a => (a.auto && a.setup ? { 'data-auto': '' } : {})
+      }
+    }
+  },
   parseHTML: () => [{ tag: 'div.page-break' }, { tag: 'div[style*="page-break-after"]' }],
-  renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes(HTMLAttributes, { class: 'page-break', style: 'page-break-after: always' })],
+  renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes({ class: 'page-break' }, HTMLAttributes, { style: 'page-break-after: always' })],
   addCommands() {
     return { setPageBreak: () => ({ commands }) => commands.insertContent({ type: this.name }) }
   },

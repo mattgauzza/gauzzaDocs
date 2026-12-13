@@ -19,6 +19,19 @@ See src/shared/ops/text.ts.
 - `find { query, ignoreCase? }` -> `{ matches: [{ block, text }] }`
 - `outline` -> `{ headings: [{ level, text }] }`
 - `info` -> `{ words, chars, blocks, headings }`
+- `pageSetup { orientation?: "portrait" | "landscape", size?, margins?, color?, page? }` -> `{ document: { size,
+  orientation, margins, width, height, color }, sections: [{ block, size, orientation, margins, width, height }], pages? }`:
+  the page setup (File > Page setup, Format > Page orientation). With nothing to set it only reports. `size` is a paper:
+  letter, tabloid, legal, statement, executive, folio, a3, a4, a5, b4, b5. `margins` is inches, one number for all four
+  sides or `{ top?, right?, bottom?, left? }`; they must leave 1in for text. `color` is the page color (hex), always the
+  whole document's. Without `page` the change goes over the whole document, every section included. `page: n` changes
+  only that page: it becomes a section of its own (a page break that carries a setup starts one; `sections` lists them
+  by the block they start at). That needs the open document, which knows where its pages fall (`pages` says how many),
+  so on a closed file it is refused. In the file the document's setup is `<div data-page-setup data-size
+  data-orientation data-margins="top,right,bottom,left" data-color>` at the end, and a section starts at
+  `<div class="page-break" data-size data-orientation data-margins>`. Markdown and HTML keep both; Word files keep them
+  as Word sections. `gdocs doc page-setup <file> [--orientation --size --margins --top --bottom --left --right --color
+  --page]`, `gdocs doc orientation <file> [portrait|landscape] [--page n]`
 - `charts` -> `{ charts: [{ n, sheet, tab?, chart? | range?, type?, title?, alt }] }`: the charts linked to spreadsheets
   (`gdocs doc chart` puts one in). In the file each is a picture with its link in `data-sheet-chart`; the open document
   draws them again when their sheets change, and exports, prints and convert keep them as pictures.

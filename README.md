@@ -83,6 +83,8 @@ gdocs read report.md                      # docs as Markdown, sheets as CSV, PDF
 gdocs append report.md "## Next steps" --live   # opens it in the app and types it in while you watch
 gdocs replace report.md "Q3" "Q4" --all   # keeps the formatting around each match
 gdocs doc insert report.md --after "Summary" --md "A new paragraph."
+gdocs doc orientation report.docx landscape             # page orientation; --page 3 --live for one page
+gdocs doc page-setup report.docx --size a4 --margins 0.75   # paper size, margins, page color
 gdocs doc chart report.docx sales.xlsx --chart chart1   # a chart that stays linked to the sheet
 gdocs doc design report.docx logo.gdesign             # a design artboard that stays linked to the design
 gdocs sheet set budget.xlsx B7 "=SUM(B2:B6)"

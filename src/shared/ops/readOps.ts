@@ -9,6 +9,8 @@ const READS = new Set(['read', 'info', 'find', 'outline', 'get', 'sheets', 'char
  * imports.
  */
 export function isReadOp(op: AgentOp): boolean {
+  // pageSetup with nothing to set only reports the document's page setup
+  if (op.op === 'pageSetup') return ['size', 'orientation', 'margins', 'color'].every(k => op[k] === undefined)
   if (READS.has(op.op) || ((op.op === 'brush' || op.op === 'kit') && op.action === 'list')) return true
   return op.op === 'svg' && op.get !== undefined && op.get !== false
 }
