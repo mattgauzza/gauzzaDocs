@@ -8,3 +8,5 @@ test/.cli-*/
 
 # Claude Code: worktrees, launch config and locks for this machine
 .claude/
+# Painting and engine experiments: large local files, not part of the app
+prototypes/
