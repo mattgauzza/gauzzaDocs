@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 /** How far one arrow click moves the strip: about three tabs' worth, never more than most of what shows. */
 export function arrowStep(viewport: number): number {
@@ -11,6 +11,15 @@ export function scrollToShow(scroll: number, viewport: number, left: number, wid
   if (left - margin < scroll) return Math.max(0, left - margin)
   if (left + width + margin > scroll + viewport) return Math.max(0, Math.min(left, left + width + margin - viewport))
   return scroll
+}
+
+/** How fast (px per frame, negative is left) the strip scrolls while a dragged tab is held at `x`, for a strip
+ *  showing [left, right): nothing in the middle, faster the closer to an end, full speed at or past it. */
+export function edgeSpeed(x: number, left: number, right: number, zone = 56, max = 16): number {
+  const near = (d: number) => Math.round(max * Math.min(1, Math.max(0, (zone - d) / zone)))
+  if (x < left + zone) return -near(x - left)
+  if (x > right - zone) return near(right - x)
+  return 0
 }
 
 /** Scroll state for the tab strip: which ends have more to show, arrow scrolling, the wheel turned sideways,
@@ -63,5 +72,32 @@ export function useTabScroll(activeKey: unknown, count: number) {
     if (el) el.scrollBy({ left: dir * arrowStep(el.clientWidth), behavior: smooth ? 'smooth' : 'auto' })
   }, [el])
 
-  return { ref, canLeft: ends.left, canRight: ends.right, scrollBy }
+  // While a tab is dragged near an end, scroll toward it every frame. dragover keeps firing while the pointer is
+  // held still, so it only needs to set the speed; the loop stops when dragover goes quiet (left the strip,
+  // dropped) or the strip reaches its end.
+  const edge = useRef({ speed: 0, frame: 0, seen: 0 })
+  const dragStop = useCallback(() => {
+    cancelAnimationFrame(edge.current.frame)
+    edge.current.frame = 0
+    edge.current.speed = 0
+  }, [])
+  const dragEdge = useCallback((clientX: number) => {
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const e = edge.current
+    e.speed = edgeSpeed(clientX, r.left, r.right)
+    e.seen = performance.now()
+    if (!e.speed || e.frame) return
+    const step = () => {
+      const max = el.scrollWidth - el.clientWidth
+      const stuck = (e.speed < 0 && el.scrollLeft <= 0) || (e.speed > 0 && el.scrollLeft >= max)
+      if (!e.speed || stuck || performance.now() - e.seen > 200) return dragStop()
+      el.scrollLeft += e.speed
+      e.frame = requestAnimationFrame(step)
+    }
+    e.frame = requestAnimationFrame(step)
+  }, [el, dragStop])
+  useEffect(() => dragStop, [dragStop])
+
+  return { ref, canLeft: ends.left, canRight: ends.right, scrollBy, dragEdge, dragStop }
 }

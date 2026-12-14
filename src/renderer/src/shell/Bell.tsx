@@ -46,13 +46,13 @@ export function Bell(props: { list: Activity[]; onOpen(a: Activity): void }) {
     if (!open) return
     const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
-    window.addEventListener('mousedown', away)
+    window.addEventListener('pointerdown', away, true)
     window.addEventListener('keydown', esc)
     // The title bar drags the window, and Windows keeps those clicks from the page: while the panel is open the
     // bar stops dragging, so a click on it reaches `away` and closes the panel.
     document.documentElement.classList.add('popover-open')
     return () => {
-      window.removeEventListener('mousedown', away)
+      window.removeEventListener('pointerdown', away, true)
       window.removeEventListener('keydown', esc)
       document.documentElement.classList.remove('popover-open')
     }

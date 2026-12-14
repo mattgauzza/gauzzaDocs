@@ -9,11 +9,16 @@ export function MenuBar({ menus }: { menus: { name: string; items: MenuItem[] }[
     if (!open) return
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(null)
     const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(null)
-    window.addEventListener('mousedown', down)
+    // pointerdown in the capture phase: canvases call preventDefault on pointerdown, which stops the browser from
+    // sending mousedown at all, so a mousedown listener never heard clicks on the design canvas.
+    const blur = () => setOpen(null)
+    window.addEventListener('pointerdown', down, true)
     window.addEventListener('keydown', key)
+    window.addEventListener('blur', blur)
     return () => {
-      window.removeEventListener('mousedown', down)
+      window.removeEventListener('pointerdown', down, true)
       window.removeEventListener('keydown', key)
+      window.removeEventListener('blur', blur)
     }
   }, [open])
   return (
@@ -124,8 +129,8 @@ export function Dropdown({ button, items, className }: { button: React.ReactNode
   useEffect(() => {
     if (!open) return
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    window.addEventListener('mousedown', down)
-    return () => window.removeEventListener('mousedown', down)
+    window.addEventListener('pointerdown', down, true)
+    return () => window.removeEventListener('pointerdown', down, true)
   }, [open])
   return (
     <div className={`menu-root ${className || ''}`} ref={ref}>

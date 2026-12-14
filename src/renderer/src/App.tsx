@@ -1252,9 +1252,9 @@ export default function App() {
         <button className={`tab home-tab${active === HOME ? ' on' : ''}`} onClick={() => setActive(HOME)} title="Home">
           <Logo size={22} />
         </button>
-        <div className="tabs-wrap">
+        <div className="tabs-wrap" onDragOver={e => dragTab.current != null && tabScroll.dragEdge(e.clientX)}>
           {tabScroll.canLeft && (
-            <button className="tab-scroll left" title="Scroll tabs left" onClick={() => tabScroll.scrollBy(-1)} onDragOver={e => (e.preventDefault(), tabScroll.scrollBy(-1, false))}>
+            <button className="tab-scroll left" title="Scroll tabs left" onClick={() => tabScroll.scrollBy(-1)} onDragOver={e => e.preventDefault()}>
               <Icon name="chevronLeft" size={18} />
             </button>
           )}
@@ -1281,7 +1281,7 @@ export default function App() {
                     return next
                   })
                 }}
-                onDragEnd={() => (dragTab.current = null)}
+                onDragEnd={() => ((dragTab.current = null), tabScroll.dragStop())}
                 title={t.path}
               >
                 <KindIcon kind={t.kind} size={16} />
@@ -1295,7 +1295,7 @@ export default function App() {
             ))}
           </div>
           {tabScroll.canRight && (
-            <button className="tab-scroll right" title="Scroll tabs right" onClick={() => tabScroll.scrollBy(1)} onDragOver={e => (e.preventDefault(), tabScroll.scrollBy(1, false))}>
+            <button className="tab-scroll right" title="Scroll tabs right" onClick={() => tabScroll.scrollBy(1)} onDragOver={e => e.preventDefault()}>
               <Icon name="chevronRight" size={18} />
             </button>
           )}
