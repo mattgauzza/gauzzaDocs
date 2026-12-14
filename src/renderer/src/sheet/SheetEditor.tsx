@@ -1504,9 +1504,9 @@ function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefin
     setPos({ x: Math.max(4, Math.min(menu.x, innerWidth - r.width - 8)), y: Math.max(4, Math.min(menu.y, innerHeight - r.height - 8)) })
     const down = (e: MouseEvent) => { if (!el.contains(e.target as Node)) onClose() }
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    const t = setTimeout(() => window.addEventListener('mousedown', down), 0)
+    const t = setTimeout(() => window.addEventListener('pointerdown', down, true), 0)
     window.addEventListener('keydown', key)
-    return () => { clearTimeout(t); window.removeEventListener('mousedown', down); window.removeEventListener('keydown', key) }
+    return () => { clearTimeout(t); window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key) }
   }, [])
   if (menu.pick) {
     const pick = menu.pick

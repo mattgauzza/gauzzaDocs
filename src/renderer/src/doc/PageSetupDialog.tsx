@@ -87,8 +87,8 @@ function ColorPick(props: { value: string; onChange(c: string): void }) {
   useEffect(() => {
     if (!open) return
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    window.addEventListener('mousedown', down)
-    return () => window.removeEventListener('mousedown', down)
+    window.addEventListener('pointerdown', down, true)
+    return () => window.removeEventListener('pointerdown', down, true)
   }, [open])
   return (
     <div className="page-color" ref={ref}>

@@ -39,8 +39,8 @@ export function Participants({ path, say }: { path: string; say(msg: string, how
   useEffect(() => {
     if (!menu) return
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setMenu(null)
-    window.addEventListener('mousedown', down)
-    return () => window.removeEventListener('mousedown', down)
+    window.addEventListener('pointerdown', down, true)
+    return () => window.removeEventListener('pointerdown', down, true)
   }, [menu])
 
   const act = (fn: () => Promise<unknown>) => () => (setMenu(null), fn().catch(e => say((e as Error).message, 'problem')))

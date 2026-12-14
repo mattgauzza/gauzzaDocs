@@ -34,9 +34,9 @@ export function Connections({ path, listeners, onClose }: { path: string; listen
       if (!ref.current?.contains(t) && !t.closest?.('.listening, .cm-manage')) onClose()
     }
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('mousedown', down)
+    window.addEventListener('pointerdown', down, true)
     window.addEventListener('keydown', key)
-    return () => (window.removeEventListener('mousedown', down), window.removeEventListener('keydown', key))
+    return () => (window.removeEventListener('pointerdown', down, true), window.removeEventListener('keydown', key))
   }, [])
 
   const live = listeners.filter(l => !l.virtual && (!l.path || sameFile(l.path, path)))

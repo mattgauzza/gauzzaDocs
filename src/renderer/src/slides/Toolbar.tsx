@@ -51,10 +51,10 @@ function useDismiss(open: boolean, close: () => void, btn: React.RefObject<HTMLE
       if (!t.closest?.('.sl-pop, .sl-drop-menu, .menu-fly') && !btn.current?.contains(t)) close()
     }
     const key = (e: KeyboardEvent) => e.key === 'Escape' && close()
-    window.addEventListener('mousedown', down)
+    window.addEventListener('pointerdown', down, true)
     window.addEventListener('keydown', key)
     return () => {
-      window.removeEventListener('mousedown', down)
+      window.removeEventListener('pointerdown', down, true)
       window.removeEventListener('keydown', key)
     }
   }, [open])
