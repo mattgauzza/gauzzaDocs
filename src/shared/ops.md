@@ -176,6 +176,25 @@ edit, or a whole `apply` batch, is one undo step.
 - `toPath { layers }` -> `{ ids, note? }`: convert rectangles, ellipses, lines, polygons and stars to editable paths
   in place, keeping their ids, box, transforms, style and timing. Plain paths are skipped with a note.
   Release a diagonal line's clip mask before converting it. Resize rectangles and ellipses with zero width or height first.
+- `paint { layer, pass?, strokes } | { layer, pass, visible } | { layer, pass, delete: true } | { layer, repaint: true } | { props: { name?, x?, y?, width?, height?, ground? }, pass?, strokes?, parent?, index? }` -> `{ ids, strokes, pixels, passes }`
+  paints oil paint on a paint layer, or makes one (its box defaults to the artboard, its toned `ground` to #8a6a4c) and
+  paints on it. The paint is simulated: bristles shove wet paint into ridges, lay down what they carry, pick up what
+  they touch and drag the wet paint under them along, and colours mix like pigments. Each op is one undo step.
+  The layer keeps every stroke, in passes: `pass` names the one strokes go in (made when new, shown in the Layers panel
+  under the layer). `pass` with `visible` hides or shows one and `delete: true` takes one away; either, or `repaint`,
+  paints the picture again from the strokes that show. Painting into a hidden pass is refused.
+  A stroke is `{ points: [[x, y, pressure?], ...], width, color: "#rrggbb", tool?, side?, streaks?: ["#rrggbb"], streakAmount?, load?, body?, smear?, attack?, release?, blend?, wash?, dip? }`
+  in artboard units. `tool` is round (the default, splays as it presses), flat (square, even edges), filbert (rounded
+  end) or knife (a palette knife: flat slabs with hard edges, drags the paint under it). `load` is how much paint the
+  brush carries (0.3 dry brush, 1 loaded, 2 heavy), `body` how thick the paint is (0.2 thin and smooth, 0.6 normal, 1.5
+  impasto that stands up in ridges), `side` a second colour loaded on one side of the brush, `streaks` other colours
+  some bristles carry, `smear` (0..1) how hard it drags the wet paint under it, and `attack` and `release` how much of
+  the stroke the brush takes to land and to lift (each stroke varies them a little by itself). The brush is a real one:
+  the paint left in it stays for its next stroke (one brush per tool and size), so strokes get dirty from what they
+  touched. `wash: true` cleans it first, `dip: false` paints with only what's left in it (no `color` needed), and
+  `blend: true` is a clean, dry brush that only drags and smooths what's there. Up to 200 strokes an op; send a few at
+  a time in `gdocs design stream` so the painting can be watched. Painting needs the design open in the app (the GPU
+  paints it); with it closed the op is refused.
 - `compact { artboard?, ids, fingerprint }` -> `{ removed, groups, skipped }` removes layers nothing shows of, and the
   plain groups that leaves empty, as one undo step. `fingerprint` is the artboard's hash as the scan saw it: a
   different one is refused with nothing changed. An id that's gone, or no longer plain and visible, is skipped and kept.

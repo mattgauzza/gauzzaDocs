@@ -1,5 +1,6 @@
 // The .gdesign format: layered vector images. This is the full format, including fields later releases use,
 // so files never need converting.
+import type { PaintStroke } from './paint'
 
 export type Paint =
   // #rrggbb or #rrggbbaa. `unknown` is a paint of a type a newer release wrote, as written: this is how it draws, and
@@ -25,6 +26,8 @@ export interface TextEffect {
   by: 'word' | 'letter' | 'line'; effect: 'typewriter' | 'fade' | 'rise' | 'pop' | 'word-swap'
   stagger?: number; length?: number; hold?: number
 }
+/** A paint layer's pass: strokes painted together (a block-in, the details), shown or hidden as one. */
+export interface PaintPass { id: string; name: string; visible?: boolean; strokes: PaintStroke[] }
 export interface Timing {
   start?: number; end?: number; in?: string; out?: string; inLength?: number; outLength?: number
   tracks?: Track[]; text?: TextEffect
@@ -94,7 +97,12 @@ export type Layer =
        */
       onPath?: TextOnPath
     })
-  | (Base & { type: 'image' | 'paint'; asset: string; fit?: 'fill' | 'contain' | 'cover' })
+  | (Base & { type: 'image'; asset: string; fit?: 'fill' | 'contain' | 'cover' })
+  /**
+   * Oil paint (design/paint.ts): `asset` is the painted picture; `passes` keep every stroke that made it, in the canvas's
+   * pixels, so a pass can be hidden or deleted and the picture painted again from the rest. `ground` is the toned canvas.
+   */
+  | (Base & { type: 'paint'; asset: string; fit?: 'fill' | 'contain' | 'cover'; ground?: string; passes?: PaintPass[] })
   // clip: the first child masks the rest. With no mode it clips to the child's geometry.
   | (Base & { type: 'group'; children: Layer[]; clip?: boolean; maskMode?: 'luminance' | 'alpha'; maskInvert?: boolean })
   | (Base & { type: 'instance'; component: string; overrides: Record<string, Override> })

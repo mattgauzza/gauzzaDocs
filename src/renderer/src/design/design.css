@@ -121,6 +121,10 @@ button.de-caret:hover { background: var(--hover); color: var(--text); }
 .de-caret svg { transition: transform .12s; }
 .de-caret.open svg { transform: rotate(90deg); }
 .de-type { display: inline-grid; place-items: center; width: 20px; flex: none; color: var(--muted); }
+/* a paint layer's passes: the strokes the picture was painted from */
+.de-pass .de-layer-name { font-size: 12px; }
+.de-pass-count { margin-left: auto; padding-right: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.de-pass.dim .de-layer-name, .de-pass.dim .de-type { opacity: .5; }
 .de-layer-clip { display: inline-grid; place-items: center; width: 18px; flex: none; color: var(--muted); }
 .de-layer.dim .de-layer-clip { opacity: .5; }
 .de-layer-name { flex: 1; min-width: 0; padding-left: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

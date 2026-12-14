@@ -1,3 +1,4 @@
+import { MAX_PAINT_TOTAL, checkStrokes } from './paint'
 import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure, misplacedFields, withoutMisplaced } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
@@ -873,7 +874,7 @@ const KNOWN: Record<string, Set<string>> = {
   // onPath: text along a path (R28), a key 0.2.0 keeps as unknown (it draws such text as plain point text)
   text: keys(`${BASE_KEYS} runs mode align valign outlines glyphs missingFont onPath`),
   onPath: keys('d offset'),
-  image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit`),
+  image: keys(`${BASE_KEYS} asset fit`), paint: keys(`${BASE_KEYS} asset fit ground passes`),
   group: keys(`${BASE_KEYS} children clip maskMode maskInvert`),
   instance: keys(`${BASE_KEYS} component overrides`),
   connector: keys(`${BASE_KEYS} from to label route arrow points`),
@@ -1648,6 +1649,7 @@ function layer(r: Reader, raw: unknown, depth: number, scope: Scope): Layer | nu
         return null
       }
       r.optOneOf(out, 'fit', ['fill', 'contain', 'cover'])
+      if (type === 'paint') paintParts(out, r)
       break
     case 'group': {
       let children = raw.children
@@ -2262,4 +2264,42 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
   }
   // every object above was checked field by field against the schema; this is where the result meets its type
   return design as unknown as Design
+}
+
+/**
+ * A paint layer's ground and passes (design/paint.ts): a stroke or pass that isn't well formed is dropped with a note,
+ * and the picture (the asset) stays as it was painted.
+ */
+function paintParts(out: Obj, r: Reader): void {
+  if (out.ground !== undefined && (typeof out.ground !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(out.ground))) {
+    r.note('a paint layer\'s ground that was not a colour (dropped)')
+    delete out.ground
+  }
+  if (out.passes === undefined) return
+  if (!Array.isArray(out.passes)) {
+    r.note('a paint layer\'s strokes that were not a list (dropped)')
+    delete out.passes
+    return
+  }
+  let total = 0
+  const passes: Obj[] = []
+  for (const p of out.passes as unknown[]) {
+    if (!isObj(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || !Array.isArray(p.strokes)) {
+      r.note('a paint pass that was not well formed (dropped)')
+      continue
+    }
+    const strokes: unknown[] = []
+    for (const st of p.strokes) {
+      if (total >= MAX_PAINT_TOTAL) break
+      try {
+        strokes.push(checkStrokes([st], m => new Error(m))[0])
+        total++
+      } catch {
+        r.note('a paint stroke that was not well formed (dropped)')
+      }
+    }
+    if (total >= MAX_PAINT_TOTAL) r.note(`more than ${MAX_PAINT_TOTAL} paint strokes on a layer (the rest dropped)`)
+    passes.push({ id: p.id.slice(0, 64), name: p.name.slice(0, MAX_NAME), ...(p.visible === false ? { visible: false } : {}), strokes })
+  }
+  out.passes = passes
 }

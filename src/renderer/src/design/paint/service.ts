@@ -1,0 +1,90 @@
+/**
+ * The editor's paint service (OpServices.paint): paints a paint op's strokes with the GPU paint model and gives the
+ * layer's new picture.
+ *
+ * The wet paint (colour and volume per pixel) is what later strokes push, pick up and mix with, so it's kept between
+ * ops, by the picture it made: painting on a picture continues from its wet paint, and undo (which brings an older
+ * picture back) continues from that picture's. A picture whose wet paint isn't kept (a design opened again, or one
+ * pushed out of the cache) is painted over as a dry painting: new paint lies on it and doesn't mix with it.
+ */
+import { paintSeed, type PaintJob } from '../../../../shared/design/paint'
+import { sharedAssetName } from '../../../../shared/design/sha256'
+import { type BrushPaint, PaintEngine, srgbLin } from './engine'
+
+// the wet paint, and the paint left in the painter's brushes (the next stroke with one starts with it)
+interface Wet { layer: string; width: number; height: number; state: Float32Array; brushes: Map<string, BrushPaint>; ground: string; picture: Float32Array | null }
+/** wet paint by the picture it made, most recently used last */
+const kept = new Map<string, Wet>()
+const KEEP = 8
+let engine: PaintEngine | null = null
+/** the picture whose wet paint the engine holds now, and what it was painted on */
+let live: { key: string; wet: Omit<Wet, 'state' | 'brushes'> } | null = null
+let queue: Promise<unknown> = Promise.resolve()
+
+/** Paints a job (one at a time: there is one engine). */
+export function paintJob(job: PaintJob): Promise<Uint8Array> {
+  const run = queue.then(() => paint(job))
+  queue = run.catch(() => undefined)
+  return run
+}
+
+async function paint(job: PaintJob): Promise<Uint8Array> {
+  const e = (engine ??= new PaintEngine())
+  const { width, height } = job
+  let wet: Omit<Wet, 'state' | 'brushes'>
+  if (!job.fresh && live && job.asset !== null && live.key === job.asset && live.wet.layer === job.layer) {
+    wet = live.wet // the engine holds this picture's paint already
+  } else {
+    const was = !job.fresh && job.asset !== null ? kept.get(job.asset) : undefined
+    e.setup(width, height, paintSeed(job.layer))
+    if (was && was.layer === job.layer && was.width === width && was.height === height) {
+      e.writeState(was.state)
+      e.setBrushState(was.brushes)
+      wet = was
+    } else if (job.fresh || job.history?.length) {
+      // a bare canvas: painted from the strokes (all of them, or the ones before these, to bring the wet paint back)
+      wet = { layer: job.layer, width, height, ground: job.ground, picture: null }
+      if (!job.fresh) for (const s of job.history!) e.stroke(s)
+    } else if (job.asset !== null && job.bytes) {
+      // no wet paint for it: the picture becomes a dry painting under the new paint
+      wet = { layer: job.layer, width, height, ground: '#000000', picture: await linearPixels(job.bytes, width, height) }
+    } else {
+      wet = { layer: job.layer, width, height, ground: job.ground, picture: null }
+    }
+    e.setGroundPicture(wet.picture)
+  }
+  for (const s of job.strokes) e.stroke(s)
+  const png = await pngOf(e.render(wet.ground), width, height)
+  const key = sharedAssetName(png, 'png')
+  kept.delete(key)
+  kept.set(key, { ...wet, state: e.readState(), brushes: e.brushState() })
+  while (kept.size > KEEP) kept.delete(kept.keys().next().value as string)
+  live = { key, wet }
+  return png
+}
+
+async function pngOf(px: Uint8ClampedArray, w: number, h: number): Promise<Uint8Array> {
+  const c = new OffscreenCanvas(w, h)
+  const ctx = c.getContext('2d')!
+  ctx.putImageData(new ImageData(px as Uint8ClampedArray<ArrayBuffer>, w, h), 0, 0)
+  const blob = await c.convertToBlob({ type: 'image/png' })
+  return new Uint8Array(await blob.arrayBuffer())
+}
+
+/** A picture's pixels as linear RGB, at w by h. */
+async function linearPixels(bytes: Uint8Array, w: number, h: number): Promise<Float32Array> {
+  const bmp = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]))
+  const c = new OffscreenCanvas(w, h)
+  const ctx = c.getContext('2d')!
+  ctx.drawImage(bmp, 0, 0, w, h)
+  bmp.close()
+  const d = ctx.getImageData(0, 0, w, h).data
+  const lut = Float32Array.from({ length: 256 }, (_, i) => srgbLin(i / 255))
+  const out = new Float32Array(w * h * 3)
+  for (let i = 0, j = 0; i < d.length; i += 4, j += 3) {
+    out[j] = lut[d[i]]
+    out[j + 1] = lut[d[i + 1]]
+    out[j + 2] = lut[d[i + 2]]
+  }
+  return out
+}
