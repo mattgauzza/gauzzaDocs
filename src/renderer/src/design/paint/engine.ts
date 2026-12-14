@@ -283,11 +283,13 @@ export class PaintEngine {
       : Math.min(MAXB, Math.max(12, Math.round((width * (s.density ?? 3.2) * wear * (tool === 'flat' ? 1.2 : 1)) / (1 + 1.8 * thick))))
     const bristles: Bristle[] = []
     const still = { wander: 0, wv: 0 }
+    // a knife is held at a slant, so one side of the blade meets the paint first: its marks are slanted, not rectangles
+    const tilt = knife ? (this.rand() < 0.5 ? -1 : 1) * (0.15 + 0.25 * this.rand()) : 0
     for (let i = 0; i < n; i++) {
       const u = ((i + 0.5) / n) * 2 - 1 + (knife ? 0 : (this.gauss() * 0.6) / n)
       const r = this.rand()
       // long bristles touch first and lift last: a round's outer ones are a little shorter, a filbert's much shorter
-      const len = knife ? 1 : tool === 'flat' ? 0.88 + 0.12 * r : tool === 'filbert' ? 0.85 + 0.15 * r - 0.3 * u * u : 0.75 + 0.25 * r - 0.12 * u * u
+      const len = knife ? 1 - tilt * (u * 0.5 + 0.5) - (tilt < 0 ? -tilt : 0) - 0.06 * r : tool === 'flat' ? 0.88 + 0.12 * r : tool === 'filbert' ? 0.85 + 0.15 * r - 0.3 * u * u : 0.75 + 0.25 * r - 0.12 * u * u
       bristles.push({
         u, len, stiff: knife ? 1 : tool === 'round' ? 0.6 + 0.4 * this.rand() : 0.7 + 0.3 * this.rand(),
         wander: 0, wv: 0, lagJ: knife ? 0 : this.gauss() * 0.15, rad: knife ? 1 : 0.6 + 0.8 * this.rand() ** 2, clump: still
@@ -415,7 +417,9 @@ export class PaintEngine {
         const lag = knife ? halfW * (0.4 + 0.8 * press) : halfW * (0.25 + 0.6 * press) * (1 + br.lagJ) * (1.1 - br.stiff * 0.3)
         const tx = x + nx * across - dx * lag * 0.15, ty = y + ny * across - dy * lag * 0.15
         // long bristles touch first and lift last; a blade touches all at once
-        const touch = knife ? Math.max(0, Math.min(1, (press - 0.05) / 0.15)) : Math.max(0, Math.min(1, (press * br.len - 0.08) / 0.25))
+        // (the shorter outer bristles only reach the canvas once the brush is pressed down, so a round or filbert's strokes
+        // start and end rounded and tapered as it lands and lifts; a flat's bristles are all long, so its ends are square)
+        const touch = knife ? Math.max(0, Math.min(1, (press - (1 - br.len) * 1.6 - 0.05) / 0.12)) : Math.max(0, Math.min(1, (press - (1 - br.len) * 1.3 - 0.05) / 0.22))
         const lc = Math.max(1, lag * touch)
         inst.set([tx, ty, dx, dy, r * br.rad, lc, touch, b], b * 8)
         tips.set([tx, ty, touch, 1], b * 4)
