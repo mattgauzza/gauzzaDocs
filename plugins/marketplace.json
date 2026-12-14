@@ -14,7 +14,7 @@
     {
       "id": "article-studio",
       "name": "Article Studio",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "description": "Create a blog or feature with a managing editor, reporter, headline editor, visual editor and copy desk working through live document comments.",
       "author": "gauzzaDocs",
       "category": "Writing",
@@ -33,42 +33,42 @@
       ],
       "minApi": 2,
       "path": "article-studio",
-      "size": 10270,
+      "size": 14744,
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "f34addb58fff6d0fc66de86a6ee83357446c322039c249301edcf1d73159d4f4",
-          "size": 719
+          "sha256": "83e3dff5a8e7f5f3ccfdfea1401c4e46cfb572c3bed795b4b9d5b85d1ac492f8",
+          "size": 718
         },
         {
           "path": "index.js",
-          "sha256": "a89df1a50055e534959cf4c2af44efefcb5fb5fd6c6c897c650286f3cf34fa3a",
-          "size": 1330
+          "sha256": "3c6ff2a40c854e69f4acab39d6c1e7b8c2933928abe930522e5a1fabd3cd8260",
+          "size": 1539
         },
         {
           "path": "briefs/ManagingEditor.md",
-          "sha256": "b91968bf938c60269242de5b649110fc62568eeaadbad895fc889bc720e1ded2",
-          "size": 2178
+          "sha256": "4aa77a7dc88d134c017073413a7408b7a632db0ed84429929a433ac378dea8e9",
+          "size": 3325
         },
         {
           "path": "briefs/Reporter.md",
-          "sha256": "042cf92f5a0067f2280668eb9f5cbce18a685eb9bbc1d830488a5b191daae2e9",
-          "size": 989
+          "sha256": "3812770c304f2537e4184d45791a79bf47b21cf412b645b75a62341cbb632262",
+          "size": 1246
         },
         {
           "path": "briefs/HeadlineEditor.md",
-          "sha256": "9b5ead512a1b2734859ae69b79a7918c87e40958293d1b2c7a6d7c2ba09e952f",
-          "size": 1742
+          "sha256": "00faebf6a985ff451e61f8f387ad35f1096533508f4cad1526d5420581ea1b8c",
+          "size": 2027
         },
         {
           "path": "briefs/VisualEditor.md",
-          "sha256": "f40066738d8c92c1196d51168458e2138bc66ea1748218018a484cd01572386c",
-          "size": 2491
+          "sha256": "36d53b8a17cb8604e4346da604981410340e0028946f1f49d334f754fae66caa",
+          "size": 3764
         },
         {
           "path": "briefs/CopyDesk.md",
-          "sha256": "a7f047dcf7b29d78697e307555b3ab0426cb03cadd0b01743d7ea4e1dcb44115",
-          "size": 821
+          "sha256": "6ea36aed3de6b1abf49b635564b2a15c7bd40523f9907f9c1b87b5554bb2c9d7",
+          "size": 2125
         }
       ]
     },

@@ -1,7 +1,7 @@
 {
   "id": "article-studio",
   "name": "Article Studio",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Create a blog or feature with a managing editor, reporter, headline editor, visual editor and copy desk working through live document comments.",
   "author": "gauzzaDocs",
   "category": "Writing",
