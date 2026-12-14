@@ -346,7 +346,7 @@ export class PaintEngine {
   stroke(s: PaintStroke): void {
     const gl = this.gl
     const { W, H } = this
-    const path = catmull(s.points.map(p => [p[0], p[1], p[2] ?? 0.85]), 0.7)
+    const path = catmull(s.points.map(p => [p[0], p[1], p[2] ?? 0.85, p[3] ?? 0]), 0.7)
     if (path.length < 3) return
     // a stroke with a seed always makes the same mark (painting a picture again from its strokes)
     if (s.seed !== undefined) this.rand = rng(s.seed)
@@ -384,7 +384,7 @@ export class PaintEngine {
     const progs = this.progs
     let dx = 1, dy = 0, bx0 = W, by0 = H, bx1 = 0, by1 = 0
     for (let i = 1; i < path.length; i++) {
-      const [x, y, pr] = path[i]
+      const [x, y, pr, turnDeg] = path[i]
       const [px, py] = path[i - 1]
       const ddx = x - px, ddy = y - py, len = Math.hypot(ddx, ddy) || 1
       dx = dx * 0.6 + (ddx / len) * 0.4
@@ -392,7 +392,9 @@ export class PaintEngine {
       const dl = Math.hypot(dx, dy) || 1
       dx /= dl
       dy /= dl
-      const nx = -dy, ny = dx
+      // the row of bristles: square across the stroke, or turned toward its edge (a flat on its edge paints a line)
+      const turn = (knife ? 0 : turnDeg) * Math.PI / 180
+      const nx = -dy * Math.cos(turn) + dx * Math.sin(turn), ny = dx * Math.cos(turn) + dy * Math.sin(turn)
       const f = i / (path.length - 1)
       const waver = 1 + wob * (Math.sin(2 * Math.PI * (f * f1 + ph1)) + 0.6 * Math.sin(2 * Math.PI * (f * f2 + ph2)))
       const press = Math.min(1.1, pr * firm * waver * Math.min(1, f / attack) ** 0.6 * (1 - 0.95 * Math.max(0, (f - 1 + release) / release) ** fall))

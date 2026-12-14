@@ -3,7 +3,9 @@
  * paints them with its GPU paint model (renderer/src/design/paint) and the layer keeps the result as its PNG asset.
  */
 
-/** One brushstroke, as the paint model takes it. Points are [x, y] or [x, y, pressure 0..1]. */
+/** One brushstroke, as the paint model takes it. Points are [x, y], [x, y, pressure 0..1] or [x, y, pressure, turn]:
+ * turn is how far the brush is turned from square across the stroke, in degrees (0 broadside, 90 on its edge: a flat
+ * then paints a thin line, and turning it along the stroke makes a ribbon that narrows and widens). */
 export interface PaintStroke {
   points: number[][]
   /** the brush's width */
@@ -96,13 +98,14 @@ export function checkStrokes(raw: unknown, fail: (message: string) => Error): Pa
     const o = s as Record<string, unknown>
     for (const k of Object.keys(o)) if (!KEYS.has(k)) throw fail(`${at}: unknown field "${k}". A stroke takes ${[...KEYS].join(', ')}.`)
     const pts = o.points
-    if (!Array.isArray(pts) || pts.length < 2) throw fail(`${at} needs points: at least two [x, y] or [x, y, pressure]`)
+    if (!Array.isArray(pts) || pts.length < 2) throw fail(`${at} needs points: at least two [x, y], [x, y, pressure] or [x, y, pressure, turn]`)
     if (pts.length > MAX_PAINT_POINTS) throw fail(`${at} has more than ${MAX_PAINT_POINTS} points`)
     const points = pts.map((p, j) => {
-      if (!Array.isArray(p) || p.length < 2 || p.length > 3 || !p.every(v => typeof v === 'number' && Number.isFinite(v))) {
-        throw fail(`${at}, point ${j + 1}: give [x, y] or [x, y, pressure]`)
+      if (!Array.isArray(p) || p.length < 2 || p.length > 4 || !p.every(v => typeof v === 'number' && Number.isFinite(v))) {
+        throw fail(`${at}, point ${j + 1}: give [x, y], [x, y, pressure] or [x, y, pressure, turn]`)
       }
-      if (p.length === 3 && (p[2] < 0 || p[2] > 1)) throw fail(`${at}, point ${j + 1}: pressure runs 0 to 1`)
+      if (p.length >= 3 && (p[2] < 0 || p[2] > 1)) throw fail(`${at}, point ${j + 1}: pressure runs 0 to 1`)
+      if (p.length === 4 && (p[3] < -90 || p[3] > 90)) throw fail(`${at}, point ${j + 1}: turn runs -90 to 90 degrees`)
       return p.slice() as number[]
     })
     for (const k of ['blend', 'wash', 'dip'] as const) {

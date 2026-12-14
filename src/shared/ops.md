@@ -183,13 +183,15 @@ edit, or a whole `apply` batch, is one undo step.
   The layer keeps every stroke, in passes: `pass` names the one strokes go in (made when new, shown in the Layers panel
   under the layer). `pass` with `visible` hides or shows one and `delete: true` takes one away; either, or `repaint`,
   paints the picture again from the strokes that show. Painting into a hidden pass is refused.
-  A stroke is `{ points: [[x, y, pressure?], ...], width, color: "#rrggbb", tool?, side?, streaks?: ["#rrggbb"], streakAmount?, load?, body?, smear?, attack?, release?, blend?, wash?, dip? }`
+  A stroke is `{ points: [[x, y, pressure?, turn?], ...], width, color: "#rrggbb", tool?, side?, streaks?: ["#rrggbb"], streakAmount?, load?, body?, smear?, attack?, release?, blend?, wash?, dip? }`
   in artboard units. `tool` is round (the default, splays as it presses), flat (square, even edges), filbert (rounded
   end) or knife (a palette knife: flat slabs with hard edges, drags the paint under it). `load` is how much paint the
   brush carries (0.3 dry brush, 1 loaded, 2 heavy), `body` how thick the paint is (0.2 thin and smooth, 0.6 normal, 1.5
   impasto that stands up in ridges), `side` a second colour loaded on one side of the brush, `streaks` other colours
   some bristles carry, `smear` (0..1) how hard it drags the wet paint under it, and `attack` and `release` how much of
-  the stroke the brush takes to land and to lift (each stroke varies them a little by itself). The brush is a real one:
+  the stroke the brush takes to land and to lift (each stroke varies them a little by itself). A point's `turn` is how
+  far the brush is turned from square across the stroke, in degrees (-90 to 90): a flat on its edge (80) draws a thin
+  line, and changing turn along a stroke makes a ribbon that narrows and widens. The brush is a real one:
   the paint left in it stays for its next stroke (one brush per tool and size), so strokes get dirty from what they
   touched. `wash: true` cleans it first, `dip: false` paints with only what's left in it (no `color` needed), and
   `blend: true` is a clean, dry brush that only drags and smooths what's there. Up to 200 strokes an op; send a few at

@@ -93,6 +93,10 @@ test('strokes are checked field by field', () => {
   assert.throws(() => checkStrokes([{ ...stroke, wash: 'yes' }], fail), /wash is true or false/)
   assert.equal(checkStrokes([{ points: stroke.points, width: 10, dip: false }], fail)[0].dip, false)
   assert.throws(() => checkStrokes([{ points: stroke.points, width: 10 }], fail), /needs color/)
+  // a point can say how far the brush is turned from square across the stroke
+  assert.deepEqual(checkStrokes([{ ...stroke, points: [[1, 2, 0.5, 80], [4, 5, 0.6, -20]] }], fail)[0].points, [[1, 2, 0.5, 80], [4, 5, 0.6, -20]])
+  assert.throws(() => checkStrokes([{ ...stroke, points: [[1, 2, 0.5, 120], [4, 5]] }], fail), /turn runs -90 to 90/)
+  assert.throws(() => checkStrokes([{ ...stroke, points: [[1, 2, 0.5, 10, 1], [4, 5]] }], fail), /\[x, y, pressure, turn\]/)
 })
 
 test('a layer\'s weave seed is steady and never zero', () => {
