@@ -270,8 +270,11 @@ textarea.instructions { min-height: 110px; padding: 10px 12px; border: 1px solid
 .tab-ask { position: absolute; left: 23px; top: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); animation: ask-dot 1.6s ease-in-out infinite; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .cm-thread.needs-you, .comments-btn .needs-dot, .tab-ask { animation: none; } }
 .cm-head { display: flex; align-items: center; gap: 8px; }
-.cm-head b { font-weight: 600; font-size: 13px; }
-.cm-badge { margin-left: 6px; padding: 1px 6px; border-radius: 8px; background: color-mix(in srgb, var(--agent) 15%, transparent); color: var(--agent); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.cm-head > button { flex: none; }
+.cm-identity, .cm-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.cm-meta { margin-top: 2px; }
+.cm-head b { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.cm-badge { padding: 1px 6px; border-radius: 8px; background: color-mix(in srgb, var(--agent) 15%, transparent); color: var(--agent); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
 .cm-avatar { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: #fff; font-size: 12px; font-weight: 600; flex: none; background: var(--doc); }
 .cm-avatar.agent { background: var(--agent); }
 .cm-quote { position: relative; margin: 8px 0 0; padding: 4px 26px 4px 10px; border-left: 3px solid #fbbc04; color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

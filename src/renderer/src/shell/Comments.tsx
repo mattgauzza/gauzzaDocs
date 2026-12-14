@@ -275,10 +275,12 @@ function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread;
       <div className="cm-head">
         <Avatar name={t.author} by={t.by} />
         <div className="grow">
-          <b>{t.author}</b>{t.by === 'agent' && <span className="cm-badge">agent</span>}
-          <div className="muted small">{when(t.created)}{t.resolved ? ' · resolved' : ''}</div>
+          <div className="cm-identity"><b>{t.author}</b>{t.by === 'agent' && <span className="cm-badge">agent</span>}</div>
+          <div className="cm-meta muted small">
+            <span>{when(t.created)}{t.resolved ? ' · resolved' : ''}</span>
+            {needsYou && <span className="cm-needs" title="An agent asked you something here. Reply, resolve or click to clear it.">Needs you</span>}
+          </div>
         </div>
-        {needsYou && <span className="cm-needs" title="An agent asked you something here. Reply, resolve or click to clear it.">Needs you</span>}
         <button className="icon-btn sm" title={t.resolved ? 'Reopen' : 'Resolve'} onClick={e => (e.stopPropagation(), api.commentResolve(path, t.id, !t.resolved).then(onChange))}>
           <Icon name={t.resolved ? 'sync' : 'check'} size={18} />
         </button>
@@ -295,7 +297,7 @@ function ThreadCard({ t, path, fresh, needsYou, onChange, onPick }: { t: Thread;
         <div key={r.id} style={r.by === 'agent' ? { ['--agent' as string]: agentColor(r.author) } : undefined} className={`cm-reply${isFresh(r.id) ? ' fresh' : ''}`}>
           <div className="cm-head">
             <Avatar name={r.author} by={r.by} />
-            <div className="grow"><b>{r.author}</b>{r.by === 'agent' && <span className="cm-badge">agent</span>} <span className="muted small">{when(r.created)}</span></div>
+            <div className="grow cm-identity"><b>{r.author}</b>{r.by === 'agent' && <span className="cm-badge">agent</span>} <span className="muted small">{when(r.created)}</span></div>
           </div>
           {r.text && <p className="cm-text">{r.text}</p>}
           <CommentImages path={path} images={r.images} />
