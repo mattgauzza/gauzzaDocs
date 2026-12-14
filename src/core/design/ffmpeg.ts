@@ -137,3 +137,37 @@ export function withFfmpegFallback(video: Video, deps: {
     }
   }
 }
+
+/**
+ * A deck's slides as an MP4 made by ffmpeg, for a PC without H.264 in the app: each picture held for the plan's
+ * seconds (ffmpeg's concat list), without fades. Throws the same "can't make MP4" error the design export does.
+ */
+export async function slidesWithFfmpeg(
+  ffmpeg: string | null, pngs: Uint8Array[], seconds: number, fps: number, deps: { run: Run; signal?: AbortSignal }
+): Promise<Uint8Array> {
+  const unavailable = (cause?: unknown) => Object.assign(
+    new Error(`${NO_MP4} How to add ffmpeg: ${FFMPEG_HELP_URL}`, { cause }), { code: 'NO_MP4' }
+  )
+  if (!ffmpeg) throw unavailable()
+  deps.signal?.throwIfAborted()
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gauzzadocs-ffmpeg-'))
+  try {
+    const names = pngs.map((_, i) => `slide-${String(i + 1).padStart(4, '0')}.png`)
+    for (const [i, png] of pngs.entries()) await fs.promises.writeFile(path.join(dir, names[i]), png)
+    // concat reads the last picture's duration only when that picture is listed once more after it
+    const list = [...names.flatMap(n => [`file '${n}'`, `duration ${seconds}`]), `file '${names.at(-1)}'`].join('\n')
+    await fs.promises.writeFile(path.join(dir, 'slides.txt'), list + '\n')
+    const out = path.join(dir, 'out.mp4')
+    deps.signal?.throwIfAborted()
+    const { code, stderr } = await deps.run(ffmpeg, [
+      '-y', '-f', 'concat', '-safe', '0', '-i', path.join(dir, 'slides.txt'),
+      // the repeated last picture would otherwise add a hold of its own: stop at the deck's length
+      '-vf', `fps=${fps},format=yuv420p`, '-t', String(pngs.length * seconds), '-c:v', 'libx264', '-movflags', '+faststart', out
+    ])
+    deps.signal?.throwIfAborted()
+    if (code !== 0) throw new Error(FFMPEG_FAILED, { cause: new Error(stderr) })
+    return await fs.promises.readFile(out)
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}

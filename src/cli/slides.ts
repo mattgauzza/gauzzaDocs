@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Command } from 'commander'
-import { type Ctx, liveOptions, readStdin } from './common'
+import { type Ctx, callLong, liveOptions, readStdin } from './common'
+import { VIDEO_RPC_TIMEOUT_MS, videoTimeoutError } from '../shared/design/videoExport'
+import { SLIDE_VIDEO_DEFAULTS } from '../shared/slides/video'
 
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml' }
 
@@ -39,7 +41,7 @@ interface Outline { slides: { slide: number; layout: string; title: string; id: 
 export function registerSlidesCommands(program: Command, ctx: Ctx) {
   const slides = program
     .command('slides')
-    .description('presentation commands (.pptx): outline, add, update, delete, move, notes, from-md. Slides are numbered from 1')
+    .description('presentation commands (.pptx): outline, add, update, delete, move, notes, from-md, export. Slides are numbered from 1')
 
   liveOptions(slides.command('outline <file>').description('list the slides: number, layout and title')).action(async (file: string, o) => {
     const r = (await ctx.run(file, { op: 'outline' }, o)) as Outline
@@ -129,4 +131,37 @@ export function registerSlidesCommands(program: Command, ctx: Ctx) {
     const r = (await ctx.run(file, { op: o.append ? 'append' : 'write', content }, o)) as { slides: number }
     ctx.out(r, () => `${r.slides} slide${r.slides === 1 ? '' : 's'}.`)
   })
+
+  slides
+    .command('export <file>')
+    .description(
+      'save the slides as an animated GIF or an MP4 video: each slide held, then faded into the next (a GIF loops and ' +
+        'fades back to the first). Needs the app. Uses what is on screen when the file is open there, unsaved edits too'
+    )
+    .requiredOption('--format <format>', 'gif or mp4')
+    .option('--seconds <n>', `how long each slide shows, 0.5 to 600 (default ${SLIDE_VIDEO_DEFAULTS.seconds})`)
+    .option('--fade <n>', `seconds each fade takes, 0 to 5; 0 cuts (default ${SLIDE_VIDEO_DEFAULTS.fade})`)
+    .option('--width <px>', `pixels across, the height keeping 16:9 (default ${SLIDE_VIDEO_DEFAULTS.gifWidth} for gif, ${SLIDE_VIDEO_DEFAULTS.mp4Width} for mp4)`)
+    .option('--slides <list>', 'which slides, in order, e.g. 1-3,7 (default: all)')
+    .option('--out <path>', 'the file to write (default: beside the deck as <name>.gif or <name>.mp4)')
+    .action(async (file: string, o) => {
+      const format = String(o.format).toLowerCase()
+      if (format !== 'gif' && format !== 'mp4') throw new Error('--format must be gif or mp4')
+      const p = path.resolve(file)
+      if (!fs.existsSync(p)) throw new Error(`No such file: ${p}`)
+      const signal = AbortSignal.timeout(VIDEO_RPC_TIMEOUT_MS)
+      let r: { file: string; slides: number; seconds: number; width: number; height: number; notes: string[] } | null
+      try {
+        r = (await callLong('slidesVideo', {
+          path: p, format, seconds: o.seconds, fade: o.fade, width: o.width, slides: o.slides,
+          out: o.out === undefined ? undefined : path.resolve(o.out), agent: { name: ctx.agent() }
+        }, signal)) as typeof r
+      } catch (error) {
+        if (signal.aborted) throw videoTimeoutError()
+        throw error
+      }
+      if (!r) throw new Error('Start gauzzaDocs to export slides as GIF or MP4.')
+      if (!ctx.json()) for (const n of r.notes) process.stderr.write(`${n}\n`)
+      ctx.out(r, () => r!.file)
+    })
 }

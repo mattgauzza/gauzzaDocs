@@ -27,9 +27,10 @@ import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } f
 import { installUpdate, updateReady, watchForUpdates } from './updates'
 import { listPrinters, printerProblem } from './printers'
 import { type ActivityKind, addActivity, clearActivity, listActivity, markActivityRead, markThreadRead } from '../core/activity'
-import { LOOK_MAX, closeLookWindows, compactInLook, look, paintBoard, rasterize, withVideo } from './look'
+import { LOOK_MAX, closeLookWindows, compactInLook, look, paintBoard, rasterize, slideVideo, withVideo } from './look'
+import { planSlideVideo, type SlideVideoOptions } from '../shared/slides/video'
 import { designImage, exportDesign, exportTargets, exportVideoDesign, replaceDetail, type ExportOptions, type VideoSnapshot } from '../core/design/export'
-import { installedFfmpeg, runFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
+import { installedFfmpeg, runFfmpeg, slidesWithFfmpeg, withFfmpegFallback } from '../core/design/ffmpeg'
 import { setProjectKit } from '../core/design/kitStore'
 import { personName } from '../core/person'
 import { BlankNewFiles } from '../core/blankNew'
@@ -240,6 +241,46 @@ async function renderVideoExport(file: string, options: ExportOptions, snapshot:
       }),
       finishVideo: session.finish
     }), signal, askWeb, lookPreload, loadLook)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export interface SlidesVideoResult { file: string; format: 'gif' | 'mp4'; width: number; height: number; slides: number; seconds: number; notes: string[] }
+
+/**
+ * A deck as a GIF or MP4 (File > Export, `gdocs slides export`): its slides captured and encoded in the look window,
+ * or, where the PC can't make MP4 itself, put together by ffmpeg. Written whole to a temp file beside `out`, then moved.
+ */
+async function slidesVideoExport(
+  file: string, payload: FilePayload, options: SlideVideoOptions, out: string, request?: AbortSignal
+): Promise<SlidesVideoResult> {
+  if (payload.kind !== 'slides') throw new Error(`${path.basename(file)} isn't a presentation.`)
+  const plan = planSlideVideo(payload.deck.slides.length, options)
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(videoTimeoutError()), VIDEO_EXPORT_TIMEOUT_MS)
+  const signal = request ? AbortSignal.any([deadline.signal, request]) : deadline.signal
+  try {
+    const { pngs, result } = await slideVideo({ path: file, payload, plan }, signal, askWeb, lookPreload, loadLook)
+    let bytes: Uint8Array
+    let notes: string[]
+    if (result) ({ bytes, notes } = result)
+    else {
+      bytes = await slidesWithFfmpeg(installedFfmpeg(getSettings().ffmpegPath), pngs, plan.seconds, plan.fps, { run: runFfmpeg(signal), signal })
+      notes = [plan.fade > 0 ? 'The MP4 was made with ffmpeg, so slides cut without fading.' : 'The MP4 was made with ffmpeg.']
+    }
+    signal.throwIfAborted()
+    await fs.promises.mkdir(path.dirname(out), { recursive: true })
+    const temp = path.join(path.dirname(out), `.${path.basename(out)}.${process.pid}.${Date.now().toString(36)}.tmp`)
+    try {
+      await fs.promises.writeFile(temp, bytes, { flag: 'wx' })
+      await fs.promises.rename(temp, out)
+    } catch (e) {
+      await fs.promises.rm(temp, { force: true })
+      throw e
+    }
+    const seconds = Math.round(plan.duration * 10) / 10
+    return { file: out, format: plan.format, width: plan.width, height: plan.height, slides: plan.slides.length, seconds, notes }
   } finally {
     clearTimeout(timer)
   }
@@ -484,6 +525,22 @@ async function rpc(method: string, params: Record<string, unknown>, request?: Ab
         rasterize: drawDesign,
         pdf: designPdf
       })
+    }
+    // GIF or MP4 of a deck (`gdocs slides export`): what's on screen when it's open here, unsaved edits too, else the file
+    case 'slidesVideo': {
+      if (!fs.existsSync(file)) throw new Error(`No such file: ${file}`)
+      if (kindOf(file) !== 'slides') throw new Error(`${path.basename(file)} isn't a presentation.`)
+      const format = String(params.format ?? '').toLowerCase()
+      if (format !== 'gif' && format !== 'mp4') throw new Error('--format must be gif or mp4')
+      const shown = isOpen(file) ? ((await askWindow('snapshot', { path: file, agent }, 30_000).catch(() => null)) as { payload: FilePayload } | null) : null
+      const payload = shown?.payload ?? (await work<OpenFile>('loadFile', [file, true])).payload
+      const out = typeof params.out === 'string' && params.out ? path.resolve(params.out) : path.join(path.dirname(file), `${stem(file)}.${format}`)
+      const r = await slidesVideoExport(file, payload, {
+        format, width: params.width as string | undefined, seconds: params.seconds as string | undefined,
+        fade: params.fade as string | undefined, slides: params.slides as string | undefined
+      }, out, request)
+      logHistory(file, 'agent-op', agent.name, `exported as ${path.basename(r.file)}`)
+      return r
     }
     // `gdocs print`: open it in front and show the print dialog. The person may take a while to pick a printer.
     case 'print': {
@@ -963,6 +1020,15 @@ const api: Record<string, (...a: any[]) => unknown> = {
     if (!destination) return null
     const r = await exportDesign(file, { format, ...destination }, deps)
     return { files: r.files, downgrades: r.downgrades, leftOut: r.leftOut.length }
+  },
+  /** File > Export > GIF or MP4 for slides: what's on screen, at the export's defaults. Null when the person cancels. */
+  slidesVideoDownload: async (file: string, payload: FilePayload, format: 'gif' | 'mp4') => {
+    const r = await dialog.showSaveDialog(win!, {
+      defaultPath: path.join(path.dirname(file), `${stem(file)}.${format}`),
+      filters: [{ name: format.toUpperCase(), extensions: [format] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    return slidesVideoExport(file, payload, { format }, path.resolve(r.filePath))
   },
   /** ctx: who changed it since the last save ({ authors, summary }); the person when the window does not say. */
   save: async (file: string, payload: FilePayload, ctx?: WriteContext) => work<number>('saveFile', [file, await withPicture(file, payload), ctx ?? person()]),

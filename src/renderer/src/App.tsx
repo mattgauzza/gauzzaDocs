@@ -1007,6 +1007,7 @@ export default function App() {
         return
       }
       const payload = await (hh.peekPayload ?? hh.getPayload)()
+      if (t.kind === 'slides' && (format === 'gif' || format === 'mp4')) return slidesVideo(t, payload, format)
       const out = await api.exportFile(t.path, payload, format, format === 'pdf' ? await hh.getPrintHtml?.() : undefined)
       if (out) void api.logActivity('exported', t.path, `as ${baseName(out)}`).catch(() => {})
       if (out) say(`Saved ${baseName(out)}`, { tone: 'good', title: 'Exported' })
@@ -1028,6 +1029,26 @@ export default function App() {
         warn(`${baseName(t.path)}: ${errorText(e)}`, "Couldn't convert")
       }
     })
+
+  /** A deck as a GIF or MP4: each slide for 3 seconds, fading into the next (gdocs slides export sets other timings). */
+  const slidesVideo = async (t: Tab, payload: FilePayload, format: 'gif' | 'mp4') => {
+    say(`Making the ${format.toUpperCase()}…`)
+    try {
+      const r = await api.slidesVideoDownload(t.path, payload, format)
+      if (!r) return
+      void api.logActivity('exported', t.path, `as ${baseName(r.file)}`).catch(() => {})
+      const saved = `Saved ${baseName(r.file)}: ${r.slides} ${r.slides === 1 ? 'slide' : 'slides'}, ${r.seconds} seconds.`
+      say(r.notes.length ? `${saved} ${r.notes.join(' ')}` : saved, { tone: 'good', title: 'Exported' })
+    } catch (e) {
+      const message = errorText(e)
+      if (message.includes(NO_MP4) && message.includes(FFMPEG_HELP_URL)) {
+        say(<>{NO_MP4} How to add ffmpeg: <a href={FFMPEG_HELP_URL} onClick={event => {
+          event.preventDefault()
+          void api.openExternal(FFMPEG_HELP_URL)
+        }}>{FFMPEG_HELP_URL}</a></>, 15_000)
+      } else warn(`${baseName(t.path)}: ${message}`, "Couldn't export")
+    }
+  }
 
   /** Save a design and report any export notes or layers left out. */
   const downloadDesign = async (t: Tab, format: Parameters<typeof api.designDownload>[1]) => {
@@ -1122,7 +1143,7 @@ export default function App() {
       sheet: [['Excel (.xlsx)', 'xlsx'], ['Comma separated (.csv)', 'csv'], ['Tab separated (.tsv)', 'tsv'], ['PDF (.pdf)', 'pdf']],
       pdf: [['Word (.docx)', 'docx'], ['Markdown (.md)', 'md'], ['Web page (.html)', 'html'], ['Plain text (.txt)', 'txt'], ['PNG pictures, one per page', 'png']],
       text: [],
-      slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md']], // slides
+      slides: [['PowerPoint (.pptx)', 'pptx'], ['PDF (.pdf)', 'pdf'], ['Markdown outline (.md)', 'md'], ['Animated GIF (.gif)', 'gif'], ['Video (.mp4)', 'mp4']], // slides
       design: [['SVG (.svg)', 'svg'], ['PNG (.png)', 'png'], ['PDF (.pdf)', 'pdf'], ['GIF (.gif)', 'gif'], ['MP4 (.mp4)', 'mp4']]
     }
     const sep: MenuItem = { label: '', sep: true }
@@ -1130,7 +1151,7 @@ export default function App() {
     // in the design and changed by an op, one undo step, after what's under way is finished (cmd)
     const downloads: MenuItem[] = [
       ...exportsFor[cur.kind].map(([label, f]) => {
-        const disabled = (f === 'gif' || f === 'mp4') && !h?.hasAnimation?.()
+        const disabled = cur.kind === 'design' && (f === 'gif' || f === 'mp4') && !h?.hasAnimation?.()
         return { label, disabled, title: disabled ? 'Add an animation first' : undefined, run: () => exportAs(cur, f) }
       }),
       ...(cur.kind === 'design' ? [sep, { label: 'Text as outlines in SVG', checked: !!h?.textAsOutlines?.(), run: cmd('textAsOutlines') }] : [])

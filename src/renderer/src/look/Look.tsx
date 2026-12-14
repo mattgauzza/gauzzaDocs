@@ -178,6 +178,9 @@ export default function Look() {
         const unit = document.querySelectorAll<HTMLElement>('.look-unit')[kind.current === 'design' ? 0 : req.index]
         if (!unit) throw new Error(`There is no ${kind.current === 'design' ? 'artboard' : 'slide'} ${req.index + 1}`)
         unit.scrollIntoView({ block: 'start' })
+        // a slide's pictures decode on their own time too
+        const pictures = [...unit.querySelectorAll('img')]
+        if (pictures.length) await Promise.race([Promise.all(pictures.map(i => i.decode().catch(() => {}))), sleep(5000)])
         await frames()
         const r = unit.getBoundingClientRect()
         return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }
@@ -250,7 +253,14 @@ export default function Look() {
       }
       return next.value
     })
-    return () => (offPrepare(), offShot(), offRaster(), offCompact(), offVideo(), offFrames())
+    // GIF and MP4 export of a deck: main captures each slide here (look-shot), then sends the pictures back to encode
+    const offSlidesVideo = window.gd.serve('slides-video', async (req: {
+      pngs: Uint8Array[]; plan: import('../../../shared/slides/video').SlideVideoPlan; noH264?: boolean
+    }) => {
+      const { encodeSlideVideo } = await import('../slides/video')
+      return encodeSlideVideo(req.pngs, req.plan, req.noH264 === true)
+    })
+    return () => (offPrepare(), offShot(), offRaster(), offCompact(), offVideo(), offFrames(), offSlidesVideo())
   }, [])
 
   if (!job) return <div className="look-host" />

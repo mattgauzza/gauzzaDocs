@@ -8,6 +8,8 @@ import { planLook, type LookShot } from '../shared/look'
 import type { FilePayload } from '../shared/types'
 import { NO_MP4, VIDEO_EXPORT_TIMEOUT_MS, type NoH264 } from '../shared/design/videoExport'
 import type { DesignFile } from '../shared/design/types'
+import { SLIDE_W } from '../shared/slides/model'
+import type { SlideVideoPlan } from '../shared/slides/video'
 import type { FrameStream } from '../core/design/ffmpeg'
 import type { VideoOptions, VideoResult } from '../core/design/export'
 
@@ -198,6 +200,70 @@ export function rasterize(
   })
   queue = run.catch(() => undefined)
   return run
+}
+
+/**
+ * GIF and MP4 export of a deck, in the look window and its queue: each slide drawn as `gdocs look` draws it, zoomed so
+ * it fills `size` exactly, captured to PNG, then blended and encoded there (renderer/src/slides/video.ts). Throws an
+ * Error with code NO_H264 when the PC can't make MP4: main falls back to ffmpeg with the pictures it was given.
+ */
+export function slideVideo(
+  req: { path: string; payload: FilePayload; plan: SlideVideoPlan }, signal: AbortSignal,
+  ask: Ask, preload: string, load: (w: BrowserWindow) => Promise<void>
+): Promise<{ pngs: Uint8Array[]; result: { bytes: Uint8Array; notes: string[] } | null }> {
+  const run = queue.then(async () => {
+    signal.throwIfAborted()
+    const { width, height } = req.plan
+    const stop = () => closeLook()
+    signal.addEventListener('abort', stop, { once: true })
+    let css: string | undefined
+    let win: BrowserWindow | undefined
+    try {
+      win = await windowFor({ width, height }, preload, load)
+      const wc = win.webContents
+      signal.throwIfAborted()
+      // Slides are 1280 px across at 96 dpi: zoom each so it fills the window, with no scroll bar taking any of it. CSS
+      // zoom, not the page's zoom factor: Chromium shares that with every window of the same origin, the app's own too.
+      css = await wc.insertCSS(`.look-slides { scrollbar-width: none } .look-slides::-webkit-scrollbar { display: none }
+.look-slides .look-unit { zoom: ${width / (SLIDE_W * 96)} }`)
+      await ask(wc, 'look-prepare', { path: req.path, kind: 'slides', payload: req.payload }, 45_000)
+      const pngs: Uint8Array[] = []
+      for (const index of req.plan.slides) {
+        signal.throwIfAborted()
+        await ask(wc, 'look-shot', { index }, 20_000)
+        const rect = { x: 0, y: 0, width, height }
+        let img = await wc.capturePage(rect)
+        if (img.isEmpty()) {
+          wc.invalidate()
+          await sleep(300)
+          img = await wc.capturePage(rect)
+        }
+        if (img.isEmpty()) throw new Error(`Could not capture slide ${index + 1}. Try again in a moment.`)
+        const got = img.getSize()
+        if (got.width !== width || got.height !== height) img = img.resize({ width, height, quality: 'best' })
+        pngs.push(new Uint8Array(img.toPNG()))
+      }
+      signal.throwIfAborted()
+      const reply = await ask(wc, 'slides-video', {
+        pngs, plan: req.plan, noH264: process.env.GAUZZADOCS_NO_H264 === '1'
+      }, VIDEO_EXPORT_TIMEOUT_MS) as { bytes: Uint8Array; notes: string[] } | NoH264
+      if ('noH264' in reply) return { pngs, result: null }
+      return { pngs, result: { bytes: reply.bytes instanceof Uint8Array ? reply.bytes : new Uint8Array(reply.bytes), notes: reply.notes } }
+    } finally {
+      signal.removeEventListener('abort', stop)
+      if (win && !win.isDestroyed()) {
+        if (css) await win.webContents.removeInsertedCSS(css).catch(() => {})
+        idle = setTimeout(closeLook, IDLE_MS)
+      }
+    }
+  })
+  queue = run.catch(() => undefined)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    void run.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
 }
 
 /** The longest Compact's scan and check may take: a painting of thousands of strokes draws each one alone. */

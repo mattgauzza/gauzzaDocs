@@ -217,6 +217,8 @@ export const api = {
    * File > Export for a design: saves every artboard as SVG or PNG, or all of them as one PDF, where the person picks
    * (null when they cancel).
    */
+  slidesVideoDownload: (path: string, payload: FilePayload, format: 'gif' | 'mp4') =>
+    window.gd.call<{ file: string; slides: number; seconds: number; notes: string[] } | null>('slidesVideoDownload', path, payload, format),
   designDownload: (path: string, format: 'svg' | 'png' | 'pdf' | 'gif' | 'mp4') =>
     window.gd.call<{ files: string[]; downgrades: string[]; leftOut: number } | null>('designDownload', path, format),
   /** One artboard (the first when left out) drawn for a document as an export draws it: SVG text or PNG bytes at 2x. */
