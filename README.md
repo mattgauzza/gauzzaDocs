@@ -9,7 +9,8 @@ There's a short tour with screenshots at [mattgauzza.github.io/gauzzaDocs](https
 - Documents look like Google Docs, with real pages, the usual toolbar, comments and an outline. They open and save as
   Word, Markdown or HTML and export to PDF.
 - Markdown files (which is mostly what AI writes) have Edit, Read, Split and Source views. Front matter, tables, task
-  lists and code blocks come back out the same way they went in.
+  lists and code blocks come back out the same way they went in. For an editorial layout with a cream page,
+  serif type and display quotes, put `theme: article` in the file's YAML front matter and choose Read or Split.
 - Spreadsheets have a formula bar, the usual formulas, formatting, merged cells, conditional formatting and charts.
   They open and save as Excel, CSV or TSV.
 - PDFs let you change the text that's already there, fill in forms and sign them. You can also add text, highlights,

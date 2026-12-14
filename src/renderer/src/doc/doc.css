@@ -223,6 +223,72 @@
 .md-reader pre code { padding: 0; background: none; font-size: 13px; }
 .md-reader pre[data-lang]::after { content: attr(data-lang); position: absolute; top: 6px; right: 10px; font: 11px var(--font); color: var(--muted); text-transform: lowercase; }
 
+/* Portable article preset: opt in with theme: article in Markdown front matter.
+   Use the reading pane's width so the same page also fits beside its source. */
+.md-article-view {
+  container-type: inline-size;
+  color-scheme: light;
+  background: #faf8ef;
+  --text: #212e27;
+  --muted: #46564d;
+  --surface: #faf8ef;
+  --toolbar: #f1f0e2;
+  --line: #b9c3b6;
+  --line-soft: #d4d9cb;
+}
+.md-article-view .md-reader {
+  max-width: 760px;
+  padding: clamp(28px, 7cqw, 88px) clamp(18px, 5cqw, 40px) 88px;
+  font: clamp(18px, 2.4cqw, 21px)/1.55 Georgia, serif;
+}
+.md-article-view .md-block > :is(h1, h2, h3, p, ol, ul, blockquote) {
+  max-width: 625px;
+  margin-inline: auto;
+}
+.md-article-view .md-reader :is(h1, h2) { border: 0; padding: 0; }
+.md-article-view .md-reader h1 {
+  margin-block: 0 .42em;
+  font-size: clamp(45px, 7.4cqw, 80px);
+  line-height: 1.02;
+  letter-spacing: -.055em;
+  text-wrap: balance;
+}
+.md-article-view .md-reader h2 { margin-block: 1.45em .6em; font-size: clamp(27px, 4cqw, 37px); line-height: 1.12; letter-spacing: -.035em; }
+.md-article-view .md-reader p { margin-block: 1em; }
+.md-article-view .md-block:has(> h1) + .md-block > p { font-size: clamp(21px, 2.8cqw, 26px); line-height: 1.4; }
+.md-article-view .md-reader blockquote {
+  margin-block: clamp(30px, 5cqw, 54px);
+  padding: 0 0 0 clamp(18px, 2.75cqw, 30px);
+  border-left: 3px solid #298361;
+  color: inherit;
+  font-size: clamp(28px, 4.2cqw, 40px);
+  line-height: 1.2;
+  letter-spacing: -.032em;
+  text-wrap: pretty;
+}
+.md-article-view blockquote > p { margin-block: .5em; }
+.md-article-view .md-reader a:not(.md-anchor) { color: #23543d; text-decoration: underline; text-underline-offset: 3px; }
+.md-article-view .md-reader :is(ol, ul) { padding-left: 1.6em; }
+.md-article-view .md-reader hr { width: 3em; height: 1px; margin: 2.7rem auto; background: #617565; }
+.md-article-view .md-reader .md-block > p:has(> img:only-child) { max-width: none; margin: 2rem 0 .65rem; }
+.md-article-view .md-reader img { display: block; margin: auto; border-radius: 0; }
+.md-article-view .md-block:has(> p > img:only-child) + .md-block > p:has(> em:first-child) {
+  margin-block: .65rem 2rem;
+  color: #46564d;
+  font: 15px/1.45 Arial, sans-serif;
+}
+.md-article-view .md-block:has(> p > img:only-child) + .md-block > p > em:first-child { font-style: normal; }
+.md-article-view .md-reader .md-block > table {
+  display: table;
+  width: 100%;
+  background: #f1f0e2;
+  font: clamp(13px, 2cqw, 17px)/1.35 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.md-article-view .md-block > table :is(th, td) { padding: clamp(5px, 1.5cqw, 13px); border: 0; border-bottom: 1px solid #b9c3b6; text-align: left; }
+.md-article-view .md-block > table th { background: #264c39; color: #f8f5ec; }
+.md-article-view .md-reader p code, .md-article-view .md-reader li code { padding: 0; background: none; font: .8em/1.2 Consolas, monospace; }
+
 /* front matter: the "Properties" block (reading view and rich editor) */
 .md-props { margin: 0 0 20px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; background: var(--surface); }
 .md-props summary { padding: 6px 12px; cursor: pointer; color: var(--muted); font-weight: 500; user-select: none; }

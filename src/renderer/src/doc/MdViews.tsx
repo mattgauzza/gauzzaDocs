@@ -16,7 +16,7 @@ import { showOnPage } from './mdMirror'
 export type MdMode = 'edit' | 'read' | 'split' | 'source'
 export const MODES: { id: MdMode; label: string; title: string }[] = [
   { id: 'edit', label: 'Edit', title: 'Rich editing, like Google Docs' },
-  { id: 'read', label: 'Read', title: 'Clean reading view (GitHub style)' },
+  { id: 'read', label: 'Read', title: 'Read the rendered Markdown' },
   { id: 'split', label: 'Split', title: 'Markdown source beside the rendered page' },
   { id: 'source', label: 'Source', title: 'The Markdown text itself' }
 ]
@@ -398,7 +398,9 @@ export const MdReader = forwardRef<ReaderApi, {
   onSelect.current = props.onSelect
   useEffect(() => {
     if (!body.current) return
-    body.current.innerHTML = renderMarkdown(props.markdown)
+    const page = renderMarkdown(props.markdown)
+    box.current?.classList.toggle('md-article-view', page.article)
+    body.current.innerHTML = page.html
     markThreads(body.current, props.threads ?? [])
   }, [props.markdown])
   useEffect(() => {

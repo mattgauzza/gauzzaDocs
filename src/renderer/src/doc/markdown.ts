@@ -72,12 +72,17 @@ export function highlight(code: string, lang: string | undefined) {
 }
 
 /** Source -> safe HTML for reading. */
-export function renderMarkdown(src: string): string {
+export function renderMarkdown(src: string) {
   const { frontMatter, body } = splitFrontMatter(src)
+  const themeLine = /^theme:[ \t]*(?:article|"article"|'article')[ \t]*(?:#[^\n]*)?\r?$/m
+  const article = frontMatter !== null && themeLine.test(frontMatter)
+  const properties = article && frontMatter !== null ? frontMatter.replace(themeLine, '').trim() : frontMatter
   let line = (src.slice(0, src.length - body.length).match(/\n/g) || []).length
   const tokens = md.lexer(body)
   const parts: string[] = []
-  if (frontMatter !== null) parts.push(`<div class="md-block" data-line="0">${propertiesHtml(frontMatter)}</div>`)
+  if (properties !== null && (!article || properties)) {
+    parts.push(`<div class="md-block" data-line="0">${propertiesHtml(properties)}</div>`)
+  }
   for (const t of tokens as Token[]) {
     if (t.type !== 'space') {
       const list = Object.assign([t], { links: tokens.links }) as unknown as Parameters<typeof md.parser>[0]
@@ -107,5 +112,5 @@ export function renderMarkdown(src: string): string {
   root.querySelectorAll('a[href]').forEach(a => {
     if (!a.getAttribute('href')!.startsWith('#')) a.setAttribute('rel', 'noreferrer')
   })
-  return root.innerHTML
+  return { html: root.innerHTML, article }
 }
