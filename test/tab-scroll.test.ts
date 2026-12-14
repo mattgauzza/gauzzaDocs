@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { arrowStep, scrollToShow } from '../src/renderer/src/shell/tabScroll'
+import { arrowStep, edgeSpeed, scrollToShow } from '../src/renderer/src/shell/tabScroll'
 
 test('the active tab is scrolled just enough to show, clear of the arrows', () => {
   // viewport 600 wide, scrolled to 300: shows 300..900
@@ -15,4 +15,15 @@ test('an arrow click moves about three tabs, bounded by the strip', () => {
   assert.equal(arrowStep(400), 300)
   assert.equal(arrowStep(100), 120)
   assert.equal(arrowStep(2000), 420)
+})
+
+test('a dragged tab held near an end scrolls the strip toward it, faster the closer it is', () => {
+  // strip shows 100..700, zone 56, max 16
+  assert.equal(edgeSpeed(400, 100, 700), 0, 'the middle: no scrolling')
+  assert.equal(edgeSpeed(160, 100, 700), 0, 'just outside the zone')
+  assert.equal(edgeSpeed(128, 100, 700), -8, 'halfway into the left zone: half speed, leftward')
+  assert.equal(edgeSpeed(100, 100, 700), -16, 'at the left end: full speed')
+  assert.equal(edgeSpeed(40, 100, 700), -16, 'past the left end: still full speed')
+  assert.equal(edgeSpeed(672, 100, 700), 8, 'halfway into the right zone: half speed, rightward')
+  assert.equal(edgeSpeed(760, 100, 700), 16, 'past the right end: full speed')
 })
