@@ -13,6 +13,8 @@ import { isColor, MAX_SHADOWS, MAX_SHAPE_COUNT } from '../../../shared/design/va
 import { TRACK_PROPS, type AnimatePatch } from '../../../shared/ops/designAnimate'
 import { BLENDS, list } from '../../../shared/ops/designLayers'
 import { api } from '../lib'
+import { gatherColors } from '../../../shared/colors'
+import { ColorSwatch } from '../shell/ColorPicker'
 import { type PaintType, type StopDrag, addStop, paintAs, paintTypeChoices, removeStop, setAngle, setStopColor, stopDrag } from './gradient'
 import { BrushSettings } from './BrushSettings'
 import { sharedValue, type BrushChoice } from './layerRows'
@@ -133,6 +135,28 @@ type OnPaint = (v: Paint | string | null, live?: boolean) => void
 type OnPreview = (v: Paint | null) => void
 type Gradient = Extract<Paint, { stops: unknown }>
 const KitColors = createContext<KitPanel['colors'] | undefined>(undefined)
+/** The colors the open design uses, for the picker's Document colors row; gathered when a picker opens. */
+const FileColors = createContext<() => string[]>(() => [])
+
+/**
+ * A color well opening the shared picker. Every change, dragged or picked, is sent as `live` (changes a moment apart
+ * share one undo step, as the color input before it did) and keeps the old color's transparency.
+ */
+function Well(p: { value: string | null; label: string; disabled?: boolean; mixed?: boolean; onColor(c: string, live: boolean): void }) {
+  const colors = useContext(FileColors)
+  const set = (c: string) => p.onColor(keepAlpha(c, p.value), true)
+  return (
+    <ColorSwatch
+      value={p.mixed ? null : six(p.value)}
+      label={p.label}
+      className={p.mixed ? 'mixed' : undefined}
+      disabled={p.disabled}
+      colors={colors}
+      onPick={set}
+      onLive={set}
+    />
+  )
+}
 
 /**
  * A paint's checkbox, type (color, linear, radial, or along for a stroke), color and style picker, and for a gradient its stops. `mixed`:
@@ -177,14 +201,7 @@ function PaintRow(p: {
       </select>
       {!gradient && (
         <>
-          <input
-            type="color"
-            className={p.mixed ? 'de-mixed' : undefined}
-            aria-label={`${name} color`}
-            value={six(c)}
-            disabled={!p.mixed && !p.paint}
-            onChange={e => p.onPaint(keepAlpha(e.target.value, c), true)}
-          />
+          <Well mixed={p.mixed} label={`${name} color`} value={c} disabled={!p.mixed && !p.paint} onColor={p.onPaint} />
           <StylePick design={p.design} kitColors={kitColors} paint={p.mixed ? null : p.paint} label={name} onPick={v => p.onPaint(v)} />
         </>
       )}
@@ -312,12 +329,7 @@ function GradientEdit(p: { paint: Gradient; name: string; onPaint: OnPaint; onPr
       {stop && (
         <div className="de-prop-row">
           <span className="de-label">{`Stop ${index + 1}`}</span>
-          <input
-            type="color"
-            aria-label={`${p.name} stop ${index + 1} color`}
-            value={six(stop.color)}
-            onChange={e => p.onPaint(setStopColor(p.paint, index, keepAlpha(e.target.value, stop.color)), true)}
-          />
+          <Well label={`${p.name} stop ${index + 1} color`} value={stop.color} onColor={(v, live) => p.onPaint(setStopColor(p.paint, index, v), live)} />
           <button
             type="button"
             className="btn sm"
@@ -640,7 +652,7 @@ const COMBINE: [BooleanOp, string][] = [['union', 'Union'], ['subtract', 'Subtra
 export function Props(p: Props) {
   const l = p.layers.length === 1 ? p.layers[0] : null
   return (
-    <KitColors.Provider value={p.kitColors}><aside className="de-panel de-props">
+    <KitColors.Provider value={p.kitColors}><FileColors.Provider value={() => gatherColors(p.design)}><aside className="de-panel de-props">
       <header>
         <b>{p.layers.length > 1 ? `${p.layers.length} layers selected` : 'Properties'}</b>
       </header>
@@ -730,7 +742,7 @@ export function Props(p: Props) {
         )}
         {p.children}
       </div>
-    </aside></KitColors.Provider>
+    </aside></FileColors.Provider></KitColors.Provider>
   )
 }
 
@@ -1195,7 +1207,7 @@ function Effects({ layer: l, set }: { layer: Layer; set(props: Record<string, un
                   </option>
                 ))}
               </select>
-              <input type="color" aria-label={`${name} color`} value={six(s.color)} onChange={e => change(i, { color: keepAlpha(e.target.value, s.color) }, true)} />
+              <Well label={`${name} color`} value={s.color} onColor={(v, live) => change(i, { color: v }, live)} />
               <button type="button" className="btn sm" title={`Remove ${name.toLowerCase()}`} onClick={() => write(list.filter((_, j) => j !== i))}>
                 Remove
               </button>
@@ -1238,7 +1250,7 @@ function PartRow(p: { part: Part; focus?: number; onText(v: string): void; onFil
       {x.fill !== null && (
         <div className="de-prop-row">
           <span className="de-label">Fill</span>
-          <input type="color" aria-label={`${x.name} fill`} value={six(x.fill)} onChange={e => p.onFill(keepAlpha(e.target.value, x.fill), true)} />
+          <Well label={`${x.name} fill`} value={x.fill} onColor={p.onFill} />
           {x.fillChanged && (
             <button className="btn sm" aria-label={`Reset ${x.name} fill`} title="Back to the component's color" onClick={() => p.onClear('fill')}>
               Reset

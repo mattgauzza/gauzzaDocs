@@ -13,13 +13,6 @@
 .color-tb { flex-direction: column; gap: 0; padding-top: 2px; }
 .color-tb svg { width: 16px; height: 16px; }
 .color-pop { position: fixed; z-index: 50; margin-top: 4px; padding: 10px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
-.color-reset { width: 100%; height: 28px; margin-bottom: 8px; border-radius: 4px; text-align: left; padding: 0 8px; }
-.color-reset:hover { background: var(--hover); }
-.color-grid { display: grid; grid-template-columns: repeat(10, 18px); gap: 3px; }
-.color-grid button { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .12); }
-.color-grid button:hover, .color-grid button.on { box-shadow: 0 0 0 2px var(--accent); }
-.color-custom { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--muted); }
-.color-custom input { width: 32px; height: 22px; border: 0; padding: 0; background: none; }
 
 /* layout: outline | canvas */
 .doc-body { flex: 1; min-height: 0; display: flex; background: var(--canvas); border-top: 1px solid var(--line-soft); }

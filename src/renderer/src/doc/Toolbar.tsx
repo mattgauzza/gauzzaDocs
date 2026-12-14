@@ -1,20 +1,13 @@
 import type { Editor } from '@tiptap/core'
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
+import { gatherColors } from '../../../shared/colors'
+import { ColorPalette } from '../shell/ColorPicker'
 
 export const FONTS = ['Arial', 'Calibri', 'Cambria', 'Comic Sans MS', 'Courier New', 'Georgia', 'Roboto', 'Segoe UI', 'Times New Roman', 'Trebuchet MS', 'Verdana']
 export const SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 18, 24, 30, 36, 48, 60, 72, 96]
 export const ZOOMS = [50, 75, 90, 100, 125, 150, 200]
 export const DEFAULT_SIZE = 11
-
-const PALETTE = [
-  '#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#cccccc', '#d9d9d9', '#efefef', '#f3f3f3', '#ffffff',
-  '#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff', '#9900ff', '#ff00ff',
-  '#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#c9daf8', '#cfe2f3', '#d9d2e9', '#ead1dc',
-  '#cc4125', '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6d9eeb', '#6fa8dc', '#8e7cc3', '#c27ba0',
-  '#a61c00', '#cc0000', '#e69138', '#f1c232', '#6aa84f', '#45818e', '#3c78d8', '#3d85c6', '#674ea7', '#a64d79',
-  '#5b0f00', '#660000', '#783f04', '#7f6000', '#274e13', '#0c343d', '#1c4587', '#073763', '#20124d', '#4c1130'
-]
 
 /** Current font size in pt at the selection (TipTap stores "14pt" or "14px"). */
 export function currentSize(editor: Editor) {
@@ -39,32 +32,26 @@ export function applyStyle(editor: Editor, v: string) {
   else c.setNode('heading', { level: Number(v.slice(1)), title: false }).run()
 }
 
-function ColorButton({ icon, title, value, onPick, onReset }: { icon: string; title: string; value: string; onPick: (c: string) => void; onReset: () => void }) {
-  const [open, setOpen] = useState(false)
+function ColorButton({ icon, title, value, colors, onPick, onReset }: { icon: string; title: string; value: string; colors: () => string[]; onPick: (c: string) => void; onReset: () => void }) {
+  const [open, setOpen] = useState<string[] | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(null)
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(null)
     document.addEventListener('pointerdown', close, true)
-    return () => document.removeEventListener('pointerdown', close, true)
+    document.addEventListener('keydown', key)
+    return () => (document.removeEventListener('pointerdown', close, true), document.removeEventListener('keydown', key))
   }, [open])
   return (
     <div className="pop-wrap" ref={ref}>
-      <button className="tb color-tb" title={title} onMouseDown={e => e.preventDefault()} onClick={() => setOpen(o => !o)}>
+      <button className="tb color-tb" title={title} onMouseDown={e => e.preventDefault()} onClick={() => setOpen(o => (o ? null : colors()))}>
         <Icon name={icon} />
         <span className="swatch" style={{ background: value }} />
       </button>
       {open && (
-        <div className="color-pop" onMouseDown={e => e.preventDefault()}>
-          <button className="color-reset" onClick={() => (onReset(), setOpen(false))}>Reset</button>
-          <div className="color-grid">
-            {PALETTE.map(c => (
-              <button key={c} title={c} style={{ background: c }} className={c === value ? 'on' : ''} onClick={() => (onPick(c), setOpen(false))} />
-            ))}
-          </div>
-          <label className="color-custom">
-            Custom <input type="color" defaultValue={value.startsWith('#') ? value : '#000000'} onChange={e => onPick(e.target.value)} />
-          </label>
+        <div className="color-pop" onMouseDown={e => e.target instanceof HTMLInputElement || e.preventDefault()}>
+          <ColorPalette value={value} docColors={open} reset="Reset" onReset={onReset} onPick={onPick} onClose={() => setOpen(null)} />
         </div>
       )}
     </div>
@@ -98,6 +85,7 @@ export function Toolbar({ editor, zoom, setZoom, onLink, onImage, outlineOpen, t
   const font = String(editor.getAttributes('textStyle').fontFamily || 'Arial').replace(/["']/g, '').split(',')[0]
   const color = String(editor.getAttributes('textStyle').color || '#000000')
   const hl = String(editor.getAttributes('highlight').color || 'transparent')
+  const docColors = () => gatherColors(editor.getJSON())
   const run = (fn: (c: ReturnType<Editor['chain']>) => ReturnType<Editor['chain']>) => () => fn(editor.chain().focus()).run()
   const btn = (icon: string, title: string, onClick: () => void, on = false, disabled = false) => (
     <button className={`tb${on ? ' on' : ''}`} title={title} disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={onClick}>
@@ -155,8 +143,8 @@ export function Toolbar({ editor, zoom, setZoom, onLink, onImage, outlineOpen, t
       {btn('bold', 'Bold (Ctrl+B)', run(c => c.toggleBold()), editor.isActive('bold'))}
       {btn('italic', 'Italic (Ctrl+I)', run(c => c.toggleItalic()), editor.isActive('italic'))}
       {btn('underline', 'Underline (Ctrl+U)', run(c => c.toggleUnderline()), editor.isActive('underline'))}
-      <ColorButton icon="color" title="Text color" value={color} onPick={c => editor.chain().focus().setColor(c).run()} onReset={() => editor.chain().focus().unsetColor().run()} />
-      <ColorButton icon="highlight" title="Highlight color" value={hl} onPick={c => editor.chain().focus().setHighlight({ color: c }).run()} onReset={() => editor.chain().focus().unsetHighlight().run()} />
+      <ColorButton icon="color" title="Text color" value={color} colors={docColors} onPick={c => editor.chain().focus().setColor(c).run()} onReset={() => editor.chain().focus().unsetColor().run()} />
+      <ColorButton icon="highlight" title="Highlight color" value={hl} colors={docColors} onPick={c => editor.chain().focus().setHighlight({ color: c }).run()} onReset={() => editor.chain().focus().unsetHighlight().run()} />
       <span className="tb-sep" />
       {btn('link', 'Insert link (Ctrl+K)', onLink, editor.isActive('link'))}
       {btn('image', 'Insert image', onImage)}

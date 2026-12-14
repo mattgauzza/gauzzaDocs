@@ -4,19 +4,13 @@ import type { Deck, Slide, SlideElement, SlideLayout, SlidePara, SlideRun } from
 import { LAYOUTS, THEMES, bg } from '../../../shared/slides/model'
 import type { MenuItem } from '../editor'
 import { MenuList } from '../shell/Menus'
+import { ColorPalette } from '../shell/ColorPicker'
+import { gatherColors } from '../../../shared/colors'
 import { type Tool, isLine } from './Canvas'
 import { Icon } from './icons'
 
 export const FONTS = ['Arial', 'Calibri', 'Cambria', 'Comic Sans MS', 'Courier New', 'Georgia', 'Roboto', 'Segoe UI', 'Times New Roman', 'Trebuchet MS', 'Verdana']
 export const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96]
-const PALETTE = [
-  '#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#cccccc', '#d9d9d9', '#efefef', '#f3f3f3', '#ffffff',
-  '#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff', '#9900ff', '#ff00ff',
-  '#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#c9daf8', '#cfe2f3', '#d9d2e9', '#ead1dc',
-  '#cc4125', '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6d9eeb', '#6fa8dc', '#8e7cc3', '#c27ba0',
-  '#a61c00', '#cc0000', '#e69138', '#f1c232', '#6aa84f', '#45818e', '#3c78d8', '#3d85c6', '#674ea7', '#a64d79',
-  '#5b0f00', '#660000', '#783f04', '#7f6000', '#274e13', '#0c343d', '#1c4587', '#073763', '#20124d', '#4c1130'
-]
 const SHAPES: { id: Tool; label: string }[] = [
   { id: 'rect', label: 'Rectangle' },
   { id: 'roundRect', label: 'Rounded rectangle' },
@@ -86,12 +80,11 @@ function Drop(props: { title: string; items: () => MenuItem[]; children?: React.
   )
 }
 
-/** Color button with a palette (and a reset choice such as "Transparent"). */
-function ColorPick(props: { icon: string; title: string; value?: string; reset?: string; onPick(c: string | null): void }) {
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+/** Color button with the shared palette (and a reset choice such as "Transparent"). `colors`: the deck's own, read on open. */
+function ColorPick(props: { icon: string; title: string; value?: string; reset?: string; colors(): string[]; onPick(c: string | null): void }) {
+  const [pos, setPos] = useState<{ left: number; top: number; colors: string[] } | null>(null)
   const btn = useRef<HTMLButtonElement>(null)
   useDismiss(!!pos, () => setPos(null), btn)
-  const pick = (c: string | null) => (props.onPick(c), setPos(null))
   return (
     <>
       <button
@@ -101,7 +94,7 @@ function ColorPick(props: { icon: string; title: string; value?: string; reset?:
         onMouseDown={e => e.preventDefault()}
         onClick={() => {
           const r = btn.current!.getBoundingClientRect()
-          setPos(pos ? null : { left: Math.min(r.left, window.innerWidth - 260), top: r.bottom + 4 })
+          setPos(pos ? null : { left: Math.min(r.left, window.innerWidth - 260), top: r.bottom + 4, colors: props.colors() })
         }}
       >
         <Icon name={props.icon} />
@@ -110,15 +103,7 @@ function ColorPick(props: { icon: string; title: string; value?: string; reset?:
       {pos &&
         createPortal(
           <div className="sl-pop" style={{ left: pos.left, top: pos.top }} onMouseDown={e => e.target instanceof HTMLInputElement || e.preventDefault()}>
-            {props.reset && <button className="sl-pop-reset" onClick={() => pick(null)}>{props.reset}</button>}
-            <div className="sl-pop-grid">
-              {PALETTE.map(c => (
-                <button key={c} title={c} style={{ background: c }} className={c === props.value?.toLowerCase() ? 'on' : ''} onClick={() => pick(c)} />
-              ))}
-            </div>
-            <label className="sl-pop-custom">
-              Custom <input type="color" defaultValue={props.value?.startsWith('#') ? props.value : '#000000'} onChange={e => props.onPick(e.target.value)} />
-            </label>
+            <ColorPalette value={props.value} docColors={pos.colors} reset={props.reset} onReset={() => props.onPick(null)} onPick={c => props.onPick(c)} onClose={() => setPos(null)} />
           </div>,
           document.body
         )}
@@ -155,6 +140,8 @@ export function Toolbar(props: { deck: Deck; slide: Slide; selEls: SlideElement[
   const fillable = shapes.filter(e => !isLine(e))
   const fonts = [...new Set([deck.theme.headFont, deck.theme.bodyFont, ...FONTS, ...(fmt ? [fmt.font] : [])])].sort()
   const shapeTool = SHAPES.find(s => s.id === tool)
+  // the theme's text color is under a plain `text` key, so it's named apart
+  const deckColors = () => gatherColors({ textColor: deck.theme.text, deck })
 
   return (
     <div className="toolbar sl-toolbar">
@@ -184,7 +171,7 @@ export function Toolbar(props: { deck: Deck; slide: Slide; selEls: SlideElement[
           {btn('bold', 'Bold (Ctrl+B)', () => act.run({}, 'b'), fmt.b)}
           {btn('italic', 'Italic (Ctrl+I)', () => act.run({}, 'i'), fmt.i)}
           {btn('underline', 'Underline (Ctrl+U)', () => act.run({}, 'u'), fmt.u)}
-          <ColorPick icon="color" title="Text color" value={fmt.color} onPick={c => c && act.run({ color: c })} />
+          <ColorPick icon="color" title="Text color" colors={deckColors} value={fmt.color} onPick={c => c && act.run({ color: c })} />
           <span className="tb-sep" />
           {btn('alignLeft', 'Align left', () => act.para({ align: 'left' }), fmt.align === 'left')}
           {btn('alignCenter', 'Center', () => act.para({ align: 'center' }), fmt.align === 'center')}
@@ -198,8 +185,8 @@ export function Toolbar(props: { deck: Deck; slide: Slide; selEls: SlideElement[
       )}
       {shapes.length > 0 && (
         <>
-          {fillable.length > 0 && <ColorPick icon="fill" title="Fill color" value={fillable[0].fill} reset="Transparent" onPick={c => act.shape({ fill: c })} />}
-          <ColorPick icon="border" title={fillable.length ? 'Border color' : 'Line color'} value={shapes[0].stroke} reset={fillable.length ? 'No border' : undefined} onPick={c => act.shape({ stroke: c })} />
+          {fillable.length > 0 && <ColorPick icon="fill" title="Fill color" colors={deckColors} value={fillable[0].fill} reset="Transparent" onPick={c => act.shape({ fill: c })} />}
+          <ColorPick icon="border" colors={deckColors} title={fillable.length ? 'Border color' : 'Line color'} value={shapes[0].stroke} reset={fillable.length ? 'No border' : undefined} onPick={c => act.shape({ stroke: c })} />
           <Drop title={fillable.length ? 'Border weight' : 'Line weight'} items={() => [1, 2, 3, 4, 6, 8, 12].map(w => ({ label: `${w} pt`, checked: (shapes[0].strokeWidth ?? (shapes[0].stroke ? 1 : 0)) === w, run: () => act.shape({ strokeWidth: w }) }))}>
             <Icon name="weight" />
           </Drop>
@@ -210,7 +197,7 @@ export function Toolbar(props: { deck: Deck; slide: Slide; selEls: SlideElement[
         <Icon name="arrange" />
       </Drop>
       <span className="tb-sep" />
-      <ColorPick icon="background" title="Slide background" value={bg(slide, deck)} reset="Theme background" onPick={c => act.background(c)} />
+      <ColorPick icon="background" colors={deckColors} title="Slide background" value={bg(slide, deck)} reset="Theme background" onPick={c => act.background(c)} />
       <select className="tb-select" title="Theme" value={deck.theme.name} onChange={e => act.theme(e.target.value)}>
         {!THEMES.some(t => t.name === deck.theme.name) && <option value={deck.theme.name}>{deck.theme.name}</option>}
         {THEMES.map(t => (

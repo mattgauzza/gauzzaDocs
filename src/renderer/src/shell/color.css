@@ -1,0 +1,36 @@
+/* The shared color popover body (ColorPicker.tsx): palette, Document colors, custom color with hex. */
+.gd-color { width: 207px; font-size: 12px; color: var(--text); }
+.gd-color-reset { display: block; width: 100%; height: 28px; margin-bottom: 8px; padding: 0 8px; border-radius: 4px; text-align: left; font-size: 13px; }
+.gd-color-reset:hover { background: var(--hover); }
+.gd-color-grid { display: grid; grid-template-columns: repeat(10, 18px); gap: 3px; }
+.gd-color-grid button { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1px solid rgba(128, 128, 128, .35); cursor: pointer; }
+.gd-color-grid button:hover { transform: scale(1.15); }
+.gd-color-grid button.on { box-shadow: 0 0 0 2px var(--accent); }
+.gd-color-head { margin: 10px 0 5px; color: var(--muted); font-size: 11px; }
+.gd-color-custom { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-top: 10px; padding: 3px 4px 3px 0; border-radius: 4px; color: var(--muted); font-size: 12px; }
+.gd-color-custom:hover, .gd-color-custom.open { color: var(--text); }
+.gd-color-chip { width: 32px; height: 16px; border-radius: 3px; border: 1px solid var(--line); }
+
+.gd-color-panel { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.gd-color-sv { position: relative; height: 120px; border-radius: 4px; cursor: crosshair; touch-action: none;
+  background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent); }
+.gd-color-sv-knob { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); pointer-events: none; }
+.gd-color-row { display: flex; align-items: center; gap: 8px; }
+.gd-color-dropper { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 4px; color: var(--text); }
+.gd-color-dropper:hover { background: var(--hover); }
+.gd-color-preview { width: 24px; height: 24px; flex: none; border-radius: 50%; border: 1px solid var(--line); }
+.gd-color-hue { flex: 1; min-width: 0; height: 10px; margin: 0; border-radius: 5px; appearance: none; -webkit-appearance: none; cursor: pointer;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.gd-color-hue::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; background: transparent; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); }
+.gd-color-fields { align-items: flex-start; gap: 4px; }
+.gd-color-field { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1; min-width: 0; color: var(--muted); font-size: 10px; }
+.gd-color-field input { width: 100%; height: 24px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg, transparent); color: var(--text); font: inherit; font-size: 12px; text-align: center; }
+.gd-color-field input:focus { outline: none; border-color: var(--accent); }
+.gd-color-field input.bad { border-color: #d93025; }
+.gd-color-hex { flex: 2; }
+
+/* the design panel's color well and its popover */
+.gd-color-well { flex: none; width: 28px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
+.gd-color-well:disabled { opacity: .5; cursor: default; }
+.gd-color-well.mixed { background: transparent !important; border-style: dashed; border-color: var(--muted); }
+.gd-color-pop { position: fixed; z-index: 300; padding: 10px; border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); }

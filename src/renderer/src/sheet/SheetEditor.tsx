@@ -13,6 +13,8 @@ import { CfPanel, ChartBox, ChartPanel } from './Panels'
 import { CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
 import './sheet.css'
 import { SHEET_ZOOMS, stepZoom } from '../shell/zoom'
+import { ColorPalette } from '../shell/ColorPicker'
+import { gatherColors } from '../../../shared/colors'
 
 type Pos = { r: number; c: number }
 interface EditState { r: number; c: number; text: string; mode: 'type' | 'edit'; bar?: boolean; orig: string }
@@ -48,12 +50,6 @@ const Icon = ({ d, size = 18 }: { d: string; size?: number }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true"><path d={d} /></svg>
 )
 
-const PALETTE = [
-  '#000000', '#434343', '#666666', '#999999', '#cccccc', '#efefef', '#ffffff',
-  '#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff', '#9900ff', '#ff00ff',
-  '#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#c9daf8', '#cfe2f3', '#d9d2e9', '#ead1dc',
-  '#cc4125', '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6d9eeb', '#6fa8dc', '#8e7cc3', '#c27ba0'
-]
 const NUM_FORMATS: { label: string; fmt: string; sample: string }[] = [
   { label: 'Automatic', fmt: 'general', sample: '' },
   { label: 'Number', fmt: '#,##0.00', sample: '1,000.12' },
@@ -1273,9 +1269,11 @@ ${n.text}` : n.text)
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     setMenu({ x: r.left, y: r.bottom + 4, items })
   }
-  const palette = (onPick: (c: string | undefined) => void) => (e: React.MouseEvent) => {
+  const palette = (onPick: (c: string | undefined) => void, value?: string) => (e: React.MouseEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    setMenu({ x: r.left, y: r.bottom + 4, items: [{ label: '__palette__', run: () => {} }], ...{ pick: onPick } } as CtxMenu)
+    // the workbook's own colors (cell text and fills, rule styles), read as it opens
+    const colors = gatherColors(wbRef.current)
+    setMenu({ x: r.left, y: r.bottom + 4, items: [{ label: '__palette__', run: () => {} }], ...{ pick: onPick, value, colors } } as CtxMenu)
   }
 
   return (
@@ -1299,11 +1297,11 @@ ${n.text}` : n.text)
         <button className={'tb' + (curStyle.b ? ' on' : '')} title="Bold (Ctrl+B)" onClick={() => toggle('b')}><Icon d={P.bold} /></button>
         <button className={'tb' + (curStyle.i ? ' on' : '')} title="Italic (Ctrl+I)" onClick={() => toggle('i')}><Icon d={P.italic} /></button>
         <button className={'tb' + (curStyle.s ? ' on' : '')} title="Strikethrough (Alt+Shift+5)" onClick={() => toggle('s')}><Icon d={P.strike} /></button>
-        <button className="tb sg-colorbtn" title="Text color" onClick={palette(c => applyStyle({ color: c }))}>
+        <button className="tb sg-colorbtn" title="Text color" onClick={palette(c => applyStyle({ color: c }), curStyle.color)}>
           <Icon d={P.color} /><span className="swatch" style={{ background: curStyle.color || 'var(--text)' }} />
         </button>
         <span className="tb-sep" />
-        <button className="tb sg-colorbtn" title="Fill color" onClick={palette(c => applyStyle({ bg: c }))}>
+        <button className="tb sg-colorbtn" title="Fill color" onClick={palette(c => applyStyle({ bg: c }), curStyle.bg)}>
           <Icon d={P.fill} /><span className="swatch" style={{ background: curStyle.bg || 'transparent', outline: curStyle.bg ? undefined : '1px solid var(--line)' }} />
         </button>
         <span className="tb-sep" />
@@ -1494,7 +1492,7 @@ ${n.text}` : n.text)
 }
 
 /** A popup menu, or a color palette when created by palette(). */
-function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefined) => void }; onClose: () => void }) {
+function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefined) => void; value?: string; colors?: string[] }; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const [sub, setSub] = useState<number | null>(null)
   const [pos, setPos] = useState({ x: menu.x, y: menu.y })
@@ -1512,11 +1510,7 @@ function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefin
     const pick = menu.pick
     return (
       <div ref={ref} className="sg-menu sg-palette" style={{ left: pos.x, top: pos.y }}>
-        <button className="sg-reset" onClick={() => { pick(undefined); onClose() }}>Reset</button>
-        <div className="sg-swatches">
-          {PALETTE.map(c => <button key={c} title={c} style={{ background: c }} onClick={() => { pick(c); onClose() }} />)}
-        </div>
-        <label className="sg-custom">Custom <input type="color" onChange={e => { pick(e.target.value); onClose() }} /></label>
+        <ColorPalette value={menu.value} docColors={menu.colors} reset="Reset" onReset={() => pick(undefined)} onPick={c => pick(c)} onClose={onClose} />
       </div>
     )
   }
