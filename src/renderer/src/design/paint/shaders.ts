@@ -192,9 +192,16 @@ out vec4 o;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 P = texelFetch(uP, p, 0);
+  // paint levels only within paint: bare canvas beside a stroke is a wall, not somewhere for it to run to (flowing
+  // there thinned every stroke's edge, so edges went soft and the ground showed, and the bare pixels it reached have no
+  // colour of their own, which showed as a dark haze round strokes)
   float a = 0.0;
-  for (int k = 0; k < 4; k++) { ivec2 q = p + ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0); a += texelFetch(uP, q, 0).a; }
-  o = vec4(P.rgb, mix(P.a, a * 0.25, uLevel * smoothstep(0.0, 0.3, P.a)));
+  for (int k = 0; k < 4; k++) {
+    ivec2 q = p + ivec2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0);
+    float an = texelFetch(uP, q, 0).a;
+    a += an > 0.02 ? an : P.a;
+  }
+  o = vec4(P.rgb, P.a > 0.02 ? mix(P.a, a * 0.25, uLevel * smoothstep(0.0, 0.3, P.a)) : P.a);
 }`
 
 export const FS_RENDER = `#version 300 es
@@ -212,7 +219,9 @@ void main() {
   vec4 P = texelFetch(uP, p, 0);
   float g = texelFetch(uG, p, 0).r;
   vec3 ground = uUseTex > 0.5 ? texelFetch(uGroundTex, p, 0).rgb : uGround * (0.9 + 0.15 * g);
-  float cov = 1.0 - exp(-P.a * 5.0);
+  // oil paint hides what's under it: a stroke of ordinary paint (volume 0.3 and up) covers the ground; only a scrub
+  // of very thin paint lets it through
+  float cov = 1.0 - exp(-P.a * 10.0);
   vec3 col = mix(ground, P.rgb, cov);
   // light from the upper left across the paint's surface
   float hx = (h(p + ivec2(1, 0)) - h(p - ivec2(1, 0))) * 0.5;
