@@ -19,17 +19,30 @@ const LAYOUT_IDS: SlideLayout[] = ['title', 'titleBody', 'twoColumn', 'section',
 
 // ---------- deck -> Markdown ----------
 
-const runsToMd = (runs: SlideRun[]) =>
-  runs
-    .map(r => {
-      if (!r.text) return ''
-      let t = r.text.replace(/([*_`\\])/g, '\\$1')
-      if (r.b && r.i) t = `***${t}***`
-      else if (r.b) t = `**${t}**`
-      else if (r.i) t = `*${t}*`
-      return t
+/**
+ * Runs as Markdown. Neighbouring runs with the same style are joined first, and spaces at a styled run's ends go
+ * outside its markers: "**—  **Runs" is not bold in any Markdown viewer, "**—**  Runs" is.
+ */
+const runsToMd = (runs: SlideRun[]) => {
+  const merged: { text: string; b: boolean; i: boolean }[] = []
+  for (const r of runs) {
+    if (!r.text) continue
+    const b = !!r.b && !!r.text.trim()
+    const i = !!r.i && !!r.text.trim()
+    const last = merged[merged.length - 1]
+    if (last && last.b === b && last.i === i) last.text += r.text
+    else merged.push({ text: r.text, b, i })
+  }
+  return merged
+    .map(({ text, b, i }) => {
+      const t = text.replace(/([*_`\\])/g, '\\$1')
+      if (!b && !i) return t
+      const m = t.match(/^(\s*)([\s\S]*?)(\s*)$/)!
+      const mark = b && i ? '***' : b ? '**' : '*'
+      return `${m[1]}${mark}${m[2]}${mark}${m[3]}`
     })
     .join('')
+}
 
 function parasToMd(paras: SlidePara[]): string[] {
   const out: string[] = []
@@ -46,11 +59,28 @@ function parasToMd(paras: SlidePara[]): string[] {
   return out
 }
 
+const isListLine = (line: string) => /^\s*(?:[-*+]|\d+[.)])\s/.test(line)
+
+/**
+ * Body lines with a blank line between paragraphs, so each text box line stays its own paragraph in any Markdown
+ * viewer. List items stay together. Blank lines mean nothing to slideFromMarkdown, so this reads back the same.
+ */
+function spaced(lines: string[]): string[] {
+  const out: string[] = []
+  lines.forEach((line, k) => {
+    const prev = lines[k - 1]
+    if (k && !(isListLine(line) && isListLine(prev)) && !prev.startsWith('<!--')) out.push('')
+    out.push(line)
+  })
+  return out
+}
+
 export function slideToMarkdown(s: Slide): string {
+  const head: string[] = []
   const lines: string[] = []
-  if (s.layout !== 'titleBody') lines.push(`<!-- layout: ${s.layout} -->`)
+  if (s.layout !== 'titleBody') head.push(`<!-- layout: ${s.layout} -->`)
   const title = s.elements.find(e => e.role === 'title')
-  if (title) lines.push(`# ${(title.paras || []).map(p => runsToMd(p.runs)).join(' ').trim()}`)
+  if (title) head.push(`# ${(title.paras || []).map(p => runsToMd(p.runs)).join(' ').trim()}`)
   const bodies = s.elements.filter(e => e.role === 'body')
   for (const el of s.elements) {
     if (el === title) continue
@@ -61,8 +91,10 @@ export function slideToMarkdown(s: Slide): string {
     if (el.role === 'body' && s.layout === 'twoColumn' && bodies.indexOf(el) === 1) lines.push('<!-- column -->')
     if (el.paras) lines.push(...parasToMd(el.paras))
   }
-  if (s.notes.trim()) lines.push('', `Notes: ${s.notes.trim()}`)
-  return lines.join('\n')
+  const body = spaced(lines)
+  const out = [...head, ...body]
+  if (s.notes.trim()) out.push('', `Notes: ${s.notes.trim()}`)
+  return out.join('\n')
 }
 
 export const deckToMarkdown = (deck: Deck) => deck.slides.map(slideToMarkdown).join('\n\n---\n\n') + '\n'

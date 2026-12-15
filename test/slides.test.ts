@@ -202,3 +202,19 @@ test('offline ops on a .pptx file (gdocs on a closed file)', async () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('deck Markdown keeps each text box line its own paragraph, with bold that renders', () => {
+  const s = makeSlide('blank', {}, DEFAULT_THEME)
+  s.elements.push({ id: 'tb', type: 'text', x: 1, y: 1, w: 4, h: 3, paras: [
+    { runs: [{ text: 'TODAY', b: true }] },
+    { runs: [{ text: '—  ', b: true }, { text: 'Runs on one computer' }] },
+    { runs: [{ text: 'Split', b: true }, { text: ' bold', b: true }] },
+    { runs: [{ text: 'One' }], bullet: 'bullet', level: 0 },
+    { runs: [{ text: 'Two' }], bullet: 'bullet', level: 0 },
+    { runs: [{ text: 'After the list' }] }
+  ] })
+  const deck = { ...newDeck(), slides: [s] }
+  const md = deckToMarkdown(deck)
+  assert.equal(md, '<!-- layout: blank -->\n**TODAY**\n\n**—**  Runs on one computer\n\n**Split bold**\n\n- One\n- Two\n\nAfter the list\n')
+  assert.equal(deckToMarkdown(markdownToDeck(md)), md)
+})
