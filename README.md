@@ -1,4 +1,21 @@
+<div align="center">
+
+<img src="site/icon.svg" width="88" alt="">
+
 # gauzzaDocs
+
+**Docs, sheets, slides, designs and PDFs on your own PC. Your AI agents edit them while you watch, and you comment back in the doc.**
+
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-3d4450)
+![agents](https://img.shields.io/badge/agents-Claude%20·%20Codex%20·%20Gemini%20·%20Copilot-d97757)
+![license](https://img.shields.io/badge/license-MIT-3fa33f)
+![account](https://img.shields.io/badge/account-none%20needed-0f9d58)
+
+[Install](#install) · [The gdocs tool](#the-gdocs-command-line-tool) · [Designs](#designs) · [Plugins](#plugins) · [Tour](https://mattgauzza.github.io/gauzzaDocs/)
+
+![A Markdown plan open in gauzzaDocs with Claude, Codex, Gemini and Copilot listening. Their comments sit beside the text they're about, and a question for the person is marked Needs you.](site/media/agents-comments.png)
+
+</div>
 
 gauzzaDocs is a desktop editor for documents, spreadsheets, PDFs and any text or code file. It works like Google Docs
 and Sheets and keeps everything in tabs on your own PC. It comes with a command line tool, `gdocs`, that AI agents use to

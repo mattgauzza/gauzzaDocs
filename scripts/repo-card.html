@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- The GitHub social preview for the repo: the README in a browser window on green.
+     Render with: npm run repo-card -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400..700&display=swap">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    background:
+      radial-gradient(ellipse 70% 60% at 50% 0%, rgba(255, 255, 255, .22), transparent 70%),
+      linear-gradient(160deg, #34c77b 0%, #0f9d58 45%, #0a6e3e 100%);
+    font-family: 'Figtree', sans-serif;
+    color: #1f2328;
+    display: flex;
+    justify-content: center;
+  }
+  .window {
+    margin-top: 44px;
+    width: 1000px;
+    height: 640px;
+    background: #f6f8fa;
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 30px 80px rgba(0, 40, 20, .45), 0 0 0 1px rgba(0, 0, 0, .08);
+    padding: 0 22px;
+  }
+  .dots { height: 40px; display: flex; align-items: center; gap: 8px; }
+  .dots i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .readme {
+    background: #fff;
+    border: 1px solid #d1d9e0;
+    border-radius: 8px 8px 0 0;
+    height: 600px;
+    overflow: hidden;
+  }
+  .tabs { display: flex; gap: 28px; align-items: flex-end; height: 48px; padding: 0 22px; border-bottom: 1px solid #d1d9e0; font-size: 16px; color: #59636e; }
+  .tabs span { padding-bottom: 12px; }
+  .tabs .on { color: #1f2328; font-weight: 700; border-bottom: 2px solid #0f9d58; }
+  .tabs .list { margin-left: auto; width: 18px; height: 14px; margin-bottom: 15px; border-top: 2px solid #59636e; border-bottom: 2px solid #59636e; position: relative; }
+  .tabs .list::after { content: ''; position: absolute; left: 0; right: 0; top: 4px; border-top: 2px solid #59636e; }
+  .body { text-align: center; padding: 26px 56px 0; }
+  .icon { width: 76px; height: 76px; }
+  h1 { font-size: 46px; font-weight: 700; letter-spacing: -0.02em; margin-top: 6px; padding-bottom: 12px; border-bottom: 1px solid #d1d9e0; }
+  .tag { font-size: 20px; line-height: 1.45; font-weight: 600; margin: 14px auto 0; max-width: 760px; }
+  .badges { display: flex; justify-content: center; gap: 8px; margin-top: 16px; }
+  .badge { display: flex; font-size: 13px; line-height: 22px; border-radius: 4px; overflow: hidden; color: #fff; font-family: Verdana, sans-serif; }
+  .badge b { font-weight: 400; background: #555; padding: 0 7px; }
+  .badge em { font-style: normal; padding: 0 7px; }
+  .links { margin-top: 16px; font-size: 18px; color: #0969da; }
+  .links a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+  .links span { color: #59636e; margin: 0 6px; }
+  .shot { display: block; width: 840px; margin: 20px auto 0; border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .25); }
+</style>
+</head>
+<body>
+  <div class="window">
+    <div class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <div class="readme">
+      <div class="tabs"><span class="on">README</span><span>Contributing</span><span>MIT license</span><i class="list"></i></div>
+      <div class="body">
+        <svg class="icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+          <rect x="3" y="5" width="18" height="23" rx="3" fill="#0f9d58" transform="rotate(-10 12 16)"/>
+          <rect x="11" y="3" width="18" height="24" rx="3" fill="#4285f4"/>
+          <path d="M15 10h10v1.6H15zm0 4h10v1.6H15zm0 4h7v1.6h-7z" fill="#fff"/>
+        </svg>
+        <h1>gauzzaDocs</h1>
+        <p class="tag">Docs, sheets, slides, designs and PDFs on your own PC. Your AI agents edit them while you watch, and you comment back in the doc.</p>
+        <div class="badges">
+          <span class="badge"><b>platform</b><em style="background:#3d4450">Windows | macOS | Linux</em></span>
+          <span class="badge"><b>agents</b><em style="background:#d97757">Claude · Codex · Gemini · Copilot</em></span>
+          <span class="badge"><b>license</b><em style="background:#3fa33f">MIT</em></span>
+          <span class="badge"><b>account</b><em style="background:#0f9d58">none needed</em></span>
+        </div>
+        <p class="links"><a>Install</a><span>·</span><a>The gdocs tool</a><span>·</span><a>Designs</a><span>·</span><a>Plugins</a><span>·</span><a>Tour</a></p>
+        <img class="shot" src="../site/media/agents-comments.png" alt="">
+      </div>
+    </div>
+  </div>
+</body>
+</html>

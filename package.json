@@ -20,6 +20,7 @@
     "marketplace:check": "node scripts/build-marketplace.mjs --check",
     "icon": "electron scripts/make-icon.cjs",
     "og-image": "electron scripts/make-og-image.cjs",
+    "repo-card": "electron scripts/make-og-image.cjs repo-card.html ../site/media/repo-card.png 1280 640",
     "release": "node scripts/release.mjs",
     "plugins:validate": "node scripts/validate-plugins.mjs"
   },
