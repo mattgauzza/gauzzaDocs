@@ -1208,7 +1208,7 @@ export default function App() {
       ] }] : []),
       sep,
       { label: 'Theme', submenu: (['system', 'light', 'dark'] as const).map(th => ({
-        label: { system: 'Same as Windows', light: 'Light', dark: 'Dark' }[th], checked: settings?.theme === th, run: () => saveSettings({ theme: th })
+        label: { system: `Same as ${window.gd.platform === 'win32' ? 'Windows' : window.gd.platform === 'darwin' ? 'macOS' : 'the system'}`, light: 'Light', dark: 'Dark' }[th], checked: settings?.theme === th, run: () => saveSettings({ theme: th })
       })) }
     ]
     const tools: MenuItem[] = [

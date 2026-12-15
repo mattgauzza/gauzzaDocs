@@ -176,6 +176,9 @@
         }
       ]
     },
+    "appImage": {
+      "artifactName": "gauzzaDocs-${version}-${arch}.${ext}"
+    },
     "linux": {
       "target": [
         "AppImage",

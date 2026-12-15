@@ -65,7 +65,11 @@ export function Onboarding({ onClose }: { onClose(): void }) {
           <div className="grow">
             <h3>Open your files with gauzzaDocs</h3>
             <p className="muted">
-              This opens gauzzaDocs in Windows Settings with every file type it handles. Click the ones you want it to open.
+              {window.gd.platform === 'win32'
+                ? 'This opens gauzzaDocs in Windows Settings with every file type it handles. Click the ones you want it to open.'
+                : window.gd.platform === 'darwin'
+                  ? 'In Finder, select a file, press Cmd+I, pick gauzzaDocs under "Open with" and click Change All.'
+                  : 'Right-click a file in your file manager, choose Open With, pick gauzzaDocs and set it as the default.'}
             </p>
             {defaults && defaults.length > 0 && (
               <p className="ob-status">

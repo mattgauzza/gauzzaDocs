@@ -219,7 +219,7 @@ export function SettingsDialog({ settings, onClose, onSave }: { settings: Settin
           Save changes automatically (not for Word and PDF files, whose save can drop things the app does not support)</label>
         <label>Theme
           <select value={s.theme} onChange={e => set('theme', e.target.value as Settings['theme'])}>
-            <option value="system">Same as Windows</option><option value="light">Light</option><option value="dark">Dark</option>
+            <option value="system">Same as {window.gd.platform === 'win32' ? 'Windows' : window.gd.platform === 'darwin' ? 'macOS' : 'the system'}</option><option value="light">Light</option><option value="dark">Dark</option>
           </select>
         </label>
         <label className="row"><input type="checkbox" checked={s.textWrap} onChange={e => set('textWrap', e.target.checked)} /> Wrap long lines in the text editor</label>
