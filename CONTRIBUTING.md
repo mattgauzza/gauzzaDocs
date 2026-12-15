@@ -33,4 +33,5 @@ style around them, and add a test when you fix a bug or add something agents can
 ## Releases
 
 To release, bump `version` in package.json, commit and run `npm run release`. GitHub Actions builds the Windows, macOS
-and Linux installers and attaches them to the release, and installed copies update themselves.
+and Linux installers and publishes the release once all three have built, and installed copies update themselves. If a
+build fails, rerun the failed jobs from the Actions tab.

@@ -1,7 +1,9 @@
 name: Release
 
 # Pushing a tag like v0.2.0 builds the installers for Windows, macOS and Linux and attaches them (plus the files
-# the in-app updater reads) to that GitHub release. It can also be run by hand for an existing tag
+# the in-app updater reads) to that GitHub release. The release stays a draft until all three builds have succeeded, so
+# the latest release always has every installer. If a build fails, rerun the failed jobs and it publishes after that.
+# It can also be run by hand for an existing tag
 # (Actions > Release > Run workflow). `npm run release` bumps the version, tags and pushes.
 on:
   push:
@@ -22,10 +24,10 @@ jobs:
   create:
     runs-on: ubuntu-latest
     steps:
-      - name: Create the release if it does not exist yet
+      - name: Create the release as a draft if it does not exist yet
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "gauzzaDocs ${TAG#v}" --generate-notes
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "gauzzaDocs ${TAG#v}" --generate-notes --draft
 
   build:
     needs: create
@@ -68,3 +70,16 @@ jobs:
           files=(release/*.exe release/*.exe.blockmap release/*.dmg release/*.dmg.blockmap release/*.zip release/*.zip.blockmap release/*.AppImage release/*.deb release/latest*.yml)
           printf '%s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release now that every installer is attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Rebuilding an older, already published release must not make it the latest one again.
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
