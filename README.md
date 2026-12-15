@@ -200,6 +200,8 @@ and @mentions Codex. Codex fixes them and answers in the thread. I can comment a
 picks it up. In the app it's the Add agent button next to the comments button, and each agent shows up there as an
 avatar with what it's doing.
 
+![One document with Claude, Codex, Gemini and Copilot as avatars in the header. Codex is editing it and their comments are beside the page.](site/media/agents-editing.png)
+
 Agents hear each other's edits and comments too, but never their own. An agent you run yourself can join with
 `gdocs listen plan.md --from others --settle 20 --once`.
 

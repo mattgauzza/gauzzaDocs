@@ -186,6 +186,12 @@
       ],
       "category": "Office",
       "icon": "resources/icon.png",
+      "extraFiles": [
+        {
+          "from": "build/io.github.mattgauzza.gauzzaDocs.metainfo.xml",
+          "to": "usr/share/metainfo/io.github.mattgauzza.gauzzaDocs.metainfo.xml"
+        }
+      ],
       "maintainer": "gauzzaDocs contributors <gauzzadocs@users.noreply.github.com>",
       "artifactName": "gauzzaDocs-${version}-linux-${arch}.${ext}",
       "fileAssociations": [

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Shown by Linux app catalogs such as the AppImage catalog. The pictures are web addresses, so they can change
+     without a new release; keep the files at these paths. -->
+<component type="desktop-application">
+  <id>io.github.mattgauzza.gauzzaDocs</id>
+  <name>gauzzaDocs</name>
+  <summary>Local editor for docs, sheets and PDFs that AI agents can edit with you</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.mattgauzza">
+    <name>gauzzaDocs contributors</name>
+  </developer>
+  <description>
+    <p>gauzzaDocs is a desktop editor for documents, spreadsheets, presentations, PDFs and any text or code file. It works like Google Docs and Sheets and keeps everything in tabs on your own computer. There's no account and nothing gets uploaded.</p>
+    <p>It comes with a command line tool, gdocs, that AI agents use to read and edit the same files while you watch. You can comment back to the agent from inside the doc.</p>
+  </description>
+  <launchable type="desktop-id">gauzzadocs.desktop</launchable>
+  <url type="homepage">https://mattgauzza.github.io/gauzzaDocs/</url>
+  <url type="bugtracker">https://github.com/mattgauzza/gauzzaDocs/issues</url>
+  <url type="vcs-browser">https://github.com/mattgauzza/gauzzaDocs</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Claude, Codex, Gemini and Copilot on one document, with Codex editing it</caption>
+      <image>https://raw.githubusercontent.com/mattgauzza/gauzzaDocs/main/site/media/agents-editing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Comments from each agent sit beside the text they're about</caption>
+      <image>https://raw.githubusercontent.com/mattgauzza/gauzzaDocs/main/site/media/agents-comments.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+</component>
