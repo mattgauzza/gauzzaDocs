@@ -64,7 +64,9 @@ puts it in Applications and opens it, with no security warning:
 curl -fsSL https://mattgauzza.github.io/gauzzaDocs/install.sh | bash
 ```
 
-Run the same line again to update. If you'd rather use the .dmg:
+Run the same line again to update. If you use Homebrew, `brew install --cask mattgauzza/tap/gauzzadocs` works too
+and `brew upgrade` keeps it current. Homebrew marks the app as downloaded, so the first time you open it you get the
+Open Anyway step below. If you'd rather use the .dmg:
 
 1. Open `gauzzaDocs-x.y.z-mac-arm64.dmg` and drag gauzzaDocs into Applications.
 2. Open gauzzaDocs from Applications. The app isn't signed with a paid Apple certificate yet, so macOS says it can't
