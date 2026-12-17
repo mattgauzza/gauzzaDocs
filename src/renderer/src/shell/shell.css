@@ -319,6 +319,7 @@ textarea.instructions { min-height: 110px; padding: 10px 12px; border: 1px solid
 .strip-btn { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--muted); }
 .strip-btn:hover { background: var(--hover); }
 .strip-btn.update { color: #34a853; }
+.strip-update { padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .strip-btn.heart:hover { color: #e8457a; }
 .form .row-setting { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
 

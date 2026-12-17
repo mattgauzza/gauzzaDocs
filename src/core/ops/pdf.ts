@@ -14,9 +14,42 @@ import { OpError, type OpHandler, str } from '../../shared/ops/types'
 /** Edits written with the PDF's own fonts where they're installed on this PC. */
 const applyPdfEdits = (bytes: Uint8Array, edits: PdfEdit[]) => applyEdits(bytes, edits, { fontFile: systemFontBytes })
 
-/** Opens bytes with the pdf.js legacy build (the one meant for Node). */
+/** The part of the browser's DOMMatrix that pdf.js reads a bitmap font's glyphs with (see loadPdfJs). */
+class Matrix2D {
+  a = 1; b = 0; c = 0; d = 1; e = 0; f = 0
+  scaleSelf(x = 1, y = x) {
+    this.a *= x; this.b *= x; this.c *= y; this.d *= y
+    return this
+  }
+  translateSelf(x = 0, y = 0) {
+    this.e += this.a * x + this.c * y
+    this.f += this.b * x + this.d * y
+    return this
+  }
+}
+
+/**
+ * pdf.js's legacy build (the one meant for Node). It looks for @napi-rs/canvas, which it needs to draw pages, and warns when
+ * it isn't there. Only text and fonts are read here (the window draws pages), so the app leaves out those 38 MB: Matrix2D
+ * stands in for all that reading uses of it, and the warnings about it are dropped.
+ */
+let pdfjsLoad: Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')> | null = null
+function loadPdfJs() {
+  if (pdfjsLoad) return pdfjsLoad
+  const g = globalThis as { DOMMatrix?: unknown }
+  g.DOMMatrix ??= Matrix2D
+  const { warn } = console
+  console.warn = (...args: unknown[]) => {
+    if (!/^Warning: Cannot (load "@napi-rs\/canvas"|polyfill `Path2D`)/.test(String(args[0]))) warn.apply(console, args)
+  }
+  pdfjsLoad = import('pdfjs-dist/legacy/build/pdf.mjs').finally(() => (console.warn = warn))
+  pdfjsLoad.catch(() => (pdfjsLoad = null)) // a failed load is tried again next time
+  return pdfjsLoad
+}
+
+/** Opens bytes with pdf.js. */
 async function openPdfJs(bytes: Uint8Array): Promise<{ doc: PdfJsDocLike; close(): Promise<void> }> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const pdfjs = await loadPdfJs()
   const task = pdfjs.getDocument({ data: bytes.slice(), useSystemFonts: true, disableFontFace: true, fontExtraProperties: true, verbosity: 0 })
   const doc = (await task.promise) as unknown as PdfJsDocLike
   return { doc, close: () => task.destroy() }

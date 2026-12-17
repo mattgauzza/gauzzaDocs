@@ -7,6 +7,7 @@ import type { DesignChange } from './design/change'
 import { type Listener, OPEN_BRUSH_PACKS, api, dirOf } from './lib'
 import { FFMPEG_HELP_URL, NO_MP4 } from '../../shared/design/videoExport'
 import { DONATE, EMPIRICAL_VOICE, REPO, SUBMIT_PLUGIN } from '../../shared/links'
+import { NO_UPDATE, type UpdateState } from '../../shared/updateState'
 import { APP_VERSION } from '../../core/appVersion'
 import { confirmSlot } from './shell/confirmSlot'
 import { AgentDialog, BRUSH_PACKS_VIEW, Confirm, DonateDialog, InstructionsDialog, PluginsDialog, SettingsDialog, ShortcutsDialog } from './shell/Dialogs'
@@ -142,11 +143,11 @@ export default function App() {
   // First run: the setup screen (default app, AI agents, writing voice). Also Help > Set up gauzzaDocs.
   const [welcome, setWelcome] = useState(false)
   useEffect(() => void api.welcomed().then(w => !w && setWelcome(true), () => {}), [])
-  // A downloaded update waiting for a restart (installed copies only).
-  const [update, setUpdate] = useState('')
+  // The app's own update: downloading, or waiting for a restart (installed copies only).
+  const [update, setUpdate] = useState(NO_UPDATE)
   useEffect(() => {
-    api.updateReady().then(v => v && setUpdate(v))
-    return window.gd.on('update', (v: string) => setUpdate(v))
+    void api.updateState().then(setUpdate, () => {})
+    return window.gd.on('update', (s: UpdateState) => setUpdate(s))
   }, [])
   // A history failure never stops saving; main says so once per session.
   useEffect(() => window.gd.on('history-paused', (reason: string) => say(`Version history paused: ${reason}`)), [])
@@ -1239,7 +1240,9 @@ export default function App() {
       sep,
       // which build this is: opens its release notes; a downloaded update offers the restart here too
       { label: `Version ${APP_VERSION}`, title: 'Release notes for this version', run: () => api.openUrl(`${REPO}/releases/tag/v${APP_VERSION}`) },
-      ...(update ? [{ label: `Restart to update to ${update}`, run: async () => {
+      ...(update.phase === 'downloading' ? [{ label: `Downloading ${update.version}: ${update.percent}%`, disabled: true }] : []),
+      ...(update.phase === 'failed' ? [{ label: `Couldn't download ${update.version}. Try again`, title: 'Details are in update.log in the .gauzzadocs folder', run: () => void api.retryUpdate() }] : []),
+      ...(update.phase === 'ready' ? [{ label: `Restart to update to ${update.version}`, run: async () => {
         for (const t of tabsRef.current.filter(x => x.dirty)) await save(t.id, { explicit: true })
         api.installUpdate()
       } }] : [])
@@ -1327,8 +1330,11 @@ export default function App() {
         {/* always some empty strip to grab the window by, however many tabs are open */}
         <div className="tab-drag" />
         <div className="strip-actions">
-          {update && (
-            <button className="strip-btn update" title={`gauzzaDocs ${update} is ready: restart to update`} onClick={async () => {
+          {update.phase === 'downloading' && (
+            <span className="strip-update" title={`Downloading gauzzaDocs ${update.version}. You can keep working.`}>{update.percent}%</span>
+          )}
+          {update.phase === 'ready' && (
+            <button className="strip-btn update" title={`gauzzaDocs ${update.version} is ready: restart to update`} onClick={async () => {
               for (const t of tabsRef.current.filter(x => x.dirty)) await save(t.id, { explicit: true })
               api.installUpdate()
             }}>
