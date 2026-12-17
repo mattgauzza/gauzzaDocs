@@ -10,6 +10,8 @@ import { HOME } from '../core/paths'
  * Registers gauzzaDocs with Windows as a proper default-app candidate, the way browsers do:
  *  - one ProgID per file type (gauzzaDocs.md, gauzzaDocs.docx, ...) so nothing clashes with other apps' names
  *  - each extension lists it under OpenWithProgids (it appears in Open with)
+ *  - each extension gets an "Edit in gauzzaDocs" right-click entry, whatever its default app is (Windows 11 keeps these
+ *    under "Show more options"; its short menu only takes entries from signed packages)
  *  - Software\gauzzaDocs\Capabilities + RegisteredApplications, so Settings has a gauzzaDocs page listing every type
  * Windows does not let any app make itself the default silently; openDefaultsPage() opens that page directly, where
  * each type is one click. All per user (HKCU), no administrator. Runs off the UI thread and only when something changed.
@@ -25,7 +27,7 @@ export const TYPES: [string, string][] = [
 
 const q = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 
-function regFile(exe: string) {
+export function regFile(exe: string) {
   const lines = ['Windows Registry Editor Version 5.00', '']
   const key = (k: string, values: [string, string][]) => {
     lines.push(`[HKEY_CURRENT_USER\\${k}]`)
@@ -38,6 +40,9 @@ function regFile(exe: string) {
     key(`Software\\Classes\\${progId}\\DefaultIcon`, [['@', `"${exe}",0`]])
     key(`Software\\Classes\\${progId}\\shell\\open\\command`, [['@', `"${exe}" "%1"`]])
     key(`Software\\Classes\\.${ext}\\OpenWithProgids`, [[progId, '']])
+    const verb = `Software\\Classes\\SystemFileAssociations\\.${ext}\\shell\\${APP_NAME}`
+    key(verb, [['@', `Edit in ${APP_NAME}`], ['Icon', `"${exe}",0`]])
+    key(`${verb}\\command`, [['@', `"${exe}" "%1"`]])
   }
   key('Software\\gauzzaDocs\\Capabilities', [
     ['ApplicationName', APP_NAME],
@@ -66,13 +71,17 @@ async function removeOldGenericProgIds(exe: string) {
   }
 }
 
+/** Uninstallers up to 0.10.2 also removed the registration on every update, so the stamp alone can't be trusted. */
+const stillRegistered = () =>
+  run('reg', ['query', 'HKCU\\Software\\RegisteredApplications', '/v', APP_NAME], { windowsHide: true }).then(() => true, () => false)
+
 export async function registerWithWindows(exe: string) {
   if (process.platform !== 'win32') return
   const text = regFile(exe)
   const stamp = path.join(HOME, 'win-assoc.sha')
   const sha = crypto.createHash('sha256').update(text).digest('hex')
   try {
-    if (fs.readFileSync(stamp, 'utf8') === sha) return
+    if (fs.readFileSync(stamp, 'utf8') === sha && (await stillRegistered())) return
   } catch { /* first run */ }
   const tmp = path.join(os.tmpdir(), `gauzzadocs-assoc-${process.pid}.reg`)
   fs.writeFileSync(tmp, '﻿' + text, 'utf16le')
