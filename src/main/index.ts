@@ -24,7 +24,7 @@ import { stopWatching, watchFolders } from './folders'
 import { stopWatchingLinked, watchLinked } from './linkedFiles'
 import { bakeLinks } from '../shared/sheet/docChart'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
-import { installUpdate, updateReady, watchForUpdates } from './updates'
+import { installUpdate, retryUpdate, updateState, watchForUpdates } from './updates'
 import { listPrinters, printerProblem } from './printers'
 import { type ActivityKind, addActivity, clearActivity, listActivity, markActivityRead, markThreadRead } from '../core/activity'
 import { LOOK_MAX, closeLookWindows, compactInLook, look, paintBoard, rasterize, slideVideo, withVideo } from './look'
@@ -1352,7 +1352,8 @@ const api: Record<string, (...a: any[]) => unknown> = {
   },
   agentLog: (id: string) => runner?.lastLog(id) || '',
   cliInfo: () => ({ port: bridge?.port, cli: path.join(app.getAppPath(), 'dist', 'cli.mjs'), home: os.homedir() }),
-  updateReady: () => updateReady(),
+  updateState: () => updateState(),
+  retryUpdate: () => retryUpdate(),
   installUpdate: () => {
     forceQuit = true
     installUpdate()

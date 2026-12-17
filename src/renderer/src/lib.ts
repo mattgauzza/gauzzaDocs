@@ -6,6 +6,7 @@ import type { CompactReport } from '../../shared/design/compact'
 import type { Kind } from '../../shared/kinds'
 import type { CommentImage, CommentImageInput } from '../../shared/commentImages'
 import type { Hunk } from '../../shared/diff'
+import type { UpdateState } from '../../shared/updateState'
 import type { BrushDef, DesignFile, ElkGraph, FontRef } from '../../shared/design/types'
 import { bundledFallbackFont } from './design/fallbackFont'
 
@@ -224,7 +225,8 @@ export const api = {
   /** One artboard (the first when left out) drawn for a document as an export draws it: SVG text or PNG bytes at 2x. */
   designImage: (path: string, artboard: string | undefined, format: 'svg' | 'png') =>
     window.gd.call<DesignImage>('designImage', path, artboard, format),
-  updateReady: () => window.gd.call<string>('updateReady'),
+  updateState: () => window.gd.call<UpdateState>('updateState'),
+  retryUpdate: () => window.gd.call('retryUpdate'),
   installUpdate: () => window.gd.call('installUpdate'),
   openDefaultApps: () => window.gd.call('openDefaultApps'),
   defaultsStatus: () => window.gd.call<{ ext: string; name: string; ours: boolean }[]>('defaultsStatus'),
