@@ -8,6 +8,13 @@ import { OpError } from './types'
 /** The design being pasted into, and every id it uses. */
 interface Target { design: Design; assets: Record<string, Uint8Array>; taken: Set<string> }
 
+/** A paint of `from` as `to` draws it: a color style `to` has no style of that name for becomes the color it was. */
+export function paintFor<P extends Paint | null | undefined>(to: Design, from: Design, p: P): P | Paint {
+  if (p?.type !== 'style' || to.styles.colors.some(c => c.name === p.ref)) return p
+  const color = from.styles.colors.find(c => c.name === p.ref)?.color
+  return color === undefined ? p : { type: 'color', color }
+}
+
 /**
  * Copies of `layers` (from `source`, this design or another) ready to put in `target`: with new ids, connectors between
  * them joining the copies, and everything they draw with brought along. A color style keeps its name where the target has
@@ -44,13 +51,7 @@ export function copiesFor(target: Target, source: DesignFile, layers: Layer[], p
   for (const c of components.values()) walk([c.root], l => void parts.set(l.id, newId(target.taken)))
   const componentIds = new Map([...components.keys()].map(id => [id, newId(target.taken)]))
 
-  const colors = new Set(design.styles.colors.map(c => c.name))
-  const was = new Map(source.design.styles.colors.map(c => [c.name, c.color]))
-  const paint = <P extends Paint | null | undefined>(p: P): P | Paint => {
-    if (p?.type !== 'style' || colors.has(p.ref)) return p
-    const color = was.get(p.ref)
-    return color === undefined ? p : { type: 'color', color }
-  }
+  const paint = <P extends Paint | null | undefined>(p: P): P | Paint => paintFor(design, source.design, p)
   const brushes = new Map<string, string | undefined>()
   const brush = (id: string): string | undefined => {
     if (brushes.has(id)) return brushes.get(id)

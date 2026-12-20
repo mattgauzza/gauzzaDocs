@@ -26,6 +26,12 @@
 .de-layout-template { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .de-layout-template > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-layout-template > .muted { flex: 1; }
+.de-templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; max-height: 320px; overflow: auto; }
+.de-template { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--text); font-size: 12px; text-align: left; cursor: pointer; }
+.de-template.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.de-template-art { display: grid; place-items: center; height: 96px; margin-bottom: 4px; border-radius: 4px; background: var(--canvas); }
+.de-template-art img { max-width: 100%; max-height: 96px; }
+.de-template-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-boards-area { position: relative; flex: none; }
 .de-cell { position: absolute; display: flex; align-items: center; }
 .de-board-wrap { margin: 0; flex: none; }

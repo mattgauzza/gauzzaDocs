@@ -1,3 +1,4 @@
+import type { BoardTemplate } from '../../core/design/boardTemplates'
 import type { BrushImportOptions } from '../../shared/design/brushes'
 import type { PageRange, PrinterInfo } from '../../shared/printing'
 import type { Activity } from '../../shared/activity'
@@ -191,6 +192,11 @@ export const api = {
   designKit: (path: string) => window.gd.call<DesignKitResult | null>('designKit', path),
   markDesignKit: (path: string, on: boolean) => window.gd.call<void>('markDesignKit', path, on),
   onKitChanged: (callback: (change: { project: string }) => void) => window.gd.on('kit-changed', callback),
+  /** The person's artboard templates; saving replaces the one of that name. */
+  boardTemplates: () => window.gd.call<BoardTemplate[]>('boardTemplates'),
+  boardTemplate: (id: string) => window.gd.call<DesignFile>('boardTemplate', id),
+  saveBoardTemplate: (file: DesignFile) => window.gd.call<string>('saveBoardTemplate', file),
+  removeBoardTemplate: (id: string) => window.gd.call<void>('removeBoardTemplate', id),
   /** Every library brush, with the pack it came with (none for the person's own). */
   brushes: () => window.gd.call<LibraryBrush[]>('brushes'),
   /** Saves one of the person's own brushes; an id a pack brush has gets a free one, returned here. */
