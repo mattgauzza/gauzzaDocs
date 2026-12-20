@@ -1,7 +1,7 @@
 import { isAlongTarget } from '../design/along'
 import { BUILTIN_BRUSHES, MAX_BRUSHES, brushWithFreeId, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isPressure, sameBrush } from '../design/brushes'
 import { fitStroke, pressureAlong, type StrokePoint } from '../design/fit'
-import { type Box, boundsOf as pointsBounds, boxOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
+import { type Box, boundsOf as pointsBounds, boxOf, centerOf, connectorPath, fin, layerIndex, transformedBounds, union } from '../design/geometry'
 import { KIT_NOT_FOUND, KIT_PREFIX, findKitItem, kitColorRef, kitPanel, linkedKitItem, linkColor, linkComponent } from '../design/kit'
 import { clone } from '../design/draft'
 import { newId, walk } from '../design/model'
@@ -277,6 +277,27 @@ export function shift(l: Layer, dx: number, dy: number): void {
     x.y = fin(x.y, 0) + dy
     if (x.type === 'connector' && Array.isArray(x.points)) x.points = x.points.map(([px, py]) => [px + dx, py + dy] as [number, number])
   })
+}
+
+/** What a group does to a layer inside it, carried onto the layer: rotation and scale about the group's center, opacity, hiding. */
+export function carryGroup(g: Layer, k: Layer): void {
+  const [cx, cy] = centerOf(boxOf(g))
+  const r = fin(g.rotation, 0)
+  const sx = fin(g.scaleX, 1)
+  const sy = fin(g.scaleY, 1)
+  const a = (r * Math.PI) / 180
+  const r6 = (v: number) => Math.round(v * 1e6) / 1e6 // so a half turn doesn't leave 1e-15 behind
+  if (r || sx !== 1 || sy !== 1) {
+    const [kx, ky] = centerOf(boxOf(k))
+    const px = (kx - cx) * sx
+    const py = (ky - cy) * sy
+    shift(k, r6(cx + px * Math.cos(a) - py * Math.sin(a)) - kx, r6(cy + px * Math.sin(a) + py * Math.cos(a)) - ky)
+    k.rotation = fin(k.rotation, 0) + r
+    k.scaleX = fin(k.scaleX, 1) * sx
+    k.scaleY = fin(k.scaleY, 1) * sy
+  }
+  k.opacity = fin(k.opacity, 1) * Math.min(1, Math.max(0, fin(g.opacity, 1)))
+  if (!g.visible) k.visible = false
 }
 
 /** Path data scaled from its box's top left (0,0). */

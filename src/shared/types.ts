@@ -201,6 +201,8 @@ export interface CommentAnchor {
   layer?: string
   x?: number
   y?: number
+  /** strokes the person drew on the artboard to show what they mean, as [x, y] points in its px (shared/design/marks.ts) */
+  marks?: [number, number][][]
 }
 
 export interface RecentFile {

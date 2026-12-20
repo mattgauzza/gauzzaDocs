@@ -43,6 +43,27 @@ test("a design comment keeps its anchor, and gdocs comments prints the layer and
   assert.equal(showThread(plain).split('\n')[0], `[${plain.id}] Matt on "teh"`)
 })
 
+test('markup on a design: strokes are thinned, kept with the comment, and told to agents', async () => {
+  const c = await import('../src/core/comments')
+  const { showThread } = await import('../src/cli/comments')
+  const { cleanStroke, marksArea } = await import('../src/shared/design/marks')
+  const { describeEvent } = await import('../src/core/subscriptions')
+  assert.equal(cleanStroke([[5, 5]], 1), null, 'a click is not a mark')
+  assert.equal(cleanStroke([[5, 5], [6, 5]], 1), null)
+  const long = cleanStroke(Array.from({ length: 5000 }, (_, i) => [i * 2, Math.sin(i) * 3]), 1)!
+  assert.ok(long.length <= 400)
+  assert.deepEqual([long[0], long.at(-1)![0]], [[0, 0], 9998], 'the ends stay')
+  const stroke = cleanStroke([[10.04, 20], [10.5, 20], [60, 45.26]], 1)!
+  assert.deepEqual(stroke, [[10, 20], [60, 45.3]])
+  assert.equal(marksArea([]), null)
+  const file = path.join(home, 'Icon.gdesign')
+  const t = c.add(file, { text: 'Wrong thumb', quote: 'Markup on E', anchor: { artboard: 'ab12cd34', marks: [stroke] }, author: 'Matt', by: 'user' })
+  assert.deepEqual(c.list(file)[0].anchor?.marks, [stroke])
+  assert.match(showThread(t), /artboard ab12cd34, marked up by hand at x 10, y 20, 50 x 26/)
+  const said = describeEvent({ type: 'comment', by: 'user', author: 'Matt', path: file, thread: { ...t, images: [{ id: 'f00d' }] } })
+  assert.match(said, /Wrong thumb\n    with a screenshot, look at it first: gdocs comment-image ".*Icon\.gdesign" f00d --out/)
+})
+
 test('comment screenshots stay readable across replies and file renames, with metadata only in the store', async () => {
   const c = await import('../src/core/comments')
   const file = path.join(home, 'Screenshots.md')

@@ -157,6 +157,8 @@ export interface Design {
    * 0.2.0 keeps as unknown.
    */
   textAsOutlines?: boolean
+  /** How many artboards each row of the canvas holds (boardRows.ts); left out, the window decides. Only the editor's view. */
+  boardRows?: number[]
 }
 export interface DesignFile { design: Design; assets: Record<string, Uint8Array>; thumbnail?: Uint8Array }
 export type TextLayer = Extract<Layer, { type: 'text' }>

@@ -15,7 +15,7 @@ import { type Kind, OPEN_FILTERS, extOf, isPicture, kindOf, stem } from '../shar
 import type { AgentInfo, AgentOp, FilePayload, OpenFile } from '../shared/types'
 import * as comments from '../core/comments'
 import { type Bridge, type Listener, startBridge } from './server'
-import { AgentRunner, writeLaunchers } from './agents'
+import { AgentRunner, type AgentStatus, writeLaunchers } from './agents'
 import * as subs from '../core/subscriptions'
 import { attachWorkflow, type WorkflowOptions } from '../core/workflows'
 import { attachContextMenu, setupSpelling } from './contextMenu'
@@ -635,6 +635,19 @@ function stopWorkflow(file: string, id: string, by: string) {
   }
   agentsChanged()
   return team.map(s => s.name)
+}
+
+/**
+ * The runner pauses and resumes agents by itself too, and the window's listeners must follow. It reports often (every
+ * queued event), so they are only sent when who is active changed.
+ */
+let activeAgents = ''
+function agentStates(states: AgentStatus[]) {
+  sendToWindow('agents-state', states)
+  const active = states.filter(s => s.state !== 'paused').map(s => `${s.id}|${s.path}`).join('\n')
+  if (active === activeAgents) return
+  activeAgents = active
+  sendToWindow('listeners', allListeners())
 }
 
 function agentsChanged() {
@@ -1499,7 +1512,7 @@ else {
     } catch { /* agents fall back to the gdocs on PATH */ }
     runner = new AgentRunner({
       binDir,
-      notify: states => win?.webContents.send('agents-state', states),
+      notify: agentStates,
       // Every turn a subscribed agent takes (asked for by the person, by `gdocs wake`, or by something on the doc).
       onRunStart: sub => logHistory(sub.path, 'woken', sub.name, 'woke up and took a turn')
     })

@@ -150,6 +150,9 @@ When an agent needs your answer it writes @ and your name in the thread. That th
 comments button and the file's tab get a dot, and the taskbar button flashes if gauzzaDocs isn't in front. It stops when
 you reply, resolve the thread or click it.
 
+In a design you can draw on the artboard to show what you mean: press C, circle it and choose Comment. The agent gets a
+picture with your marks on it. They stay with the comment and never go into the artwork.
+
 ```
 gdocs listen report.md --once         # wait for your next comment, reply or edit, then exit
 gdocs comments report.md --waiting    # threads still waiting for an answer
@@ -207,7 +210,7 @@ Agents hear each other's edits and comments too, but never their own. An agent y
 `gdocs listen plan.md --from others --settle 20 --once`.
 
 There are limits so they can't run away. Each agent gets one turn at a time and at most six turns in ten minutes. A
-turn can't run longer than ten minutes. If they keep waking each other without anything from me in between, every agent on that doc pauses.
+turn can't run longer than ten minutes. If they keep waking each other without anything from me in between, every agent on that doc pauses until I comment or resume one.
 Each turn is logged, and View last run on an agent's avatar shows what it did.
 
 #### Whole teams from the marketplace
@@ -339,7 +342,7 @@ File > Import SVG brings an existing logo in as layers instead of redrawing it.
 
 I draw freehand with the Pencil (N), then pick a built-in brush or import one from an SVG or a .gbrush file. I can convert a shape to a path, add a point on its outline and switch individual points between corners and smooth curves.
 
-The Layers toolbar lets me group and arrange the selection. I can right-click a layer on the canvas or in the Layers panel for its actions. Ctrl+Shift-drag starts a selection rectangle even when I start on a layer. Ctrl+J duplicates the selection in place. With Align to set to Artboard, Alt+H or Alt+V centers the selected layers together. To fade a photo, I use a gradient shape as a brightness mask. An alpha mask uses the shape's transparency.
+Artboards sit in rows, broken to show them as large as the window allows. View > Artboard layout sets how many go in each row, and saves layouts as templates for other designs. The Layers toolbar lets me group and arrange the selection. I can right-click a layer on the canvas or in the Layers panel for its actions. Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste layers, between artboards and open designs too; a picture copied elsewhere pastes as an image layer. Ctrl+Shift-drag starts a selection rectangle even when I start on a layer. Ctrl+J duplicates the selection in place. With Align to set to Artboard, Alt+H or Alt+V centers the selected layers together. To fade a photo, I use a gradient shape as a brightness mask. An alpha mask uses the shape's transparency.
 
 I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, choose Text effect > Rise and By > Word for a title, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Export saves an animated artboard as GIF or MP4.
 

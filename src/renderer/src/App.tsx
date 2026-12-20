@@ -161,7 +161,7 @@ export default function App() {
   listenersRef.current = listeners
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [commentCount, setCommentCount] = useState(0)
-  const [commentStart, setCommentStart] = useState<{ tabId: number; quote: string; anchor?: CommentAnchor; text?: string }>()
+  const [commentStart, setCommentStart] = useState<{ tabId: number; quote: string; anchor?: CommentAnchor; text?: string; picture?: Promise<File> }>()
   // Threads where an agent @mentioned the person and is waiting on them, for every open tab.
   useNeedsYouVersion()
   const asking = useNeedsYou(cur?.path ?? '')
@@ -197,7 +197,7 @@ export default function App() {
     // a design comments on its selected layer (quoted by name); text editors quote the selected text
     const at = h?.commentAnchor?.() ?? null
     const sel = at ? at.quote : h?.getSelection?.() || ''
-    setCommentStart({ tabId: t.id, quote: sel.trim(), anchor: at?.anchor, text })
+    setCommentStart({ tabId: t.id, quote: sel.trim(), anchor: at?.anchor, text, picture: at?.picture })
     setCommentsOpen(true)
   }
   const addComment = () => startComment()

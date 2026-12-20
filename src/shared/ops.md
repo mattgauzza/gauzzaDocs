@@ -242,6 +242,8 @@ edit, or a whole `apply` batch, is one undo step.
   (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
   records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>
   --text-as-outlines on|off`
+- `settings { boardRows: [4] | [1, 5] | null }` -> `{ boardRows }`: how many artboards the editor shows in each row, the
+  last number repeating; null lets the window decide. Only the view changes. `gdocs op <file>` sends it.
 - `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to }, ids?: true }` -> `{ colors, text }`.
   A rename updates every reference. New styles get permanent IDs, and `ids: true` fills in older styles' IDs in one undo step.
 - `kit { action: 'list' }` -> `{ colors, text, components, found }` lists the project kit's items without changing the design.
@@ -278,6 +280,8 @@ a comment's ends to cover other words, which changes `quote` without an event: r
 the person's events as JSON lines with `--json`: `comment`, `reply`, `resolved`, `deleted`, and `edit` (`{ line, removed[], added[] }`).
 Comments and replies with screenshots include `images: [{ id, type, size }]`. Save a screenshot separately with
 `gdocs comment-image <file> <screenshot-id> --out <path>`.
+In a design the person can draw on an artboard to show what a comment is about: `anchor.marks` holds the strokes (lists of
+[x, y] points in artboard px) and the thread's screenshot shows the artboard with them on it. They aren't in the design.
 
 ## pdf
 Pages are 1-based. Coordinates in points from the top-left of the page.

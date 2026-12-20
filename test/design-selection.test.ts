@@ -5,7 +5,7 @@ import { fontsFor } from '../src/shared/design/fonts'
 import { newDesign } from '../src/shared/design/model'
 import type { Artboard, Layer, TextLayer } from '../src/shared/design/types'
 import { applyDesignOp } from '../src/shared/ops/design'
-import { type Handle, apply, crumbs, handlePoints, hitTarget, hitTest, marquee, placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor, sameStyle } from '../src/renderer/src/design/selection'
+import { type Handle, apply, crumbs, handlePoints, hitTarget, hitTest, leafAt, marquee, placeAll, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor, sameStyle } from '../src/renderer/src/design/selection'
 
 // The design canvas's hit testing and handle math: pure, in artboard coordinates.
 
@@ -37,6 +37,41 @@ test('sameStyle picks visible, unlocked layers with the same stored paint in sco
   assert.deepEqual(sameStyle(b, inner, 'fill', 'G'), ['inner', 'inner match'])
   assert.deepEqual(sameStyle(b, first, 'fill', 'H'), [])
   assert.deepEqual(sameStyle(b, first, 'stroke', null), [])
+})
+
+test('a double-click reaches the artwork through every group around it', () => {
+  const b = board(group('A', [group('B', [group('C', [rect('leaf', 0, 0, 10, 10)])]), rect('other', 20, 0, 10, 10)]), rect('top', 40, 0, 10, 10))
+  const at = (x: number) => {
+    const f = leafAt(b, [x, 5])
+    return f && [f.layer.id, f.parent]
+  }
+  assert.deepEqual(at(5), ['leaf', 'C'])
+  assert.deepEqual(at(25), ['other', 'A'])
+  assert.deepEqual(at(45), ['top', null])
+  assert.equal(at(35), null)
+  assert.equal(leafAt(board(group('L', [rect('x', 0, 0, 10, 10)], { locked: true })), [5, 5]), null)
+})
+
+test('a path is picked by what it draws, not by its box', () => {
+  const path = (id: string, d: string, more: Partial<Layer> = {}) =>
+    rect(id, 100, 100, 100, 100, { type: 'path', d, fill: null, stroke: null, ...more } as Partial<Layer>)
+  const red = { type: 'color', color: '#ff0000' } as const
+  const back = rect('back', 0, 0, 400, 400)
+  const hit = (l: Layer, x: number, y: number, tolerance = 0) => hitTest(board(back, l), [x, y], { tolerance })?.id
+  const corner = path('corner', 'M0 0L100 0L0 100Z', { fill: red })
+  assert.equal(hit(corner, 120, 120), 'corner')
+  assert.equal(hit(corner, 190, 190), 'back', 'the empty half of its box')
+  const line = path('line', 'M0 0C50 0 100 50 100 100', { stroke: red, strokeWidth: 10 })
+  assert.equal(hit(line, 169, 131), 'line')
+  assert.equal(hit(line, 110, 190), 'back')
+  assert.equal(hit(line, 100, 106), 'back')
+  assert.equal(hit(line, 100, 106, 4), 'line', 'a little reach beside a thin line')
+  const ring = path('ring', 'M0 0H100V100H0ZM25 25V75H75V25Z', { fill: red })
+  assert.equal(hit(ring, 110, 110), 'ring')
+  assert.equal(hit(ring, 150, 150), 'back', 'its hole')
+  const big = path('big', 'M0 0L100 0L0 100Z', { fill: red, scaleX: 2, scaleY: 2 })
+  assert.equal(hit(big, 60, 60), 'big')
+  assert.equal(hit(big, 240, 240), 'back')
 })
 
 test('crumbs lists the artboard and the entered groups from outermost to innermost', () => {

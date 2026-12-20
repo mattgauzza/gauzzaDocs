@@ -1,3 +1,4 @@
+import { boardRows } from './boardRows'
 import { BRUSH_PATH_TOO_LONG, MAX_ART_VARIANTS, MAX_BRUSHES, MAX_BRUSH_PATH, MAX_PRESSURE, NO_BRUSH, checkBrush, clampPressure, isBrushId, isPressure, misplacedFields, withoutMisplaced } from './brushes'
 import { ARTBOARD_TOO_LARGE, MAX_ARTBOARD_SIDE } from './model'
 import { closedPath, parsePath } from './path'
@@ -851,7 +852,7 @@ const BASE_KEYS = 'id name type visible locked opacity blend x y width height ro
  */
 const KNOWN: Record<string, Set<string>> = {
   // textAsOutlines (Task 15): a key 0.2.0 keeps as unknown
-  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines brushes'),
+  design: keys('format id artboards components styles kit thumbnailStale textAsOutlines boardRows brushes'),
   brush: keys('id name kind taper nib art pressure bristle load'),
   brushBristle: keys('density length coverage edge'),
   brushLoad: keys('ridges grooves'),
@@ -2256,6 +2257,10 @@ export function validateDesign(raw: unknown, notes?: string[], size = 0): Design
   }
   if (design.thumbnailStale !== undefined) r.optBool(design, 'thumbnailStale')
   r.optBool(design, 'textAsOutlines')
+  if (design.boardRows !== undefined && !boardRows(design.boardRows)) {
+    r.note('an artboard layout that was not valid (dropped)')
+    delete design.boardRows
+  }
   if (notes) {
     for (const [s, n] of r.notes) notes.push(n > 1 ? `${s} (${n} times)` : s)
     if (r.moreNotes) notes.push(`and ${r.moreNotes.toLocaleString('en-US')} more`)

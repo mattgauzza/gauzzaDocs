@@ -12,8 +12,9 @@ interface Props {
   /** Each artboard's drawn element, by id, and the selected artboard (the one in view when nothing else is). */
   boardEls: () => Map<string, HTMLElement>
   selected: string
-  /** Changes whenever the artboards may have moved (the design, the zoom): the rulers measure again. */
+  /** Changes whenever the artboards may have moved (the design, the zoom, their rows): the rulers measure again. */
   layout: unknown
+  starts: number[]
   /** A press on a ruler: the top one makes a horizontal guide (y), the left one a vertical guide (x), on `board`. */
   onPress(e: React.PointerEvent, axis: 'x' | 'y', board: string): void
 }
@@ -48,7 +49,7 @@ export function Rulers(p: Props) {
       el.removeEventListener('scroll', measure)
       watch.disconnect()
     }
-  }, [p.zoom, p.selected, p.layout])
+  }, [p.zoom, p.selected, p.layout, p.starts])
 
   if (!at) return null
   const z = p.zoom
