@@ -976,6 +976,11 @@ const api: Record<string, (...a: any[]) => unknown> = {
     const project = await work<{ path: string } | null>('projectFor', [pathName])
     if (project) kitChanged(project.path)
   },
+  /** The person's artboard templates (core/design/boardTemplates.ts). */
+  boardTemplates: () => work('boardTemplates'),
+  boardTemplate: (id: string) => work('boardTemplate', [id]),
+  saveBoardTemplate: (file: unknown) => work('saveBoardTemplate', [file]),
+  removeBoardTemplate: (id: string) => work('removeBoardTemplate', [id]),
   brushes: () => work('brushes'),
   /** Asks where to save one library brush as a .gbrush file; null when the person cancels. */
   exportBrush: async (id: string, name: string) => {

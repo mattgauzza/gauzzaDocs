@@ -31,7 +31,7 @@ import {
 import type { AgentOp } from '../types'
 import { animateOp, timelineOp } from './designAnimate'
 import { kitOp } from './designKit'
-import { copiesFor } from './designPaste'
+import { copiesFor, paintFor } from './designPaste'
 import {
   imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   assertOwnKitName, bool, brushIdFor, carryGroup, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
@@ -1582,6 +1582,23 @@ function turned(b: { width: number; height: number }, orientation: unknown): { w
   return flip ? { width: b.height, height: b.width } : { width: b.width, height: b.height }
 }
 
+/**
+ * A copy of the first artboard of `source` (a DesignFile: the editor's artboard templates) with new ids and what it
+ * draws with, named after it unless `name` is given. Its reference image and diagram records aren't copied: the
+ * diagrams' layers are, as ordinary ones. Not listed for agents.
+ */
+function boardFrom(d: Draft, source: DesignFile, name?: string): Artboard {
+  const from = source?.design?.artboards?.[0]
+  if (!from) throw new OpError('There is no artboard to copy.')
+  roomForSvg(d, from.layers)
+  const layers = from.layers.length ? copiesFor(d, source, from.layers, () => false) : []
+  const { reference: _reference, diagrams: _diagrams, ...rest } = clone(from)
+  const taken = new Set(d.design.artboards.map(a => a.name))
+  let free = name ?? from.name
+  for (let n = 2; taken.has(free); n++) free = `${from.name} ${n}`
+  return { ...rest, id: newId(d.taken), name: nameOf('name', free), background: paintFor(d.design, source.design, rest.background), layers }
+}
+
 function artboardOp(d: Draft, op: AgentOp): unknown {
   const action = oneOf('action', op.action, ['add', 'resize', 'rename', 'delete'] as const)
   const boards = d.design.artboards
@@ -1589,6 +1606,12 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
     const name = nameOf('name', v)
     if (boards.some(a => a.name === name)) throw new OpError(`There is already an artboard named "${name}"`)
     return name
+  }
+  if (action === 'add' && op.source !== undefined) {
+    const board = boardFrom(d, op.source as DesignFile, op.name === undefined ? undefined : fresh(op.name))
+    boards.push(board)
+    d.changes.push({ verb: `added artboard ${named(board.name)}`, names: [] })
+    return { id: board.id }
   }
   if (action === 'add') {
     const first = boards[0]

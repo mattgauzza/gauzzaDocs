@@ -29,14 +29,17 @@ interface Held {
 let held: Held | null = null
 let copies = 0
 
+/** A layer as it's drawn, outside its groups: their turn, scale, opacity and hiding carried onto a copy of it. */
+export function drawnLayer(p: Placed): Layer {
+  const l = structuredClone(plain(p.layer))
+  for (const g of [...p.ancestors].reverse()) if (g.type === 'group') carryGroup(g, l)
+  return l
+}
+
 /** Holds layers (back to front, none inside another) for pasting. `cut`: they're leaving, so the first paste lands where they were. */
 export function holdLayers(file: DesignFile, board: string, layers: Placed[], cut = false): { id: string; names: string } {
   const own = layers.map(p => plain(p.layer))
-  const drawn = layers.map(p => {
-    const l = structuredClone(plain(p.layer))
-    for (const g of [...p.ancestors].reverse()) if (g.type === 'group') carryGroup(g, l)
-    return l
-  })
+  const drawn = layers.map(drawnLayer)
   const parents = new Set(layers.map(p => p.ancestors.at(-1)?.id ?? null))
   held = {
     id: `${Date.now()}-${++copies}`, source: file, board, layers: own, drawn,

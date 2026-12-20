@@ -1,3 +1,4 @@
+import { listBoardTemplates, readBoardTemplate, removeBoardTemplate, saveBoardTemplate } from '../core/design/boardTemplates'
 import { parentPort } from 'node:worker_threads'
 import { createFile, designThumbCache, designThumbnail, loadFile, saveFile } from '../core/files'
 import { convertContent } from '../core/convert'
@@ -67,6 +68,10 @@ const fns: Record<string, Fn> = {
   designThumbnail: ([file]) => designThumbnail(file),
   // The thumbnail the editor drew for a design whose own was stale, kept under the home folder (never in the file).
   designThumbCache: ([file, png, opened]) => designThumbCache(file, png, opened),
+  boardTemplates: () => listBoardTemplates(),
+  boardTemplate: ([id]) => readBoardTemplate(id),
+  saveBoardTemplate: ([file]) => saveBoardTemplate(file),
+  removeBoardTemplate: ([id]) => removeBoardTemplate(id),
   brushes: () => listLibraryEntries(),
   exportBrush: ([id, file]) => exportLibraryBrushes([id], file, { overwrite: true }),
   saveBrush: ([def]) => saveLibraryBrush(def),

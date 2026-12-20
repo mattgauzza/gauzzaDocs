@@ -38,10 +38,12 @@ import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { thumbnailSize } from './raster'
 import { thumbnailSvg } from './thumbnail'
 import { type BoardRows, ONE_COLUMN, ONE_ROW } from '../../../shared/design/boardRows'
+import { NewArtboardDialog, SaveTemplateDialog } from './BoardDialogs'
+import { templateOf } from './boardTemplate'
 import { LayoutDialog } from './LayoutDialog'
 import { layoutTemplates } from './layoutTemplates'
 import { PAD, fitBoards, gridCells } from './boardGrid'
-import { LAYERS_MIME, heldLayers, holdLayers, pasteOp } from './layerClipboard'
+import { LAYERS_MIME, drawnLayer, heldLayers, holdLayers, pasteOp } from './layerClipboard'
 import { markPicture, markPictureSize } from './markPicture'
 import type { Stroke } from '../../../shared/design/marks'
 import { Timeline, type TimingEdit } from './TimelinePanel'
@@ -146,6 +148,7 @@ export default function DesignEditor(props: EditorProps) {
   /** The artboards' rows, by the index each starts at: chosen when they're fitted, and when one comes or goes; zooming keeps them. */
   const [starts, setStarts] = useState<number[]>([])
   const [layoutOpen, setLayoutOpen] = useState(false)
+  const [boardDialog, setBoardDialog] = useState<'new' | 'save' | null>(null)
   const anchor = useRef<{ x: number; y: number } | null>(null)
   const [notes, setNotes] = useState<string[]>(loaded?.notes ?? [])
   const [notesOpen, setNotesOpen] = useState(false)
@@ -985,6 +988,31 @@ export default function DesignEditor(props: EditorProps) {
       { label: 'Define a layout...', run: () => setLayoutOpen(true) }
     ]
   }
+  /** Insert > New artboard: blank (the current one's size) or from a template; it's selected and scrolled to. False when refused. */
+  const addArtboard = async (name: string, template: string | null): Promise<boolean> => {
+    const source = template ? await api.boardTemplate(template) : undefined
+    const now = boardOf(selRef.current.board) ?? fileRef.current.design.artboards[0]
+    const [id] = idsIn(await userOps(now.id, [{
+      op: 'artboard', action: 'add', ...(name ? { name } : {}), ...(source ? { source } : { size: { width: now.width, height: now.height } })
+    }]))
+    if (!id) return false
+    select({ board: id, ids: [], scope: null })
+    requestAnimationFrame(() => scroller.current?.querySelector(`.de-board-area[data-board="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+    return true
+  }
+  /** Insert > Save artboard as a template: the current one, with all its layers or the selected ones as they're drawn. */
+  const saveTemplate = async (name: string, onlySelected: boolean): Promise<void> => {
+    await flush()
+    const { board, layers } = tops()
+    const b = boardOf(board)
+    if (!b) throw new Error('That artboard is gone.')
+    const ids = new Set(layers.map(p => p.layer.id))
+    const f = await templateOf(fileRef.current, b, name, onlySelected ? [...placedOn(b).values()].filter(p => ids.has(p.layer.id)).map(drawnLayer) : undefined)
+    // without its picture the template still works
+    const thumbnail = await drawThumbnail(f).catch(() => undefined)
+    await api.saveBoardTemplate({ ...f, thumbnail })
+    say(`Saved the template "${name}". Insert > New artboard uses it.`)
+  }
   const flip = (axis: 'x' | 'y') => {
     const { board, layers } = tops()
     const ids = movable(layers)
@@ -1667,6 +1695,9 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Ungroup', shortcut: 'Ctrl+Shift+G', run: () => void live.current.ungroup() }
       ],
       Insert: [
+        { label: 'New artboard...', run: () => setBoardDialog('new') },
+        { label: 'Save artboard as a template...', run: () => void live.current.texts.end().then(() => setBoardDialog('save')) },
+        { label: '', sep: true },
         { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
         { label: 'Ellipse', shortcut: 'O', run: () => live.current.setTool('ellipse') },
         { label: 'Polygon', shortcut: 'Y', run: () => live.current.setTool('polygon') },
@@ -2139,6 +2170,8 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
+      {board && boardDialog === 'new' && <NewArtboardDialog board={board} onAdd={addArtboard} onClose={() => setBoardDialog(null)} />}
+      {board && boardDialog === 'save' && <SaveTemplateDialog board={board} selected={tops().layers.length} onSave={saveTemplate} onClose={() => setBoardDialog(null)} />}
       {layoutOpen && (
         <LayoutDialog
           boards={file.design.artboards}
