@@ -559,7 +559,7 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
   })
 
   // ---------- artboards ----------
-  const ab = d.command('artboard').description('add, resize, rename or delete artboards')
+  const ab = d.command('artboard').description('add, resize, rename or delete artboards, or set their background')
   const SIZE = 'a preset (gdocs sizes --for design: instagram, story, a4, letter, hd ...) or <w>x<h> in px, or with a unit (6x9in, 210x297mm)'
   liveOptions(
     ab.command('add <file>').description('add an artboard at the end').option('--name <name>', 'its name').option('--size <size>', `${SIZE} (default: the first artboard's)`)
@@ -568,6 +568,11 @@ export function registerDesignCommands(program: Command, ctx: Ctx) {
     const r = (await ctx.run(design(file), { op: 'artboard', action: 'add', name: o.name, size: o.size, orientation: o.orientation }, o)) as Ids
     ctx.out(r, () => `Added artboard ${r.id}.`)
   })
+  liveOptions(onArtboard(ab.command('background <file> <paint>').description('set an artboard\'s background: #rrggbb, style:<name>, a gradient as JSON, or none for transparent')))
+    .action(async (file: string, paint: string, o) => {
+      const r = (await ctx.run(design(file), { op: 'artboard', action: 'background', background: paint, artboard: o.artboard }, o)) as Ids
+      ctx.out(r, () => `Set the background of artboard ${r.id}.`)
+    })
   liveOptions(onArtboard(ab.command('resize <file>').description('change an artboard\'s size, or turn it with --orientation alone').option('--size <size>', SIZE)
     .option('--orientation <orientation>', 'portrait or landscape'))).action(async (file: string, o) => {
     if (o.size === undefined && o.orientation === undefined) throw new Error('Give --size, --orientation or both')

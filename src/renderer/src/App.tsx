@@ -844,6 +844,17 @@ export default function App() {
         }, 400)
       }
     })
+    // a linked artboard changed in another design (boardLinks.ts): the person's own edit, made through this design's tab
+    const offLink = window.gd.serve('link', async (req: { path: string; op: AgentOp }) => {
+      const t = tabFor(req.path)
+      if (!t) throw new Error('That file is no longer open')
+      if (t.external) throw new Error(`${baseName(t.path)} was changed outside the app. Reload it or keep yours first.`)
+      await wake(t.id)
+      await readyOrFail(t.id)
+      const h = handles.current.get(t.id)
+      if (!h?.linked) throw new Error(`${baseName(t.path)} isn't a design.`)
+      return h.linked(req.op)
+    })
     // `gdocs look`: the content as it is now, unsaved changes included. null: not loaded here (asleep), use the disk.
     const offSnapshot = window.gd.serve('snapshot', async (req: { path: string; agent?: AgentInfo }) => {
       const t = tabFor(req.path)
@@ -874,7 +885,7 @@ export default function App() {
       await readyOrFail(t.id)
       return printRef.current(t)
     })
-    return () => (offOpen(), offClose(), offAgent(), offPayload(), offSnapshot(), offRestore(), offPrint())
+    return () => (offOpen(), offClose(), offAgent(), offLink(), offPayload(), offSnapshot(), offRestore(), offPrint())
   }, [])
 
   // ---------- Ctrl+scroll zooms the document in focus (trackpad pinch arrives as Ctrl+wheel too) ----------

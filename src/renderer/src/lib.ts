@@ -218,6 +218,10 @@ export const api = {
   designRaster: (svg: string, width: number, height: number) => window.gd.call<Uint8Array>('designRaster', svg, width, height),
   /** One area of a large artboard (a raster-mode SVG) to straight-alpha RGBA bytes in the painter window (bitmapTiles.ts). */
   boardPaint: (svg: string, width: number, height: number) => window.gd.call<Uint8Array>('boardPaint', svg, width, height),
+  /** The artboard another design links to, alone in a design (null when it's gone). */
+  linkedBoard: (path: string, artboard: string) => window.gd.call<{ file: DesignFile | null }>('linkedBoard', path, artboard),
+  /** Saves a linked copy's change back to its original; `hash` is what the original shows then. */
+  linkedReceive: (path: string, op: AgentOp) => window.gd.call<{ hash: string }>('linkedReceive', path, op),
   /** A design's artboards, from its open tab when it's open (Insert > Design). */
   designArtboards: (path: string) => window.gd.call<DesignArtboard[]>('designArtboards', path),
   /**

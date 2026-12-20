@@ -393,7 +393,11 @@ function Tri(p: { state: Toggle; disabled?: boolean; onChange(on: boolean): void
 interface Props {
   design: Design
   /** The artboard shown, whose size the panel edits when no layer is selected. */
-  board?: { width: number; height: number }
+  board?: { width: number; height: number; background: Paint | null }
+  /** Sets the artboard's background; null makes it transparent. */
+  onBackground?(paint: Paint | string | null): void
+  /** The artboard of another design it's kept the same as. */
+  link?: { name: string; design: string; component?: string; onOpen(): void; onChange(): void; onUnlink(): void }
   /** Resizes the artboard: a preset id, or a size in px. One undo step. */
   onBoardSize?(size: string | { width: number; height: number }): void
   kitColors?: KitPanel['colors']
@@ -661,6 +665,22 @@ export function Props(p: Props) {
           ? <PencilProps settings={p.pencil} brushes={p.brushes} onChange={p.onPencil} />
           : <>
             {p.board && p.onBoardSize && <ArtboardSize board={p.board} onSize={p.onBoardSize} />}
+            {p.board && p.onBackground && (
+              <section className="de-board-background">
+                <PaintRow design={p.design} label="Background" types={paintTypeChoices('rect', 'fill')} paint={p.board.background} onPaint={p.onBackground} />
+              </section>
+            )}
+            {p.link && (
+              <section className="de-board-link">
+                <h4>Linked artboard</h4>
+                <p>Kept the same as {p.link.name} in {p.link.design}.{p.link.component ? ` The component "${p.link.component}" shows it.` : ''}</p>
+                <div className="de-reference-actions">
+                  <button type="button" className="btn sm" onClick={p.link.onChange}>Change…</button>
+                  <button type="button" className="btn sm" onClick={p.link.onOpen}>Open</button>
+                  <button type="button" className="btn sm" title="Keep the artboard and stop updating it" onClick={p.link.onUnlink}>Unlink</button>
+                </div>
+              </section>
+            )}
             <p className="de-empty">Select a layer to see its properties</p>
           </>)}
         {p.layers.length > 1 && <ManyProps design={p.design} layers={p.layers} onSet={p.onSet} onPreview={p.onPreview} />}

@@ -128,6 +128,8 @@
 .de-reference-controls { flex: none; border-top: 1px solid var(--line-soft); }
 .de-reference-controls summary { cursor: pointer; padding: 7px 14px; }
 .de-reference-controls .de-layer-controls { border: 0; padding-top: 0; }
+.de-board-link .de-reference-actions { padding: 0; }
+.de-board-link p { margin: 0 0 8px; color: var(--muted); }
 .de-reference-actions { display: flex; gap: 8px; padding: 0 14px 8px; }
 .de-layer-toolbar { display: flex; justify-content: space-between; flex: none; padding: 4px 8px; border-top: 1px solid var(--line-soft); }
 .de-layer-toolbar .tb { width: 26px; min-width: 26px; padding: 0; }
