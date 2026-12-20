@@ -50,6 +50,8 @@ jobs:
           # No signing certificates. The Mac app is ad-hoc signed instead (mac.identity "-" in package.json): without
           # a valid signature macOS calls a downloaded app "damaged" and offers no way to open it.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Check that the packaged app opens each kind of file
+        run: node scripts/check-package.mjs
       - name: Check the Mac app's ad-hoc signature
         if: runner.os == 'macOS'
         shell: bash

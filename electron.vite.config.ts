@@ -8,7 +8,17 @@ const CSP =
 
 export default defineConfig({
   // worker.ts runs file work off the main thread (src/main/work.ts).
-  main: { build: { externalizeDeps: true, rollupOptions: { input: { index: 'src/main/index.ts', worker: 'src/main/worker.ts' } } } },
+  // Libraries are bundled in, except package.json's "dependencies" (see scripts/build-cli.mjs, which does the same for the
+  // CLI) and the optional ones paper and html-to-docx look for, which we never install.
+  main: {
+    build: {
+      externalizeDeps: true,
+      rollupOptions: {
+        input: { index: 'src/main/index.ts', worker: 'src/main/worker.ts' },
+        external: [/^jsdom(\/|$)/, 'canvas', 'sharp']
+      }
+    }
+  },
   preload: {},
   renderer: {
     plugins: [

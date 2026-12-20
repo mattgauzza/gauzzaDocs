@@ -91,8 +91,9 @@ The first time you open the app it walks you through three optional steps. You c
 for your documents, connect your AI agents and set up your writing voice. It's under Help if you skip it.
 
 Updates are automatic on Windows and with the Linux AppImage. The app checks GitHub when it starts and every half hour,
-downloads new versions in the background and shows a green download button in the tab strip. Click it to restart into
-the new version, or just close the app and it updates then. On a Mac the app doesn't update itself yet: download the
+downloads new versions in the background (the tab strip shows how far along it is) and then shows a green download
+button there. Click it to restart into the new version, or just close the app and it updates then. If a download fails,
+Help says so and can try again, and `update.log` in the `.gauzzadocs` folder has the details. On a Mac the app doesn't update itself yet: download the
 new `.dmg` from the Releases page and replace the app in Applications.
 
 ## The gdocs command line tool
