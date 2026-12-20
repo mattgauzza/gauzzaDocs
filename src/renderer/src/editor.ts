@@ -69,7 +69,7 @@ export interface EditorHandle {
    * Where a new comment points and the words its quote shows, when the editor's selection isn't text (a design's
    * selected layer and its name). null when nothing is selected: the comment is on the whole file.
    */
-  commentAnchor?(): { anchor: CommentAnchor; quote: string } | null
+  commentAnchor?(): { anchor: CommentAnchor; quote: string; picture?: Promise<File> } | null
   /** Shows what a comment points at: clicking a design comment selects its layer. */
   showAnchor?(anchor: CommentAnchor): void
   /**

@@ -30,9 +30,10 @@ import {
 import type { AgentOp } from '../types'
 import { animateOp, timelineOp } from './designAnimate'
 import { kitOp } from './designKit'
+import { copiesFor } from './designPaste'
 import {
   imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
-  assertOwnKitName, bool, brushIdFor, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
+  assertOwnKitName, bool, brushIdFor, carryGroup, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
   STYLE_KEYS, isAlongTarget, isAlongPaint, styleKeysFor, styleProps, styleTakes, text as textOf, upTo, fitConnectors, renameStyleRefs, writeProps
 } from './designLayers'
 import { shadowsOf, storeShadows } from '../design/effects'
@@ -296,6 +297,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return distributeOp(d, op)
     case 'duplicate':
       return duplicateOp(d, op)
+    case 'paste':
+      return pasteOp(d, op)
     case 'artboard':
       return artboardOp(d, op)
     case 'style':
@@ -1127,26 +1130,7 @@ function ungroupOp(d: Draft, op: AgentOp): unknown {
   if (attached.length) throw new OpError(`Connectors are attached to ${g.name}: ${attached.join(', ')}. Detach or delete them first.`)
   const at = locate(board, g.id)
   const kids = g.children
-  // what the group did to its children, carried onto them: rotation and scale about its center, opacity, hiding
-  const [cx, cy] = centerOf(boxOf(g))
-  const r = fin(g.rotation, 0)
-  const sx = fin(g.scaleX, 1)
-  const sy = fin(g.scaleY, 1)
-  const a = (r * Math.PI) / 180
-  const r6 = (v: number) => Math.round(v * 1e6) / 1e6 // so a half turn doesn't leave 1e-15 behind
-  for (const k of kids) {
-    if (r || sx !== 1 || sy !== 1) {
-      const [kx, ky] = centerOf(boxOf(k))
-      const px = (kx - cx) * sx
-      const py = (ky - cy) * sy
-      shift(k, r6(cx + px * Math.cos(a) - py * Math.sin(a)) - kx, r6(cy + px * Math.sin(a) + py * Math.cos(a)) - ky)
-      k.rotation = fin(k.rotation, 0) + r
-      k.scaleX = fin(k.scaleX, 1) * sx
-      k.scaleY = fin(k.scaleY, 1) * sy
-    }
-    k.opacity = fin(k.opacity, 1) * Math.min(1, Math.max(0, fin(g.opacity, 1)))
-    if (!g.visible) k.visible = false
-  }
+  for (const k of kids) carryGroup(g, k)
   const dropped: string[] = []
   if (g.clip && kids.length > 1) dropped.push('clipping')
   const shadows = shadowsOf(g).length
@@ -1536,6 +1520,30 @@ function duplicateOp(d: Draft, op: AgentOp): unknown {
   if (at.parent) refit(board, new Set([at.parent.id]))
   d.changes.push({ verb: 'duplicated', names: [src.name] })
   return { ids: [copy.id] }
+}
+
+/**
+ * The editor's paste: copies of `layers` from `source` (a DesignFile, this one or another) on top of the artboard or of
+ * group `parent`, moved by dx and dy, with what they need from their own design (designPaste.ts). Not listed for agents,
+ * who have `duplicate`.
+ */
+function pasteOp(d: Draft, op: AgentOp): unknown {
+  const board = boardOf(d, op)
+  const source = op.source as DesignFile | undefined
+  const layers = op.layers as Layer[] | undefined
+  if (!source?.design || !Array.isArray(layers) || !layers.length) throw new OpError('There are no layers to paste.')
+  roomForSvg(d, layers)
+  const present = new Set<string>()
+  walk(board.layers, l => void present.add(l.id))
+  const copies = copiesFor(d, source, layers, id => present.has(id))
+  const [dx, dy] = [op.dx === undefined ? 0 : coord('dx', op.dx), op.dy === undefined ? 0 : coord('dy', op.dy)]
+  for (const copy of copies) {
+    shift(copy, dx, dy)
+    insert(board, copy, op.parent, undefined)
+  }
+  refit(board, new Set(copies.map(l => l.id)))
+  d.changes.push({ verb: 'pasted', names: copies.map(l => l.name) })
+  return { ids: copies.map(l => l.id) }
 }
 
 /**

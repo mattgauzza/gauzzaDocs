@@ -5,6 +5,7 @@ import { BrushTexturePreview } from './BrushTexturePreview'
 import { BoardSvg } from './BoardSvg'
 import { api } from '../lib'
 import { simplifyPoints, type StrokePoint } from '../../../shared/design/fit'
+import { type Stroke, cleanStroke } from '../../../shared/design/marks'
 import type { FontSource } from '../../../shared/design/fonts'
 import { type Box, type Point, boundsOf, boxOf, fin, grow, layerIndex } from '../../../shared/design/geometry'
 import { parsePath, pathToString, transformPath } from '../../../shared/design/path'
@@ -18,7 +19,7 @@ import { writeProps } from '../../../shared/ops/designLayers'
 import { MAX_POINTS } from '../../../shared/design/validate'
 import type { AgentOp } from '../../../shared/types'
 import {
-  HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, marquee, multiply, ownMatrix,
+  HANDLES, type Handle, type Matrix, type Placed, apply, corners, deltaIn, handleCursor, handlePoints, hitTarget, hitTest, inside, invert, leafAt, marquee, multiply, ownMatrix,
   placedOn, placedOne, placedVia, pressAction, resizeBox, resizeProps, rotateHandle, rotationFor
 } from './selection'
 import {
@@ -76,6 +77,9 @@ interface Props {
   /** The tool in hand: select (the default) or one that draws, connects, picks a color or pans. */
   tool: Tool
   pencil: PencilSettings
+  /** Markup for a comment, drawn over its artboard and never part of the design; onMark adds a stroke. */
+  marks: { board: string; strokes: Stroke[] } | null
+  onMark(board: string, stroke: Stroke): void
   /** Asks for another tool (every shape drawn returns to select). */
   onTool(tool: Tool): void
   /** Shows the person a short message. */
@@ -266,6 +270,8 @@ export function Canvas(p: Props) {
   /** A Pencil stroke under way, with its latest preview drawn once per frame. */
   const pencilRef = useRef<{ finish(apply?: SessionHost['apply']): Promise<void> | undefined } | null>(null)
   const [pencilView, setPencilView] = useState<{ board: string; points: StrokePoint[]; size: number; texture?: BrushTexture } | null>(null)
+  /** The markup stroke under way. */
+  const [markView, setMarkView] = useState<{ board: string; points: Stroke } | null>(null)
   /** The pen path under way (kept in a ref for the handlers; the state draws it), and the path being edited by its points. */
   const penRef = useRef<Pen | null>(null)
   const [penView, setPenView] = useState<{ board: string; anchors: Anchor[]; hover: Point | null } | null>(null)
@@ -575,7 +581,7 @@ export function Canvas(p: Props) {
   // A comment clicked (or anything else that bumps reveal): bring the selection into view.
   useEffect(() => {
     if (!p.reveal) return
-    const el = rowRef.current?.querySelector('.de-sel')
+    const el = rowRef.current?.querySelector('.de-marks, .de-sel')
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
   }, [p.reveal])
 
@@ -1149,6 +1155,30 @@ export function Canvas(p: Props) {
     append(e.nativeEvent, false)
   }
 
+  // ---------- markup for a comment: freehand strokes over the artboard, kept with the comment ----------
+  const startMark = (e: React.PointerEvent, board: string) => {
+    if (!e.isPrimary) return
+    e.preventDefault()
+    const pointer = { id: e.pointerId, target: e.currentTarget }
+    pointer.target.setPointerCapture(pointer.id)
+    const points: Stroke = [toBoard(board, e.clientX, e.clientY)]
+    track(
+      ev => {
+        const samples = ev.getCoalescedEvents?.()
+        for (const s of samples?.length ? samples : [ev]) points.push(toBoard(board, s.clientX, s.clientY))
+        setMarkView({ board, points: points.slice() })
+      },
+      ev => {
+        points.push(toBoard(board, ev.clientX, ev.clientY))
+        setMarkView(null)
+        const stroke = cleanStroke(points, pr.current.zoom)
+        if (stroke) pr.current.onMark(board, stroke)
+      },
+      () => setMarkView(null),
+      pointer
+    )
+  }
+
   // ---------- editing a path by its points: anchors and handles drawn through the layer's matrix ----------
   /** A path's subpaths in the space its x and y are read in. */
   const subsOf = (l: Layer): Sub[] | null => (l.type === 'path' ? anchorsOf(l.d, { x: fin(l.x, 0), y: fin(l.y, 0) }) : null)
@@ -1673,6 +1703,7 @@ export function Canvas(p: Props) {
     if (P.tool === 'text') return startText(e, board)
     if (P.tool === 'pen') return startPen(e, board)
     if (P.tool === 'pencil' && over) return startPencil(e, b)
+    if (P.tool === 'markup' && over) return startMark(e, over)
     if (P.tool !== 'select') return
     const same = board === P.sel.board
     const scope = same ? P.sel.scope : null
@@ -1757,14 +1788,23 @@ export function Canvas(p: Props) {
     const hit = over ? hitTest(b, toBoard(board, e.clientX, e.clientY), {
       scope, tolerance: REACH / P.zoom, fonts: P.fonts, includeLocked: true, preferred: same ? P.sel.ids : undefined
     }) : null
-    const target = hit ? (
+    // Inside what's selected (picked in the Layers panel, say, and mostly under other artwork) the menu is for it. A
+    // selection as big as a backdrop doesn't hold the menu from what's on it.
+    const onSel = same && !!over && P.sel.ids.some(id => {
+      const q = committed(board).get(id)
+      if (!q || q.hidden || !inside(q, toBoard(board, e.clientX, e.clientY))) return false
+      const r = boundsOf(corners(q))
+      return r.w * r.h < (b.width * b.height) / 2
+    })
+    const target = onSel ? P.sel : hit ? (
       same && P.sel.ids.includes(hit.id) ? P.sel : { board, ids: [hit.id], scope: parentOf(committed(board), hit.id) }
     ) : { board, ids: [], scope }
     P.onContextMenu(e, target)
   }
 
-  // A double-click on a group enters it, selecting the layer inside under the pointer. On a text layer it edits it, the
-  // caret under the pointer; on a path it edits its points; in the text being edited it selects a word.
+  // A double-click goes straight to the artwork under the pointer, through every group around it: a text layer is edited,
+  // the caret under the pointer; a path shows its points; anything else is selected inside its group. The breadcrumbs lead
+  // back out to the groups. In the text being edited it selects a word.
   const onDoubleClick = (e: React.MouseEvent) => {
     const P = pr.current
     if (cur()) return selectWord()
@@ -1772,16 +1812,21 @@ export function Canvas(p: Props) {
     const over = boardAt(e.clientX, e.clientY)
     const b = over ? boardOf(over) : undefined
     if (!over || !b) return
-    const scope = over === P.sel.board ? P.sel.scope : null
     const pt = toBoard(over, e.clientX, e.clientY)
-    const reach = REACH / P.zoom
-    const hit = hitTest(b, pt, { scope, tolerance: reach, fonts: pr.current.fonts })
-    if (hit?.type === 'text') return startEdit(over, { id: hit.id }, pt)
-    if (hit?.type === 'path') {
+    // on the path being edited, a double-click belongs to its points, whatever is drawn over it
+    const editing = nodesRef.current
+    const q = editing?.board === over ? committed(over).get(editing.id) : undefined
+    const subs = q && subsOf(q.layer)
+    if (subs && segmentAt(subs, pt, P.zoom, nodeMatrix(q))) return
+    const found = leafAt(b, pt, { tolerance: REACH / P.zoom, fonts: P.fonts })
+    if (!found) return
+    const { layer: hit, parent: scope } = found
+    if (hit.type === 'text') return startEdit(over, { id: hit.id }, pt)
+    if (hit.type === 'path') {
       if (nodesRef.current?.board !== over || nodesRef.current.id !== hit.id) startNodes(over, hit.id)
       return
     }
-    if (hit?.type === 'instance') {
+    if (hit.type === 'instance') {
       // no editing inside instances in 1b: the instance is chosen and the panel's field for the part under the pointer opens
       P.onSelect({ board: over, ids: [hit.id], scope })
       const q = committed(over).get(hit.id)
@@ -1789,9 +1834,7 @@ export function Canvas(p: Props) {
       const part = inv ? partAt(P.file.design, hit as Layer & { type: 'instance' }, apply(inv, pt)) : null
       return P.onPart?.(hit.id, part?.id ?? null)
     }
-    if (hit?.type !== 'group') return
-    const inner = hitTest(b, pt, { scope: hit.id, tolerance: reach, fonts: pr.current.fonts })
-    P.onSelect({ board: over, ids: inner && inner.id !== hit.id ? [inner.id] : [], scope: hit.id })
+    P.onSelect({ board: over, ids: [hit.id], scope })
   }
 
   /** The selection of the text being edited, or its caret, on the artboard (screen pixels). */
@@ -1954,12 +1997,13 @@ export function Canvas(p: Props) {
                     </g>
                   )
                 })}
-                {scope && <polygon className="de-scope" points={pts(corners(scope), z)} />}
+                {scope && !nodes && <polygon className="de-scope" points={pts(corners(scope), z)} />}
                 {p.flash?.ids.includes(a.id) && <rect key={`b${p.flash.n}`} className="de-flash" width={w} height={h} />}
                 {flashed.map(f => (
                   <polygon key={`${f.layer.id}:${p.flash!.n}`} className="de-flash" points={pts(corners(f), z)} />
                 ))}
-                {chosen.map(c => (
+                {/* while a path's points are edited, its box would only hide them */}
+                {chosen.filter(c => c.layer.id !== nodes?.id).map(c => (
                   <polygon key={c.layer.id} className={`de-sel de-layer-outline${c.locked ? ' locked' : ''}`} points={pts(corners(c), z)} />
                 ))}
                 {guides?.board === a.id &&
@@ -2011,9 +2055,20 @@ export function Canvas(p: Props) {
                     fill="none" stroke={PEN_PROPS.stroke} strokeWidth={pencilView.size * z} pointerEvents="none"
                   />
                 ))}
+                {(p.marks?.board === a.id || markView?.board === a.id) && (
+                  <g className="de-marks">
+                    {[...(p.marks?.board === a.id ? p.marks.strokes : []), ...(markView?.board === a.id ? [markView.points] : [])].map((s, i) => (
+                      <g key={i}>
+                        <polyline className="de-mark-halo" points={pts(s, z)} />
+                        <polyline className="de-mark" points={pts(s, z)} />
+                      </g>
+                    ))}
+                  </g>
+                )}
                 {penView?.board === a.id && penView.anchors.length > 0 && (
                   <>
                     {penView.hover && <path className="de-pen-rubber" d={penPath([penView.anchors[penView.anchors.length - 1], { x: penView.hover[0], y: penView.hover[1] }], false)} />}
+                    {penView.anchors.length > 1 && <path className="de-line-halo" d={penPath(penView.anchors, false)} />}
                     {penView.anchors.length > 1 && <path className="de-pen-line" d={penPath(penView.anchors, false)} />}
                     {penView.anchors.map((q, i) => {
                       const last = i === penView.anchors.length - 1
@@ -2032,9 +2087,11 @@ export function Canvas(p: Props) {
                   </>
                 )}
                 {nodes?.board === a.id && nodeQ && nodeEditMatrix && nodeSubs &&
-                  nodeSubs.map((sub, si) => (
-                    <g key={si}>
-                      <path className="de-pen-line" d={pathToString(transformPath(pathSegs([sub]), [nodeEditMatrix[0] * z, nodeEditMatrix[1] * z, nodeEditMatrix[2] * z, nodeEditMatrix[3] * z, nodeEditMatrix[4] * z, nodeEditMatrix[5] * z]))} />
+                  nodeSubs.map((sub, si) => {
+                    const line = pathToString(transformPath(pathSegs([sub]), [nodeEditMatrix[0] * z, nodeEditMatrix[1] * z, nodeEditMatrix[2] * z, nodeEditMatrix[3] * z, nodeEditMatrix[4] * z, nodeEditMatrix[5] * z]))
+                    return <g key={si}>
+                      <path className="de-line-halo" d={line} />
+                      <path className="de-pen-line" d={line} />
                       {sub.anchors.map((q, i) => {
                         const chosen = nodeSel?.s === si && nodeSel.i === i
                         const [x, y] = apply(nodeEditMatrix, [q.x, q.y])
@@ -2045,18 +2102,19 @@ export function Canvas(p: Props) {
                               const [hx, hy] = apply(nodeEditMatrix, h as Point)
                               return (
                                 <g key={which as string}>
+                                  <line className="de-line-halo" x1={x * z} y1={y * z} x2={hx * z} y2={hy * z} />
                                   <line className="de-node-arm" x1={x * z} y1={y * z} x2={hx * z} y2={hy * z} />
-                                  <circle className="de-node-handle" cx={hx * z} cy={hy * z} r={4} onDoubleClick={e => e.stopPropagation()} onPointerDown={e => startNode(e, a.id, nodeQ, si, i, which as 'in' | 'out')} />
+                                  <circle className="de-node-handle" cx={hx * z} cy={hy * z} r={5} onDoubleClick={e => e.stopPropagation()} onPointerDown={e => startNode(e, a.id, nodeQ, si, i, which as 'in' | 'out')} />
                                 </g>
                               )
                             })}
                             <rect
                               className={`de-node${chosen ? ' on' : ''}`}
-                              x={x * z - 4}
-                              y={y * z - 4}
-                              width={8}
-                              height={8}
-                              rx={isSmoothAt(sub, i) ? 4 : 0}
+                              x={x * z - 5}
+                              y={y * z - 5}
+                              width={10}
+                              height={10}
+                              rx={isSmoothAt(sub, i) ? 5 : 0}
                               onDoubleClick={e => {
                                 e.stopPropagation()
                                 if (!e.altKey && pointPress(true, false, false, e.altKey, true) === 'toggle') {
@@ -2069,7 +2127,7 @@ export function Canvas(p: Props) {
                         )
                       })}
                     </g>
-                  ))}
+                  })}
                 {link?.board === a.id && (
                   <>
                     {link.target && <polygon className="de-sel" points={pts(corners(link.target), z)} />}

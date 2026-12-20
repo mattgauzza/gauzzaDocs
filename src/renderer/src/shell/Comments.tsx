@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CommentAnchor } from '../../../shared/types'
-import { type Listener, type Thread, api, when } from '../lib'
+import { type AgentStatus, type Listener, type Thread, api, when } from '../lib'
 import { Icon } from './icons'
 import { usePanelSize } from './resize'
 import { JoinChip } from './JoinChip'
@@ -51,6 +51,8 @@ interface CommentStart {
   quote: string
   anchor?: CommentAnchor
   text?: string
+  /** a picture that goes with it (a design's markup), still being drawn */
+  picture?: Promise<File>
 }
 
 // Keep the unfinished composer with its tab. Only the visible panel loads threads and subscribes to updates.
@@ -63,6 +65,7 @@ export function CommentsForTab({ visible, start, ...panel }: PanelProps & { visi
     if (!start) return
     setSelection(start)
     if (start.text) setDraft(start.text)
+    if (start.picture) images.attach(start.picture)
     const input = box.current
     const timer = window.setTimeout(() => {
       if (!input || input !== box.current) return
@@ -135,6 +138,13 @@ function CommentsPanel(props: PanelProps & {
   }, [props.focusThread?.n, threads.length])
 
   const listening = props.listeners.filter(l => !l.path || l.path.toLowerCase() === props.path.toLowerCase())
+  // Subscribed agents that are paused: nobody is listening then, but "add an agent" would be the wrong advice.
+  const [paused, setPaused] = useState<AgentStatus[]>([])
+  useEffect(() => {
+    const mine = (l: AgentStatus[]) => setPaused(l.filter(a => a.state === 'paused' && a.path.toLowerCase() === props.path.toLowerCase()))
+    api.agentsOn(props.path).then(mine, () => {})
+    return window.gd.on('agents-state', mine)
+  }, [props.path])
   const add = async () => {
     if (!draft.trim() && !images.files.length) return
     if (!await images.submit(screenshots => api.commentAdd(props.path, { text: draft, quote: quote || undefined, anchor: quote ? anchor : undefined, images: screenshots }))) return
@@ -189,6 +199,12 @@ function CommentsPanel(props: PanelProps & {
               <button className="cm-manage" onClick={() => window.dispatchEvent(new Event('gd-show-connections'))}>Manage</button>
             </span>
           </>
+        ) : paused.length ? (
+          <span>
+            <b>{paused.map(a => a.name).join(', ')}</b> {paused.length > 1 ? 'are' : 'is'} paused.{' '}
+            {paused.some(a => a.pausedReason) ? 'They kept waking each other, so they are waiting for you: comment to wake one, or @mention the one you want.' : 'Resume one to have it hear your comments.'}{' '}
+            <button className="cm-manage" onClick={() => window.dispatchEvent(new Event('gd-show-connections'))}>Manage</button>
+          </span>
         ) : (
           <span>
             No agent is listening. Use Add agent above, or have your agent run{' '}

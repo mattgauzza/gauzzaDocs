@@ -72,6 +72,10 @@
 .de-stage.rulers .de-canvas { margin: 20px 0 0 20px; }
 .de-points-hint { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--line); color: var(--text); text-align: center; font-size: 12px; pointer-events: none; }
 .de-stage.rulers .de-points-hint { top: 20px; left: 20px; }
+.de-marks { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.de-mark-halo { stroke: #fff; stroke-width: 6; }
+.de-mark { stroke: #e5252a; stroke-width: 3; }
+.de-mark-bar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 2; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; white-space: nowrap; box-shadow: var(--page-shadow); }
 .de-rulers { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
 .de-ruler, .de-ruler-corner { position: absolute; left: 0; top: 0; display: block; background: var(--surface); }
 .de-ruler { pointer-events: auto; user-select: none; }
@@ -229,7 +233,7 @@ span.de-brush-preview { display: inline-block; width: 120px; height: 24px; line-
 .de-tools { display: inline-flex; align-items: center; gap: 2px; }
 .de-tool-off { opacity: .45; cursor: default; }
 .de-tool-off:hover:not(:disabled) { background: transparent; }
-.de-row.tool-rect, .de-row.tool-ellipse, .de-row.tool-line, .de-row.tool-pen, .de-row.tool-pencil, .de-row.tool-connector, .de-row.tool-eyedropper { cursor: crosshair; }
+.de-row.tool-rect, .de-row.tool-ellipse, .de-row.tool-line, .de-row.tool-pen, .de-row.tool-pencil, .de-row.tool-connector, .de-row.tool-eyedropper, .de-row.tool-markup { cursor: crosshair; }
 .de-row.tool-hand { cursor: grab; }
 .de-row.tool-text { cursor: text; }
 .de-row.tool-hand.panning { cursor: grabbing; }
@@ -246,12 +250,14 @@ span.de-brush-preview { display: inline-block; width: 120px; height: 24px; line-
 }
 
 /* the pen's path under way, and a path's points and handles while they're edited */
-.de-pen-line { fill: none; stroke: #1a73e8; stroke-width: 1; }
+/* the white line under a path or handle being edited, so it stands out on artwork of any color */
+.de-line-halo { fill: none; stroke: #fff; stroke-width: 5; stroke-linejoin: round; opacity: .9; }
+.de-pen-line { fill: none; stroke: #1a73e8; stroke-width: 2; }
 .de-pen-rubber { fill: none; stroke: #1a73e8; stroke-width: 1; stroke-dasharray: 4 3; }
-.de-node { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; cursor: move; }
+.de-node { fill: #fff; stroke: #1a73e8; stroke-width: 2; pointer-events: all; cursor: move; }
 .de-node.on, .de-node.first { fill: #1a73e8; }
 .de-node-handle { fill: #fff; stroke: #1a73e8; stroke-width: 1.5; pointer-events: all; cursor: crosshair; }
-.de-node-arm { stroke: #1a73e8; stroke-width: 1; }
+.de-node-arm { stroke: #1a73e8; stroke-width: 1.5; }
 
 .de-timeline { --timeline-label: clamp(90px, 18vw, 170px); flex: none; padding: 6px 12px 8px; background: var(--surface); border-top: 1px solid var(--line-soft); font-size: 13px; }
 .de-timeline-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }

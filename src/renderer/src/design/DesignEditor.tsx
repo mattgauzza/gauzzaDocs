@@ -37,6 +37,9 @@ import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { thumbnailSize } from './raster'
 import { thumbnailSvg } from './thumbnail'
+import { LAYERS_MIME, heldLayers, holdLayers, pasteOp } from './layerClipboard'
+import { markPicture, markPictureSize } from './markPicture'
+import type { Stroke } from '../../../shared/design/marks'
 import { Timeline, type TimingEdit } from './TimelinePanel'
 import { playheadAt } from './timeline'
 import { TextSessions, runsIn } from './textSession'
@@ -230,7 +233,32 @@ export default function DesignEditor(props: EditorProps) {
   const [contextBusy, setContextBusy] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
   const selRef = useRef(sel)
+  /**
+   * Markup shown over an artboard: what the person is drawing for a comment (`draft`), or a comment's own, shown when
+   * it's clicked. Never part of the design, so nothing here is an op or an undo step.
+   */
+  const [marks, setMarksState] = useState<{ board: string; strokes: Stroke[]; draft: boolean } | null>(null)
+  const marksRef = useRef(marks)
+  const setMarks = (m: typeof marks) => {
+    marksRef.current = m
+    setMarksState(m)
+  }
+  const addMark = (board: string, stroke: Stroke) => {
+    const m = marksRef.current
+    setMarks({ board, strokes: m?.draft && m.board === board ? [...m.strokes, stroke] : [stroke], draft: true })
+  }
+  const undoMark = () => {
+    const m = marksRef.current
+    if (m?.draft) setMarks(m.strokes.length > 1 ? { ...m, strokes: m.strokes.slice(0, -1) } : null)
+  }
+  /** Opens the comment box on what was drawn (commentAnchor hands it over). */
+  const commentOnMarks = () => {
+    if (!marksRef.current?.draft) return say('Draw on the artboard first.')
+    setTool('select')
+    propsRef.current.comment?.()
+  }
   const select = (s: Sel) => {
+    if (marksRef.current && toolRef.current === 'select') setMarks(null)
     if (s.board !== selRef.current.board) scrubTime(null)
     selRef.current = s
     setSelState(s)
@@ -725,6 +753,39 @@ export default function DesignEditor(props: EditorProps) {
     const { board, layers } = tops()
     return submit(board, layers.map(p => ({ op: 'delete', layer: p.layer.id })))
   }
+  /** Holds the selected layers for pasting, back to front; null with none. Cutting leaves locked ones alone. */
+  const holdSelected = (cut: boolean) => {
+    const { board, layers } = tops()
+    const taken = new Set((cut ? layers.filter(p => !p.locked) : layers).map(p => p.layer.id))
+    const b = boardOf(board)
+    if (!b || !taken.size) return null
+    return { board, ids: [...taken], ...holdLayers(fileRef.current, board, [...placedOn(b).values()].filter(p => taken.has(p.layer.id)), cut) }
+  }
+  const cutHeld = (h: { board: string; ids: string[] }) => userOps(h.board, h.ids.map(layer => ({ op: 'delete', layer })))
+  const pasteLayers = async () => {
+    const b = boardOf(selRef.current.board)
+    const paste = b && pasteOp(fileRef.current, b, selRef.current.scope)
+    if (!b || !paste) return say('Copy a layer first (Ctrl+C).')
+    const ids = idsIn(await userOps(b.id, [paste.op]))
+    if (ids.length) select({ board: b.id, ids, scope: paste.parent })
+  }
+  /** Edit > Cut, Copy and Paste; the keys go through the browser's own events (below), which say what was copied last. */
+  const clipboardCommand = async (id: 'cut' | 'copy' | 'paste') => {
+    if (id !== 'paste') {
+      const h = holdSelected(id === 'cut')
+      if (!h) return say('Select a layer first.')
+      await navigator.clipboard.writeText(h.names).catch(() => {})
+      if (id === 'cut') await cutHeld(h)
+      return
+    }
+    // a picture is on the clipboard only when it was copied after the layers (copying them puts their names there)
+    const items = await navigator.clipboard.read().catch(() => [])
+    for (const item of items) {
+      const type = item.types.find(t => t.startsWith('image/'))
+      if (type) return placePicture(new File([await item.getType(type)], 'picture', { type }), null)
+    }
+    return pasteLayers()
+  }
   const newLayer = async () => {
     await flush()
     const { board, scope } = selRef.current
@@ -994,6 +1055,22 @@ export default function DesignEditor(props: EditorProps) {
     select({ ...s, ids: selectableInScope(b, s.scope).map(p => p.layer.id) })
   }
   const deselect = () => select({ ...selRef.current, ids: [] })
+  /** Shows a layer's points on the canvas, a shape turned into a path first. */
+  const editPoints = async (id: string) => {
+    const board = boardOf(selRef.current.board)
+    if (!board) return
+    await flush()
+    if (!propsRef.current.active || !canvas.current) return
+    const current = boardOf(board.id)
+    const target = current && placedOn(current).get(id)
+    if (!target || target.locked) return
+    const layer = target.layer
+    if ((layer.type !== 'path' || layer.shape) && !(await convertToPath(board.id, [id]))) return
+    if (!propsRef.current.active || !canvas.current) return
+    setTool('select')
+    scroller.current?.focus({ preventScroll: true })
+    canvas.current.editPoints(board.id, id, fileRef.current)
+  }
   const contextItems = ({ target, file: openedOn }: NonNullable<typeof context>): MenuItem[] => {
     const b = boardOf(target.board)
     if (!b) return []
@@ -1008,7 +1085,7 @@ export default function DesignEditor(props: EditorProps) {
         if (!target.ids.length) scroller.current?.focus({ preventScroll: true })
       })
     }
-    if (!target.ids.length) return [{ label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
+    if (!target.ids.length) return [{ label: 'Paste', shortcut: 'Ctrl+V', run: command(() => void clipboardCommand('paste')) }, { label: 'Select all', shortcut: 'Ctrl+A', run: command(selectAll) }]
     const selected = layersOn(b, target.ids)
     if (!selected.length) return []
     const effective = tops(target).layers
@@ -1035,13 +1112,24 @@ export default function DesignEditor(props: EditorProps) {
       // not awaited: the scan runs outside the edit queue this menu holds
       compact: () => void compact(target)
     }
-    return layerMenu(selected, groupTargets(b, target.ids).length > 0).map(({ label, id, enabled }) => {
+    const [only] = selected.length === 1 ? selected : []
+    const points: MenuItem[] = only && ['rect', 'ellipse', 'line', 'path'].includes(only.type)
+      // not awaited: it waits for the edit queue this menu holds
+      ? [{ label: 'Edit points', shortcut: only.type === 'path' ? 'Enter' : undefined, disabled: !!placedOn(b).get(only.id)?.locked, run: command(() => void editPoints(only.id)) }, { label: '', sep: true }]
+      : []
+    points.push(
+      { label: 'Cut', shortcut: 'Ctrl+X', disabled: selected.every(l => placedOn(b).get(l.id)?.locked), run: command(() => void clipboardCommand('cut')) },
+      { label: 'Copy', shortcut: 'Ctrl+C', run: command(() => void clipboardCommand('copy')) },
+      { label: 'Paste', shortcut: 'Ctrl+V', run: command(() => void clipboardCommand('paste')) },
+      { label: '', sep: true }
+    )
+    return points.concat(layerMenu(selected, groupTargets(b, target.ids).length > 0).map(({ label, id, enabled }) => {
       if (id === '-') return { label, sep: true }
       if (id === 'component') enabled ||= effective.length === 1
       if (id === 'unmask') enabled = effective.some(({ layer }) => layer.type === 'group' && !!layer.clip)
       if (id === 'forward' || id === 'backward') enabled &&= moveRowOps(b, target.ids, id).length > 0
       return { label, disabled: !enabled, run: command(actions[id]) }
-    })
+    }))
   }
   /** Escape: out of the group entered (selecting it), else nothing selected. */
   const escape = () => {
@@ -1088,6 +1176,7 @@ export default function DesignEditor(props: EditorProps) {
       return pictureInput.current?.click()
     }
     if (!READY.includes(t)) return
+    if (t !== 'select' && t !== toolRef.current) setMarks(null)
     toolRef.current = t
     setToolState(t)
   }
@@ -1196,7 +1285,9 @@ export default function DesignEditor(props: EditorProps) {
     }
     if (a.layer && !found) say('The layer this comment is on was deleted.')
     if (!board) return
+    if (toolRef.current === 'markup') setTool('select')
     select({ board: board.id, ids: found ? [found.layer.id] : [], scope: found?.ancestors.at(-1)?.id ?? null })
+    if (a.marks?.length && board.id === a.artboard) setMarks({ board: board.id, strokes: a.marks, draft: false })
     setReveal(n => n + 1)
   }
 
@@ -1347,7 +1438,7 @@ export default function DesignEditor(props: EditorProps) {
       if (mod && !e.altKey) {
         const arrangement = !input && here && ARRANGE_KEYS.find(binding => binding.code === e.code && binding.shift === e.shiftKey)
         if (arrangement) run = () => L.arrange(arrangement.to)
-        else if (history) run = L[history]
+        else if (history) run = history === 'undo' && !input && toolRef.current === 'markup' && marksRef.current ? L.undoMark : L[history]
         else if (here && key === 'g') run = e.shiftKey ? L.ungroup : L.group
         else if (here && key === 'd' && !e.shiftKey) run = L.duplicate
         else if (here && key === 'j' && !e.shiftKey) run = () => void L.duplicate(true)
@@ -1379,7 +1470,12 @@ export default function DesignEditor(props: EditorProps) {
         // with nothing selected these keys keep doing what they do (the arrows scroll the canvas)
         const s = selRef.current
         const step = e.shiftKey ? 10 : 1
-        if (key === 'escape') run = toolRef.current !== 'select' ? () => L.setTool('select') : s.ids.length || s.scope ? L.escape : null
+        if (key === 'escape' && marksRef.current) run = () => {
+          setMarks(null)
+          if (toolRef.current === 'markup') L.setTool('select')
+        }
+        else if (key === 'enter' && toolRef.current === 'markup' && !(e.target instanceof HTMLButtonElement)) run = L.commentOnMarks
+        else if (key === 'escape') run = toolRef.current !== 'select' ? () => L.setTool('select') : s.ids.length || s.scope ? L.escape : null
         else if (!e.shiftKey && key === 'k' && !e.repeat) run = L.togglePlayback
         else if (!e.shiftKey && TOOL_KEYS[key]) run = () => L.setTool(TOOL_KEYS[key])
         else if (e.shiftKey && e.code === 'KeyR') run = () => L.toggleView('rulers')
@@ -1401,6 +1497,45 @@ export default function DesignEditor(props: EditorProps) {
     return () => window.removeEventListener('keydown', k)
   }, [props.active, context])
 
+  // Ctrl+C, Ctrl+X and Ctrl+V on layers. In a field, the text being edited or words selected elsewhere they stay the browser's.
+  useEffect(() => {
+    if (!props.active) return
+    const ours = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || pendingContext.current || typing(e.target) || live.current.texts.current) return false
+      const on = document.activeElement
+      if (on && on !== document.body && !root.current?.contains(on)) return false
+      return e.type === 'paste' || !!window.getSelection()?.isCollapsed || !window.getSelection()?.rangeCount
+    }
+    const take = (e: ClipboardEvent) => {
+      if (!ours(e)) return
+      const h = live.current.holdSelected(e.type === 'cut')
+      if (!h) return
+      e.preventDefault()
+      e.clipboardData?.setData(LAYERS_MIME, h.id)
+      e.clipboardData?.setData('text/plain', h.names)
+      if (e.type === 'cut') void live.current.cutHeld(h)
+    }
+    const paste = (e: ClipboardEvent) => {
+      if (!ours(e)) return
+      const picture = [...(e.clipboardData?.files ?? [])].find(f => f.type.startsWith('image/'))
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      if (e.clipboardData?.getData(LAYERS_MIME) === heldLayers() && heldLayers()) void live.current.pasteLayers()
+      else if (picture) void (picture.type === 'image/svg+xml' ? live.current.importSvgFile(picture) : live.current.placePicture(picture, null))
+      else if (/^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(text)) void live.current.importSvgFile(new File([text], 'Pasted.svg', { type: 'image/svg+xml' }))
+      else if (heldLayers()) void live.current.pasteLayers()
+      else return
+      e.preventDefault()
+    }
+    window.addEventListener('copy', take)
+    window.addEventListener('cut', take)
+    window.addEventListener('paste', paste)
+    return () => {
+      window.removeEventListener('copy', take)
+      window.removeEventListener('cut', take)
+      window.removeEventListener('paste', paste)
+    }
+  }, [props.active])
+
   // ---------- the handle the shell and agents use ----------
   /** The first artboard as a PNG thumbnail, THUMBNAIL_SIDE px on its long side, drawn as the canvas draws it. */
   const drawThumbnail = async (f: DesignFile): Promise<Uint8Array> => {
@@ -1412,6 +1547,15 @@ export default function DesignEditor(props: EditorProps) {
     const svg = await thumbnailSvg(f.design, a.id, draw, { fonts, assets: f.assets, size })
     // drawn in the hidden window, so a design that takes long to draw never holds up this one
     return api.designRaster(svg, size.width, size.height)
+  }
+  /** One artboard as the canvas draws it, with the person's markup over it: the picture their comment carries. */
+  const drawMarked = async (f: DesignFile, board: Artboard, strokes: Stroke[]): Promise<File> => {
+    if (!fontsRef.current) await firstFonts.current
+    const fonts = fontsRef.current?.source
+    if (!fonts) throw new Error('The fonts of this design are not loaded yet.')
+    const size = markPictureSize(board.width, board.height)
+    const svg = await thumbnailSvg(f.design, board.id, draw, { fonts, assets: f.assets, size })
+    return markPicture(await api.designRaster(svg, size.width, size.height), strokes, size)
   }
   /**
    * Each artboard on its own page, drawn as the canvas draws it and scaled to fit (File > Print). It waits for the
@@ -1494,6 +1638,7 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Pencil', shortcut: 'N', run: () => live.current.setTool('pencil') },
         { label: 'Text', shortcut: 'T', run: () => live.current.setTool('text') },
         { label: 'Connector', shortcut: 'X', run: () => live.current.setTool('connector') },
+        { label: 'Markup for a comment', shortcut: 'C', run: () => live.current.setTool('markup') },
         { label: 'Picture...', shortcut: 'Ctrl+Shift+K', run: () => live.current.setTool('image') }
       ],
       Object: [
@@ -1548,11 +1693,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
+    chosen, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, printHtml, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
+    chosen, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   }
 
   useEffect(() => {
@@ -1612,6 +1757,7 @@ export default function DesignEditor(props: EditorProps) {
           void L().texts.end()
           L().selectAll()
         }
+        else if ((id === 'cut' || id === 'copy' || id === 'paste') && !pendingContext.current) void L().clipboardCommand(id)
         // File > Export > Text as outlines in SVG (the shell finished the text session before asking)
         else if (id === 'textAsOutlines') L().toggleOutlines()
       },
@@ -1621,7 +1767,15 @@ export default function DesignEditor(props: EditorProps) {
       focus: () => scroller.current?.focus({ preventScroll: true }),
       status: () => statusRef.current,
       // a comment on the first selected layer, quoted by its name
+      // (or on what was just drawn with the markup tool, which the comment takes over)
       commentAnchor: () => {
+        const m = marksRef.current
+        const marked = m?.draft ? boardOf(m.board) : undefined
+        if (m && marked) {
+          setMarks({ ...m, draft: false })
+          if (toolRef.current === 'markup') L().setTool('select')
+          return { anchor: { artboard: marked.id, marks: m.strokes }, quote: `Markup on ${marked.name}`, picture: L().drawMarked(fileRef.current, marked, m.strokes) }
+        }
         const l = L().chosen()[0]
         return l ? { anchor: { artboard: selRef.current.board, layer: l.id }, quote: l.name } : null
       },
@@ -1811,6 +1965,14 @@ export default function DesignEditor(props: EditorProps) {
           )}
           <div className={`de-stage${view.rulers ? ' rulers' : ''}`}>
             {view.rulers && <div className="de-rulers" ref={setRulerHost} />}
+            {(tool === 'markup' || marks?.draft) && (
+              <div className="de-mark-bar" role="toolbar" aria-label="Markup">
+                <span>{marks?.draft ? 'Draw more, or comment on it.' : 'Draw on an artboard to show what you mean.'}</span>
+                {marks?.draft && <button className="btn sm" title="Undo the last stroke (Ctrl+Z)" onClick={undoMark}>Undo</button>}
+                <button className="btn sm" title="Discard the markup (Esc)" onClick={() => (setMarks(null), setTool('select'))}>Cancel</button>
+                <button className="btn sm primary" title="Comment on the markup (Enter)" disabled={!marks?.draft} onClick={commentOnMarks}>Comment</button>
+              </div>
+            )}
             <div className="de-canvas" ref={scroller} tabIndex={-1}>
               {failed ? (
                 <div className="editor-placeholder">{failed}</div>
@@ -1841,6 +2003,8 @@ export default function DesignEditor(props: EditorProps) {
                   onShowGuides={() => toggleView('guides', true)}
                   tool={tool}
                   pencil={pencil}
+                  marks={marks}
+                  onMark={addMark}
                   onTool={setTool}
                   onSay={say}
                   scroller={scroller}
@@ -1904,20 +2068,7 @@ export default function DesignEditor(props: EditorProps) {
             if (propsRef.current.active) await userOps(board.id, [{ op: 'unmask', layer: group }])
           }}
           onFlip={flip}
-          onEditPoints={async id => {
-            if (!board) return
-            await flush()
-            if (!propsRef.current.active || !canvas.current) return
-            const current = boardOf(board.id)
-            const target = current && placedOn(current).get(id)
-            if (!target || target.locked) return
-            const layer = target.layer
-            if ((layer.type !== 'path' || layer.shape) && !(await convertToPath(board.id, [id]))) return
-            if (!propsRef.current.active || !canvas.current) return
-            setTool('select')
-            scroller.current?.focus({ preventScroll: true })
-            canvas.current.editPoints(board.id, id, fileRef.current)
-          }}
+          onEditPoints={id => void editPoints(id)}
           onAlign={alignTo}
           alignTo={alignTarget}
           onAlignTo={chooseAlignTarget}

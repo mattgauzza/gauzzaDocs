@@ -142,13 +142,18 @@ export function isForAgent(ev: DocEvent, name: string): boolean {
   return ev.type === 'reply' && starterBy === 'agent' && starter?.toLowerCase() === n
 }
 
+/** Paused by the loop guard (which always gives a reason), not by the person. */
+export const pausedByGuard = (s: Subscription) => s.paused && !!s.pausedReason
+
 export type Wake = { id: string; settle: boolean } // settle: wait for a quiet spell (edit bursts)
 
 const ROLE_ORDER: Role[] = ['writer', 'editor', 'custom', 'reviewer']
 
 /**
  * Which subscriptions an event wakes. Rules:
- *  - an agent never wakes for its own actions, and paused agents never wake
+ *  - an agent never wakes for its own actions, and agents the person paused never wake
+ *  - agents the loop guard paused were waiting for the person, so the person's comment can wake them: the ones it is
+ *    addressed to, or, when it mentions nobody and no agent is awake to take it, the usual one (the runner resumes it)
  *  - anyone @mentioned, or the agent whose thread got a reply, wakes
  *  - a person's comment that mentions nobody goes to one agent: the writer (or editor, custom, reviewer, in that order)
  *  - an agent's new comment that mentions nobody goes to the writers and editors (review notes are for them)
@@ -157,10 +162,11 @@ const ROLE_ORDER: Role[] = ['writer', 'editor', 'custom', 'reviewer']
 export function routeEvent(subs: Subscription[], ev: DocEvent): Wake[] {
   if (!ev.by) return []
   const live = subs.filter(s => !s.paused && !(ev.by === 'agent' && ev.author?.toLowerCase() === s.name.toLowerCase()))
-  if (!live.length) return []
+  const held = ev.by === 'user' && (ev.type === 'comment' || ev.type === 'reply') ? subs.filter(pausedByGuard) : []
+  if (!live.length && !held.length) return []
   if (ev.type === 'edit') return live.filter(s => s.role === 'reviewer' || s.role === 'editor').map(s => ({ id: s.id, settle: true }))
   if (ev.type !== 'comment' && ev.type !== 'reply') return []
-  const direct = live.filter(s => isForAgent(ev, s.name))
+  const direct = [...live, ...held].filter(s => isForAgent(ev, s.name))
   if (direct.length) return direct.map(s => ({ id: s.id, settle: false }))
   if (mentions(threadInfo(ev).text).length) return [] // addressed to someone not on this doc (or the person)
   if (ev.type === 'reply') {
@@ -169,8 +175,11 @@ export function routeEvent(subs: Subscription[], ev: DocEvent): Wake[] {
   }
   if (ev.by === 'user') {
     // An external workflow lead hears these through listen. Specialists only take named assignments.
-    const general = live.filter(s => !s.workflow || s.role !== 'custom')
-    const pick = ROLE_ORDER.map(r => general.find(s => s.role === r)).find(Boolean)
+    const pickFrom = (from: Subscription[]) => {
+      const general = from.filter(s => !s.workflow || s.role !== 'custom')
+      return ROLE_ORDER.map(r => general.find(s => s.role === r)).find(Boolean)
+    }
+    const pick = pickFrom(live) ?? pickFrom(held)
     return pick ? [{ id: pick.id, settle: false }] : []
   }
   return live.filter(s => s.role === 'writer' || s.role === 'editor').map(s => ({ id: s.id, settle: false }))
@@ -210,13 +219,14 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '...'
 /** One line (or a few) per event, for the prompt. */
 export function describeEvent(ev: DocEvent): string {
   const who = ev.by === 'user' ? `${ev.author || 'The person'} (the person)` : `${ev.author || 'An agent'} (agent)`
-  const t = ev.thread as { id?: string; quote?: string; text?: string } | undefined
-  const r = ev.reply as { text?: string } | undefined
+  const t = ev.thread as { id?: string; quote?: string; text?: string; images?: { id: string }[] } | undefined
+  const r = ev.reply as { text?: string; images?: { id: string }[] } | undefined
+  const shots = ((ev.type === 'reply' ? r : t)?.images ?? []).map(i => `\n    with a screenshot, look at it first: gdocs comment-image "${ev.path}" ${i.id} --out <new file>`).join('')
   switch (ev.type) {
     case 'comment':
-      return `- ${who} commented [thread ${t?.id}]${t?.quote ? ` on "${clip(t.quote, 120)}"` : ''}: ${clip(t?.text || '', 600)}`
+      return `- ${who} commented [thread ${t?.id}]${t?.quote ? ` on "${clip(t.quote, 120)}"` : ''}: ${clip(t?.text || '', 600)}${shots}`
     case 'reply':
-      return `- ${who} replied in thread ${t?.id}${t?.quote ? ` (about "${clip(t.quote, 80)}")` : ''}: ${clip(r?.text || '', 600)}`
+      return `- ${who} replied in thread ${t?.id}${t?.quote ? ` (about "${clip(t.quote, 80)}")` : ''}: ${clip(r?.text || '', 600)}${shots}`
     case 'resolved':
       return `- ${who} ${ev.resolved ? 'resolved' : 'reopened'} thread ${t?.id}`
     case 'edit': {

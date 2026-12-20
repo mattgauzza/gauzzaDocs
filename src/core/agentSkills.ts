@@ -545,7 +545,8 @@ gdocs comment <file> "Should this be a table?" --quote "Q4 numbers"
 
 Comments and replies can include pasted screenshots. Get the screenshot ID from \`gdocs comments <file>\` or
 \`gdocs listen <file>\` and save it with \`gdocs comment-image <file> <screenshot-id> --out screenshot.png\`.
-Use the extension for its listed image type.
+Use the extension for its listed image type. In a design, red strokes in the screenshot are the person's markup: they show what
+the comment is about and aren't part of the artwork.
 
 \`--quote\` takes the exact words the comment is about, and the app highlights them. Quote a phrase or a sentence
 rather than a whole section, and copy it from \`gdocs read\` (Markdown syntax in it is fine). If those words appear

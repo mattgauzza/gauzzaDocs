@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { HOME } from '../core/paths'
 import {
   type AgentKind, type DocEvent, type Subscription, buildPrompt, chainStep, findSubscription, listSubscriptions, rateCheck,
-  routeEvent, updateSubscription
+  pausedByGuard, routeEvent, updateSubscription
 } from '../core/subscriptions'
 
 /**
@@ -14,7 +14,7 @@ import {
  * CLI headless in the document's folder (Claude Code, Codex, Gemini CLI or Copilot CLI, with the person's own login),
  * gives it a prompt on stdin, and logs the run. Everything is async; nothing here blocks the window.
  * Safety: one run at a time per agent, a rate limit, a ten minute timeout, and every agent on a doc pauses when agents
- * keep waking each other with nothing from the person in between.
+ * keep waking each other with nothing from the person in between, until the person comments or resumes them.
  */
 const run = promisify(execFile)
 export type AgentRunState = 'idle' | 'working' | 'waiting' | 'paused' | 'error'
@@ -96,7 +96,11 @@ export class AgentRunner {
     const subs = listSubscriptions(ev.path)
     if (!subs.length) return
     if (ev.by === 'user') this.chains.set(ev.path.toLowerCase(), 0)
-    for (const w of routeEvent(subs, ev)) this.queue(w.id, ev, w.settle ? 30_000 : 3_000)
+    for (const w of routeEvent(subs, ev)) {
+      // The loop guard paused it to wait for the person, and here they are.
+      if (subs.some(s => s.id === w.id && pausedByGuard(s))) updateSubscription(w.id, { paused: false })
+      this.queue(w.id, ev, w.settle ? 30_000 : 3_000)
+    }
   }
 
   /** The person (or --start) asks an agent to take a turn now. */
@@ -131,7 +135,9 @@ export class AgentRunner {
     this.chains.set(docKey, step.chain)
     if (step.pause) {
       for (const s of listSubscriptions(sub.path)) {
-        updateSubscription(s.id, { paused: true, pausedReason: 'The agents kept waking each other with nothing from you in between, so I paused them. Resume one when you want them back.' })
+        if (s.paused) continue // the person's own pause stays theirs: a comment must not undo it
+        if (this.pending.get(s.id)?.some(e => e.by === 'user')) continue // still owes the person a turn
+        updateSubscription(s.id, { paused: true, pausedReason: 'The agents kept waking each other with nothing from you in between, so I paused them. Comment, or resume one, when you want them back.' })
         clearTimeout(this.timers.get(s.id))
         this.pending.delete(s.id)
       }

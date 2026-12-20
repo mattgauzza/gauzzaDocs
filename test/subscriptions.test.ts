@@ -60,6 +60,17 @@ test('who wakes for which event', async () => {
   assert.deepEqual(s.routeEvent(subs, { type: 'saved' }), [])
   const paused = subs.map(x => (x.name === 'Codex' ? { ...x, paused: true } : x))
   assert.deepEqual(s.routeEvent(paused, { type: 'comment', by: 'user', author: 'Matt', thread: thread('Matt', 'user', 'hi') }), [{ id: id('Claude'), settle: false }])
+  // Agents the loop guard paused wait for the person: their comment wakes one, other agents and edits don't.
+  const byPerson = subs.map(x => ({ ...x, paused: true }))
+  const byGuard = byPerson.map(x => ({ ...x, pausedReason: 'loop' }))
+  const hi = { type: 'comment', by: 'user' as const, author: 'Matt', thread: thread('Matt', 'user', 'hi') }
+  assert.deepEqual(s.routeEvent(byPerson, hi), [], 'a pause the person chose holds')
+  assert.deepEqual(s.routeEvent(byGuard, hi), [{ id: id('Codex'), settle: false }])
+  assert.deepEqual(s.routeEvent(byGuard, { ...hi, thread: thread('Matt', 'user', '@claude hi') }), [{ id: id('Claude'), settle: false }])
+  assert.deepEqual(s.routeEvent(byGuard, { type: 'comment', by: 'agent', author: 'Codex', thread: thread('Codex', 'agent', '@claude hi') }), [])
+  assert.deepEqual(s.routeEvent(byGuard, { type: 'edit', by: 'user', line: 1 }), [])
+  const oneAwake = byGuard.map(x => (x.name === 'Claude' ? { ...x, paused: false, pausedReason: undefined } : x))
+  assert.deepEqual(s.routeEvent(oneAwake, hi), [{ id: id('Claude'), settle: false }], 'an agent that is awake takes it first')
   assert.equal(s.isForAgent({ type: 'reply', by: 'user', thread: thread('Claude', 'agent', 'x'), reply: { text: 'ok' } }, 'claude'), true)
 })
 
@@ -76,6 +87,39 @@ test('rate limit and ping-pong protection', async () => {
   for (let i = 0; i < 8; i++) ({ chain, pause: paused } = s.chainStep(chain, false))
   assert.equal(paused, true, 'eight agent-only wake-ups in a row pause the doc')
   assert.deepEqual(s.chainStep(7, true), { chain: 0, pause: false }, 'anything from the person resets it')
+})
+
+test('runner: the loop guard pauses the doc, and the person\'s next comment gets an answer', async t => {
+  const s = await import('../src/core/subscriptions')
+  const { AgentRunner } = await import('../src/main/agents')
+  const file = path.join(home, 'Loop.md')
+  const writer = s.subscribe(file, { agent: 'codex', role: 'writer' })
+  const reviewer = s.subscribe(file, { agent: 'claude', role: 'reviewer' })
+  const mine = s.subscribe(file, { agent: 'gemini', role: 'reviewer' })
+  s.updateSubscription(mine.id, { paused: true })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let states: { path: string; state: string }[] = []
+  const runner = new AgentRunner({ binDir: home, notify: l => (states = l.filter(x => x.path === mine.path)) })
+  const started: string[] = []
+  ;(runner as unknown as { start: unknown }).start = async (sub: { name: string }) => void started.push(sub.name)
+  const say = (by: 'user' | 'agent', author: string, text: string) =>
+    runner.onEvent({ type: 'comment', path: file, by, author, thread: { id: 't', by, author, text } })
+
+  for (let i = 0; i < 8; i++) {
+    say('agent', i % 2 ? 'Codex' : 'Claude', i % 2 ? '@Claude again' : '@Codex again')
+    t.mock.timers.tick(3_000)
+  }
+  assert.equal(started.length, 7)
+  assert.deepEqual(states.map(x => x.state), ['paused', 'paused', 'paused'], 'the window is told')
+  assert.equal(s.findSubscription(file, mine.id)?.pausedReason, undefined, "the person's own pause stays theirs")
+
+  say('user', 'Matt', 'E is best so far')
+  t.mock.timers.tick(3_000)
+  assert.equal(started.length, 8)
+  assert.equal(started[7], 'Codex')
+  assert.equal(s.findSubscription(file, writer.id)?.paused, false)
+  assert.equal(s.findSubscription(file, reviewer.id)?.paused, true, 'only the one it goes to resumes')
+  for (const x of [writer, reviewer, mine]) s.unsubscribe(x.id)
 })
 
 test('prompt: identity, role, brief, team, activity and the gdocs rules', async () => {

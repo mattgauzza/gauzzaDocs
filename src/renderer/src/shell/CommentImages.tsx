@@ -10,6 +10,31 @@ export function useCommentImages() {
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const inFlight = useRef(false)
+  // What's attached now, for a submit that waited on a picture still being drawn.
+  const latest = useRef(files)
+  latest.current = files
+  const drawing = useRef<{ picture: Promise<File>; file?: File; done: Promise<void> } | null>(null)
+
+  /** Adds a picture the app is drawing (a design's markup) when it's ready, in place of the last one added this way. */
+  const attach = (picture: Promise<File>) => {
+    const before = drawing.current?.file
+    const job = { picture, file: undefined as File | undefined, done: Promise.resolve() }
+    const put = (next: Screenshot[]) => {
+      latest.current = next
+      setFiles(next)
+    }
+    if (before) put(latest.current.filter(f => f !== before))
+    drawing.current = job
+    job.done = picture.then(file => {
+      if (drawing.current !== job) return // cancelled, or drawn again, meanwhile
+      if (latest.current.length >= MAX_COMMENT_IMAGES) return setError('Attach up to 8 screenshots')
+      if (file.size > MAX_COMMENT_IMAGE_SIZE) return setError('The picture of your markup is over 8 MB, so it was left out')
+      job.file = file
+      put([...latest.current, file as Screenshot])
+    }, err => {
+      if (drawing.current === job) setError(`Could not picture your markup: ${err instanceof Error ? err.message : err}`)
+    })
+  }
 
   const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = Array.from(event.clipboardData.files).filter((file): file is Screenshot => isCommentImageType(file.type))
@@ -28,6 +53,7 @@ export function useCommentImages() {
     setError('')
   }
   const clear = () => {
+    drawing.current = null
     setFiles([])
     setError('')
   }
@@ -37,7 +63,8 @@ export function useCommentImages() {
     setSending(true)
     setError('')
     try {
-      const images = await Promise.all(files.map(async file => ({ type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })))
+      await drawing.current?.done
+      const images = await Promise.all(latest.current.map(async file => ({ type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })))
       await post(images.length ? images : undefined)
       clear()
       return true
@@ -49,7 +76,7 @@ export function useCommentImages() {
       setSending(false)
     }
   }
-  return { files, error, sending, paste, remove, clear, submit }
+  return { files, error, sending, paste, attach, remove, clear, submit }
 }
 
 function useImageUrl(file?: File) {

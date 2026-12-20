@@ -166,7 +166,7 @@ test('the keys and labels', () => {
   for (const [k, t] of Object.entries(keys)) assert.equal(TOOL_KEYS[k], t)
   assert.equal(TOOL_LABELS.rect, 'Rectangle (R)')
   assert.equal(TOOL_LABELS.image, 'Picture (Ctrl+Shift+K)')
-  assert.equal(Object.keys(TOOL_LABELS).length, 13)
+  assert.equal(Object.keys(TOOL_LABELS).length, 14)
 })
 
 test('only the select tool shows resize and rotate handles and takes a press on an artboard label', () => {

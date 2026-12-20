@@ -6,6 +6,7 @@ import { parseRange, rangeStr } from '../shared/sheet/address'
 import { readServer } from '../core/paths'
 import { call, ensureApp, lostConnection } from './common'
 import type { Ctx } from './common'
+import { marksArea } from '../shared/design/marks'
 import { isForAgent } from '../core/subscriptions'
 
 /**
@@ -203,6 +204,8 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…'
 export function anchorWords(t: Pick<store.Thread, 'anchor'>): string {
   const a = t.anchor
   if (a?.cell) return ` (cells ${a.cell}${a.sheet ? ` on sheet ${a.sheet}` : ''})`
+  const marked = marksArea(a?.marks)
+  if (a?.artboard && marked) return ` (artboard ${a.artboard}, marked up by hand at x ${marked.x}, y ${marked.y}, ${marked.w} x ${marked.h}; the screenshot shows it)`
   if (a?.layer) return ` (layer ${a.layer}${a.artboard ? ` on artboard ${a.artboard}` : ''})`
   return a?.artboard ? ` (artboard ${a.artboard})` : ''
 }

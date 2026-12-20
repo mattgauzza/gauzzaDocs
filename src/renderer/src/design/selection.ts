@@ -2,6 +2,7 @@ import { type Box, type Point, boundsOf, boxOf, connectorPath, fin, layerIndex }
 import type { FontSource } from '../../../shared/design/fonts'
 import { onPathOf, pathInk } from '../../../shared/design/text'
 import type { Artboard, Design, Layer } from '../../../shared/design/types'
+import { onPath } from './pathHit'
 
 // The design canvas's hit testing and handle math, in artboard coordinates. Pure (no DOM), so it's tested on its own.
 // Layers are stored in artboard coordinates and drawn through their own rotation and scale about their box center,
@@ -255,10 +256,6 @@ const distToSegment = (p: Point, a: Point, b: Point): number => {
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy))
 }
 
-/**
- * Whether a layer that draws itself (not a group) covers `pt`: inside its box, or for lines and connectors within `tol`
- * of their stroke (a box gets no extra reach, so a click just outside a shape never picks it).
- */
 /** Whether a point is inside a convex polygon (its corners in either turning order; on an edge counts). */
 function inConvex(pt: Point, poly: Point[]): boolean {
   let sign = 0
@@ -273,7 +270,12 @@ function inConvex(pt: Point, poly: Point[]): boolean {
   return true
 }
 
-function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, index: Map<string, Layer>, fonts?: FontSource): boolean {
+/**
+ * Whether a layer that draws itself (not a group) covers `pt`: on its fill or stroke for a path, within `tol` of the
+ * stroke for lines and connectors, else inside its box (which gets no extra reach, so a click just outside a shape never
+ * picks it). A `mask` counts as filled whatever its paint.
+ */
+function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, index: Map<string, Layer>, fonts?: FontSource, mask = false): boolean {
   if (l.type === 'connector' || l.type === 'line') {
     const reach = tol + fin(l.strokeWidth, l.type === 'connector' ? 2 : 1) / 2
     const pts: Point[] =
@@ -285,6 +287,13 @@ function covers(l: Layer, m: Matrix, pt: Point, tol: number, board: Artboard, in
   if (!inv) return false
   const [x, y] = apply(inv, pt)
   const b = boxOf(l)
+  if (l.type === 'path') {
+    const scale = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1
+    const stroked = !!l.stroke && fin(l.strokeWidth, 1) > 0
+    // a path with neither paint still draws nothing to aim at but its line
+    const reach = mask ? 0 : stroked || !l.fill ? fin(l.strokeWidth, 1) / 2 + tol / scale : 0
+    return onPath(l.d, [x - b.x, y - b.y], mask || !!l.fill, reach)
+  }
   if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return true
   // text along a path also catches on its glyphs, which stand off its path's box (a flat path's is 0 px tall: R28)
   return !!fonts && l.type === 'text' && !!onPathOf(l) && pathInk(l, fonts).some(q => inConvex([x, y], q))
@@ -305,7 +314,7 @@ function chainAt(board: Artboard, pt: Point, tol: number, fonts?: FontSource, in
         let kids = Array.isArray(l.children) ? l.children : []
         const mask = kids[0]
         if (l.clip && kids.length > 1 && mask.visible) {
-          if (!covers(mask, multiply(m, ownMatrix(mask)), pt, 0, board, index)) continue
+          if (!covers(mask, multiply(m, ownMatrix(mask)), pt, 0, board, index, undefined, true)) continue
           kids = kids.slice(1)
         }
         const below = go(kids, m)
@@ -337,6 +346,16 @@ export function hitTarget(board: Artboard, pt: Point, opts: HitOptions = {}): { 
   const i = opts.scope ? chain.findIndex(l => l.id === opts.scope) : -1
   const layer = preferred ?? (i >= 0 && i < chain.length - 1 ? chain[i + 1] : chain[0])
   return { layer, locked: chain.some(l => l.locked) }
+}
+
+/**
+ * What a double-click at `pt` opens: the artwork itself, however many groups hold it (imported and agent-made art is
+ * often a path inside four of them), and the group directly around it.
+ */
+export function leafAt(board: Artboard, pt: Point, opts: Pick<HitOptions, 'tolerance' | 'fonts'> = {}): { layer: Layer; parent: string | null } | null {
+  const chain = chainAt(board, pt, Math.max(0, opts.tolerance ?? 0), opts.fonts)
+  const layer = chain?.at(-1)
+  return layer ? { layer, parent: chain!.at(-2)?.id ?? null } : null
 }
 
 /** Whether a convex polygon and an upright box overlap (separating axes; touching counts). */
