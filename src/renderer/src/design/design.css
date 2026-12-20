@@ -20,6 +20,7 @@
 .de-layout-hint { margin: 0; color: var(--muted); font-size: 13px; }
 .de-layout-preview { display: block; width: 100%; height: 180px; padding: 12px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); }
 .de-layout-preview rect { fill: var(--accent); opacity: .75; }
+.de-layout-preview rect.reference { opacity: .25; }
 .de-layout-save { display: flex; gap: 8px; }
 .de-layout-save input { flex: 1; min-width: 0; }
 .de-layout-template { display: flex; align-items: center; gap: 8px; font-size: 13px; }
