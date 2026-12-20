@@ -1,4 +1,4 @@
-/* Design editor (.gdesign): layers on the left, artboards side by side on a neutral canvas, properties on the right.
+/* Design editor (.gdesign): layers on the left, artboards in rows on a neutral canvas, properties on the right.
    Theme values come from styles.css. */
 .de-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .de-toolbar { margin-top: 6px; }
@@ -17,6 +17,8 @@
 .de-row { position: relative; display: flex; align-items: safe center; justify-content: safe center; width: max-content; min-width: 100%; min-height: 100%; box-sizing: border-box; user-select: none; }
 .de-row.panning-ready { cursor: grab; }
 .de-row.panning { cursor: grabbing; }
+.de-boards-area { position: relative; flex: none; }
+.de-cell { position: absolute; display: flex; align-items: center; }
 .de-board-wrap { margin: 0; flex: none; }
 .de-reference-board img { display: block; object-fit: contain; }
 .de-board-name { height: 24px; font-size: 12px; line-height: 18px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }

@@ -37,6 +37,7 @@ import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { thumbnailSize } from './raster'
 import { thumbnailSvg } from './thumbnail'
+import { PAD, fitBoards, gridCells } from './boardGrid'
 import { LAYERS_MIME, heldLayers, holdLayers, pasteOp } from './layerClipboard'
 import { markPicture, markPictureSize } from './markPicture'
 import type { Stroke } from '../../../shared/design/marks'
@@ -53,7 +54,7 @@ import './design.css'
 import { Musing } from '../shell/Musing'
 
 /**
- * The design editor (.gdesign): every artboard side by side on a neutral canvas, drawn by the one renderer
+ * The design editor (.gdesign): every artboard in rows (boardGrid.ts) on a neutral canvas, drawn by the one renderer
  * (designToSvg, raster mode) as inline SVG, with zoom (Ctrl+scroll, the toolbar or View), the layers panel on the left
  * and the selected layer's properties on the right. Everything that changes the design, the person's clicks and drags
  * as much as an agent's ops, goes through applyDesignOp (shared/ops/design.ts) exactly as on disk, one at a time, each
@@ -70,10 +71,6 @@ const PICTURE_FILES = 'image/png,image/jpeg,image/gif,image/webp'
 const PICTURE_HEAD = 1024 * 1024
 /** How far Ctrl+D puts a copy from its layer. */
 const COPY_OFFSET = 10
-/** Screen pixels around and between artboards, and the height of a name above one. */
-const PAD = 48
-const GAP = 48
-const LABEL = 24
 
 interface Step { file: DesignFile; label: string }
 
@@ -98,18 +95,6 @@ function layerTotal(design: Design): number {
   let n = 0
   for (const a of design.artboards) n += layersIn(a.layers)
   return n
-}
-
-/** The fit zoom: every artboard side by side inside the canvas, never larger than 100%. */
-function fitZoom(design: Design, width: number, height: number): number {
-  const boards = design.artboards
-  const beside = boards.filter(a => a.reference?.placement === 'beside')
-  const sumW = [...boards, ...beside].reduce((s, a) => s + a.width, 0)
-  const maxH = Math.max(1, ...boards.map(a => a.height))
-  // a pixel to spare and rounded down, so a fraction of a pixel never makes the canvas scroll
-  const w = (width - 2 * PAD - GAP * (boards.length + beside.length - 1) - 1) / Math.max(1, sumW)
-  const h = (height - 2 * PAD - LABEL - 1) / maxH
-  return Math.max(0.02, Math.floor(Math.min(1, w, h) * 1000) / 1000)
 }
 
 /** Numbers each editor, so the ids its canvas draws are its own (two tabs can hold copies of one design). */
@@ -155,6 +140,8 @@ export default function DesignEditor(props: EditorProps) {
   const failedRef = useRef('')
   const [zoom, setZoomState] = useState<number | null>(null) // null until the first fit
   const zoomRef = useRef(1)
+  /** The artboards' rows, by the index each starts at: chosen when they're fitted, and when one comes or goes; zooming keeps them. */
+  const [starts, setStarts] = useState<number[]>([])
   const anchor = useRef<{ x: number; y: number } | null>(null)
   const [notes, setNotes] = useState<string[]>(loaded?.notes ?? [])
   const [notesOpen, setNotesOpen] = useState(false)
@@ -1304,7 +1291,10 @@ export default function DesignEditor(props: EditorProps) {
   const zoomBy = (dir: 1 | -1) => setZoom(stepZoom(ZOOMS, zoomRef.current, dir))
   const fit = () => {
     const el = scroller.current
-    if (el) setZoom(fitZoom(fileRef.current.design, el.clientWidth, el.clientHeight))
+    if (!el) return
+    const f = fitBoards(fileRef.current.design, el.clientWidth, el.clientHeight)
+    setStarts(f.starts)
+    setZoom(f.zoom)
   }
   useLayoutEffect(() => {
     const el = scroller.current
@@ -1384,10 +1374,32 @@ export default function DesignEditor(props: EditorProps) {
     previousBesideCount.current = besideCount
     const el = scroller.current
     if (added && el?.clientWidth && el.clientHeight) {
-      const z = fitZoom(file.design, el.clientWidth, el.clientHeight)
+      const z = fitBoards(file.design, el.clientWidth, el.clientHeight).zoom
       if (z < zoomRef.current) setZoom(z)
     }
   }, [besideCount])
+  // An artboard came or went: the rows are chosen again, and the artboard in view stays where it is on screen.
+  const cells = gridCells(file.design)
+  const held = useRef<{ id: string; left: number; top: number } | null>(null)
+  const spotOf = (id: string) => scroller.current?.querySelector(`.de-board-area[data-board="${CSS.escape(id)}"]`)?.getBoundingClientRect()
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (zoom === null || !el?.clientWidth || !el.clientHeight) return
+    const next = fitBoards(file.design, el.clientWidth, el.clientHeight).starts
+    if (next.join() === starts.join()) return
+    const id = boardInSight()?.id
+    const r = id ? spotOf(id) : undefined
+    held.current = id && r ? { id, left: r.left, top: r.top } : null
+    setStarts(next)
+  }, [cells])
+  useLayoutEffect(() => {
+    const was = held.current
+    held.current = null
+    const r = was && spotOf(was.id)
+    if (!was || !r || !scroller.current) return
+    scroller.current.scrollLeft += r.left - was.left
+    scroller.current.scrollTop += r.top - was.top
+  }, [starts])
   // The first fit, once there is something to fit and a canvas with a size to fit it in. A tab opened behind another
   // has none yet (it isn't shown): it fits when it first gets one.
   useLayoutEffect(() => {
@@ -1395,7 +1407,8 @@ export default function DesignEditor(props: EditorProps) {
     const el = scroller.current
     const fitted = (): boolean => {
       if (!el.clientWidth || !el.clientHeight) return false
-      const z = fitZoom(fileRef.current.design, el.clientWidth, el.clientHeight)
+      const { starts: rows, zoom: z } = fitBoards(fileRef.current.design, el.clientWidth, el.clientHeight)
+      setStarts(rows)
       zoomRef.current = z
       setZoomState(z)
       return true
@@ -1991,7 +2004,7 @@ export default function DesignEditor(props: EditorProps) {
                   zoom={z}
                   ready={zoom !== null}
                   pad={PAD}
-                  gap={GAP}
+                  starts={starts}
                   sel={sel}
                   flash={flash}
                   reveal={reveal}

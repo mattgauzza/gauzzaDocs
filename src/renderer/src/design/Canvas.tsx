@@ -27,6 +27,7 @@ import {
   moveAnchor, moveHandle, pathSegs, penPress, pointPress, renderedTransform, segmentAt, selectedPointOn, toggleSmooth, toLayerPath
 } from './pen'
 import { partAt } from './parts'
+import { GAP, placeBoards } from './boardGrid'
 import { brushForDesign, drawTarget } from './layerRows'
 import { GRID_COLOR, gridLines } from './grid'
 import { Rulers } from './RulerBars'
@@ -58,7 +59,8 @@ interface Props {
   /** Hidden until the first fit, so nothing jumps. */
   ready: boolean
   pad: number
-  gap: number
+  /** The index of the artboard each row starts with (boardGrid.ts). */
+  starts: number[]
   sel: Sel
   /** Layers (or artboards) an agent just changed, flashed in its color. */
   flash: { ids: string[]; n: number } | null
@@ -238,7 +240,7 @@ const NO_NODES = "This path can't be edited by its points."
 interface Caret { s: number; e: number; back: boolean }
 
 /**
- * The design editor's canvas: every artboard side by side, each drawn by designToParts (raster) and patched layer by
+ * The design editor's canvas: every artboard, in rows, each drawn by designToParts (raster) and patched layer by
  * layer (BoardSvg), with the selection, handles and agent flashes drawn over it. Click selects (Shift adds), dragging
  * moves, the eight handles resize (Shift keeps the shape), dragging empty canvas draws a marquee, a double-click enters a group, and Space-drag or the middle
  * button pans. A drag shows as a preview and becomes one op when the pointer is released, so it's one undo step.
@@ -1904,12 +1906,13 @@ export function Canvas(p: Props) {
     syncPen()
   }
 
+  const layout = placeBoards(p.boards.map(b => b.a), p.starts, z)
   const cls = `de-row tool-${p.tool}${space ? ' panning-ready' : ''}${panning ? ' panning' : ''}`
   return (
     <div
       className={cls}
       ref={rowRef}
-      style={{ padding: p.pad, gap: p.gap, visibility: p.ready ? undefined : 'hidden' }}
+      style={{ padding: p.pad, visibility: p.ready ? undefined : 'hidden' }}
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
       onPointerMove={penHover}
@@ -1920,7 +1923,8 @@ export function Canvas(p: Props) {
       }}
       onDoubleClick={onDoubleClick}
     >
-      {p.boards.flatMap(board => {
+      <div className="de-boards-area" style={{ width: layout.width, height: layout.height }}>
+      {p.boards.map((board, i) => {
         const { a } = board
         const { parts, error } = renderedPreviews?.get(a.id) ?? board
         const w = a.width * z
@@ -1940,8 +1944,9 @@ export function Canvas(p: Props) {
         const square = grid?.size && grid.size * z >= 4 ? squareLines(grid.size, a.width, a.height, z) : ''
         const shownGuides = p.guides ? aided.guides ?? [] : []
         const grab = !edit && !nodes && handlesFor(p.tool)
-        return [
-          <figure key={a.id} className={`de-board-wrap${p.sel.board === a.id ? ' current' : ''}`} style={{ width: w }}>
+        return (
+          <div key={a.id} className="de-cell" style={{ left: layout.at[i].x, top: layout.at[i].y, gap: GAP }}>
+          <figure className={`de-board-wrap${p.sel.board === a.id ? ' current' : ''}`} style={{ width: w }}>
             <figcaption
               className="de-board-name"
               title={`${a.name}  ${a.width} x ${a.height}`}
@@ -2180,9 +2185,9 @@ export function Canvas(p: Props) {
                 />
               )}
             </div>
-          </figure>,
-          a.reference?.placement === 'beside' && (
-            <figure key={`reference-${a.id}`} className="de-board-wrap de-reference-board" style={{ width: w }}
+          </figure>
+          {a.reference?.placement === 'beside' && (
+            <figure className="de-board-wrap de-reference-board" style={{ width: w }}
               onPointerDown={e => { if (e.button === 0 && !spaceRef.current && p.tool !== 'hand') e.stopPropagation() }}
               onDoubleClick={e => e.stopPropagation()}
               onContextMenu={e => { e.stopPropagation(); e.preventDefault() }}
@@ -2192,9 +2197,11 @@ export function Canvas(p: Props) {
                 ? <img src={board.besideUrl} alt={`Reference for ${a.name}`} draggable={false} style={{ width: w, height: h, opacity: a.reference.opacity }} />
                 : <div className="de-board-error" style={{ width: w, height: h }}>Reference image unavailable</div>}
             </figure>
-          )
-        ]
+          )}
+          </div>
+        )
       })}
+      </div>
       {box && <div className="de-marquee" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />}
       {nodeSubs && p.scroller.current?.parentElement && createPortal(
         <div className="de-points-hint" role="status">{EDIT_POINTS_HINT}</div>,
@@ -2208,6 +2215,7 @@ export function Canvas(p: Props) {
             boardEls={() => boardEls.current}
             selected={p.sel.board}
             layout={p.boards}
+            starts={p.starts}
             onPress={(e, axis, board) => startGuide(e, board, axis, null)}
           />,
           p.rulers
