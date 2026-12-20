@@ -37,6 +37,9 @@ import { READY, Tools } from './ToolStrip'
 import { type PencilSettings, type Tool, TOOL_KEYS, boardInView } from './tools'
 import { thumbnailSize } from './raster'
 import { thumbnailSvg } from './thumbnail'
+import { type BoardRows, ONE_COLUMN, ONE_ROW } from '../../../shared/design/boardRows'
+import { LayoutDialog } from './LayoutDialog'
+import { layoutTemplates } from './layoutTemplates'
 import { PAD, fitBoards, gridCells } from './boardGrid'
 import { LAYERS_MIME, heldLayers, holdLayers, pasteOp } from './layerClipboard'
 import { markPicture, markPictureSize } from './markPicture'
@@ -142,6 +145,7 @@ export default function DesignEditor(props: EditorProps) {
   const zoomRef = useRef(1)
   /** The artboards' rows, by the index each starts at: chosen when they're fitted, and when one comes or goes; zooming keeps them. */
   const [starts, setStarts] = useState<number[]>([])
+  const [layoutOpen, setLayoutOpen] = useState(false)
   const anchor = useRef<{ x: number; y: number } | null>(null)
   const [notes, setNotes] = useState<string[]>(loaded?.notes ?? [])
   const [notesOpen, setNotesOpen] = useState(false)
@@ -470,7 +474,7 @@ export default function DesignEditor(props: EditorProps) {
     setContext(null)
     setFileState(next)
     if (dirty) propsRef.current.onChange(designChange(before, next.design, summary, agent))
-    if (flipped || animationChanged) remenu()
+    if (flipped || animationChanged || before.boardRows?.join() !== next.design.boardRows?.join()) remenu()
   }
   const failedKitRefresh = (snapshot: DesignFile, error: unknown): ReturnType<typeof kitRefresh> => ({
     file: snapshot, dirty: false, changed: false,
@@ -968,6 +972,19 @@ export default function DesignEditor(props: EditorProps) {
     const on = fileRef.current.design.textAsOutlines !== true
     void userOps(selRef.current.board, [{ op: 'settings', textAsOutlines: on }])
   }
+  /** View > Artboard layout: how many artboards go in each row, or null to let the window decide. */
+  const arrangeBoards = (rows: BoardRows | null) => void userOps(selRef.current.board, [{ op: 'settings', boardRows: rows }])
+  /** The layouts to pick from: the built-in ones, then the saved templates. */
+  const layoutItems = (): MenuItem[] => {
+    const now = fileRef.current.design.boardRows?.join()
+    const item = (label: string, rows: BoardRows | null): MenuItem => ({ label, checked: now === rows?.join(), run: () => live.current.arrangeBoards(rows) })
+    const saved = layoutTemplates()
+    return [
+      item('Automatic', null), item('One row', ONE_ROW), item('One column', ONE_COLUMN), { label: '', sep: true },
+      ...saved.map(t => item(t.name, t.rows)), ...(saved.length ? [{ label: '', sep: true }] : []),
+      { label: 'Define a layout...', run: () => setLayoutOpen(true) }
+    ]
+  }
   const flip = (axis: 'x' | 'y') => {
     const { board, layers } = tops()
     const ids = movable(layers)
@@ -1392,6 +1409,14 @@ export default function DesignEditor(props: EditorProps) {
     held.current = id && r ? { id, left: r.left, top: r.top } : null
     setStarts(next)
   }, [cells])
+  // Another layout was chosen (or undone): everything is fitted again, so it's seen whole.
+  const rowsKey = file.design.boardRows?.join() ?? ''
+  const shownRows = useRef(rowsKey)
+  useLayoutEffect(() => {
+    if (shownRows.current === rowsKey) return
+    shownRows.current = rowsKey
+    if (zoom !== null && scroller.current?.clientWidth) fit()
+  }, [rowsKey])
   useLayoutEffect(() => {
     const was = held.current
     held.current = null
@@ -1682,6 +1707,7 @@ export default function DesignEditor(props: EditorProps) {
         { label: 'Zoom in', run: () => zoomBy(1) },
         { label: 'Zoom out', run: () => zoomBy(-1) },
         { label: 'Fit artboards', run: fit },
+        { label: 'Artboard layout', submenu: layoutItems() },
         { label: '', sep: true },
         { label: 'Rulers', shortcut: 'Shift+R', checked: view.rulers, run: () => live.current.toggleView('rulers') },
         { label: 'Guides', checked: view.guides, run: () => live.current.toggleView('guides') },
@@ -1706,11 +1732,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
+    chosen, arrangeBoards, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
+    chosen, arrangeBoards, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   }
 
   useEffect(() => {
@@ -2113,6 +2139,15 @@ export default function DesignEditor(props: EditorProps) {
           />
         </Props>
       </div>
+      {layoutOpen && (
+        <LayoutDialog
+          boards={file.design.artboards}
+          rows={file.design.boardRows}
+          onUse={rows => (arrangeBoards(rows), setLayoutOpen(false))}
+          onSaved={remenu}
+          onClose={() => setLayoutOpen(false)}
+        />
+      )}
       {board && (animation || view.timeline) && (
         <Timeline
           key={board.id}

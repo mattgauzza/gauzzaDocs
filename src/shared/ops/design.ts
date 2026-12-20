@@ -1,6 +1,7 @@
 import { BUILTIN_BRUSHES, brushLoad, checkBrush, sameBrush, withoutMisplaced } from '../design/brushes'
 import { bristleSettings, type BristleSettings } from '../design/bristleMarks'
 import { arrangeRows, isArrangeDirection } from '../design/arrange'
+import { ROWS_HELP, boardRows } from '../design/boardRows'
 import { BOOLEAN_OPS, booleanOutlineOf, booleanPaths, outerMatrix, ownMatrix } from '../design/boolean'
 import { type DiagramSpec, applyLayout, checkSpec, diagramGraph, diagramOn, diagramSizes, parseDiagramText, pinMoved, specOf } from '../design/diagram'
 import { type Box, type Point, boundsOf as pointsBounds, boxOf, centerOf, fin, layerIndex, union } from '../design/geometry'
@@ -117,6 +118,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *   timeline { duration?, fps?, loop?, none? } -> { animation }: edit the artboard's timeline
  *   settings { textAsOutlines: true|false } -> { textAsOutlines }: whether SVG exports draw text as outlines (on
  *                                                 for designs made from the logo preset); inserts always do
+ *   settings { boardRows: [n, ...] | null } -> { boardRows }: how the editor arranges artboards (boardRows.ts)
  *   style { color?: { name, color } | "Name=#hex", text?: { name, run }, remove?: name, rename?: { from, to } } -> { colors, text }
  *   svg { svg, name?, asOne?, parent?, index?, x?, y? } -> { id, removed, kept } svg { get: layer | true } -> { svg }
  *   diagram { name?, spec | text }              -> { id, nodes, links, containers }: laid out by ELK (services.layout).
@@ -1770,10 +1772,22 @@ function gridOp(d: Draft, op: AgentOp): unknown {
 
 /**
  * The design's own settings: `textAsOutlines`, whether SVG exports draw text as outlines (on for designs made from
- * the logo preset). Inserts into documents always draw text as outlines, whatever it says. Off is stored by leaving the key out, as a design made before it was.
+ * the logo preset), and `boardRows`, how many artboards each row of the canvas holds (null for automatic; only the
+ * editor's view). Inserts into documents always draw text as outlines, whatever it says. Off is stored by leaving the key out, as a design made before it was.
  */
 function settingsOp(d: Draft, op: AgentOp): unknown {
-  if (op.textAsOutlines === undefined) throw new OpError('"settings" needs textAsOutlines (true or false)')
+  if (op.boardRows !== undefined) {
+    if (op.textAsOutlines !== undefined) throw new OpError('Change one setting at a time: textAsOutlines or boardRows')
+    const rows = op.boardRows === null ? null : boardRows(op.boardRows)
+    if (!rows && op.boardRows !== null) throw new OpError(`boardRows must be a list of ${ROWS_HELP}, or null for automatic`)
+    if ((d.design.boardRows ?? []).join() !== (rows ?? []).join()) {
+      if (rows) d.design.boardRows = rows
+      else delete d.design.boardRows
+      d.changes.push({ verb: 'changed the artboard layout', names: [] })
+    }
+    return { boardRows: rows }
+  }
+  if (op.textAsOutlines === undefined) throw new OpError('"settings" needs textAsOutlines (true or false) or boardRows')
   const on = bool('textAsOutlines', op.textAsOutlines)
   if ((d.design.textAsOutlines === true) === on) return { textAsOutlines: on }
   if (on) d.design.textAsOutlines = true

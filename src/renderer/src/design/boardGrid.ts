@@ -1,7 +1,8 @@
+import { rowStarts } from '../../../shared/design/boardRows'
 import type { Artboard, Design } from '../../../shared/design/types'
 
 // How the canvas lays artboards out: in rows read left to right, in their order, broken where that shows them largest,
-// as close to a block as it can be. Only a view: nothing of it is kept in the design.
+// as close to a block as it can be, unless the design says how many go in each row (boardRows).
 
 /** Screen pixels around and between artboards, and the height of a name above one. */
 export const PAD = 48
@@ -60,14 +61,16 @@ export function fitBoards(design: Design, width: number, height: number): { star
     const all = placeBoards(boards, starts, zoom)
     return all.width <= w && all.height <= h
   }
+  const chosen = design.boardRows && rowStarts(design.boardRows, boards.length)
   // in thousandths: the last one that fits
   let [low, high] = [20, 1000]
   while (low < high) {
     const mid = Math.ceil((low + high) / 2)
-    if (fits(wrap(boards, mid / 1000, w), mid / 1000)) low = mid
+    if (fits(chosen ?? wrap(boards, mid / 1000, w), mid / 1000)) low = mid
     else high = mid - 1
   }
   const zoom = low / 1000
+  if (chosen) return { starts: chosen, zoom }
   // as few rows as that takes, then as narrow as they can be: 12 icons are 4, 4 and 4 rather than 5, 5 and 2
   const widest = wrap(boards, zoom, w)
   if (!fits(widest, zoom)) return { starts: widest, zoom }

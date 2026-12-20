@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { newDesign } from '../src/shared/design/model'
 import type { Design } from '../src/shared/design/types'
+import { ONE_ROW, boardRows, parseRows, rowStarts } from '../src/shared/design/boardRows'
+import { validateDesign } from '../src/shared/design/validate'
+import { applyDesignOp } from '../src/shared/ops/design'
+import { readTemplates, withTemplate } from '../src/renderer/src/design/layoutTemplates'
 import { GAP, PAD, fitBoards, gridCells, placeBoards } from '../src/renderer/src/design/boardGrid'
 
 const sized = (...sizes: [number, number][]): Design => {
@@ -61,4 +65,36 @@ test('rows hold when artboards come and go before they are chosen again; shorter
   assert.equal(placeBoards(icons(2).artboards, [0, 4, 8], 0.1).at.length, 2)
   assert.equal(placeBoards(icons(6).artboards, [], 0.1).at.length, 6)
   assert.deepEqual(placeBoards(sized([100, 100], [100, 300]).artboards, [0], 1).at.map(p => p.y), [100, 0])
+})
+
+test('rows as typed, and where each starts', () => {
+  assert.deepEqual(parseRows(' 1, 5 '), [1, 5])
+  for (const bad of ['', '0', '2.5', 'four', '-1', '4,,x', '99999']) assert.equal(parseRows(bad), null, bad)
+  assert.deepEqual(rowStarts([1, 5], 12), [0, 1, 6, 11])
+  assert.deepEqual(rowStarts(ONE_ROW, 12), [0])
+  assert.equal(boardRows([]), null)
+})
+
+test('a chosen layout wins over the window, is kept in the file and goes with null', async () => {
+  const file = { design: icons(12), assets: {} }
+  const set = (f: typeof file, boardRows: unknown) => applyDesignOp(f, { op: 'settings', boardRows } as never)
+  const on = await set(file, [6])
+  assert.equal(on.summary, 'changed the artboard layout')
+  assert.deepEqual(fitsIn(on.file!.design, 1080, 900).starts, [0, 6])
+  const notes: string[] = []
+  assert.deepEqual(validateDesign(JSON.parse(JSON.stringify(on.file!.design)), notes).boardRows, [6])
+  assert.deepEqual(notes, [])
+  assert.equal((await set(on.file!, [6])).file, undefined)
+  assert.equal((await set(on.file!, null)).file!.design.boardRows, undefined)
+  await assert.rejects(set(file, [0]), /boardRows must be a list/)
+  assert.equal(validateDesign({ ...JSON.parse(JSON.stringify(file.design)), boardRows: ['x'] }, notes).boardRows, undefined)
+  assert.equal(notes.length, 1)
+})
+
+test('templates: one per name, and a damaged store gives what it can', () => {
+  const list = withTemplate(withTemplate([], { name: 'Icons', rows: [4] }), { name: 'Icons', rows: [5] })
+  assert.deepEqual(list, [{ name: 'Icons', rows: [5] }])
+  assert.deepEqual(readTemplates(JSON.stringify([...list, { name: 'Bad', rows: [0] }, null, 3])), list)
+  assert.deepEqual(readTemplates('{oops'), [])
+  assert.deepEqual(readTemplates(null), [])
 })

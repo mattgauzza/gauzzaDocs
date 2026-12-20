@@ -242,6 +242,8 @@ edit, or a whole `apply` batch, is one undo step.
   (designs made from the logo preset start with it on). Saved in the design, one undo step; the same value again
   records no step. Inserts into documents always draw text as outlines, and a PDF embeds its fonts either way. `gdocs design settings <file>
   --text-as-outlines on|off`
+- `settings { boardRows: [4] | [1, 5] | null }` -> `{ boardRows }`: how many artboards the editor shows in each row, the
+  last number repeating; null lets the window decide. Only the view changes. `gdocs op <file>` sends it.
 - `style { color?: "Name=#hex" | { name, color }, text?: { name, run: { font, size } }, remove?: name, rename?: { from, to }, ids?: true }` -> `{ colors, text }`.
   A rename updates every reference. New styles get permanent IDs, and `ids: true` fills in older styles' IDs in one undo step.
 - `kit { action: 'list' }` -> `{ colors, text, components, found }` lists the project kit's items without changing the design.
