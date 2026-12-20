@@ -860,7 +860,8 @@ const KNOWN: Record<string, Set<string>> = {
   brushNib: keys('angle roundness'),
   brushArt: keys('d width height'),
   // guides and grid (R25): keys 0.2.0 keeps as unknown, so an older build keeps them as they are
-  artboard: keys('id name width height background layers animation diagrams guides grid reference'),
+  artboard: keys('id name width height background layers animation diagrams guides grid reference link feeds'),
+  boardLink: keys('path artboard name here there'),
   reference: keys('asset placement opacity'),
   guide: keys('axis at'),
   layoutGrid: keys('size columns rows color'),
@@ -2126,6 +2127,21 @@ function artboard(r: Reader, a: unknown, pending: { board: Obj; raw: unknown; sc
       r.note('a reference without an image asset (dropped)')
       delete out.reference
     }
+  }
+  if (out.link !== undefined) {
+    const link = out.link
+    if (isObj(link) && ['path', 'artboard', 'name'].every(k => typeof link[k] === 'string' && link[k])) {
+      const checked = kept(link, 'boardLink', r)
+      for (const k of ['here', 'there']) if (typeof checked[k] !== 'string') checked[k] = ''
+      out.link = checked
+    } else {
+      r.note('an artboard link that was not well formed (dropped)')
+      delete out.link
+    }
+  }
+  if (out.feeds !== undefined && !(typeof out.feeds === 'string' && ID.test(out.feeds))) {
+    r.note("an artboard's component that was not valid (dropped)")
+    delete out.feeds
   }
   return out
 }

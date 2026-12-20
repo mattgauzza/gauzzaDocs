@@ -213,7 +213,10 @@ edit, or a whole `apply` batch, is one undo step.
   linkedin, x, facebook, pinterest, youtube, logo, letter, a4 and the other paper, business-card, postcard, flyer,
   poster-18x24, poster-24x36, hd, 4k, desktop, tablet, phone, slide-16x9, slide-4x3), `"<w>x<h>"` in px, `"<w>x<h><unit>"`
   (6x9in, 210x297mm; 96 px per inch) or `{ width, height }` in px, at most 8192 px per side. `orientation`
-  ("portrait" | "landscape") turns it; on resize, alone, it turns the artboard
+  ("portrait" | "landscape") turns it; on resize, alone, it turns the artboard.
+  `artboard { action: "background", background }` -> `{ id }`: `#rrggbb`, `style:<name>`, a gradient, or `none` for a
+  transparent artboard (an exported PNG is see-through there).
+  An artboard with a `link` is kept the same as one in another design by the app; edit either with the ordinary ops
 - `guide { action: "add", axis: "x" | "y", at }` -> `{ index }`, `{ action: "move", index, at }` -> `{ index }`,
   `{ action: "remove", index }` -> `{ index }`, `{ action: "clear" }`: the artboard's ruler guides, at most 1,000. x is a
   vertical line `at` px from the left, y a horizontal one `at` px down; `at` is rounded to 0.01. They're numbered from

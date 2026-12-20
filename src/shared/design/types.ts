@@ -145,7 +145,16 @@ export interface Artboard {
   grid?: LayoutGrid
   /** A locked painting aid. Only the editor displays it. */
   reference?: { asset: string; placement: 'beside' | 'beneath'; opacity: number }
+  /** The artboard of another design this one is kept the same as, both ways (ops/designLink.ts). */
+  link?: BoardLink
+  /** The component whose contents are this artboard's layers: its instances follow what's drawn here. */
+  feeds?: string
 }
+/**
+ * `path` from this design's folder (or the whole path), the artboard's id there and its name when last seen; `here` and
+ * `there` are what this artboard and that one showed (boardHash) when they last matched.
+ */
+export interface BoardLink { path: string; artboard: string; name: string; here: string; there: string }
 export interface Design {
   format: 1; id: string; artboards: Artboard[]; components: Component[]; styles: Styles
   kit?: { kitId: string; items: KitItem[] }

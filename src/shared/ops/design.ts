@@ -32,6 +32,7 @@ import type { AgentOp } from '../types'
 import { animateOp, timelineOp } from './designAnimate'
 import { kitOp } from './designKit'
 import { copiesFor, paintFor } from './designPaste'
+import { LINK_MOVED, boardHash, checkLink, feedComponents, receiveBoard } from './designLink'
 import {
   imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   assertOwnKitName, bool, brushIdFor, carryGroup, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
@@ -101,6 +102,7 @@ import { OpError, type OpHandler, type OpServices, str } from './types'
  *                                                 bottom and runs clockwise, so the text sits on top (Ruling 23). The
  *                                                 shape goes unless `keep` (R28)
  *   duplicate { layer, dx?, dy? }               -> { ids }
+ *   artboard { action: background, background } -> { id }: a paint, or none for transparent
  *   artboard { action: add|resize|rename|delete, name?, size?, orientation? } -> { id }: size is a preset (a4, instagram,
  *                                               story, hd ...; shared/pageSizes.ts), <w>x<h> in px, or <w>x<h> with a unit
  *                                               (6x9in, 210x297mm); orientation portrait|landscape turns it (alone on
@@ -168,12 +170,14 @@ export async function applyDesignOp(
     // brought in travel with the design (packed, or as outlines): part of this one step. Each looks at every layer of
     // its kind, so each runs only when the design holds one.
     const held = heldIn(design)
-    if (held.connectors || held.texts) {
+    const feeds = design.artboards.some(a => a.feeds)
+    if (held.connectors || held.texts || feeds) {
       const again = draftOf(design)
       try {
         const doc: Draft = { ...draft, design: again.root }
         if (held.connectors) fitConnectors(doc.design)
         if (held.texts) await keepFonts(doc, file, services)
+        if (feeds) feedComponents(doc.design, file.design)
         design = finished(design, again, doc.design)
       } finally {
         again.revoke()
@@ -303,6 +307,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return pasteOp(d, op)
     case 'artboard':
       return artboardOp(d, op)
+    case 'link':
+      return linkOp(d, op)
     case 'style':
       return styleOp(d, op)
     case 'kit':
@@ -1592,7 +1598,7 @@ function boardFrom(d: Draft, source: DesignFile, name?: string): Artboard {
   if (!from) throw new OpError('There is no artboard to copy.')
   roomForSvg(d, from.layers)
   const layers = from.layers.length ? copiesFor(d, source, from.layers, () => false) : []
-  const { reference: _reference, diagrams: _diagrams, ...rest } = clone(from)
+  const { reference: _reference, diagrams: _diagrams, link: _link, feeds: _feeds, ...rest } = clone(from)
   const taken = new Set(d.design.artboards.map(a => a.name))
   let free = name ?? from.name
   for (let n = 2; taken.has(free); n++) free = `${from.name} ${n}`
@@ -1600,7 +1606,7 @@ function boardFrom(d: Draft, source: DesignFile, name?: string): Artboard {
 }
 
 function artboardOp(d: Draft, op: AgentOp): unknown {
-  const action = oneOf('action', op.action, ['add', 'resize', 'rename', 'delete'] as const)
+  const action = oneOf('action', op.action, ['add', 'resize', 'rename', 'background', 'delete'] as const)
   const boards = d.design.artboards
   const fresh = (v: unknown): string => {
     const name = nameOf('name', v)
@@ -1630,6 +1636,10 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
     const size = op.size === undefined && op.orientation !== undefined ? turned(board, op.orientation) : sizeOf(op.size, op.orientation)
     Object.assign(board, size)
     d.changes.push({ verb: `resized ${named(board.name)} to ${fmt(size.width)}x${fmt(size.height)}`, names: [] })
+  } else if (action === 'background') {
+    if (op.background === undefined) throw new OpError('artboard background needs background: a color, style:<name>, a gradient, or none for transparent')
+    board.background = paintOf(d, 'background', op.background)
+    d.changes.push({ verb: `${board.background ? 'changed the background of' : 'made the background transparent on'} ${named(board.name)}`, names: [] })
   } else if (action === 'rename') {
     const old = board.name
     board.name = fresh(op.name)
@@ -1640,6 +1650,70 @@ function artboardOp(d: Draft, op: AgentOp): unknown {
     d.changes.push({ verb: `deleted artboard ${named(board.name)}`, names: [] })
   }
   return { id: board.id }
+}
+
+/**
+ * Linked artboards (designLink.ts), for the editor; not listed for agents, whose edits to either artboard go across.
+ *   link { action: set, link: { path, artboard, name }, source, to?: 'new', feeds? } -> { id }: the artboard becomes a
+ *     linked copy of `source`'s (a design of one artboard). `feeds` is the component its layers are: an id, 'new', or
+ *     null for none; left out, it stays as it is.
+ *   link { action: receive, source, expect, from?, settle? } -> { hash }: what the other side shows now, refused when
+ *     this artboard doesn't show `expect` any more. `settle` (on the side holding the link) notes that they match.
+ *   link { action: unlink }
+ */
+function linkOp(d: Draft, op: AgentOp): unknown {
+  const action = oneOf('action', op.action, ['set', 'receive', 'unlink'] as const)
+  const source = op.source as DesignFile
+  if (action !== 'unlink' && !source?.design?.artboards?.[0]) throw new OpError('There is no artboard to link to.')
+  if (action === 'set' && op.to === 'new') {
+    const { id } = artboardOp(d, { op: 'artboard', action: 'add', size: { width: 1, height: 1 } }) as { id: string }
+    const board = boardOf(d, { op: 'link', artboard: id })
+    const names = new Set(d.design.artboards.filter(a => a !== board).map(a => a.name))
+    const want = source.design.artboards[0].name
+    let name = want
+    for (let n = 2; names.has(name); n++) name = `${want} ${n}`
+    board.name = nameOf('name', name)
+    op = { ...op, artboard: id }
+  }
+  const board = boardOf(d, op)
+  if (action === 'unlink') {
+    delete board.link
+    delete board.feeds
+    d.changes.push({ verb: `unlinked ${named(board.name)}`, names: [] })
+    return { id: board.id }
+  }
+  if (action === 'receive' && boardHash(d.design, board) !== op.expect) throw new OpError(LINK_MOVED)
+  const link = action === 'set' ? checkLink(op.link) : board.link
+  // an artboard named for what it showed is named for what it shows now
+  if (action === 'set' && board.link?.name === board.name && link && !d.design.artboards.some(a => a.name === link.name)) board.name = nameOf('name', link.name)
+  roomForSvg(d, source.design.artboards[0].layers)
+  receiveBoard(d, board, source)
+  // its diagrams' layers were replaced, so they're ordinary layers now
+  delete board.diagrams
+  const hash = boardHash(d.design, board)
+  if (link && (action === 'set' || op.settle === true)) {
+    board.link = { ...link, here: hash, there: boardHash(source.design, source.design.artboards[0]) }
+  }
+  if (action === 'set' && op.feeds !== undefined) {
+    if (op.feeds === null) delete board.feeds
+    else if (op.feeds === 'new') {
+      const taken = new Set(d.design.components.map(c => c.name))
+      let name = board.name
+      for (let n = 2; taken.has(name); n++) name = `${board.name} ${n}`
+      const id = newId(d.taken)
+      d.design.components.push({
+        id, name, root: { id: newId(d.taken), name, type: 'group', visible: true, locked: false, opacity: 1, blend: 'normal', x: 0, y: 0, width: board.width, height: board.height, rotation: 0, scaleX: 1, scaleY: 1, children: [] }
+      })
+      board.feeds = id
+    } else {
+      const c = componentOf(d, op.feeds, true)
+      if (linkedKitItem(d.design, 'component', c.id)) throw new OpError(`"${c.name}" comes from the brand kit. Detach it first.`)
+      if (d.design.artboards.some(a => a !== board && a.feeds === c.id)) throw new OpError(`Another artboard already updates "${c.name}".`)
+      board.feeds = c.id
+    }
+  }
+  d.changes.push({ verb: action === 'set' ? `linked ${named(board.name)}` : `updated ${named(board.name)} from ${op.from ? textOf('from', op.from) : 'its link'}`, names: [] })
+  return { id: board.id, hash }
 }
 
 /** Install or adjust the artboard's locked painting reference. It never enters the layer tree. */

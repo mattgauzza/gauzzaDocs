@@ -44,6 +44,8 @@ export interface EditorHandle {
    * and must call props.onChange(). Throw an Error with a helpful message for bad input. The shell handles 'save'.
    */
   agent(op: AgentOp, agent: AgentInfo): Promise<unknown>
+  /** A design only: a change to one of its artboards made in another design linked to it (design/boardLinks.ts). */
+  linked?(op: AgentOp): Promise<unknown>
   /**
    * Finishes what the person has under way (a design's text editing session) and waits for it and every change already
    * queued to be in, so a save, a close or quitting sees it. The shell calls it before an explicit save and before it

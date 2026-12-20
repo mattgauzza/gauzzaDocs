@@ -20,8 +20,11 @@ export function paintFor<P extends Paint | null | undefined>(to: Design, from: D
  * them joining the copies, and everything they draw with brought along. A color style keeps its name where the target has
  * one of that name, else it becomes the color it was; a brush, component or asset the target lacks is copied into it.
  * A connector that would join nothing (its end is neither copied nor in `present`) is left out.
+ *
+ * `idFor` picks the copies' ids (new ones when left out), `sameComponent` finds one the target already has in place of
+ * copying it, and `exactColors` keeps a color style only where the target's of that name is the same color.
  */
-export function copiesFor(target: Target, source: DesignFile, layers: Layer[], present: (id: string) => boolean): Layer[] {
+export function copiesFor(target: Target, source: DesignFile, layers: Layer[], present: (id: string) => boolean, how: { idFor?(id: string): string; sameComponent?(c: Component): Component | undefined; exactColors?: boolean } = {}): Layer[] {
   const { design } = target
   const same = source.design.id === design.id
   const copies = layers.map(l => clone(l))
@@ -30,10 +33,14 @@ export function copiesFor(target: Target, source: DesignFile, layers: Layer[], p
   const here = new Set(design.components.map(c => c.id))
   const theirs = new Map(source.design.components.map(c => [c.id, c]))
   const components = new Map<string, Component>()
+  /** components the target has already, by the id they have in the source */
+  const known = new Map<string, Component>()
   const gather = (roots: Layer[]) => walk(roots, l => {
-    if (l.type !== 'instance' || components.has(l.component) || (same && here.has(l.component))) return
+    if (l.type !== 'instance' || components.has(l.component) || known.has(l.component) || (same && here.has(l.component))) return
     const c = theirs.get(l.component)
     if (!c) throw new OpError(`The component ${l.name} was made from is gone, so it can't be pasted.`)
+    const have = how.sameComponent?.(c)
+    if (have) return void known.set(c.id, have)
     const copy = clone(c)
     components.set(c.id, copy)
     gather([copy.root])
@@ -46,12 +53,24 @@ export function copiesFor(target: Target, source: DesignFile, layers: Layer[], p
   for (const ref of assetRefs(used)) if (!target.assets[ref] && source.assets[ref]) target.assets[ref] = source.assets[ref]
 
   const ids = new Map<string, string>()
-  walk(copies, l => void ids.set(l.id, newId(target.taken)))
+  walk(copies, l => void ids.set(l.id, how.idFor ? how.idFor(l.id) : newId(target.taken)))
   const parts = new Map<string, string>()
   for (const c of components.values()) walk([c.root], l => void parts.set(l.id, newId(target.taken)))
   const componentIds = new Map([...components.keys()].map(id => [id, newId(target.taken)]))
+  // a component found here has the same parts in the same order
+  for (const [id, have] of known) {
+    componentIds.set(id, have.id)
+    const there: string[] = []
+    walk([theirs.get(id)!.root], l => void there.push(l.id))
+    let i = 0
+    walk([have.root], l => void parts.set(there[i++], l.id))
+  }
 
-  const paint = <P extends Paint | null | undefined>(p: P): P | Paint => paintFor(design, source.design, p)
+  const paint = <P extends Paint | null | undefined>(p: P): P | Paint => {
+    const here = p?.type === 'style' && how.exactColors ? design.styles.colors.find(c => c.name === p.ref)?.color : undefined
+    const there = p?.type === 'style' ? source.design.styles.colors.find(c => c.name === p.ref)?.color : undefined
+    return here !== undefined && there !== undefined && here !== there ? { type: 'color', color: there } : paintFor(design, source.design, p)
+  }
   const brushes = new Map<string, string | undefined>()
   const brush = (id: string): string | undefined => {
     if (brushes.has(id)) return brushes.get(id)

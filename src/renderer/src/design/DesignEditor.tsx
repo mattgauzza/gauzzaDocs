@@ -39,6 +39,12 @@ import { thumbnailSize } from './raster'
 import { thumbnailSvg } from './thumbnail'
 import { type BoardRows, ONE_COLUMN, ONE_ROW } from '../../../shared/design/boardRows'
 import { NewArtboardDialog, SaveTemplateDialog } from './BoardDialogs'
+import { LinkDialog, type LinkPick } from './LinkDialog'
+import { linkedPath, useBoardLinks } from './boardLinks'
+import { keepUnchanged } from '../../../shared/ops/keepUnchanged'
+import { linkedKitItem } from '../../../shared/design/kit'
+import { carryLinks, linkGrafter } from '../../../shared/ops/designLink'
+import { linkSheetPath } from '../../../shared/sheet/docChart'
 import { templateOf } from './boardTemplate'
 import { LayoutDialog } from './LayoutDialog'
 import { layoutTemplates } from './layoutTemplates'
@@ -148,7 +154,7 @@ export default function DesignEditor(props: EditorProps) {
   /** The artboards' rows, by the index each starts at: chosen when they're fitted, and when one comes or goes; zooming keeps them. */
   const [starts, setStarts] = useState<number[]>([])
   const [layoutOpen, setLayoutOpen] = useState(false)
-  const [boardDialog, setBoardDialog] = useState<'new' | 'save' | null>(null)
+  const [boardDialog, setBoardDialog] = useState<'new' | 'save' | 'link' | 'relink' | null>(null)
   const anchor = useRef<{ x: number; y: number } | null>(null)
   const [notes, setNotes] = useState<string[]>(loaded?.notes ?? [])
   const [notesOpen, setNotesOpen] = useState(false)
@@ -553,19 +559,40 @@ export default function DesignEditor(props: EditorProps) {
   }
   const undo = () => history(undoNow)
   const redo = () => history(redoNow)
+  const restored = (f: DesignFile): DesignFile => ({ ...f, design: carryLinks(fileRef.current.design, f.design) })
+  /** A linked artboard's change brought in: no undo step, and the steps there are get it too (linkGrafter). */
+  const takeLinked = (next: DesignFile, id: string, label: string) => {
+    const graft = linkGrafter(next, id)
+    // a step that only changed what was brought in would do nothing now
+    const through = (steps: Step[]): Step[] => {
+      const out: Step[] = []
+      let after = next
+      for (const step of steps.toReversed()) {
+        const file = graft(step.file)
+        if (keepUnchanged(after.design, file.design) === after.design) continue
+        out.unshift({ ...step, file })
+        after = file
+      }
+      return out
+    }
+    past.current = through(past.current)
+    future.current = through(future.current)
+    lastMerge.current = null
+    setFile(next, true, label)
+  }
   const undoNow = () => {
     const step = past.current.pop()
     if (!step) return
     lastMerge.current = null
     future.current.push({ file: fileRef.current, label: step.label })
-    setFile(refreshCopies(step.file).file, true, `Undo ${step.label}`)
+    setFile(refreshCopies(restored(step.file)).file, true, `Undo ${step.label}`)
   }
   const redoNow = () => {
     const step = future.current.pop()
     if (!step) return
     lastMerge.current = null
     past.current.push({ file: fileRef.current, label: step.label })
-    setFile(refreshCopies(step.file).file, true, `Redo ${step.label}`)
+    setFile(refreshCopies(restored(step.file)).file, true, `Redo ${step.label}`)
   }
   // Undo or redo can bring back a font the loaded ones don't cover: load it (the drawing uses the fallback meanwhile).
   useEffect(() => {
@@ -599,11 +626,11 @@ export default function DesignEditor(props: EditorProps) {
    */
   type AppliedOp = Awaited<ReturnType<typeof applyDesignOp>>
   type OpLabel = ((summary: string) => string) | DesignAgent
-  function applyOp(op: AgentOp, name: OpLabel, merge?: string): Promise<AppliedOp>
+  function applyOp(op: AgentOp, name: OpLabel, merge?: string, preserveMaskOrder?: boolean, take?: (file: DesignFile, summary: string) => void): Promise<AppliedOp>
   function applyOp(op: (file: DesignFile) => AgentOp | null, name: (summary: string) => string, merge?: string, preserveMaskOrder?: boolean): Promise<AppliedOp | null>
   async function applyOp(
     action: AgentOp | ((file: DesignFile) => AgentOp | null), name: OpLabel,
-    merge?: string, preserveMaskOrder = false
+    merge?: string, preserveMaskOrder = false, take?: (file: DesignFile, summary: string) => void
   ): Promise<AppliedOp | null> {
     await firstFonts.current
     await brushesSettled()
@@ -645,12 +672,58 @@ export default function DesignEditor(props: EditorProps) {
         throw new Error('The design kept changing while this ran. Try again.')
       }
       if (r.file) {
-        if (typeof name === 'function') commit(r.file, name(r.summary), merge)
+        if (take) take(r.file, r.summary)
+        else if (typeof name === 'function') commit(r.file, name(r.summary), merge)
         else commit(r.file, `${name.name}: ${r.summary}`, merge, name)
       }
       return r
     }
   }
+  /** A linked copy's change saved back to this design, the original: one undo step, the person's. */
+  const linkedOp = (op: AgentOp): Promise<unknown> =>
+    enqueue(async () => {
+      const before = fileRef.current.design
+      const r = await applyOp(op, s => s)
+      texts.agentChanged(before, fileRef.current.design)
+      return r.result
+    })
+  const links = useBoardLinks(file, props.active, {
+    path: props.path,
+    now: () => fileRef.current,
+    flush: () => flush(),
+    pull: op => enqueue(async () => {
+      const before = fileRef.current.design
+      await applyOp(op, s => s, undefined, false, (next, summary) => takeLinked(next, String(op.artboard), summary))
+      texts.agentChanged(before, fileRef.current.design)
+    }),
+    settle: (id, link) => enqueue(() => {
+      const f = fileRef.current
+      const was = f.design.artboards.find(b => b.id === id)?.link
+      if (!was || was.path !== link.path || was.artboard !== link.artboard) return
+      if (was.here === link.here && was.there === link.there && was.name === link.name) return
+      setFile({ ...f, design: { ...f.design, artboards: f.design.artboards.map(b => (b.id === id ? { ...b, link } : b)) } }, true, 'Saved a linked artboard')
+    }),
+    say: m => say(m)
+  })
+  const showBoard = (id: string) => {
+    select({ board: id, ids: [], scope: null })
+    requestAnimationFrame(() => scroller.current?.querySelector(`.de-board-area[data-board="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  }
+  /** Insert > Linked artboard, or another artboard for the link the current one has. False when refused. */
+  const linkArtboard = async (pick: LinkPick, change: boolean): Promise<boolean> => {
+    const { file: source } = await api.linkedBoard(pick.path, pick.artboard)
+    if (!source) throw new Error('That artboard is gone.')
+    const link = { path: linkSheetPath(propsRef.current.path, pick.path), artboard: pick.artboard, name: source.design.artboards[0].name }
+    const r = await userOps(
+      selRef.current.board, [{ op: 'link', action: 'set', link, source, ...(change ? {} : { to: 'new', feeds: pick.feeds }) }],
+      undefined, change ? `Switched to ${link.name}` : `Linked ${link.name}`
+    )
+    const id = (r as { id?: string } | null)?.id
+    if (!id) return false
+    if (!change) showBoard(id)
+    return true
+  }
+  const unlink = (id: string) => void userOps(id, [{ op: 'link', action: 'unlink' }])
   const agentOp = (op: AgentOp, agent: AgentInfo): Promise<unknown> =>
     enqueue(async () => {
       const before = fileRef.current.design
@@ -996,8 +1069,7 @@ export default function DesignEditor(props: EditorProps) {
       op: 'artboard', action: 'add', ...(name ? { name } : {}), ...(source ? { source } : { size: { width: now.width, height: now.height } })
     }]))
     if (!id) return false
-    select({ board: id, ids: [], scope: null })
-    requestAnimationFrame(() => scroller.current?.querySelector(`.de-board-area[data-board="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+    showBoard(id)
     return true
   }
   /** Insert > Save artboard as a template: the current one, with all its layers or the selected ones as they're drawn. */
@@ -1696,6 +1768,7 @@ export default function DesignEditor(props: EditorProps) {
       ],
       Insert: [
         { label: 'New artboard...', run: () => setBoardDialog('new') },
+        { label: 'Linked artboard...', run: () => void live.current.texts.end().then(() => setBoardDialog('link')) },
         { label: 'Save artboard as a template...', run: () => void live.current.texts.end().then(() => setBoardDialog('save')) },
         { label: '', sep: true },
         { label: 'Rectangle', shortcut: 'R', run: () => live.current.setTool('rect') },
@@ -1763,11 +1836,11 @@ export default function DesignEditor(props: EditorProps) {
   const pickSvg = () => svgInput.current?.click()
   const live = useRef({
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, arrangeBoards, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
+    linkedOp, startLinks: links.start, chosen, arrangeBoards, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   })
   live.current = {
     pickSvg, agentOp, undo, redo, zoomBy, fit, menus, nudge, remove, newLayer, duplicate, arrange, group, ungroup, combine, mask, unmask, createComponent, detach, selectAll, deselect, samePaint, selectSame, escape, showAnchor,
-    chosen, arrangeBoards, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
+    linkedOp, startLinks: links.start, chosen, arrangeBoards, holdSelected, cutHeld, pasteLayers, clipboardCommand, placePicture, importSvgFile, printHtml, drawMarked, undoMark, commentOnMarks, setTool, userOps, say, texts, flush, flip, alignTo, copyStyleNow, pasteStyleNow, toggleView, textOnPath, toggleOutlines, convertSelection, togglePlayback, compact
   }
 
   useEffect(() => {
@@ -1819,6 +1892,7 @@ export default function DesignEditor(props: EditorProps) {
       textAsOutlines: () => fileRef.current.design.textAsOutlines === true,
       hasAnimation: () => hasAnimation(fileRef.current),
       agent: (op, agent) => L().agentOp(op, agent),
+      linked: op => L().linkedOp(op),
       command: id => {
         // the shell's Edit menu keeps focus in a text session: it ends first
         if (id === 'undo') L().undo()
@@ -1868,6 +1942,7 @@ export default function DesignEditor(props: EditorProps) {
         if (pendingKitChange) void enqueue(() => fetchKit(true))
         handleRef.current = handle
         props.setHandle(handle)
+        L().startLinks()
       })
     void ready.then(() => {
       // A design opened with no thumbnail, or a stale one: draw it once the fonts are in and keep it for the Home card,
@@ -1990,6 +2065,24 @@ export default function DesignEditor(props: EditorProps) {
           )}
         </div>
       )}
+      {links.trouble.map(t => (
+        <div key={t.board} className="de-notes" role="status">
+          <div className="de-notes-row">
+            <span className="grow">{t.message}{t.kind === 'ask' ? ' Which one should both be?' : ''}</span>
+            {t.kind === 'ask' ? <>
+              <button className="de-link" onClick={() => void links.sync(t.board, 'here')}>The one here</button>
+              <button className="de-link" onClick={() => void links.sync(t.board, 'there')}>The one in {t.original}</button>
+            </> : <>
+              <button className="de-link" onClick={() => void links.sync(t.board)}>Try again</button>
+              {t.kind === 'lost' && <button className="de-link" onClick={() => (showBoard(t.board), setBoardDialog('relink'))}>Pick another</button>}
+              <button className="de-link" onClick={() => unlink(t.board)}>Unlink</button>
+              <button className="icon-btn sm" title="Dismiss" onClick={() => links.dismiss(t.board)}>
+                <Glyph d={P.close} />
+              </button>
+            </>}
+          </div>
+        </div>
+      ))}
       <div className="de-body">
         {board && (
           <Layers
@@ -2102,7 +2195,16 @@ export default function DesignEditor(props: EditorProps) {
             fps: animation?.fps ?? 30
           } : undefined}
           design={file.design}
-          board={board ? { width: board.width, height: board.height } : undefined}
+          board={board ? { width: board.width, height: board.height, background: board.background } : undefined}
+          onBackground={board ? background => void userOps(board.id, [{ op: 'artboard', action: 'background', background }], `background:${board.id}`) : undefined}
+          link={board?.link ? {
+            name: board.link.name,
+            design: stem(linkedPath(props.path, board.link)),
+            component: file.design.components.find(c => c.id === board.feeds)?.name,
+            onOpen: () => window.dispatchEvent(new CustomEvent('gd-open-file', { cancelable: true, detail: { path: linkedPath(props.path, board.link!) } })),
+            onChange: () => void texts.end().then(() => setBoardDialog('relink')),
+            onUnlink: () => unlink(board.id)
+          } : undefined}
           onBoardSize={board ? size => void userOps(board.id, [{ op: 'artboard', action: 'resize', artboard: board.id, size }]) : undefined}
           layers={picked}
           brushes={choices}
@@ -2171,6 +2273,15 @@ export default function DesignEditor(props: EditorProps) {
         </Props>
       </div>
       {board && boardDialog === 'new' && <NewArtboardDialog board={board} onAdd={addArtboard} onClose={() => setBoardDialog(null)} />}
+      {(boardDialog === 'link' || (boardDialog === 'relink' && board?.link)) && (
+        <LinkDialog
+          designPath={props.path}
+          components={file.design.components.filter(c => !linkedKitItem(file.design, 'component', c.id) && !file.design.artboards.some(b => b.feeds === c.id))}
+          current={boardDialog === 'relink' && board?.link ? { path: linkedPath(props.path, board.link), artboard: board.link.artboard } : undefined}
+          onLink={pick => linkArtboard(pick, boardDialog === 'relink')}
+          onClose={() => setBoardDialog(null)}
+        />
+      )}
       {board && boardDialog === 'save' && <SaveTemplateDialog board={board} selected={tops().layers.length} onSave={saveTemplate} onClose={() => setBoardDialog(null)} />}
       {layoutOpen && (
         <LayoutDialog

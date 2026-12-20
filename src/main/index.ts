@@ -21,6 +21,7 @@ import { attachWorkflow, type WorkflowOptions } from '../core/workflows'
 import { attachContextMenu, setupSpelling } from './contextMenu'
 import { onWorkerEvent, stopWorker, warmUp, work } from './work'
 import { stopWatching, watchFolders } from './folders'
+import { boardAlone } from '../shared/ops/designLink'
 import { stopWatchingLinked, watchLinked } from './linkedFiles'
 import { bakeLinks } from '../shared/sheet/docChart'
 import { closeSettings, defaultsPageUrl, defaultsStatus, registerWithWindows } from './winAssoc'
@@ -1017,6 +1018,18 @@ const api: Record<string, (...a: any[]) => unknown> = {
   // ---------- a design into a document (Insert > Design): read-only ops, live when the design is open ----------
   /** A design's artboards, [{ id, name, width, height }]. */
   designArtboards: async (file: string) => ((await readDesign(file, { op: 'read' })) as { artboards: unknown[] }).artboards,
+  /** The artboard another design links to, alone with what it draws with (null when it's gone), unsaved changes included. */
+  linkedBoard: async (file: string, artboard: string) => {
+    const now = await videoSnapshot(file)
+    const board = now.design.artboards.find(b => b.id === artboard)
+    return { file: board ? boardAlone(now, board) : null }
+  },
+  /** A linked copy's change, saved back to the artboard it came from: in its tab when it's open, else in the file. */
+  linkedReceive: (file: string, op: AgentOp) => {
+    if (op?.op !== 'link' || op.action !== 'receive') throw new Error('Not a linked artboard change.')
+    if (win && isOpen(file)) return askWindow('link', { path: file, op })
+    return work('runOffline', [file, op, { ...person(), summary: `Updated from ${clip(String(op.from ?? 'a linked copy'))}` }])
+  },
   /** One artboard drawn for a document, as an export draws it, written nowhere (designImage in core/design/export.ts). */
   designImage: (file: string, artboard: string | undefined, format: 'svg' | 'png') =>
     designImage({ format, artboard }, { run: op => readDesign(file, op), rasterize: drawDesign }),

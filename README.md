@@ -346,6 +346,8 @@ Artboards sit in rows, broken to show them as large as the window allows. View >
 
 I open View > Timeline to animate an artboard. I can drag a layer's bar to change when it appears, choose Text effect > Rise and By > Word for a title, or use Word swap to show one word at a time. Keyframes let me change a property's value over time. K plays or pauses, and At rest takes me back to the layout. File > Export saves an animated artboard as GIF or MP4.
 
+Insert > Linked artboard keeps an artboard the same as one in another design, in both directions: a change to the original shows up here when it's saved, and a change here is saved back to the original. A component can show the linked artboard, so every size made from it follows. If both sides changed, I'm asked which to keep. Links update while the design holding them is open in the app.
+
 I can mark a design as the project's brand kit from its File menu. Other designs in the project can use its colors and place its components from the Library. Linked items follow the kit when I change it. Text styles apply as copies, and I can detach a linked item to edit it locally.
 
 For live painting, start `gdocs design stream study.gdesign` and send a design operation or a short array of operations

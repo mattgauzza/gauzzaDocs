@@ -852,6 +852,9 @@ const NEW_KEYS: [kind: string, key: string][] = [
   ['text', 'onPath'],
   // text as outlines, the logo preset's default (Task 15)
   ['design', 'textAsOutlines'],
+  // linked artboards and the component one is
+  ['artboard', 'link'],
+  ['artboard', 'feeds'],
   // how the editor arranges artboards
   ['design', 'boardRows'],
   // a path part's data on an instance, a diagram node's icon (Task 16, R9)
