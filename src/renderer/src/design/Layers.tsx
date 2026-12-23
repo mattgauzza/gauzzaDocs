@@ -23,6 +23,7 @@ const OUTLINED: Record<string, string> = {
   text: 'M6 6h12M12 6v13M9 19h6',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5',
   paint: 'M14 4l6 6-8 8-6-6zM6 12l-2 8 8-2',
+  brush: 'M20 4c-3 1-8 6-10 9l2 2c3-2 8-7 9-10zM9 14c-2 0-4 1-4 4 0 1-1 2-2 2 2 1 6 1 7-2 .5-1 .4-2 0-3z',
   group: 'M3 6h7l2 2h9v11H3z',
   instance: 'M12 3l8 9-8 9-8-9z',
   connector: 'M4 17h8V7h8M17 4l3 3-3 3',
@@ -66,6 +67,8 @@ interface Props {
   onDuplicate(): void
   onDelete(): void
   onMoveRows(to: 'forward' | 'backward'): void
+  /** a paint layer's pass shown, hidden or deleted: the picture is painted again from the strokes that show */
+  onPaintPass(layerId: string, pass: string, change: { visible: boolean } | { delete: true }): void
 }
 
 function OpacityField({ value, onCommit }: { value: number | 'mixed' | null; onCommit(value: number): void }) {
@@ -161,14 +164,15 @@ export function Layers(p: Props) {
   const renderRow = (row: LayerRow, next: LayerRow | undefined) => {
     const { layer: l, depth, parent, role } = row
     const on = ids.includes(l.id)
-    const group = l.type === 'group'
+    const passes = l.type === 'paint' ? (l.passes ?? []) : []
+    const group = l.type === 'group' || passes.length > 0
     const expanded = group && open.has(l.id)
     const hiddenHere = !l.visible || (parent !== null && hidden.has(parent))
     if (hiddenHere) hidden.add(l.id)
     const clipLabel = role === 'mask' ? 'Mask' : role === 'masked' ? 'Masked group' : null
     const flags = rowFlags(l)
     const mark = drop?.id === l.id ? ` drop-${drop.zone}` : ''
-    return (
+    return [
       <div key={l.id}
         className={`de-layer${on ? ' on' : ''}${hiddenHere ? ' dim' : ''}${p.sel.scope === l.id ? ' scope' : ''}${mark}`}
         style={{ paddingLeft: 6 + depth * 14 }}
@@ -268,8 +272,29 @@ export function Layers(p: Props) {
         >
           <Glyph name={l.locked ? 'lock' : 'unlock'} />
         </button>
-      </div>
-    )
+      </div>,
+      // a paint layer's passes, top pass first like the layers above them: what the picture was painted from
+      ...(expanded && l.type === 'paint'
+        ? [...passes].reverse().map(pass => (
+          <div key={`${l.id}/${pass.id}`} className={`de-layer de-pass${hiddenHere || pass.visible === false ? ' dim' : ''}`}
+            style={{ paddingLeft: 6 + (depth + 1) * 14 }} title={`${pass.strokes.length} strokes`}>
+            <span className="de-caret" />
+            <span className="de-type"><Glyph name="brush" /></span>
+            <span className="de-layer-name">{pass.name}</span>
+            <span className="de-pass-count">{pass.strokes.length.toLocaleString()}</span>
+            <button className={`de-toggle${pass.visible === false ? ' on' : ''}`} title={pass.visible === false ? 'Show (paints the picture again)' : 'Hide (paints the picture again without it)'}
+              disabled={l.locked}
+              onClick={e => (e.stopPropagation(), p.onPaintPass(l.id, pass.name, { visible: pass.visible === false }))}>
+              <Glyph name={pass.visible === false ? 'eyeOff' : 'eye'} />
+            </button>
+            <button className="de-toggle" title="Delete this pass (paints the picture again without it)" disabled={l.locked}
+              onClick={e => (e.stopPropagation(), p.onPaintPass(l.id, pass.name, { delete: true }))}>
+              <Glyph name="delete" />
+            </button>
+          </div>
+        ))
+        : [])
+    ]
   }
 
   const boards = p.design.artboards

@@ -33,6 +33,8 @@ import { animateOp, timelineOp } from './designAnimate'
 import { kitOp } from './designKit'
 import { copiesFor, paintFor } from './designPaste'
 import { LINK_MOVED, boardHash, checkLink, feedComponents, receiveBoard } from './designLink'
+import { MAX_PAINT_PIXELS, MAX_PAINT_TOTAL, PAINT_NEEDS_EDITOR, type PaintStroke, checkGround, checkStrokes, paintSeed } from '../design/paint'
+import { imageInfo } from '../design/svgClean'
 import {
   imageAsset, DEFAULT_FONT, type DesignDoc, type GroupLayer, MAX_SIZE, boundsOf, boundsOfLayers, componentOf, contains, coord, endOf, fontOf,
   assertOwnKitName, bool, brushIdFor, carryGroup, hexColor, hits, layerOn, list, locate, mirrored, nameOf, nextName, number, oneOf, overrideOf, paintOf, pathBox, pathFromStroke, propsOf, refit, shift, shortName,
@@ -270,7 +272,7 @@ type InstanceLayer = Layer & { type: 'instance' }
 
 const OPS = [
   'read', 'info', 'icons', 'export', 'add', 'set', 'delete', 'move', 'group', 'ungroup', 'align', 'distribute', 'duplicate', 'artboard', 'style', 'kit',
-  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'reference', 'settings', 'brush', 'animate', 'timeline', 'compact', 'apply'
+  'svg', 'diagram', 'tidy', 'boolean', 'toPath', 'mask', 'unmask', 'component', 'flip', 'pasteStyle', 'textPath', 'guide', 'grid', 'reference', 'settings', 'brush', 'animate', 'timeline', 'compact', 'paint', 'apply'
 ]
 
 async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
@@ -353,6 +355,8 @@ async function runOp(d: Draft, op: AgentOp): Promise<unknown> {
       return timelineOp(boardOf(d, op), op, d.changes)
     case 'compact':
       return compactOp(d, op)
+    case 'paint':
+      return paintOp(d, op)
     case 'apply':
       return applyOp(d, op)
     default:
@@ -876,6 +880,119 @@ function addOp(d: Draft, op: AgentOp): unknown {
   d.changes.push({ verb: 'added', names: [layer!.name] })
   return { ids: [layer!.id] }
 }
+
+/**
+ * Paints strokes on a paint layer (`layer`), or makes one (`props`: name, x, y, width, height, ground) and paints on it.
+ * Stroke points and widths are in the artboard's units; the open editor paints them with its GPU paint model and the
+ * layer's picture becomes the result. The layer keeps its strokes in passes (`pass` names one; it's made when new), so
+ * `pass` with `visible` shows or hides one, `pass` with `delete` takes one away, and `repaint` paints the picture again
+ * from the shown strokes. Each op is one undo step.
+ */
+async function paintOp(d: Draft, op: AgentOp): Promise<unknown> {
+  const fail = (m: string): Error => new OpError(m)
+  const strokes = checkStrokes(op.strokes, fail)
+  for (const s of strokes) delete s.seed // seeds are the layer's to give
+  const paint = d.services.paint
+  if (!paint) throw new OpError(PAINT_NEEDS_EDITOR)
+  const board = boardOf(d, op)
+  const named = op.layer !== undefined && op.layer !== null && op.layer !== ''
+  const passName = op.pass === undefined || op.pass === null || op.pass === '' ? null : textOf('pass', op.pass)
+  const toggling = op.visible !== undefined
+  const deleting = op.delete === true
+  const repainting = op.repaint === true
+  if ((toggling || deleting) && !passName) throw new OpError('Name the pass to show, hide or delete with pass.')
+  if ((toggling || deleting || repainting) && strokes.length) throw new OpError('Show, hide, delete or repaint without strokes; paint strokes in their own op.')
+  if (toggling && typeof op.visible !== 'boolean') throw new OpError('visible is true or false')
+  let layer: Layer & { type: 'paint' }
+  let px: { width: number; height: number }
+  if (named) {
+    if (op.props !== undefined) throw new OpError('Give layer to paint on a paint layer, or props to make one, not both.')
+    const l = layerOn(board, op.layer)
+    if (l.type !== 'paint') throw new OpError(`"${l.name}" isn't a paint layer. Make one with the paint op and props.`)
+    if (l.locked) throw new OpError(`"${l.name}" is locked.`)
+    const info = d.assets[l.asset] && imageInfo(d.assets[l.asset])
+    if (!info || !info.width || !info.height) throw new OpError(`"${l.name}" has no picture to paint on.`)
+    layer = l as Layer & { type: 'paint' }
+    px = { width: info.width, height: info.height }
+  } else {
+    if (toggling || deleting || repainting) throw new OpError('Name the paint layer with layer.')
+    const raw = op.props ?? {}
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new OpError('props must be an object')
+    const props = raw as Record<string, unknown>
+    for (const k of Object.keys(props)) {
+      if (!['name', 'x', 'y', 'width', 'height', 'ground'].includes(k)) throw new OpError(`A new paint layer takes name, x, y, width, height and ground, not ${k}.`)
+    }
+    const width = props.width === undefined ? board.width : number('width', props.width, 8, 4096)
+    const height = props.height === undefined ? board.height : number('height', props.height, 8, 4096)
+    layer = {
+      id: newId(d.taken), name: '', visible: true, locked: false, opacity: 1, blend: 'normal', rotation: 0, scaleX: 1, scaleY: 1,
+      x: props.x === undefined ? 0 : number('x', props.x), y: props.y === undefined ? 0 : number('y', props.y), width, height,
+      type: 'paint', asset: '', fit: 'fill', ground: checkGround(props.ground, fail), passes: []
+    }
+    layer.name = props.name === undefined ? nextName(board, 'Painting') : textOf('name', props.name)
+    px = { width: Math.round(width), height: Math.round(height) }
+  }
+  if (px.width * px.height > MAX_PAINT_PIXELS) throw new OpError(`A paint layer can be at most ${MAX_PAINT_PIXELS.toLocaleString('en-US')} pixels.`)
+  if (layer.rotation || layer.scaleX !== 1 || layer.scaleY !== 1) throw new OpError(`"${layer.name}" is rotated or flipped; put it back to paint on it.`)
+  const ground = layer.ground ?? checkGround(undefined, fail)
+  const passes = layer.passes ?? (layer.passes = [])
+  const shown = (): PaintStroke[] => passes.flatMap(p => (p.visible === false ? [] : p.strokes))
+  const history = shown()
+  let what: string
+  let fresh = false
+  let fresh_strokes: PaintStroke[] = []
+  if (toggling || deleting) {
+    const i = passes.findIndex(p => p.name === passName)
+    if (i < 0) throw new OpError(`"${layer.name}" has no pass "${passName}". Passes: ${passes.map(p => named_(p.name)).join(', ') || 'none'}.`)
+    if (deleting) passes.splice(i, 1)
+    else if (op.visible) delete passes[i].visible
+    else passes[i].visible = false
+    what = `${deleting ? 'deleted' : op.visible ? 'showed' : 'hid'} pass ${passName}`
+    fresh = true
+  } else if (repainting) {
+    what = 'painted again'
+    fresh = true
+  } else {
+    // the artboard's units to the canvas's pixels: strokes are kept in the canvas's own pixels, so moving the layer keeps them
+    const sx = px.width / layer.width
+    const sy = px.height / layer.height
+    const k = Math.sqrt(sx * sy)
+    const count = passes.reduce((n, p) => n + p.strokes.length, 0)
+    if (count + strokes.length > MAX_PAINT_TOTAL) throw new OpError(`A paint layer keeps at most ${MAX_PAINT_TOTAL.toLocaleString('en-US')} strokes.`)
+    fresh_strokes = strokes.map((s, i) => ({
+      ...s, width: round2(s.width * k), seed: paintSeed(`${layer.id}:${count + i}`),
+      points: s.points.map(p => [round2((p[0] - layer.x) * sx), round2((p[1] - layer.y) * sy), ...p.slice(2)])
+    }))
+    let pass = passName ? passes.find(p => p.name === passName) : passes[passes.length - 1]
+    if (pass && pass.visible === false) throw new OpError(`Pass "${pass.name}" is hidden; show it before painting in it.`)
+    if (!pass && fresh_strokes.length) passes.push((pass = { id: newId(d.taken), name: passName ?? 'Strokes', strokes: [] }))
+    if (pass) for (const s of fresh_strokes) pass.strokes.push(s)
+    what = `${strokes.length} stroke${strokes.length === 1 ? '' : 's'}`
+  }
+  const bytes = await paint({
+    layer: layer.id, asset: named && !fresh ? layer.asset : null, bytes: named && !fresh ? d.assets[layer.asset] : null,
+    width: px.width, height: px.height, ground, fresh, history: fresh ? undefined : history, strokes: fresh ? shown() : fresh_strokes
+  })
+  const { asset } = imageAsset(d, bytes)
+  const old = layer.asset
+  layer.asset = asset
+  // a picture per op adds up: the one painted over goes once nothing else shows it (undo holds the file that had it)
+  if (named && old !== asset && !assetRefs(d.design).has(old)) delete d.assets[old]
+  if (named) {
+    d.changes.push(fresh ? { verb: what, names: [layer.name] } : { verb: 'painted', what, names: [layer.name] })
+  } else {
+    const parentRef = op.parent
+    const parent = parentRef !== undefined && parentRef !== null && parentRef !== '' ? layerOn(board, parentRef) : null
+    if (parent && parent.type !== 'group') throw new OpError(`"${parent.name}" isn't a group`)
+    const index = op.index
+    const at = index === undefined || index === null || index === '' ? Infinity : Math.round(number('index', index, 0))
+    addLayer(board, layer, parent, at, refit)
+    d.changes.push({ verb: 'added', names: [layer.name] })
+  }
+  return { ids: [layer.id], strokes: strokes.length, pixels: [px.width, px.height], passes: passes.map(p => ({ name: p.name, strokes: p.strokes.length, ...(p.visible === false ? { hidden: true } : {}) })) }
+}
+const round2 = (v: number): number => Math.round(v * 100) / 100
+const named_ = (n: string): string => `"${n}"`
 
 function targetsById(d: Draft, op: AgentOp): { board: Artboard; layers: Layer[] } {
   if (op.layer !== undefined || op.part !== undefined || op.allArtboards === true) {

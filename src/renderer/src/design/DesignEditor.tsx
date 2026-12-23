@@ -659,7 +659,9 @@ export default function DesignEditor(props: EditorProps) {
       const services = (): OpServices => ({
         fonts, layout: api.designLayout, fontBytes: fetchFace, preserveMaskOrder,
         kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined,
-        libraryBrush: id => libraryRef.current.find(def => def.id === id)
+        libraryBrush: id => libraryRef.current.find(def => def.id === id),
+        // paint layers are painted on the GPU, by the paint model (loaded the first time something is painted)
+        paint: job => import('./paint/service').then(m => m.paintJob(job))
       })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
@@ -2111,6 +2113,7 @@ export default function DesignEditor(props: EditorProps) {
             onMask={() => void mask()}
             onDuplicate={() => void duplicate(true)}
             onDelete={() => void remove()}
+            onPaintPass={(id, pass, change) => void userOps(board.id, [{ op: 'paint', layer: id, pass, ...change }])}
             onMoveRows={arrange}
           />
         )}
