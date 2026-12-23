@@ -530,6 +530,15 @@ program
     console.log(doc && fs.existsSync(doc) ? fs.readFileSync(doc, 'utf8') : 'See src/shared/ops.md in the gauzzaDocs repository.')
   })
 
+program
+  .command('painting')
+  .description('how to paint a picture in oil: colour from one light, strokes by their role, the touches and recipes')
+  .action(() => {
+    const here = bundledPlugins()
+    const doc = here ? path.join(here, '..', 'src', 'shared', 'painting.md') : ''
+    console.log(doc && fs.existsSync(doc) ? fs.readFileSync(doc, 'utf8') : 'See src/shared/painting.md in the gauzzaDocs repository.')
+  })
+
 // ---------- teaching AI agents to use gauzzaDocs ----------
 const ag = program.command('agents').description('install the gauzzaDocs skill into AI agents (Claude Code, Codex, Copilot CLI, Gemini CLI)')
 const showAgents = (list: AgentTarget[]) =>

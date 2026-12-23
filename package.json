@@ -36,6 +36,7 @@
       "resources/fonts/**",
       "plugins/**",
       "src/shared/ops.md",
+      "src/shared/painting.md",
       "package.json",
       "!node_modules/**/*",
       "node_modules/elkjs/package.json",

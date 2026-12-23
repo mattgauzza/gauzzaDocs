@@ -226,6 +226,9 @@ Read the current artwork color with \`gdocs design sample study.gdesign --x 24 -
 at the artboard's top left. Add \`--width 32 --height 16\` for row-major RGBA bytes encoded as base64, or
 \`--references\` to include a reference beneath the artwork. Sampling needs the app running.
 
+To paint a picture in oil with the \`paint\` op, read \`gdocs painting\` first. It says how to design the colour from one
+light, give every stroke a job (a huge brush to fill, long strokes for planes, tiny touches of light) and set each touch.
+
 When a painting is finished, and before you hand over a large drawing, run Compact. It deletes the layers nobody can
 see, under later strokes, as one undo step, after checking no pixel changes by more than 2 of 255 levels. Run it with
 \`--dry-run\` first to see what it would remove and save, then without:

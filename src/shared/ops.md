@@ -196,7 +196,8 @@ edit, or a whole `apply` batch, is one undo step.
   touched. `wash: true` cleans it first, `dip: false` paints with only what's left in it (no `color` needed), and
   `blend: true` is a clean, dry brush that only drags and smooths what's there. Up to 200 strokes an op; send a few at
   a time in `gdocs design stream` so the painting can be watched. Painting needs the design open in the app (the GPU
-  paints it); with it closed the op is refused.
+  paints it); with it closed the op is refused. Before painting a picture, read `gdocs painting`: how to design the
+  colour from one light, choose each stroke for its job, and the settings for each kind of touch.
 - `compact { artboard?, ids, fingerprint }` -> `{ removed, groups, skipped }` removes layers nothing shows of, and the
   plain groups that leaves empty, as one undo step. `fingerprint` is the artboard's hash as the scan saw it: a
   different one is refused with nothing changed. An id that's gone, or no longer plain and visible, is skipped and kept.

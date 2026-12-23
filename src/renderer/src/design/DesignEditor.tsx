@@ -661,7 +661,10 @@ export default function DesignEditor(props: EditorProps) {
         kit: kitRef.current?.file ?? null, kitNotes: before.design.kit ? kitNotes.current : undefined,
         libraryBrush: id => libraryRef.current.find(def => def.id === id),
         // paint layers are painted on the GPU, by the paint model (loaded the first time something is painted)
-        paint: job => import('./paint/service').then(m => m.paintJob(job))
+        paint: job => {
+          painted.current = true
+          return import('./paint/service').then(m => m.paintJob(job, draw.idPrefix))
+        }
       })
       if (newFonts(built, before.design)) await load(before)
       let r = await applyDesignOp(before, op, services())
@@ -1432,6 +1435,8 @@ export default function DesignEditor(props: EditorProps) {
    * while it and what it reads are the same objects, so an edit redraws only what it changed; it's let go on close.
    */
   const blobs = useRef(new Map<Uint8Array, string>())
+  /** this editor has painted: its wet paint is let go on close */
+  const painted = useRef(false)
   const draw = useMemo(
     () => ({
       idPrefix: `e${++editors}-`,
@@ -1464,6 +1469,7 @@ export default function DesignEditor(props: EditorProps) {
       }
       blobs.current.clear()
       draw.reuse.clear()
+      if (painted.current) void import('./paint/service').then(m => m.closePaint(draw.idPrefix))
     },
     []
   )
