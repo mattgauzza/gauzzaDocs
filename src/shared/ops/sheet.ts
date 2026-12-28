@@ -1,10 +1,11 @@
 import { type Range, addr, colIndex, norm, parseAddr, parseRange, rangeStr, usedSize } from '../sheet/address'
 import { parseCsv, writeCsv } from '../sheet/csv'
 import { formatValue, parseInput } from '../sheet/format'
-import { type MergeMode, applyMerge, checkChart, checkRule, chartData, describeRule, expandToMerges, removeMerges, shiftExtras } from '../sheet/extras'
+import { type MergeMode, applyMerge, checkChart, checkRule, chartData, describeRule, expandToMerges, removeMerges, shiftExtras, shiftRange } from '../sheet/extras'
 import { type RefTok, mapRefs, recalc } from '../sheet/formula'
 import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../types'
 import { OpError, type OpHandler, need, num, str } from './types'
+import { editProblem } from '../sheet/data'
 import { drawLinked } from '../sheet/docChart'
 
 /** Copy of the workbook whose sheets and cells maps may be changed without touching the original. */
@@ -14,6 +15,12 @@ export function cloneWb(wb: Workbook): Workbook {
 
 /** Turns an agent/user supplied value into a cell, keeping the existing style. */
 export function toCell(value: unknown, old?: Cell): Cell | undefined {
+  const next = parseCell(value, old)
+  if (!old?.validation && !old?.checkbox) return next
+  return { ...next, ...(old.validation && { validation: old.validation }), ...(old.checkbox && { checkbox: true }) }
+}
+
+function parseCell(value: unknown, old?: Cell): Cell | undefined {
   const s = old?.s
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const o = value as Cell & { formula?: string; value?: unknown; style?: CellStyle }
@@ -128,6 +135,31 @@ function shiftStructure(wb: Workbook, si: number, axis: Axis, at: number, count:
   }
   sheet.cells = moved
   Object.assign(sheet, shiftExtras(sheet, axis, at, count)) // merges, rule ranges and charts move too
+  const move = (i: number) => i < at ? i : i < at - count ? -1 : i + count
+  const hidden = axis === 'r' ? 'hiddenRows' : 'hiddenCols'
+  if (sheet[hidden]) sheet[hidden] = sheet[hidden].map(move).filter(i => i >= 0)
+  if (sheet.autoFilter) {
+    const g = parseRange(sheet.autoFilter)
+    const next = g && shiftRange(g, axis, at, count)
+    sheet.autoFilter = next ? rangeStr(next) : undefined
+    if (!next) delete sheet.nativeFilters
+    else if (axis === 'c' && sheet.nativeFilters) {
+      sheet.nativeFilters = Object.fromEntries(Object.entries(sheet.nativeFilters).map(([c, xml]) => [move(Number(c)), xml] as const).filter(([c]) => c >= 0))
+    }
+    if (!next) delete sheet.filters
+    else if (axis === 'c' && sheet.filters) {
+      sheet.filters = Object.fromEntries(Object.entries(sheet.filters).map(([c, vs]) => [move(Number(c)), vs] as const).filter(([c]) => c >= 0))
+    }
+  }
+  for (const s of wb.sheets) {
+    const p = s.pivot
+    if (p?.source !== sheet.name) continue
+    const g = parseRange(p.range)
+    const next = g && shiftRange(g, axis, at, count)
+    const field = (c: number) => axis === 'c' ? move(c) : c
+    if (!next || [p.row, p.value, p.column ?? p.row].some(c => field(c) < 0)) delete s.pivot
+    else s.pivot = { ...p, range: rangeStr(next), row: field(p.row), value: field(p.value), column: p.column === undefined ? undefined : field(p.column) }
+  }
   const sizes = axis === 'r' ? 'rowHeights' : 'colWidths'
   if (sheet[sizes]) {
     const next: Record<number, number> = {}
@@ -148,8 +180,8 @@ function shiftStructure(wb: Workbook, si: number, axis: Axis, at: number, count:
   wb.sheets.forEach((s, i) => {
     for (const a in s.cells) {
       const c = s.cells[a]
-      if (!c.f) continue
-      const f = mapRefs(c.f, ref => {
+      if (!c.f && !c.validation) continue
+      const remap = (text: string) => mapRefs(text, ref => {
         const target = ref.sheet === undefined ? i : wb.sheets.findIndex(x => x.name.toLowerCase() === ref.sheet!.toLowerCase())
         if (target !== si) return ref
         if (!ref.b) {
@@ -173,7 +205,13 @@ function shiftStructure(wb: Workbook, si: number, axis: Axis, at: number, count:
         if (!a1 || !b1) return null
         return { ...ref, a: a1, b: b1 }
       })
+      const f = c.f && remap(c.f)
       if (f !== c.f) s.cells[a] = { ...c, f }
+      if (c.validation) {
+        const old = c.validation.formulae
+        const formulae = old.map(value => typeof value === 'string' && !value.startsWith('"') ? remap(value) : value)
+        if (formulae.some((v, j) => v !== old[j])) s.cells[a] = { ...s.cells[a], validation: { ...c.validation, formulae } }
+      }
     }
   })
 }
@@ -210,9 +248,16 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
   const sheet = wb.sheets[si]
   // 'touched': only formulas downstream of the changed range are re-evaluated; 'none': values did not change
   const edit = (fn: (next: Workbook, s: Sheet) => Omit<SheetOpResult, 'workbook'>, mode: 'full' | 'touched' | 'none' = 'full'): SheetOpResult => {
+    if (sheet.protection && ['deleteSheet', 'insertRows', 'insertCols', 'deleteRows', 'deleteCols', 'write'].includes(op.op)) {
+      throw new OpError('Unprotect the sheet or its ranges before making structural changes.')
+    }
     const next = cloneWb(wb)
     const r = fn(next, next.sheets[si])
     recalc(next, mode === 'none' ? [] : mode === 'touched' && r.touched ? [r.touched] : undefined)
+    if (op.op !== 'deleteSheet') {
+      const problem = editProblem(sheet, next.sheets[si])
+      if (problem) throw new OpError(problem)
+    }
     return { ...r, workbook: next }
   }
   switch (op.op) {
@@ -308,7 +353,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
           const p = parseAddr(a)!
           if (p.r < g.r1 || p.r > g.r2 || p.c < g.c1 || p.c > g.c2) continue
           const st = s.cells[a].s
-          if (keepFormat && st) s.cells[a] = { s: st }
+          if (keepFormat && (st || s.cells[a].validation || s.cells[a].checkbox)) s.cells[a] = toCell(s.cells[a].checkbox ? false : null, s.cells[a])!
           else delete s.cells[a]
         }
         return { result: { ok: true, range: rangeStr(g) }, touched: { sheet: si, range: g } }
@@ -327,7 +372,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
           const next: Cell = { ...old }
           if (Object.keys(st).length) next.s = st
           else delete next.s
-          if (next.v === undefined && !next.f && !next.s) delete s.cells[a]
+          if (next.v === undefined && !next.f && !next.s && !next.validation && !next.checkbox) delete s.cells[a]
           else s.cells[a] = next
         }
         return { result: { ok: true, range: rangeStr(g) }, touched: { sheet: si, range: g } }
@@ -471,6 +516,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
       const old = sheet.name
       return edit(next => {
         next.sheets[si].name = name
+        for (const s of next.sheets) if (s.pivot?.source === old) s.pivot = { ...s.pivot, source: name }
         // keep references to the sheet working
         next.sheets.forEach(s => {
           for (const a in s.cells) {

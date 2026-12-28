@@ -28,7 +28,11 @@ There's a short tour with screenshots at [mattgauzza.github.io/gauzzaDocs](https
 - Markdown files (which is mostly what AI writes) have Edit, Read, Split and Source views. Front matter, tables, task
   lists and code blocks come back out the same way they went in. For an editorial layout with a cream page,
   serif type and display quotes, put `theme: article` in the file's YAML front matter and choose Read or Split.
-- Spreadsheets have a formula bar, the usual formulas, formatting, merged cells, conditional formatting and charts.
+- Spreadsheets have formulas, merged cells, conditional formatting and charts. Use **Data** in the toolbar to sort
+  or filter records, remove duplicates, add dropdowns and checkboxes, validate numbers, or protect cells against
+  accidental edits. **Data → Pivot table** creates a summary sheet. Choose **Refresh pivot table** on that sheet
+  to rebuild it from its source range. Excel sees the summary as ordinary cells. Pivot settings, checkboxes and
+  protected ranges reopen in gauzzaDocs through workbook metadata. Use XLSX to keep formatting and sheet settings.
   They open and save as Excel, CSV or TSV.
 - PDFs let you change the text that's already there, fill in forms and sign them. You can also add text, highlights,
   drawing or whiteout. Pages can be rotated, reordered or deleted.

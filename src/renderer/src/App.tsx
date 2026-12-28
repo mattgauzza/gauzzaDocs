@@ -1117,7 +1117,7 @@ export default function App() {
       if (key !== 'f' && key !== 'h') return
       const tab = tabsRef.current.find(t => t.id === activeRef.current)
       if (tab?.kind !== 'doc' || tab.large) return
-      const dialogs = document.querySelectorAll('[role="dialog"], .doc-modal-back')
+      const dialogs = document.querySelectorAll('[role="dialog"], dialog[open], .doc-modal-back')
       if (Array.from(dialogs).some(dialog => dialog.getClientRects().length > 0)) return
       const editor = handles.current.get(tab.id)
       if (!editor?.command) return
@@ -1251,6 +1251,14 @@ export default function App() {
       sep,
       // which build this is: opens its release notes; a downloaded update offers the restart here too
       { label: `Version ${APP_VERSION}`, title: 'Release notes for this version', run: () => api.openUrl(`${REPO}/releases/tag/v${APP_VERSION}`) },
+      ...(update.phase === 'idle' ? [{ label: 'Check for updates', run: async () => {
+        say('Checking for updates…')
+        const status = await api.retryUpdate()
+        if (status === 'current') say(`gauzzaDocs ${APP_VERSION} is up to date.`)
+        else if (status === 'development') say('Updates are available in the installed app.')
+        else if (status === 'available') say('An update is available.')
+        else say('Could not check for updates. Try again later.')
+      } }] : []),
       ...(update.phase === 'downloading' ? [{ label: `Downloading ${update.version}: ${update.percent}%`, disabled: true }] : []),
       ...(update.phase === 'failed' ? [{ label: `Couldn't download ${update.version}. Try again`, title: 'Details are in update.log in the .gauzzadocs folder', run: () => void api.retryUpdate() }] : []),
       ...(update.phase === 'ready' ? [{ label: `Restart to update to ${update.version}`, run: async () => {

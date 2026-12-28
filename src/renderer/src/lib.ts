@@ -236,7 +236,7 @@ export const api = {
   designImage: (path: string, artboard: string | undefined, format: 'svg' | 'png') =>
     window.gd.call<DesignImage>('designImage', path, artboard, format),
   updateState: () => window.gd.call<UpdateState>('updateState'),
-  retryUpdate: () => window.gd.call('retryUpdate'),
+  retryUpdate: () => window.gd.call<'development' | 'unavailable' | 'available' | 'current' | 'failed'>('retryUpdate'),
   installUpdate: () => window.gd.call('installUpdate'),
   openDefaultApps: () => window.gd.call('openDefaultApps'),
   defaultsStatus: () => window.gd.call<{ ext: string; name: string; ours: boolean }[]>('defaultsStatus'),

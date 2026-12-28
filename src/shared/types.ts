@@ -3,7 +3,19 @@ import type { Kind } from './kinds'
 
 // ---------- spreadsheet model (shared by the sheet editor, the formula engine, file IO and the CLI) ----------
 
+export interface SheetPivot {
+  source: string
+  range: string
+  row: number
+  column?: number
+  value: number
+  aggregate: 'Sum' | 'Count' | 'Average' | 'Min' | 'Max'
+}
 export interface CellStyle {
+  font?: string
+  vertical?: 'top' | 'middle' | 'bottom'
+  border?: Partial<Record<'top' | 'bottom' | 'left' | 'right', { style: string; color?: string }>>
+  locked?: boolean
   b?: boolean // bold
   i?: boolean // italic
   u?: boolean // underline
@@ -18,12 +30,21 @@ export interface CellStyle {
 
 /** One cell. `v` is the typed-in value or a formula's last result; `f` is the formula without the leading "=". */
 export interface Cell {
+  validation?: { type: string; formulae: any[]; [key: string]: any }
+  checkbox?: boolean
   v?: string | number | boolean | null
   f?: string
   s?: CellStyle
 }
 
 export interface Sheet {
+  hiddenRows?: number[]
+  hiddenCols?: number[]
+  autoFilter?: string
+  nativeFilters?: Record<number, string>
+  filters?: Record<number, string[]>
+  protection?: { sheet?: boolean; ranges?: string[]; excel?: Record<string, unknown> }
+  pivot?: SheetPivot
   name: string
   cells: Record<string, Cell> // keyed by A1 address, e.g. "B12"
   colWidths?: Record<number, number> // px, by 0-based column index

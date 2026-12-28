@@ -15,9 +15,9 @@ export interface Axis {
   at(px: number): number
 }
 
-export function makeAxis(n: number, def: number, sizes?: Record<number, number>): Axis {
+export function makeAxis(n: number, def: number, sizes?: Record<number, number>, hidden?: Set<number>): Axis {
   const pos = new Float64Array(n + 1)
-  for (let i = 0; i < n; i++) pos[i + 1] = pos[i] + (sizes?.[i] ?? def)
+  for (let i = 0; i < n; i++) pos[i + 1] = pos[i] + (hidden?.has(i) ? 0 : sizes?.[i] ?? def)
   return {
     n,
     pos,

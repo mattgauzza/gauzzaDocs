@@ -1,8 +1,11 @@
 import fs from 'node:fs'
+import type { DataValidation, BorderStyle, Worksheet } from 'exceljs'
+import { needsXmlRead, readWorksheetXml, writeWorksheetXml } from './sheet-xml'
 import { extOf } from '../../shared/kinds'
 import { csvToCells, sheetToCsv } from '../../shared/ops/sheet'
 import { addr } from '../../shared/sheet/address'
 import { type CfType, type ConditionalRule, type SheetChart, rng } from '../../shared/sheet/extras'
+import { hiddenRows } from '../../shared/sheet/data'
 import { dateToSerial } from '../../shared/sheet/format'
 import type { Cell, CellStyle, Sheet, Workbook } from '../../shared/types'
 
@@ -12,6 +15,20 @@ import type { Cell, CellStyle, Sheet, Workbook } from '../../shared/types'
  * whenever the file is opened here.
  */
 export const CHARTS_SHEET = '_gdocs_charts'
+
+const META_MARKER = 'gauzzaDocs:sheet-metadata:v1'
+
+function isMetadataSheet(ws: Worksheet) {
+  if (ws.state !== 'veryHidden') return false
+  if (ws.getCell('C1').value === META_MARKER) return true
+  if (ws.name !== CHARTS_SHEET || ws.actualColumnCount > 2) return false
+  try {
+    const charts = JSON.parse(String(ws.getCell('A1').value))
+    return charts && typeof charts === 'object' && !Array.isArray(charts) &&
+      Object.values(charts).every(list => Array.isArray(list) && list.every(c => c && typeof c.range === 'string' && rng(c.range))) &&
+      (Object.keys(charts).length > 0 || typeof ws.getCell('B1').value === 'string')
+  } catch { return false }
+}
 
 /**
  * Spreadsheet files. .xlsx keeps values, formulas (with their last results), basic styles, column widths,
@@ -55,18 +72,28 @@ async function readXlsx(file: string): Promise<Workbook> {
   await wb.xlsx.readFile(file)
   const sheets: Sheet[] = []
   let charts: Record<string, SheetChart[]> = {}
+  type Extras = Pick<Sheet, 'filters' | 'pivot'> & { ranges?: string[]; checkboxes?: string[]; manualHiddenRows?: number[] }
+  let extras: Record<string, Extras> = {}
   wb.eachSheet(ws => {
-    if (ws.name === CHARTS_SHEET) {
+    if (isMetadataSheet(ws)) {
       try {
         charts = JSON.parse(String(ws.getCell('A1').value || '{}'))
       } catch { /* not ours */ }
+      try {
+        let json = ''
+        for (let i = 1; i <= ws.rowCount; i++) json += String(ws.getCell(i, 2).value ?? '')
+        extras = JSON.parse(json || '{}')
+      } catch { /* optional application metadata */ }
       return
     }
     const cells: Record<string, Cell> = {}
-    ws.eachRow({ includeEmpty: false }, (row, rn) => {
-      row.eachCell({ includeEmpty: false }, (cell, cn) => {
+    const rowCount = ws.rowCount
+    for (let rn = 1; rn <= rowCount; rn++) {
+      const row = ws.findRow(rn)
+      for (const model of row?.model?.cells ?? []) {
+        const cell = ws.getCell(String(model.address))
         const out: Cell = {}
-        const raw = cell.value as unknown
+        const raw = cell.type === ExcelJS.ValueType.Merge ? undefined : cell.value as unknown
         let v: Cell['v']
         let isDate = false
         if (raw instanceof Date) { v = dateToSerial(raw); isDate = true }
@@ -83,6 +110,7 @@ async function readXlsx(file: string): Promise<Workbook> {
         if (v !== undefined && v !== null) out.v = v
         const s: CellStyle = {}
         const f = cell.font
+        if (f?.name) s.font = f.name
         if (f?.bold) s.b = true
         if (f?.italic) s.i = true
         if (f?.underline) s.u = true
@@ -94,20 +122,37 @@ async function readXlsx(file: string): Promise<Workbook> {
         if (fill?.type === 'pattern' && fill.pattern === 'solid') { const bg = argbToHex(fill.fgColor); if (bg) s.bg = bg }
         const al = cell.alignment
         if (al?.horizontal === 'left' || al?.horizontal === 'center' || al?.horizontal === 'right') s.align = al.horizontal
+        if (al?.vertical === 'top' || al?.vertical === 'middle' || al?.vertical === 'bottom') s.vertical = al.vertical
+        for (const side of ['top', 'bottom', 'left', 'right'] as const) {
+          const edge = cell.border?.[side]
+          if (edge?.style) {
+            const color = argbToHex(edge.color)
+            ;(s.border ??= {})[side] = { style: edge.style, ...(color ? { color } : {}) }
+          }
+        }
+        if (typeof cell.protection?.locked === 'boolean') s.locked = cell.protection.locked
         if (al?.wrapText) s.wrap = true
         const nf = cell.numFmt
         if (nf && nf !== 'General') s.fmt = FMT_IN[nf] ?? nf
         else if (isDate) s.fmt = 'date'
         if (Object.keys(s).length) out.s = s
-        if (out.v !== undefined || out.f || out.s) cells[addr(rn - 1, cn - 1)] = out
-      })
-    })
+        if (out.v !== undefined || out.f || out.s) cells[cell.address] = out
+      }
+    }
+    const validations = (ws as unknown as { dataValidations: { model: Record<string, DataValidation> } }).dataValidations.model
+    for (const [a, validation] of Object.entries(validations)) {
+      (cells[a] ??= {}).validation = { ...validation, formulae: validation.formulae ?? [] }
+    }
     const colWidths: Record<number, number> = {}
     ws.columns?.forEach((col, i) => { if (col?.width) colWidths[i] = Math.round(col.width * 7 + 5) })
     const sheet: Sheet = { name: ws.name, cells }
+    ws.columns?.forEach((col, i) => { if (col?.hidden) (sheet.hiddenCols ??= []).push(i) })
+    if (typeof ws.autoFilter === 'string') sheet.autoFilter = ws.autoFilter
+    const protection = (ws as unknown as { sheetProtection?: Record<string, unknown> }).sheetProtection
+    if (protection) sheet.protection = { sheet: !!protection.sheet, excel: protection }
     // Excel stores row heights in points, including rows without values.
-    const rowCount = ws.rowCount
     for (let i = 1; i <= rowCount; i++) {
+      if (ws.findRow(i)?.hidden) (sheet.hiddenRows ??= []).push(i - 1)
       const height = ws.findRow(i)?.height
       if (height && height > 0) (sheet.rowHeights ??= {})[i - 1] = Math.max(1, Math.round(height * 4 / 3))
     }
@@ -121,8 +166,21 @@ async function readXlsx(file: string): Promise<Workbook> {
     sheets.push(sheet)
   })
   for (const sh of sheets) {
-    const list = charts[sh.name]
+    const extra = extras?.[sh.name]
+    if (!sh.autoFilter && extra?.filters) sh.filters = extra.filters
+    if (extra?.pivot) sh.pivot = extra.pivot
+    if (extra?.ranges) (sh.protection ??= {}).ranges = extra.ranges
+    for (const a of extra?.checkboxes ?? []) (sh.cells[a] ??= {}).checkbox = true
+    const list = charts?.[sh.name]
     if (Array.isArray(list) && list.length) sh.charts = list.filter(c => c && rng(c.range))
+  }
+  if (sheets.some(needsXmlRead)) await readWorksheetXml(file, sheets)
+  for (const sh of sheets) {
+    if (!sh.filters || !sh.hiddenRows) continue
+    const excluded = hiddenRows({ ...sh, hiddenRows: [] })
+    const manual = new Set(extras?.[sh.name]?.manualHiddenRows)
+    sh.hiddenRows = sh.hiddenRows.filter(r => !excluded.has(r) || manual.has(r))
+    if (!sh.hiddenRows.length) delete sh.hiddenRows
   }
   return { sheets: sheets.length ? sheets : [{ name: 'Sheet1', cells: {} }] }
 }
@@ -138,21 +196,37 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
     })
     for (const [i, h] of Object.entries(sheet.rowHeights || {})) ws.getRow(Number(i) + 1).height = h * 3 / 4
     for (const [i, w] of Object.entries(sheet.colWidths || {})) ws.getColumn(Number(i) + 1).width = Math.max(1, (w - 5) / 7)
+    for (const i of hiddenRows(sheet)) {
+      const row = ws.getRow(i + 1)
+      row.hidden = true
+      row.getCell(1) // ExcelJS omits rows with neither height nor allocated cells.
+    }
+    for (const i of sheet.hiddenCols ?? []) ws.getColumn(i + 1).hidden = true
+    if (sheet.autoFilter) ws.autoFilter = sheet.autoFilter
+    if (sheet.protection?.sheet) {
+      Object.assign(ws, { sheetProtection: { ...sheet.protection.excel, sheet: true } })
+    }
     for (const [a, c] of Object.entries(sheet.cells)) {
       const cell = ws.getCell(a)
       const isErr = typeof c.v === 'string' && /^#[A-Z/0!?]+[!?A]?$/.test(c.v) && !!c.f
       if (c.f) cell.value = { formula: c.f, result: isErr ? undefined : (c.v as never) } as never
       else if (c.v !== undefined && c.v !== null) cell.value = c.v as never
+      if (c.validation) cell.dataValidation = c.validation as DataValidation
       const s = c.s
       if (!s) continue
-      if (s.b || s.i || s.u || s.s || s.color || s.size)
-        cell.font = { bold: s.b, italic: s.i, underline: s.u, strike: s.s, size: s.size, ...(s.color ? { color: { argb: hexToArgb(s.color) } } : {}) }
+      if (s.font || s.b || s.i || s.u || s.s || s.color || s.size)
+        cell.font = { name: s.font, bold: s.b, italic: s.i, underline: s.u, strike: s.s, size: s.size, ...(s.color ? { color: { argb: hexToArgb(s.color) } } : {}) }
       if (s.bg) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: hexToArgb(s.bg) } }
-      if (s.align || s.wrap) cell.alignment = { horizontal: s.align, wrapText: s.wrap }
+      if (s.border) {
+        cell.border = Object.fromEntries(Object.entries(s.border).map(([side, edge]) =>
+          [side, { style: edge.style as BorderStyle, ...(edge.color ? { color: { argb: hexToArgb(edge.color) } } : {}) }]))
+      }
+      if (s.locked !== undefined) cell.protection = { locked: s.locked }
+      if (s.align || s.vertical || s.wrap) cell.alignment = { horizontal: s.align, vertical: s.vertical, wrapText: s.wrap }
       if (s.fmt && s.fmt !== 'general') cell.numFmt = FMT_OUT[s.fmt] ?? s.fmt
     }
     // After values: merging keeps the master (top-left) cell's value.
-    for (const m of sheet.merges || []) if (rng(m)) ws.mergeCells(m)
+    for (const m of sheet.merges || []) if (rng(m)) ws.mergeCellsWithoutStyle(m)
     let priority = 1
     for (const rule of sheet.conditional || []) {
       const x = writeRule(rule, priority++)
@@ -160,11 +234,22 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
     }
   }
   const charts = Object.fromEntries(workbook.sheets.filter(s => s.charts?.length).map(s => [s.name, s.charts]))
-  if (Object.keys(charts).length) {
-    const hidden = wb.addWorksheet(CHARTS_SHEET, { state: 'veryHidden' })
+  const extras = Object.fromEntries(workbook.sheets.flatMap(s => {
+    const checkboxes = Object.keys(s.cells).filter(a => s.cells[a].checkbox)
+    return s.filters || s.pivot || s.protection?.ranges || checkboxes.length
+      ? [[s.name, { filters: s.filters, manualHiddenRows: s.filters ? s.hiddenRows : undefined, pivot: s.pivot, ranges: s.protection?.ranges, checkboxes }]] : []
+  }))
+  if (Object.keys(charts).length || Object.keys(extras).length) {
+    const used = new Set(workbook.sheets.map(s => s.name.toLowerCase()))
+    let name = CHARTS_SHEET
+    for (let i = 1; used.has(name); i++) name = CHARTS_SHEET + '_' + i
+    const hidden = wb.addWorksheet(name, { state: 'veryHidden' })
+    hidden.getCell('C1').value = META_MARKER
     hidden.getCell('A1').value = JSON.stringify(charts)
+    const json = JSON.stringify(extras)
+    for (let i = 0; i < json.length; i += 16000) hidden.getCell(i / 16000 + 1, 2).value = json.slice(i, i + 16000)
   }
-  return new Uint8Array(await wb.xlsx.writeBuffer())
+  return writeWorksheetXml(new Uint8Array(await wb.xlsx.writeBuffer()), workbook.sheets)
 }
 
 // ---------------- conditional formatting <-> Excel rules ----------------

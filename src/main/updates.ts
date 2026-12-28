@@ -13,7 +13,6 @@ import { NO_UPDATE, type UpdateEvent, type UpdateState, nextUpdate } from '../sh
  */
 const fake = process.env.GAUZZADOCS_FAKE_UPDATE
 let state: UpdateState = fake ? { phase: 'ready', version: fake, percent: 100 } : NO_UPDATE
-let check = () => {}
 
 export const updateState = () => state
 
@@ -49,13 +48,22 @@ export function watchForUpdates(win: () => BrowserWindow | null) {
   }
   autoUpdater.on('update-downloaded', info => on({ type: 'downloaded', version: info.version }))
   autoUpdater.on('error', () => on({ type: 'error' })) // the updater logs it; tried again at the next check
-  check = () => void autoUpdater.checkForUpdates().catch(() => {})
+  const check = () => void autoUpdater.checkForUpdates().catch(() => {})
   check()
   setInterval(check, 30 * 60_000)
 }
 
 /** Help > try the download again, without waiting for the next half-hourly check. */
-export const retryUpdate = () => check()
+export async function retryUpdate() {
+  if (!app.isPackaged) return 'development'
+  try {
+    const result = await autoUpdater.checkForUpdates()
+    if (!result) return 'unavailable'
+    return result.isUpdateAvailable ? 'available' : 'current'
+  } catch {
+    return 'failed'
+  }
+}
 
 export function installUpdate() {
   if (state.phase === 'ready' && app.isPackaged) autoUpdater.quitAndInstall()

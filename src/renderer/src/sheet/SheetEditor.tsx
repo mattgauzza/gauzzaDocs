@@ -11,6 +11,8 @@ import { api as appApi } from '../lib'
 import type { CommentAnchor } from '../../../shared/types'
 import { CfPanel, ChartBox, ChartPanel } from './Panels'
 import { CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
+import { editProblem, hiddenRows, listValues, makePivot } from '../../../shared/sheet/data'
+import { SheetDialog, type SheetTool } from './SheetDialog'
 import './sheet.css'
 import { SHEET_ZOOMS, stepZoom } from '../shell/zoom'
 import { ColorPalette } from '../shell/ColorPicker'
@@ -19,7 +21,7 @@ import { gatherColors } from '../../../shared/colors'
 type Pos = { r: number; c: number }
 interface EditState { r: number; c: number; text: string; mode: 'type' | 'edit'; bar?: boolean; orig: string }
 interface CtxMenu { x: number; y: number; items: MenuItem[] }
-interface Clip { text: string; sheet: number; range: Range; cells: (Cell | undefined)[][]; cut: boolean }
+interface Clip { sourceRows: number[]; sourceCols: number[]; text: string; sheet: number; range: Range; cells: (Cell | undefined)[][]; cut: boolean }
 
 const P: Record<string, string> = {
   undo: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z',
@@ -107,6 +109,7 @@ export default function SheetEditor(props: EditorProps) {
   const [edit, setEdit] = useState<EditState | null>(null)
   const [scroll, setScroll] = useState({ x: 0, y: 0 })
   const [view, setView] = useState({ w: 900, h: 600 })
+  const [tool, setTool] = useState<SheetTool | null>(null)
   const [zoom, setZoom] = useState(100) // Ctrl+scroll
   const [flash, setFlash] = useState<{ sheet: number; range: Range; key: number } | null>(null)
   const [menu, setMenu] = useState<CtxMenu | null>(null)
@@ -152,14 +155,28 @@ export default function SheetEditor(props: EditorProps) {
     const m = sheet.merges?.length ? mergeAt(sheet, p.r, p.c) : null
     return m ? { r: m.r1, c: m.c1 } : p
   }
+  const base = dims(sheet)
+  const fullColumn = sel.r1 === 0 && sel.r2 >= base.rows - 1
+  const fullRow = sel.c1 === 0 && sel.c2 >= base.cols - 1
   const d = dims(sheet, Math.max(anchor.r, focus.r), Math.max(anchor.c, focus.c))
   const colWidths = useMemo(
     () => (resize && !resize.row ? { ...sheet.colWidths, [resize.i]: resize.size } : sheet.colWidths),
     [sheet.colWidths, resize]
   )
-  const cols = useMemo(() => makeAxis(d.cols, DEF_W, colWidths), [d.cols, colWidths])
+  const hiddenR = useMemo(() => hiddenRows(sheet), [sheet])
+  const hiddenC = useMemo(() => new Set(sheet.hiddenCols), [sheet.hiddenCols])
+  useLayoutEffect(() => {
+    if (!hiddenR.has(anchor.r) && !hiddenC.has(anchor.c)) return
+    const q = { ...anchor }
+    while (hiddenR.has(q.r)) q.r++
+    while (hiddenC.has(q.c)) q.c++
+    setAnchor(q)
+    setFocus(q)
+  }, [anchor, hiddenR, hiddenC])
+  const filter = sheet.autoFilter ? parseRange(sheet.autoFilter) : null
+  const cols = useMemo(() => makeAxis(d.cols, DEF_W, colWidths, hiddenC), [d.cols, colWidths, hiddenC])
   const rowHeights = resize?.row ? { ...sheet.rowHeights, [resize.i]: resize.size } : sheet.rowHeights
-  const rows = useMemo(() => makeAxis(d.rows, DEF_H, rowHeights), [d.rows, rowHeights])
+  const rows = useMemo(() => makeAxis(d.rows, DEF_H, rowHeights, hiddenR), [d.rows, rowHeights, hiddenR])
   const fr = Math.min(sheet.frozen?.rows || 0, d.rows - 1)
   const fc = Math.min(sheet.frozen?.cols || 0, d.cols - 1)
   const FH = rows.pos[fr]
@@ -192,10 +209,15 @@ export default function SheetEditor(props: EditorProps) {
       const old = cur.sheets[i]
       if (i !== idx && old && s.cells !== old.cells && Object.keys(s.cells).every(k => s.cells[k] === old.cells[k])) next.sheets[i] = old
     })
+    const problem = editProblem(cur.sheets[idx], next.sheets[idx])
+    if (problem) { alert(problem); return false }
     setWb(next)
+    return true
   }
   function runOp(op: AgentOp) {
-    const r = applySheetOp(wbRef.current, op, activeRef.current)
+    let r
+    try { r = applySheetOp(wbRef.current, op, activeRef.current) }
+    catch (err) { alert((err as Error).message); return { result: {} } }
     if (r.workbook) setWb(r.workbook, r.activeSheet ?? activeRef.current)
     return r
   }
@@ -237,10 +259,14 @@ export default function SheetEditor(props: EditorProps) {
       if (dc > 0) c = m.c2 + 1
       if (dc < 0) c = m.c1 - 1
     }
-    return origin({ r: Math.max(0, r), c: Math.max(0, c) })
+    while (dr && hiddenR.has(r)) r += dr
+    while (dc && hiddenC.has(c)) c += dc
+    return r < 0 || c < 0 ? p : origin({ r, c })
   }
   function select(p: Pos, extend = false) {
     const q = { r: clampN(p.r, 0, 1048575), c: clampN(p.c, 0, 16383) }
+    while (hiddenR.has(q.r) && q.r < 1048575) q.r++
+    while (hiddenC.has(q.c) && q.c < 16383) q.c++
     if (!extend) setAnchor(q)
     setFocus(q)
     requestAnimationFrame(() => ensureVisible(q))
@@ -295,7 +321,7 @@ export default function SheetEditor(props: EditorProps) {
         else delete s.cells[a]
       }, [{ r1: e.r, c1: e.c, r2: e.r, c2: e.c }])
     }
-    if (move) select({ r: Math.max(0, e.r + move[0]), c: Math.max(0, e.c + move[1]) })
+    if (move) select(step(e, move[0], move[1]))
     focusGrid()
   }
   const cancelEdit = () => {
@@ -342,7 +368,10 @@ export default function SheetEditor(props: EditorProps) {
     const r2 = Math.min(g.r2, Math.max(u.rows - 1, g.r1, d.rows - 1))
     const c2 = Math.min(g.c2, Math.max(u.cols - 1, g.c1, d.cols - 1))
     return (s: Sheet) => {
-      for (let r = g.r1; r <= r2; r++) for (let c = g.c1; c <= c2; c++) fn(addr(r, c), s, r, c)
+      for (let r = g.r1; r <= r2; r++) {
+        if (hiddenR.has(r)) continue
+        for (let c = g.c1; c <= c2; c++) if (!hiddenC.has(c)) fn(addr(r, c), s, r, c)
+      }
     }
   }
   function applyStyle(patch: Partial<Record<keyof CellStyle, unknown>>) {
@@ -360,7 +389,7 @@ export default function SheetEditor(props: EditorProps) {
       const next: Cell = { ...old }
       if (Object.keys(st).length) next.s = st
       else delete next.s
-      if (next.v === undefined && !next.f && !next.s) delete s.cells[a]
+      if (next.v === undefined && !next.f && !next.s && !next.validation && !next.checkbox) delete s.cells[a]
       else s.cells[a] = next
     }), 'none')
   }
@@ -370,7 +399,7 @@ export default function SheetEditor(props: EditorProps) {
       const old = s.cells[a]
       if (!old?.s) return
       const { s: _drop, ...rest } = old
-      if (rest.v === undefined && !rest.f) delete s.cells[a]
+      if (rest.v === undefined && !rest.f && !rest.validation && !rest.checkbox) delete s.cells[a]
       else s.cells[a] = rest
     }), 'none')
   }
@@ -378,7 +407,7 @@ export default function SheetEditor(props: EditorProps) {
     editSheet(forSel((a, s) => {
       const old = s.cells[a]
       if (!old) return
-      if (old.s) s.cells[a] = { s: old.s }
+      if (old.s || old.validation || old.checkbox) s.cells[a] = toCell(old.checkbox ? false : null, old)!
       else delete s.cells[a]
     }), [sel])
   }
@@ -478,6 +507,7 @@ export default function SheetEditor(props: EditorProps) {
   }
   function switchSheet(i: number) {
     if (edit) commitEdit()
+    setTool(null)
     setActive(i)
     setAnchor({ r: 0, c: 0 })
     setFocus({ r: 0, c: 0 })
@@ -488,60 +518,76 @@ export default function SheetEditor(props: EditorProps) {
   }
 
   // ---------------- clipboard ----------------
+  function visibleIndices(start: number, length: number, hidden: Set<number>, end = Infinity) {
+    const indices: number[] = []
+    for (let i = start; indices.length < length && i <= end; i++) if (!hidden.has(i)) indices.push(i)
+    return indices
+  }
   function selCells(g: Range) {
     const u = used(cells)
     const r2 = Math.min(g.r2, Math.max(u.rows - 1, g.r1)), c2 = Math.min(g.c2, Math.max(u.cols - 1, g.c1))
-    const out: (Cell | undefined)[][] = []
-    for (let r = g.r1; r <= r2; r++) {
-      const row: (Cell | undefined)[] = []
-      for (let c = g.c1; c <= c2; c++) row.push(cells[addr(r, c)])
-      out.push(row)
-    }
-    return { out, range: { ...g, r2, c2 } }
+    const sourceRows = visibleIndices(g.r1, Infinity, hiddenR, r2)
+    const sourceCols = visibleIndices(g.c1, Infinity, hiddenC, c2)
+    const out = sourceRows.map(r => sourceCols.map(c => cells[addr(r, c)]))
+    return { out, sourceRows, sourceCols, range: { ...g, r2, c2 } }
   }
   function copy(e: ClipboardEvent | React.ClipboardEvent, cut = false) {
-    const { out, range } = selCells(sel)
+    const { out, range, sourceRows, sourceCols } = selCells(sel)
+    if (!sourceRows.length || !sourceCols.length) return
     const text = out.map(r => r.map(c => display(c)).join('\t')).join('\n')
     const esc = (s: string) => s.replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]!)
     const html = `<table>${out.map(r => `<tr>${r.map(c => `<td${c?.s?.b ? ' style="font-weight:bold"' : ''}>${esc(display(c))}</td>`).join('')}</tr>`).join('')}</table>`
     e.clipboardData?.setData('text/plain', text)
     e.clipboardData?.setData('text/html', html)
     e.preventDefault()
-    clip.current = { text, sheet: activeRef.current, range, cells: out, cut }
+    clip.current = { text, sourceRows, sourceCols, sheet: activeRef.current, range, cells: out, cut }
   }
-  function paste(text: string) {
+  function paste(text: string, valuesOnly = false) {
     const c = clip.current
     const target = { r: sel.r1, c: sel.c1 }
     if (c && c.text === text.replace(/\r\n/g, '\n').replace(/\n$/, '')) {
       const h = c.cells.length, w = c.cells[0]?.length || 1
       const fill = h === 1 && w === 1 && (sel.r2 > sel.r1 || sel.c2 > sel.c1)
-      const H = fill ? sel.r2 - sel.r1 + 1 : h, W = fill ? sel.c2 - sel.c1 + 1 : w
+      const destRows = visibleIndices(target.r, fill ? Infinity : h, hiddenR, fill ? sel.r2 : Infinity)
+      const destCols = visibleIndices(target.c, fill ? Infinity : w, hiddenC, fill ? sel.c2 : Infinity)
+      const H = destRows.length, W = destCols.length
+      if (!H || !W) return
       editSheet(s => {
-        if (c.cut && c.sheet === activeRef.current)
-          for (let r = 0; r < h; r++) for (let k = 0; k < w; k++) delete s.cells[addr(c.range.r1 + r, c.range.c1 + k)]
+        if (!valuesOnly && c.cut && c.sheet === activeRef.current)
+          for (let r = 0; r < h; r++) for (let k = 0; k < w; k++) delete s.cells[addr(c.sourceRows[r], c.sourceCols[k])]
         for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
           const src = c.cells[r % h]?.[k % w]
-          const a = addr(target.r + r, target.c + k)
+          const a = addr(destRows[r], destCols[k])
+          if (valuesOnly) {
+            const dest = toCell(null, s.cells[a])
+            if (src?.v != null) s.cells[a] = { ...dest, v: src.v }
+            else if (dest) s.cells[a] = dest
+            else delete s.cells[a]
+            continue
+          }
           if (!src) { delete s.cells[a]; continue }
-          const dr = target.r + r - (c.range.r1 + (r % h)), dc = target.c + k - (c.range.c1 + (k % w))
+          const dr = destRows[r] - c.sourceRows[r % h], dc = destCols[k] - c.sourceCols[k % w]
           s.cells[a] = src.f && !c.cut ? { ...src, f: shiftFormula(src.f, dr, dc) } : { ...src }
         }
-      }, [{ r1: target.r, c1: target.c, r2: target.r + H - 1, c2: target.c + W - 1 }, ...(c.cut && c.sheet === activeRef.current ? [c.range] : [])])
+      }, [{ r1: target.r, c1: target.c, r2: destRows[H - 1], c2: destCols[W - 1] }, ...(c.cut && c.sheet === activeRef.current ? [c.range] : [])])
       if (c.cut) clip.current = null
-      setFocus({ r: target.r + H - 1, c: target.c + W - 1 })
+      setFocus({ r: destRows[H - 1], c: destCols[W - 1] })
       return
     }
     const grid = parseCsv(text.replace(/\r?\n$/, ''), '\t')
     if (!grid.length) return
+    const destRows = visibleIndices(target.r, grid.length, hiddenR)
+    const destCols = visibleIndices(target.c, grid.reduce((n, row) => Math.max(n, row.length), 0), hiddenC)
+    if (!destCols.length) return
     editSheet(s => {
       grid.forEach((row, i) => row.forEach((v, j) => {
-        const a = addr(target.r + i, target.c + j)
-        const cell = toCell(v, s.cells[a])
+        const a = addr(destRows[i], destCols[j])
+        const cell = toCell(valuesOnly && v.startsWith('=') ? "'" + v : v, s.cells[a])
         if (cell) s.cells[a] = cell
         else delete s.cells[a]
       }))
-    }, [{ r1: target.r, c1: target.c, r2: target.r + grid.length - 1, c2: target.c + Math.max(...grid.map(r => r.length)) - 1 }])
-    setFocus({ r: target.r + grid.length - 1, c: target.c + Math.max(...grid.map(r => r.length)) - 1 })
+    }, [{ r1: target.r, c1: target.c, r2: destRows[destRows.length - 1], c2: destCols[destCols.length - 1] }])
+    setFocus({ r: destRows[destRows.length - 1], c: destCols[destCols.length - 1] })
   }
 
   // ---------------- fill ----------------
@@ -560,7 +606,7 @@ export default function SheetEditor(props: EditorProps) {
           const col = Array.from({ length: h }, (_, i) => s.cells[addr(src.r1 + i, c)])
           const ser = series(col)
           for (let r = dst.r1; r <= dst.r2; r++) {
-            if (r >= src.r1 && r <= src.r2) continue
+            if (hiddenR.has(r) || hiddenC.has(c) || (r >= src.r1 && r <= src.r2)) continue
             const a = addr(r, c)
             if (ser) { s.cells[a] = { ...col[0], v: ser.last + ser.step * (r - src.r2) }; continue }
             const k = ((r - src.r1) % h + h) % h
@@ -574,7 +620,7 @@ export default function SheetEditor(props: EditorProps) {
           const row = Array.from({ length: w }, (_, i) => s.cells[addr(r, src.c1 + i)])
           const ser = series(row)
           for (let c = dst.c1; c <= dst.c2; c++) {
-            if (c >= src.c1 && c <= src.c2) continue
+            if (hiddenR.has(r) || hiddenC.has(c) || (c >= src.c1 && c <= src.c2)) continue
             const a = addr(r, c)
             if (ser) { s.cells[a] = { ...row[0], v: ser.last + ser.step * (c - src.c2) }; continue }
             const k = ((c - src.c1) % w + w) % w
@@ -669,6 +715,7 @@ export default function SheetEditor(props: EditorProps) {
     if (k === 'Escape') { setFillTo(null); clip.current = null; bump(); return }
     if (ctrl) {
       const lk = k.toLowerCase()
+      if (lk === 'v' && e.shiftKey) { e.preventDefault(); pasteValues(); return }
       if (lk === 'z' && !e.shiftKey) { e.preventDefault(); restore(undo.current, redo.current); return }
       if (lk === 'y' || (lk === 'z' && e.shiftKey)) { e.preventDefault(); restore(redo.current, undo.current); return }
       if (lk === 'b') { e.preventDefault(); toggle('b'); return }
@@ -829,9 +876,149 @@ export default function SheetEditor(props: EditorProps) {
   const insertRefRef = useRef(insertRef)
   insertRefRef.current = insertRef
 
+  function updateValue(r: number, c: number, value: boolean | string) {
+    editSheet(s => {
+      const a = addr(r, c)
+      s.cells[a] = { ...s.cells[a], v: value, f: undefined }
+    }, [{ r1: r, c1: c, r2: r, c2: c }])
+    select({ r, c })
+    focusGrid()
+  }
+
+  function toggleChecks() {
+    const remove = !!cur?.checkbox
+    if (!remove && Object.keys(cells).some(a => {
+      const p = parseAddr(a)!
+      return inRange(sel, p.r, p.c) && (cells[a].f || (cells[a].v != null && typeof cells[a].v !== 'boolean'))
+    }) && !confirm('Replace the selected values and formulas with checkboxes?')) return
+    editSheet(forSel((a, s) => {
+      const old = s.cells[a]
+      if (remove) {
+        if (old?.checkbox) {
+          const { checkbox, ...rest } = old
+          s.cells[a] = rest
+        }
+      } else s.cells[a] = { s: old?.s, checkbox: true, v: old?.v === true }
+    }), [sel])
+  }
+
+  function dataRange() {
+    const u = usedRange(sheet)
+    if (!u) return sel
+    if (fullColumn || (sel.r1 === sel.r2 && sel.c1 === sel.c2)) {
+      // Ignore formatting-only cells and leading blank rows when inferring the header.
+      const bounds = { r1: Infinity, c1: Infinity, r2: 0, c2: 0 }
+      for (const a in cells) {
+        if (cells[a].v == null && !cells[a].f) continue
+        const p = parseAddr(a)!
+        bounds.r1 = Math.min(bounds.r1, p.r)
+        bounds.c1 = Math.min(bounds.c1, p.c)
+        bounds.r2 = Math.max(bounds.r2, p.r)
+        bounds.c2 = Math.max(bounds.c2, p.c)
+      }
+      return Number.isFinite(bounds.r1) ? bounds : u
+    }
+    return { ...sel, r2: Math.max(sel.r1, Math.min(sel.r2, u.r2)), c2: Math.max(sel.c1, Math.min(sel.c2, u.c2)) }
+  }
+
+  function showTool(kind: SheetTool['kind'], col = anchor.c, range?: Range) {
+    const g = range ?? (kind === 'filter' && filter ? filter : ['sort', 'unique', 'pivot', 'bands'].includes(kind) ? dataRange() : sel)
+    if (['sort', 'unique', 'pivot', 'filter'].includes(kind) && g.r2 <= g.r1) {
+      alert('Select at least two rows of data.')
+      return
+    }
+    if (['sort', 'unique', 'bands', 'validation', 'borders'].includes(kind) && (g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1) > 2000000) {
+      alert('Select a smaller range of up to two million cells.')
+      return
+    }
+    setTool({ kind, range: g, col: clampN(col, g.c1, g.c2) })
+  }
+
+  function toggleFilter() {
+    const g = dataRange()
+    if (!sheet.autoFilter && g.r2 <= g.r1) { alert('Select a header row and at least one row of data.'); return }
+    editSheet(s => {
+      if (s.autoFilter) delete s.autoFilter
+      else s.autoFilter = rangeStr(g)
+      delete s.filters
+      delete s.nativeFilters
+    }, 'none')
+  }
+
+  function pivotTable(p: NonNullable<Sheet['pivot']>, refresh = false) {
+    const source = wb.sheets.find(s => s.name === p.source)
+    if (!source) { alert('The source sheet is missing.'); return }
+    let name = sheet.name
+    if (!refresh) {
+      let n = 1
+      do { name = 'Pivot ' + n++ } while (wb.sheets.some(s => s.name.toLowerCase() === name.toLowerCase()))
+    }
+    try {
+      const result = makePivot(source, p, name)
+      if (refresh) {
+        if (!confirm('Rebuild this pivot sheet from ' + p.source + ' and replace manual edits?')) return
+        editSheet(s => { s.cells = result.cells; s.colWidths = result.colWidths })
+      } else {
+        setWb({ sheets: [...wb.sheets, result] }, wb.sheets.length)
+        setAnchor({ r: 0, c: 0 })
+        setFocus({ r: 0, c: 0 })
+        scrollRef.current?.scrollTo(0, 0)
+      }
+    } catch (err) { alert((err as Error).message) }
+  }
+
+  function visibility(row: boolean, hide: boolean, g = sel) {
+    const key = row ? 'hiddenRows' : 'hiddenCols'
+    const first = row ? g.r1 : g.c1, last = row ? g.r2 : g.c2
+    const indices = new Set(sheet[key])
+    if (hide) for (let i = first; i <= last; i++) indices.add(i)
+    else indices.clear()
+    const total = row ? d.rows : d.cols
+    if (indices.size >= total) { alert('Leave at least one row or column visible.'); return }
+    if (editSheet(s => { s[key] = [...indices].sort((a, b) => a - b) }, 'none') && hide) {
+      let i = last + 1
+      while (indices.has(i)) i++
+      select(row ? { r: i, c: anchor.c } : { c: i, r: anchor.r })
+    }
+  }
+
+  function dataItems(): MenuItem[] {
+    return [
+      { label: 'Sort range…', run: () => showTool('sort') },
+      { label: sheet.autoFilter ? 'Remove filter' : 'Create filter', run: toggleFilter },
+      ...(sheet.filters || sheet.nativeFilters ? [{ label: 'Clear filters', run: () => editSheet(s => {
+        delete s.filters
+        delete s.nativeFilters
+      }, 'none') }] : []),
+      { label: 'Remove duplicates…', run: () => showTool('unique') },
+      { label: 'Pivot table…', run: () => showTool('pivot') },
+      ...(sheet.pivot ? [{ label: 'Refresh pivot table', run: () => pivotTable(sheet.pivot!, true) }] : []),
+      { label: '', sep: true },
+      { label: 'Dropdown / data validation…', run: () => showTool('validation') },
+      { label: cur?.checkbox ? 'Remove checkboxes' : 'Insert checkboxes', run: toggleChecks },
+      { label: 'Alternating colors…', run: () => showTool('bands') },
+      { label: 'Protect sheet and ranges…', run: () => showTool('protection') },
+      ...(sheet.hiddenRows?.length ? [{ label: 'Unhide all rows', run: () => visibility(true, false) }] : []),
+      ...(sheet.hiddenCols?.length ? [{ label: 'Unhide all columns', run: () => visibility(false, false) }] : [])
+    ]
+  }
+
+  function headerItems(row: boolean, index: number): MenuItem[] {
+    const [first, last] = sizeRange(row, index)
+    const g = row ? { ...sel, r1: first, r2: last } : { ...sel, c1: first, c2: last }
+    const noun = row ? 'row' : 'column'
+    return [
+      { label: '', sep: true },
+      { label: row ? 'Row height…' : 'Column width…', run: () => showTool(row ? 'sizeRow' : 'sizeCol', index, g) },
+      { label: 'Resize ' + noun + ' to fit', run: () => autofit(row, index) },
+      { label: 'Hide ' + noun + (first === last ? '' : 's'), run: () => visibility(row, true, g) },
+      { label: 'Unhide all ' + noun + 's', disabled: !(row ? sheet.hiddenRows : sheet.hiddenCols)?.length, run: () => visibility(row, false) }
+    ]
+  }
+
   function sizeRange(row: boolean, index?: number) {
     const range = row ? [sel.r1, sel.r2] : [sel.c1, sel.c2]
-    const full = row ? sel.c1 === 0 && sel.c2 >= d.cols - 1 : sel.r1 === 0 && sel.r2 >= d.rows - 1
+    const full = row ? fullRow : fullColumn
     return index === undefined || (full && range[0] <= index && index <= range[1]) ? range : [index, index]
   }
   function setSizes(row: boolean, first: number, last: number, size: (i: number) => number) {
@@ -856,7 +1043,7 @@ export default function SheetEditor(props: EditorProps) {
     })
   }
   function cellFont(s?: CellStyle) {
-    return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${Math.round((s?.size || 10) * 4 / 3)}px/1.2 Arial, "Segoe UI", sans-serif`
+    return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${Math.round((s?.size || 10) * 4 / 3)}px/1.2 ${s?.font || 'Arial'}, "Segoe UI", sans-serif`
   }
   function fitHeight(cell: Cell, r: number, c: number) {
     const text = display(cell)
@@ -933,6 +1120,7 @@ export default function SheetEditor(props: EditorProps) {
       items: [
         { label: 'Cut', shortcut: 'Ctrl+X', run: () => document.execCommand('cut') },
         { label: 'Copy', shortcut: 'Ctrl+C', run: () => document.execCommand('copy') },
+        { label: 'Paste values only', shortcut: 'Ctrl+Shift+V', run: pasteValues },
         { label: 'Paste', shortcut: 'Ctrl+V', run: () => navigator.clipboard.readText().then(t => pasteRef.current(t)).catch(() => {}) },
         { label: '', sep: true },
         { label: `Insert ${rs} above`, run: insertRowsAbove },
@@ -945,11 +1133,12 @@ export default function SheetEditor(props: EditorProps) {
         { label: 'Clear contents', shortcut: 'Del', run: clearValues },
         { label: 'Clear formatting', run: clearFormatting },
         ...(props.comment ? [{ label: '', sep: true }, { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: () => props.comment!() }] : []),
-        ...(colH ? [{ label: '', sep: true }, { label: 'Resize column to fit', run: () => autofit(false, Number((colH as HTMLElement).dataset.col)) }] : []),
-        ...(rowH ? [{ label: '', sep: true }, { label: 'Resize row to fit', run: () => autofit(true, Number((rowH as HTMLElement).dataset.row)) }] : [])
+        ...(colH ? headerItems(false, Number((colH as HTMLElement).dataset.col)) : []),
+        ...(rowH ? headerItems(true, Number((rowH as HTMLElement).dataset.row)) : [])
       ]
     })
   }
+  const pasteValues = () => navigator.clipboard.readText().then(t => pasteRef.current(t, true)).catch(() => alert('Could not read the clipboard.'))
   const pasteRef = useRef(paste)
   pasteRef.current = paste
 
@@ -1032,6 +1221,8 @@ export default function SheetEditor(props: EditorProps) {
       else if (id === 'paste') navigator.clipboard.readText().then(t => pasteRef.current(t)).catch(() => {})
     },
     menus: () => ({
+      Edit: [{ label: 'Paste values only', shortcut: 'Ctrl+Shift+V', run: pasteValues }],
+      Tools: dataItems(),
       Insert: [
         { label: 'Row above', run: insertRowsAbove },
         { label: 'Row below', run: insertRowsBelow },
@@ -1040,6 +1231,9 @@ export default function SheetEditor(props: EditorProps) {
         { label: '', sep: true },
         { label: 'Sheet', shortcut: 'Shift+F11', run: addSheet },
         { label: 'Chart', run: insertChart },
+        { label: 'Checkbox', run: toggleChecks },
+        { label: 'Dropdown', run: () => showTool('validation') },
+        { label: 'Pivot table', run: () => showTool('pivot') },
         { label: 'Function', submenu: ['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN', 'IF', 'VLOOKUP', 'XLOOKUP'].map(f => ({ label: f, run: () => setEdit({ r: anchor.r, c: anchor.c, text: `=${f}(`, mode: 'edit', orig: rawText(cur) }) })) }
       ],
       Format: [
@@ -1051,6 +1245,8 @@ export default function SheetEditor(props: EditorProps) {
         { label: 'Strikethrough', shortcut: 'Alt+Shift+5', checked: !!curStyle.s, run: () => toggle('s') },
         { label: '', sep: true },
         { label: 'Align', submenu: (['left', 'center', 'right'] as const).map(a => ({ label: a[0].toUpperCase() + a.slice(1), checked: curStyle.align === a, run: () => applyStyle({ align: a }) })) },
+        { label: 'Borders…', run: () => showTool('borders') },
+        { label: 'Alternating colors…', run: () => showTool('bands') },
         { label: 'Wrap text', checked: !!curStyle.wrap, run: () => applyStyle({ wrap: !curStyle.wrap }) },
         { label: 'Merge cells', submenu: mergeItems() },
         { label: '', sep: true },
@@ -1144,15 +1340,23 @@ ${n.text}` : n.text)
     const align = s?.align ?? (isNum ? 'right' : typeof cell?.v === 'boolean' || isErr(cell) ? 'center' : 'left')
     let width = w
     let ovf = false
-    if (text && !m && !s?.wrap && align === 'left' && !isNum) {
+    const isFilter = filter && r === filter.r1 && c >= filter.c1 && c <= filter.c2
+    const options = listValues(cell, sheet)
+    if (text && !m && !cell?.checkbox && !s?.border && !options && !isFilter && !s?.wrap && align === 'left' && !isNum) {
       // text spills into empty neighbors, like Sheets (never into a merged block)
-      for (let k = c + 1; k <= Math.min(c + 10, d.cols - 1) && isEmpty(r, k) && !cells[addr(r, k)]?.s?.bg && !(hasMerges && mergeAt(sheet, r, k)); k++) width += cols.size(k)
+      for (let k = c + 1; k <= Math.min(c + 10, d.cols - 1) && isEmpty(r, k) && !cells[addr(r, k)]?.s?.bg && !cells[addr(r, k)]?.validation && !cells[addr(r, k)]?.s?.border && !(hasMerges && mergeAt(sheet, r, k)); k++) width += cols.size(k)
       ovf = width > w
     }
     const isCur = m ? inRange(m, anchor.r, anchor.c) : r === anchor.r && c === anchor.c
     const inSel = selIsMulti && inRange(sel, r, c)
     const style: CSSProperties = { left: x, top: y, width: ovf ? width : w, height: h }
     if (s) {
+      if (s.font) style.fontFamily = s.font
+      if (s.vertical) style.alignItems = s.vertical === 'middle' ? 'center' : s.vertical === 'top' ? 'flex-start' : 'flex-end'
+      for (const [side, edge] of Object.entries(s.border || {})) {
+        if (!edge) continue
+        Object.assign(style, { ['border' + side[0].toUpperCase() + side.slice(1)]: borderLine(edge) })
+      }
       if (s.b) style.fontWeight = 700
       if (s.i) style.fontStyle = 'italic'
       if (s.u || s.s) style.textDecoration = [s.u && 'underline', s.s && 'line-through'].filter(Boolean).join(' ')
@@ -1174,7 +1378,16 @@ ${n.text}` : n.text)
       (isEditing ? ' editing' : '')
     return (
       <div key={a} className={cls} style={style} data-r={r} data-c={c} title={isErr(cell) ? `${cell!.v}` : undefined}>
-        {!isEditing && <span className="sg-text" style={{ width: (ovf ? width : w) - 6 }}>{text}</span>}
+        {!isEditing && (cell?.checkbox ?
+          <input type="checkbox" aria-label={'Checkbox ' + a} className="sg-checkcell" checked={cell.v === true}
+            onMouseDown={e => e.stopPropagation()} onChange={() => updateValue(r, c, !cell.v)} /> :
+          <span className="sg-text" style={{ width: (ovf ? width : w) - (options || isFilter ? 26 : 6) }}>{text}</span>)}
+        {!isEditing && isFilter && <button className={'sg-cell-action' + (sheet.filters?.[c] || sheet.nativeFilters?.[c] ? ' active' : '')}
+          title={'Filter column ' + colName(c)} onMouseDown={e => e.stopPropagation()} onClick={() => showTool('filter', c)}>▼</button>}
+        {!isEditing && !isFilter && options && <select className="sg-cell-action" aria-label={'Dropdown ' + a}
+          value="" onMouseDown={e => e.stopPropagation()} onChange={e => updateValue(r, c, e.target.value)}>
+          <option value="" disabled></option>{options.map((v, i) => <option key={i} value={v}>{v}</option>)}
+        </select>}
         {isEditing && (
           <div className="sg-editor" style={{ minWidth: w, minHeight: h }}>
             <input
@@ -1202,8 +1415,9 @@ ${n.text}` : n.text)
   }
 
   const colHeader = (c: number, x: number) => {
+    if (hiddenC.has(c)) return null
     const on = c >= sel.c1 && c <= sel.c2
-    const full = sel.r1 === 0 && sel.r2 >= d.rows - 1
+    const full = fullColumn
     return (
       <div key={'ch' + c} className={'sg-colh' + (on ? (full ? ' full' : ' on') : '')} style={{ left: x, width: cols.size(c) }} data-col={c}>
         {colName(c)}
@@ -1212,8 +1426,9 @@ ${n.text}` : n.text)
     )
   }
   const rowHeader = (r: number, y: number) => {
+    if (hiddenR.has(r)) return null
     const on = r >= sel.r1 && r <= sel.r2
-    const full = sel.c1 === 0 && sel.c2 >= d.cols - 1
+    const full = fullRow
     return (
       <div key={'rh' + r} className={'sg-rowh' + (on ? (full ? ' full' : ' on') : '')} style={{ top: y, height: rows.size(r) }} data-row={r}>
         {r + 1}
@@ -1233,6 +1448,7 @@ ${n.text}` : n.text)
   // A merged block is drawn once, from its top-left cell, even when that cell is scrolled out of view.
   const placed = new Set<string>()
   const place = (list: ReactNode[], region: string, r: number, c: number, yb: number) => {
+    if (hiddenR.has(r) || hiddenC.has(c)) return
     const m = hasMerges ? mergeAt(sheet, r, c) : null
     if (!m) return void list.push(renderCell(r, c, RH + cols.pos[c], yb + rows.pos[r]))
     const k = region + rangeStr(m)
@@ -1342,6 +1558,10 @@ ${n.text}` : n.text)
           {fmtLabel}<Icon d={P.down} size={14} />
         </button>
         <span className="tb-sep" />
+        <button className={'tb' + (sheet.autoFilter ? ' on' : '')} title="Data tools" onClick={e => openMenuAt(e, dataItems())}>Data<Icon d={P.down} size={14} /></button>
+        <select className="tb-select sg-font" title="Font family" value={curStyle.font || 'Arial'} onChange={e => applyStyle({ font: e.target.value })}>
+          {[...new Set(['Arial', 'Aptos', 'Calibri', 'Cambria', 'Courier New', 'Georgia', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana', curStyle.font])].filter(Boolean).map(f => <option key={f} value={f} style={{ fontFamily: f }}>{f}</option>)}
+        </select>
         <select className="tb-select" title="Font size" value={curStyle.size || 10} onChange={e => applyStyle({ size: Number(e.target.value) === 10 ? undefined : Number(e.target.value) })}>
           {[...new Set([...FONT_SIZES, curStyle.size || 10])].sort((a, b) => a - b).map(s => <option key={s} value={s}>{s}</option>)}
         </select>
@@ -1360,9 +1580,19 @@ ${n.text}` : n.text)
         <button className={'tb' + (curStyle.align === 'left' ? ' on' : '')} title="Align left" onClick={() => applyStyle({ align: curStyle.align === 'left' ? undefined : 'left' })}><Icon d={P.left} /></button>
         <button className={'tb' + (curStyle.align === 'center' ? ' on' : '')} title="Align center" onClick={() => applyStyle({ align: curStyle.align === 'center' ? undefined : 'center' })}><Icon d={P.center} /></button>
         <button className={'tb' + (curStyle.align === 'right' ? ' on' : '')} title="Align right" onClick={() => applyStyle({ align: curStyle.align === 'right' ? undefined : 'right' })}><Icon d={P.right} /></button>
+        <button className="tb" title="Borders" onClick={() => showTool('borders')}>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor"><path d="M2 2H16V16H2Z M9 2V16 M2 9H16" /></svg>
+        </button>
+        <button className="tb" title="Vertical alignment" onClick={e => openMenuAt(e, (['top', 'middle', 'bottom'] as const).map(v => ({
+          label: v[0].toUpperCase() + v.slice(1), checked: (curStyle.vertical || 'bottom') === v, run: () => applyStyle({ vertical: v })
+        })))}>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M2 15H16 M9 2V12 M5 8L9 12L13 8" /></svg>
+        </button>
         <button className="tb" title="AutoFit rows and columns" onClick={e => openMenuAt(e, [
           { label: 'AutoFit row height', run: () => autofit(true) },
-          { label: 'AutoFit column width', run: () => autofit(false) }
+          { label: 'AutoFit column width', run: () => autofit(false) },
+          { label: 'Row height…', run: () => showTool('sizeRow') },
+          { label: 'Column width…', run: () => showTool('sizeCol') }
         ])}>AutoFit<Icon d={P.down} size={14} /></button>
         <button className={'tb' + (curStyle.wrap ? ' on' : '')} title="Wrap text" onClick={() => applyStyle({ wrap: !curStyle.wrap })}><Icon d={P.wrap} /></button>
         <span className="tb-sep" />
@@ -1542,6 +1772,8 @@ ${n.text}` : n.text)
         )}
       </div>
 
+      {tool && <SheetDialog tool={tool} sheet={sheet} apply={(fn, values) => editSheet(fn, values ? undefined : 'none')}
+        onPivot={p => pivotTable(p)} onClose={() => { setTool(null); focusGrid() }} />}
       {menu && <Menu menu={menu} onClose={() => { setMenu(null); focusGrid() }} />}
     </div>
   )
@@ -1571,7 +1803,7 @@ function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefin
     )
   }
   return (
-    <div ref={ref} className="sg-menu" style={{ left: pos.x, top: pos.y }} role="menu">
+    <div ref={ref} className="sg-menu" style={{ left: pos.x, top: pos.y, overflowY: menu.items.some(it => it.submenu) ? undefined : 'auto' }} role="menu">
       {menu.items.map((it, i) =>
         it.sep ? <div key={i} className="sg-menusep" /> : (
           <div key={i} className="sg-menuitem-wrap" onMouseEnter={() => setSub(it.submenu ? i : null)}>
@@ -1602,6 +1834,12 @@ function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefin
 }
 
 /** The used range of a sheet as a printable HTML table, with merged cells, conditional formats and charts. */
+function borderLine(edge: { style: string; color?: string }) {
+  const width = edge.style === 'thick' || edge.style === 'double' ? 3 : edge.style.startsWith('medium') ? 2 : 1
+  const line = /dash/i.test(edge.style) ? 'dashed' : edge.style === 'dotted' || edge.style === 'double' ? edge.style : 'solid'
+  return width + 'px ' + line + ' ' + (edge.color || 'currentColor')
+}
+
 function printHtml(wb: Workbook, si: number): string {
   const sheet = wb.sheets[si]
   const g = usedRange(sheet)
@@ -1609,15 +1847,18 @@ function printHtml(wb: Workbook, si: number): string {
   if (!g && !sheet.charts?.length) return `<p>${esc(sheet.name)} is empty.</p>`
   let html = `<style>table{border-collapse:collapse;font:10pt Arial,sans-serif}td{border:1px solid #ccc;padding:2px 6px;white-space:nowrap}.charts{margin-top:16px;color:#202124}.charts svg{display:block;margin:0 0 16px}</style>`
   if (g) {
+    const hiddenR = hiddenRows(sheet)
+    const hiddenC = new Set(sheet.hiddenCols)
     html += '<table><colgroup>'
-    for (let c = g.c1; c <= g.c2; c++) html += `<col style="width:${sheet.colWidths?.[c] ?? DEF_W}px">`
+    for (let c = g.c1; c <= g.c2; c++) if (!hiddenC.has(c)) html += `<col style="width:${sheet.colWidths?.[c] ?? DEF_W}px">`
     html += '</colgroup>'
     const hidden = new Set<string>()
     for (let r = g.r1; r <= g.r2; r++) {
+      if (hiddenR.has(r)) continue
       html += sheet.rowHeights?.[r] ? `<tr style="height:${sheet.rowHeights[r]}px">` : '<tr>'
       for (let c = g.c1; c <= g.c2; c++) {
         const a = addr(r, c)
-        if (hidden.has(a)) continue
+        if (hiddenC.has(c) || hidden.has(a)) continue
         const cell = sheet.cells[a]
         const m = sheet.merges?.length ? mergeAt(sheet, r, c) : null
         let span = ''
@@ -1629,6 +1870,11 @@ function printHtml(wb: Workbook, si: number): string {
         }
         const s = sheet.conditional?.length ? mergedStyle(cell?.s, conditionalStyle(wb, si, r, c)) : cell?.s
         const css: string[] = []
+        if (s?.font && /^[\w -]+$/.test(s.font)) css.push(`font-family:'${s.font}'`)
+        if (s?.vertical) css.push('vertical-align:' + s.vertical)
+        if (s?.border) for (const [side, edge] of Object.entries(s.border)) {
+          if (edge) css.push('border-' + side + ':' + borderLine(edge))
+        }
         if (s?.b) css.push('font-weight:bold')
         if (s?.i) css.push('font-style:italic')
         if (s?.u) css.push('text-decoration:underline')
@@ -1638,7 +1884,7 @@ function printHtml(wb: Workbook, si: number): string {
         if (s?.size) css.push(`font-size:${s.size}pt`)
         if (s?.wrap) css.push('white-space:normal')
         css.push(`text-align:${s?.align ?? (typeof cell?.v === 'number' ? 'right' : 'left')}`)
-        html += `<td${span} style="${css.join(';')}">${esc(display(cell))}</td>`
+        html += `<td${span} style="${esc(css.join(';'))}">${cell?.checkbox ? (cell.v ? '☑' : '☐') : esc(display(cell))}</td>`
       }
       html += '</tr>'
     }
