@@ -105,6 +105,12 @@ async function readXlsx(file: string): Promise<Workbook> {
     const colWidths: Record<number, number> = {}
     ws.columns?.forEach((col, i) => { if (col?.width) colWidths[i] = Math.round(col.width * 7 + 5) })
     const sheet: Sheet = { name: ws.name, cells }
+    // Excel stores row heights in points, including rows without values.
+    const rowCount = ws.rowCount
+    for (let i = 1; i <= rowCount; i++) {
+      const height = ws.findRow(i)?.height
+      if (height && height > 0) (sheet.rowHeights ??= {})[i - 1] = Math.max(1, Math.round(height * 4 / 3))
+    }
     if (Object.keys(colWidths).length) sheet.colWidths = colWidths
     const view = ws.views?.[0] as { state?: string; xSplit?: number; ySplit?: number } | undefined
     if (view?.state === 'frozen' && (view.xSplit || view.ySplit)) sheet.frozen = { rows: view.ySplit || 0, cols: view.xSplit || 0 }
@@ -130,6 +136,7 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
     const ws = wb.addWorksheet(sheet.name, {
       views: fr && (fr.rows || fr.cols) ? [{ state: 'frozen', xSplit: fr.cols, ySplit: fr.rows }] : []
     })
+    for (const [i, h] of Object.entries(sheet.rowHeights || {})) ws.getRow(Number(i) + 1).height = h * 3 / 4
     for (const [i, w] of Object.entries(sheet.colWidths || {})) ws.getColumn(Number(i) + 1).width = Math.max(1, (w - 5) / 7)
     for (const [a, c] of Object.entries(sheet.cells)) {
       const cell = ws.getCell(a)

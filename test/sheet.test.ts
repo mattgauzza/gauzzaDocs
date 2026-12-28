@@ -111,7 +111,7 @@ test('xlsx round trip and big csv', async () => {
   const file = path.join(dir, 'r.xlsx')
   const w: Workbook = {
     sheets: [
-      { name: 'Data', cells: { A1: { v: 'Item', s: { b: true, bg: '#ffeeaa' } }, A2: { v: 2 }, A3: { v: 3, s: { fmt: '$#,##0.00', align: 'right' } }, A4: { f: 'SUM(A2:A3)' } }, colWidths: { 0: 145 }, frozen: { rows: 1, cols: 0 } },
+      { name: 'Data', cells: { A1: { v: 'Item', s: { b: true, bg: '#ffeeaa' } }, A2: { v: 2 }, A3: { v: 3, s: { fmt: '$#,##0.00', align: 'right' } }, A4: { f: 'SUM(A2:A3)' } }, colWidths: { 0: 145 }, rowHeights: { 0: 63, 6: 31 }, frozen: { rows: 1, cols: 0 } },
       { name: 'Other', cells: { B2: { f: 'Data!A4*2' } } }
     ]
   }
@@ -119,6 +119,7 @@ test('xlsx round trip and big csv', async () => {
   await saveSheet(file, w)
   const back = (await loadSheet(file)).workbook
   assert.equal(back.sheets.length, 2)
+  assert.deepEqual(back.sheets[0].rowHeights, { 0: 63, 6: 31 })
   assert.equal(back.sheets[0].cells.A4.f, 'SUM(A2:A3)')
   assert.equal(back.sheets[0].cells.A4.v, 5)
   assert.equal(back.sheets[1].cells.B2.v, 10)

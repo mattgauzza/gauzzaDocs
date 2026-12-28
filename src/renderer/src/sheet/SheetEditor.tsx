@@ -112,7 +112,7 @@ export default function SheetEditor(props: EditorProps) {
   const [menu, setMenu] = useState<CtxMenu | null>(null)
   const [find, setFind] = useState<{ q: string; rep: string; showRep: boolean; idx: number } | null>(null)
   const [renaming, setRenaming] = useState<number | null>(null)
-  const [resize, setResize] = useState<{ c: number; w: number } | null>(null)
+  const [resize, setResize] = useState<{ row: boolean; i: number; size: number } | null>(null)
   const [fillTo, setFillTo] = useState<Range | null>(null)
   const [panel, setPanel] = useState<null | { kind: 'cf' } | { kind: 'chart'; id: string }>(null)
   const [chartSel, setChartSel] = useState<string | null>(null)
@@ -154,11 +154,12 @@ export default function SheetEditor(props: EditorProps) {
   }
   const d = dims(sheet, Math.max(anchor.r, focus.r), Math.max(anchor.c, focus.c))
   const colWidths = useMemo(
-    () => (resize ? { ...sheet.colWidths, [resize.c]: resize.w } : sheet.colWidths),
+    () => (resize && !resize.row ? { ...sheet.colWidths, [resize.i]: resize.size } : sheet.colWidths),
     [sheet.colWidths, resize]
   )
   const cols = useMemo(() => makeAxis(d.cols, DEF_W, colWidths), [d.cols, colWidths])
-  const rows = useMemo(() => makeAxis(d.rows, DEF_H, sheet.rowHeights), [d.rows, sheet.rowHeights])
+  const rowHeights = resize?.row ? { ...sheet.rowHeights, [resize.i]: resize.size } : sheet.rowHeights
+  const rows = useMemo(() => makeAxis(d.rows, DEF_H, rowHeights), [d.rows, rowHeights])
   const fr = Math.min(sheet.frozen?.rows || 0, d.rows - 1)
   const fc = Math.min(sheet.frozen?.cols || 0, d.cols - 1)
   const FH = rows.pos[fr]
@@ -335,20 +336,27 @@ export default function SheetEditor(props: EditorProps) {
   const curPos = origin(anchor)
   const cur = cells[addr(curPos.r, curPos.c)]
   const curStyle: CellStyle = cur?.s || {}
-  function forSel(fn: (a: string, s: Sheet) => void, g = sel) {
+  function forSel(fn: (a: string, s: Sheet, r: number, c: number) => void, g = sel) {
     const u = used(cells)
     // whole rows/columns: only touch the used part
     const r2 = Math.min(g.r2, Math.max(u.rows - 1, g.r1, d.rows - 1))
     const c2 = Math.min(g.c2, Math.max(u.cols - 1, g.c1, d.cols - 1))
     return (s: Sheet) => {
-      for (let r = g.r1; r <= r2; r++) for (let c = g.c1; c <= c2; c++) fn(addr(r, c), s)
+      for (let r = g.r1; r <= r2; r++) for (let c = g.c1; c <= c2; c++) fn(addr(r, c), s, r, c)
     }
   }
   function applyStyle(patch: Partial<Record<keyof CellStyle, unknown>>) {
-    editSheet(forSel((a, s) => {
+    editSheet(forSel((a, s, r, c) => {
       const old = s.cells[a]
       const st: CellStyle = { ...old?.s, ...(patch as CellStyle) }
       for (const k of Object.keys(st) as (keyof CellStyle)[]) if (st[k] === undefined || st[k] === null || (st[k] as unknown) === false) delete st[k]
+      if (('size' in patch && (st.size ?? 10) > (old?.s?.size ?? 10)) || patch.wrap === true) {
+        const height = fitHeight({ ...old, s: st }, r, c)
+        if (height > (s.rowHeights?.[r] ?? DEF_H)) {
+          if (s.rowHeights === sheet.rowHeights) s.rowHeights = { ...s.rowHeights }
+          s.rowHeights![r] = height
+        }
+      }
       const next: Cell = { ...old }
       if (Object.keys(st).length) next.s = st
       else delete next.s
@@ -762,7 +770,8 @@ export default function SheetEditor(props: EditorProps) {
     const rz = t.closest('[data-resize]') as HTMLElement | null
     if (rz) {
       e.preventDefault()
-      startResize(Number(rz.dataset.resize), e.clientX)
+      const row = !!rz.closest('[data-row]')
+      startResize(row, Number(rz.dataset.resize), row ? e.clientY : e.clientX)
       return
     }
     const colH = t.closest('[data-col]') as HTMLElement | null
@@ -820,32 +829,73 @@ export default function SheetEditor(props: EditorProps) {
   const insertRefRef = useRef(insertRef)
   insertRefRef.current = insertRef
 
-  function startResize(c: number, x0: number) {
-    const cs = sel.c1 <= c && c <= sel.c2 && sel.r1 === 0 && sel.r2 >= d.rows - 1 ? [sel.c1, sel.c2] : [c, c]
-    const w0 = cols.size(c)
-    let w = w0
-    const move = (ev: MouseEvent) => {
-      w = Math.max(20, w0 + ev.clientX - x0)
-      setResize({ c, w })
-    }
-    track(move, () => {
+  function sizeRange(row: boolean, index?: number) {
+    const range = row ? [sel.r1, sel.r2] : [sel.c1, sel.c2]
+    const full = row ? sel.c1 === 0 && sel.c2 >= d.cols - 1 : sel.r1 === 0 && sel.r2 >= d.rows - 1
+    return index === undefined || (full && range[0] <= index && index <= range[1]) ? range : [index, index]
+  }
+  function setSizes(row: boolean, first: number, last: number, size: (i: number) => number) {
+    editSheet(s => {
+      const key = row ? 'rowHeights' : 'colWidths'
+      const sizes = { ...s[key] }
+      for (let i = first; i <= last; i++) sizes[i] = size(i)
+      s[key] = sizes
+    }, 'none')
+  }
+  function startResize(row: boolean, i: number, start: number) {
+    const [first, last] = sizeRange(row, i)
+    const initial = (row ? rows : cols).size(i)
+    let size = initial
+    track(ev => {
+      const delta = (row ? ev.clientY : ev.clientX) - start
+      size = Math.max(row ? 12 : 20, Math.round(initial + delta * 100 / zoom))
+      setResize({ row, i, size })
+    }, () => {
       setResize(null)
-      if (w !== w0) editSheet(s => {
-        s.colWidths = { ...s.colWidths }
-        for (let i = cs[0]; i <= cs[1]; i++) s.colWidths[i] = Math.round(w)
-      }, 'none')
+      if (size !== initial) setSizes(row, first, last, () => size)
     })
   }
-  function autofit(c: number) {
+  function cellFont(s?: CellStyle) {
+    return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${Math.round((s?.size || 10) * 4 / 3)}px/1.2 Arial, "Segoe UI", sans-serif`
+  }
+  function fitHeight(cell: Cell, r: number, c: number) {
+    const text = display(cell)
+    const line = Math.round((cell.s?.size || 10) * 4 / 3) * 1.2
+    if (!cell.s?.wrap || !text) return Math.ceil(line * text.split('\n').length + 4)
+    // Match Chromium's line breaks in .sg-text.
+    const merge = mergeAt(sheet, r, c)
+    const width = merge ? spanW(merge.c1, merge.c2) : cols.size(c)
+    const probe = document.createElement('div')
+    Object.assign(probe.style, { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word', font: cellFont(cell.s), width: (width - 7) + 'px' })
+    probe.textContent = text
+    document.body.appendChild(probe)
+    const height = probe.offsetHeight + 6
+    probe.remove()
+    return height
+  }
+  function autofit(row: boolean, index?: number) {
+    const [first, last] = sizeRange(row, index)
+    const sizes: Record<number, number> = {}
     const canvas = document.createElement('canvas').getContext('2d')!
-    canvas.font = '13px Arial'
-    let w = 40
-    const u = used(cells)
-    for (let r = 0; r < Math.min(u.rows, 5000); r++) {
-      const cell = cells[addr(r, c)]
-      if (cell) w = Math.max(w, canvas.measureText(display(cell)).width * ((cell.s?.size || 10) / 10) + 14)
+    for (const a in cells) {
+      const pos = parseAddr(a)
+      if (!pos) continue
+      const { r, c } = pos
+      const i = row ? r : c
+      if (i < first || i > last) continue
+      const cell = cells[a]
+      if (row) sizes[i] = Math.max(sizes[i] ?? DEF_H, fitHeight(cell, r, c))
+      else {
+        const merge = mergeAt(sheet, r, c)
+        if (merge && merge.c1 !== merge.c2) continue
+        canvas.font = cellFont(cell.s)
+        for (const line of display(cell).split('\n')) {
+          sizes[i] = Math.max(sizes[i] ?? 40, Math.ceil(canvas.measureText(line).width) + 14)
+        }
+      }
     }
-    editSheet(s => { s.colWidths = { ...s.colWidths, [c]: Math.min(600, Math.ceil(w)) } }, 'none')
+    setSizes(row, first, last, i => sizes[i] ?? (row ? DEF_H : DEF_W))
   }
   function startFillDrag() {
     const src = sel
@@ -895,7 +945,8 @@ export default function SheetEditor(props: EditorProps) {
         { label: 'Clear contents', shortcut: 'Del', run: clearValues },
         { label: 'Clear formatting', run: clearFormatting },
         ...(props.comment ? [{ label: '', sep: true }, { label: 'Comment', shortcut: 'Ctrl+Alt+M', run: () => props.comment!() }] : []),
-        ...(colH ? [{ label: '', sep: true }, { label: 'Resize column to fit', run: () => autofit(Number((colH as HTMLElement).dataset.col)) }] : [])
+        ...(colH ? [{ label: '', sep: true }, { label: 'Resize column to fit', run: () => autofit(false, Number((colH as HTMLElement).dataset.col)) }] : []),
+        ...(rowH ? [{ label: '', sep: true }, { label: 'Resize row to fit', run: () => autofit(true, Number((rowH as HTMLElement).dataset.row)) }] : [])
       ]
     })
   }
@@ -1156,7 +1207,7 @@ ${n.text}` : n.text)
     return (
       <div key={'ch' + c} className={'sg-colh' + (on ? (full ? ' full' : ' on') : '')} style={{ left: x, width: cols.size(c) }} data-col={c}>
         {colName(c)}
-        <div className="sg-resize" data-resize={c} onDoubleClick={() => autofit(c)} />
+        <div className="sg-resize" data-resize={c} title="Drag to resize column or double-click to fit" onDoubleClick={() => autofit(false, c)} />
       </div>
     )
   }
@@ -1166,6 +1217,7 @@ ${n.text}` : n.text)
     return (
       <div key={'rh' + r} className={'sg-rowh' + (on ? (full ? ' full' : ' on') : '')} style={{ top: y, height: rows.size(r) }} data-row={r}>
         {r + 1}
+        <div className="sg-resize" data-resize={r} title="Drag to resize row or double-click to fit" onDoubleClick={() => autofit(true, r)} />
       </div>
     )
   }
@@ -1308,6 +1360,10 @@ ${n.text}` : n.text)
         <button className={'tb' + (curStyle.align === 'left' ? ' on' : '')} title="Align left" onClick={() => applyStyle({ align: curStyle.align === 'left' ? undefined : 'left' })}><Icon d={P.left} /></button>
         <button className={'tb' + (curStyle.align === 'center' ? ' on' : '')} title="Align center" onClick={() => applyStyle({ align: curStyle.align === 'center' ? undefined : 'center' })}><Icon d={P.center} /></button>
         <button className={'tb' + (curStyle.align === 'right' ? ' on' : '')} title="Align right" onClick={() => applyStyle({ align: curStyle.align === 'right' ? undefined : 'right' })}><Icon d={P.right} /></button>
+        <button className="tb" title="AutoFit rows and columns" onClick={e => openMenuAt(e, [
+          { label: 'AutoFit row height', run: () => autofit(true) },
+          { label: 'AutoFit column width', run: () => autofit(false) }
+        ])}>AutoFit<Icon d={P.down} size={14} /></button>
         <button className={'tb' + (curStyle.wrap ? ' on' : '')} title="Wrap text" onClick={() => applyStyle({ wrap: !curStyle.wrap })}><Icon d={P.wrap} /></button>
         <span className="tb-sep" />
         <button className={'tb' + (isMergedSel ? ' on' : '')} title={isMergedSel ? 'Unmerge' : 'Merge cells'} onClick={() => (isMergedSel ? unmerge() : merge('all'))}><Icon d={EXTRA_ICONS.merge} /></button>
@@ -1558,7 +1614,7 @@ function printHtml(wb: Workbook, si: number): string {
     html += '</colgroup>'
     const hidden = new Set<string>()
     for (let r = g.r1; r <= g.r2; r++) {
-      html += '<tr>'
+      html += sheet.rowHeights?.[r] ? `<tr style="height:${sheet.rowHeights[r]}px">` : '<tr>'
       for (let c = g.c1; c <= g.c2; c++) {
         const a = addr(r, c)
         if (hidden.has(a)) continue

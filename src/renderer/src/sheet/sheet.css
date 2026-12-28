@@ -33,6 +33,8 @@
 .sg-colh.on, .sg-rowh.on { background: var(--hdr-on); color: var(--text); font-weight: 600; }
 .sg-colh.full, .sg-rowh.full { background: var(--hdr-full); color: var(--on-accent); }
 .sg-resize { position: absolute; right: -3px; top: 0; width: 6px; height: 100%; cursor: col-resize; z-index: 1; }
+.sg-rowh .sg-resize { left: 0; top: auto; bottom: -3px; width: 100%; height: 6px; cursor: row-resize; }
+.sg-root .tb-select option { background: var(--surface); color: var(--text); }
 .sg-resize:hover { background: var(--accent); opacity: .6; }
 
 .sg-cell { position: absolute; box-sizing: border-box; border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); padding: 0 3px; overflow: hidden; white-space: pre; display: flex; align-items: flex-end; }
