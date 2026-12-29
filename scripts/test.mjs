@@ -20,7 +20,10 @@ await build({
   // Parallel test files must not overwrite each other's projects.json or other app data.
   // Set the worker home before bundled modules capture it during initialization.
   banner: { js: `import { mkdtempSync as makeTestHome } from 'node:fs'
-process.env.GAUZZADOCS_HOME = makeTestHome(process.env.GAUZZADOCS_HOME + '/worker-');` },
+if (process.env.GD_TEST_ROOT && process.env.GAUZZADOCS_HOME === process.env.GD_TEST_ROOT) {
+  // Child processes launched by a test inherit that test's home, including for cross-process locking.
+  process.env.GAUZZADOCS_HOME = makeTestHome(process.env.GD_TEST_ROOT + '/worker-')
+}` },
   outdir: out,
   outExtension: { '.js': '.mjs' },
   logLevel: 'warning',
@@ -37,7 +40,7 @@ process.env.GAUZZADOCS_HOME = makeTestHome(process.env.GAUZZADOCS_HOME + '/worke
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-test-home-'))
 const r = spawnSync(process.execPath, ['--test', ...fs.readdirSync(out).map(f => path.join(out, f))], {
   stdio: 'inherit',
-  env: { ...process.env, GAUZZADOCS_HOME: home }
+  env: { ...process.env, GAUZZADOCS_HOME: home, GD_TEST_ROOT: home }
 })
 fs.rmSync(out, { recursive: true, force: true })
 fs.rmSync(home, { recursive: true, force: true })
