@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { Cell, Sheet, SheetPivot } from '../../../shared/types'
+import type { Cell, Sheet, SheetPivot, TableColumn } from '../../../shared/types'
 import { addr, colName, rangeStr, type Range } from '../../../shared/sheet/address'
 import { label, listValues, reorder } from '../../../shared/sheet/data'
+import { columnTypes, setTable, typeError } from '../../../shared/sheet/tables'
 import { DEF_H, DEF_W } from './layout'
 import './SheetDialog.css'
 
 export type SheetTool = {
-  kind: 'sort' | 'unique' | 'filter' | 'pivot' | 'validation' | 'borders' | 'bands' | 'sizeRow' | 'sizeCol' | 'protection'
+  kind: 'table' | 'saveView' | 'chips' | 'sort' | 'unique' | 'filter' | 'pivot' | 'validation' | 'borders' | 'bands' | 'sizeRow' | 'sizeCol' | 'protection'
   range: Range
   col: number
 }
@@ -17,7 +18,9 @@ interface Props {
   onPivot: (p: SheetPivot) => void
   onClose: () => void
 }
+const chipColors = ['#c6e7d2', '#cfe2ff', '#ffe5ae', '#f8cdd4', '#e3d5fe', '#bcebec']
 const titles = {
+  table: 'Table settings', saveView: 'Save filter view', chips: 'Choose values',
   sort: 'Sort range', unique: 'Remove duplicate rows', filter: 'Filter by value', pivot: 'Create pivot table',
   validation: 'Data validation', borders: 'Cell borders', bands: 'Alternating colors', sizeRow: 'Row height',
   sizeCol: 'Column width', protection: 'Sheet protection'
@@ -37,6 +40,12 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const initialRule = sheet.cells[addr(g.r1, g.c1)]?.validation
+  const current = sheet.cells[addr(g.r1, g.c1)]
+  const table = sheet.tables?.find(t => t.range === range)
+  const [itemsText, setItemsText] = useState(() => kind === 'validation' ? listValues(current, sheet)?.join(', ') ?? '' : '')
+  const chipItems = [...new Set(itemsText.split(',').map(v => v.trim()).filter(Boolean))]
+  const [colored, setColored] = useState(!!current?.chips)
+  const [multiple, setMultiple] = useState(!!current?.chips?.multiple)
   const [criteria, setCriteria] = useState(initialRule?.type === 'whole' || initialRule?.type === 'decimal' ? initialRule.type : 'list')
   const [remove, setRemove] = useState(false)
   const options = useMemo(() => {
@@ -87,6 +96,33 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
             case 'unique':
               reorder(s, g, Number(get('field')), kind === 'unique' ? 'unique' : get('order') === 'desc' ? 'desc' : 'asc', header)
               return
+            case 'saveView': {
+              const name = get('name').trim()
+              if (!name) throw new Error('Enter a name for this view.')
+              if (s.filterViews?.some(v => v.name.toLowerCase() === name.toLowerCase())) throw new Error('This view name already exists.')
+              s.filterViews = [...(s.filterViews ?? []), { name, range, filters: { ...s.filters } }]
+              return
+            }
+            case 'chips': {
+              const a = addr(g.r1, g.c1)
+              const picks = form.getAll('pick').map(String)
+              s.cells[a] = { ...s.cells[a], v: picks.length ? picks.join(', ') : undefined, f: undefined }
+              return
+            }
+            case 'table': {
+              if (remove) {
+                s.tables = s.tables?.filter(t => t !== table)
+                return
+              }
+              const types = form.getAll('column').map(String) as TableColumn[]
+              for (let c = g.c1; c <= g.c2; c++) for (let r = g.r1 + 1; r <= g.r2; r++) {
+                const a = addr(r, c)
+                if (typeError(types[c - g.c1], s.cells[a]?.v)) throw new Error(a + ' does not match the selected type. Choose Auto to keep mixed values.')
+              }
+              setTable(s, { range, name: get('name').trim(), types }, table)
+              if (!s.autoFilter) s.autoFilter = range
+              return
+            }
             case 'filter': {
               if (s.nativeFilters?.[col]) {
                 s.nativeFilters = { ...s.nativeFilters }
@@ -118,6 +154,7 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
             }
           }
           const items = get('items').split(',').map(s => s.trim())
+          const colors = Object.fromEntries(chipItems.map((item, i) => [item, get('color' + i)]))
           if (kind === 'validation' && !remove && criteria === 'list' && (items.some(x => !x) || /["\r\n]/.test(items.join(',')) || items.join(',').length > 255))
             throw new Error('Enter comma-separated values up to 255 characters in total. Omit empty entries and quotation marks.')
           const limits = [Number(get('min')), Number(get('max'))]
@@ -133,8 +170,11 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
               if (remove) {
                 if (!cell.validation) continue
                 delete cell.validation
+                delete cell.chips
               } else {
                 delete cell.checkbox
+                if (criteria === 'list' && colored) cell.chips = { colors, multiple }
+                else delete cell.chips
                 cell.validation = {
                   type: criteria, allowBlank: true, showErrorMessage: true, errorStyle: 'stop',
                   ...(criteria === 'list' ? { formulae: ['"' + items.join(',') + '"'], error: 'Choose a value from the list.' }
@@ -156,7 +196,7 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
             s.cells[key] = cell
           }
         }
-        if (!apply(change, kind === 'unique' || kind === 'sort')) {
+        if (!apply(change, kind === 'unique' || kind === 'sort' || kind === 'chips' || kind === 'table')) {
           setError('The sheet rejected this change. Check the selection and its protection or validation rules.')
           return
         }
@@ -178,6 +218,20 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
     <form onSubmit={submit}>
       <header><h2 id="sg-dialog-title">{titles[kind]}</h2><span>{sheet.name} · {range}</span></header>
       <section>
+        {kind === 'table' && <>
+          <label>Table name<input name="name" required disabled={remove} defaultValue={table?.name ?? 'Table ' + ((sheet.tables?.length ?? 0) + 1)} /></label>
+          <p>The first row contains headers. New rows added directly below the table inherit its column types.</p>
+          {Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => <label key={i}>{colName(g.c1 + i)} · {label(sheet.cells[addr(g.r1, g.c1 + i)]) || 'Column ' + (i + 1)}
+            <select name="column" disabled={remove} defaultValue={table?.types[i] ?? 'Auto'}>{columnTypes.map(t => <option key={t}>{t}</option>)}</select>
+          </label>)}
+          {table && <label className="sd-check"><input type="checkbox" checked={remove} onChange={e => setRemove(e.target.checked)} />Convert to plain range</label>}
+        </>}
+        {kind === 'saveView' && <><label>View name<input name="name" required placeholder="Open orders" /></label>
+          <p>Saves the current column filters. Apply the view again from Data.</p></>}
+        {kind === 'chips' && listValues(current, sheet)?.map(value => <label key={value} className="sd-check">
+          <input type="checkbox" name="pick" value={value} defaultChecked={String(current?.v ?? '').split(',').map(v => v.trim()).includes(value)} />
+          <span className="sg-chip" style={{ backgroundColor: current?.chips?.colors[value] }}>{value}</span>
+        </label>)}
         {(kind === 'sort' || kind === 'unique' || kind === 'bands') && headerControl}
         {kind === 'sort' && <>{field('Sort by', 'field', col)}<label>Order<select name="order"><option value="asc">Ascending</option><option value="desc">Descending</option></select></label></>}
         {kind === 'unique' && <p>{duplicates} duplicate {duplicates === 1 ? 'row' : 'rows'} will be removed. All selected columns must match.</p>}
@@ -197,9 +251,18 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
           <label>Allow<select disabled={remove} value={criteria} onChange={e => setCriteria(e.target.value)}>
             <option value="list">Dropdown list</option><option value="whole">Whole numbers</option><option value="decimal">Decimal numbers</option>
           </select></label>
-          {criteria === 'list' ? <label>List values, separated by commas<textarea name="items" disabled={remove} required defaultValue={listValues(sheet.cells[addr(g.r1, g.c1)], sheet)?.join(', ')} placeholder="Planned, In progress, Done" /></label> :
+          {criteria === 'list' ? <label>List values, separated by commas<textarea name="items" disabled={remove} required value={itemsText} onChange={e => setItemsText(e.target.value)} placeholder="Planned, In progress, Done" /></label> :
             ['Minimum', 'Maximum'].map((title, i) => <label key={title}>{title}<input type="number" name={i ? 'max' : 'min'} step={criteria === 'whole' ? 1 : 'any'}
               disabled={remove} required defaultValue={typeof initialRule?.formulae[i] === 'number' ? initialRule.formulae[i] : undefined} /></label>)}
+          {criteria === 'list' && !remove && <>
+            <label className="sd-check"><input type="checkbox" checked={colored} onChange={e => setColored(e.target.checked)} />Colored chips</label>
+            {colored && <>
+              <label className="sd-check"><input type="checkbox" checked={multiple} onChange={e => setMultiple(e.target.checked)} />Allow multiple selections</label>
+              {chipItems.map((item, i) => <label key={item} className="sd-check">
+                <input type="color" name={'color' + i} defaultValue={current?.chips?.colors[item] ?? chipColors[i % chipColors.length]} />{item}
+              </label>)}
+            </>}
+          </>}
           <label className="sd-check"><input type="checkbox" checked={remove} onChange={e => setRemove(e.target.checked)} />Remove validation from selection</label></>}
         {kind === 'borders' && <><label>Apply to<select name="preset">{['all','outside','inside',...edges,'clear'].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}</select></label>
           <label>Line weight<select name="weight">{['thin','medium','thick'].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}</select></label>

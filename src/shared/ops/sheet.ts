@@ -5,6 +5,7 @@ import { type MergeMode, applyMerge, checkChart, checkRule, chartData, describeR
 import { type RefTok, mapRefs, recalc } from '../sheet/formula'
 import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../types'
 import { OpError, type OpHandler, need, num, str } from './types'
+import { extendTables, shiftTableMetadata } from '../sheet/tables'
 import { editProblem } from '../sheet/data'
 import { drawLinked } from '../sheet/docChart'
 
@@ -16,8 +17,12 @@ export function cloneWb(wb: Workbook): Workbook {
 /** Turns an agent/user supplied value into a cell, keeping the existing style. */
 export function toCell(value: unknown, old?: Cell): Cell | undefined {
   const next = parseCell(value, old)
-  if (!old?.validation && !old?.checkbox) return next
-  return { ...next, ...(old.validation && { validation: old.validation }), ...(old.checkbox && { checkbox: true }) }
+  if (!old?.validation && !old?.checkbox && !old?.note && !old?.hyperlink) return next
+  return {
+    ...next, ...(old.validation && { validation: old.validation }), ...(old.checkbox && { checkbox: true }),
+    ...(old.note && { note: old.note }), ...(old.hyperlink && next?.v != null && { hyperlink: old.hyperlink }),
+    ...(old.chips && { chips: old.chips })
+  }
 }
 
 function parseCell(value: unknown, old?: Cell): Cell | undefined {
@@ -136,6 +141,7 @@ function shiftStructure(wb: Workbook, si: number, axis: Axis, at: number, count:
   sheet.cells = moved
   Object.assign(sheet, shiftExtras(sheet, axis, at, count)) // merges, rule ranges and charts move too
   const move = (i: number) => i < at ? i : i < at - count ? -1 : i + count
+  shiftTableMetadata(sheet, axis, at, count, move)
   const hidden = axis === 'r' ? 'hiddenRows' : 'hiddenCols'
   if (sheet[hidden]) sheet[hidden] = sheet[hidden].map(move).filter(i => i >= 0)
   if (sheet.autoFilter) {
@@ -255,6 +261,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
     const r = fn(next, next.sheets[si])
     recalc(next, mode === 'none' ? [] : mode === 'touched' && r.touched ? [r.touched] : undefined)
     if (op.op !== 'deleteSheet') {
+      extendTables(sheet, next.sheets[si])
       const problem = editProblem(sheet, next.sheets[si])
       if (problem) throw new OpError(problem)
     }
@@ -531,6 +538,7 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
     }
     case 'deleteSheet': {
       if (wb.sheets.length < 2) throw new OpError('A workbook needs at least one sheet')
+      if (!sheet.state && !wb.sheets.some((s, i) => i !== si && !s.state)) throw new OpError('Leave at least one visible sheet.')
       return edit(next => {
         next.sheets.splice(si, 1)
         return { result: { ok: true, deleted: sheet.name }, activeSheet: Math.max(0, si - 1) }

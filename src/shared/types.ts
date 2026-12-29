@@ -30,6 +30,10 @@ export interface CellStyle {
 
 /** One cell. `v` is the typed-in value or a formula's last result; `f` is the formula without the leading "=". */
 export interface Cell {
+  spill?: string // A1 address of the formula that produced this result
+  hyperlink?: string
+  note?: string | import('exceljs').Comment
+  chips?: { colors: Record<string, string>; multiple: boolean }
   validation?: { type: string; formulae: any[]; [key: string]: any }
   checkbox?: boolean
   v?: string | number | boolean | null
@@ -37,7 +41,16 @@ export interface Cell {
   s?: CellStyle
 }
 
+export type TableColumn = 'Auto' | 'Text' | 'Number' | 'Currency' | 'Percent' | 'Date' | 'Checkbox'
+export interface SheetTable { name: string; range: string; types: TableColumn[] }
+export interface FilterView { name: string; range: string; filters: Record<number, string[]> }
+
 export interface Sheet {
+  state?: 'hidden' | 'veryHidden'
+  printArea?: string
+  namedRanges?: { name: string; range: string }[]
+  tables?: SheetTable[]
+  filterViews?: FilterView[]
   hiddenRows?: number[]
   hiddenCols?: number[]
   autoFilter?: string

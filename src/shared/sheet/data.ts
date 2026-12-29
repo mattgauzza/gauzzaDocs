@@ -1,5 +1,6 @@
 import type { Cell, Sheet, SheetPivot } from '../types'
 import { addr, inRange, parseAddr, parseRange, type Range } from './address'
+import { tableAt, typeError } from './tables'
 import { formatValue } from './format'
 import { shiftFormula } from './formula'
 
@@ -44,12 +45,19 @@ export function editProblem(before: Sheet, after: Sheet): string | undefined {
   function check(a: string) {
     const old = before.cells[a], next = after.cells[a]
     if (old === next) return
+    if ((next?.spill || (old?.spill && next?.v == null && !next?.f)) &&
+      old?.s === next?.s && old?.validation === next?.validation && old?.checkbox === next?.checkbox) return
     if (old?.f && old.f === next?.f && old.s === next.s && old.validation === next.validation && old.checkbox === next.checkbox) return
     if (protection) {
       const p = parseAddr(a)!
       if ((protection.sheet && old?.s?.locked !== false) || ranges.some(g => inRange(g, p.r, p.c))) return a + ' is protected. Review protection in Data.'
     }
     if (next?.v == null || next.v === old?.v || next.f) return
+    if (after.tables?.length) {
+      const p = parseAddr(a)!
+      const t = tableAt(after, p.r, p.c)
+      if (t && !t.header && typeError(t.type, next.v)) return a + ' requires a ' + t.type.toLowerCase() + ' value.'
+    }
     if (next.checkbox && typeof next.v !== 'boolean') return a + ' requires TRUE or FALSE.'
     const rule = next.validation
     if (rule && (rule.type === 'whole' || rule.type === 'decimal') && rule.operator === 'between' &&
@@ -60,6 +68,10 @@ export function editProblem(before: Sheet, after: Sheet): string | undefined {
       }
     }
     const options = listValues(next, after)
+    if (options && next.chips?.multiple) {
+      if (String(next.v).split(',').some(v => !options.includes(v.trim()))) return 'Choose values from the list in ' + a + '.'
+      return
+    }
     if (options && next.validation?.showErrorMessage !== false && !options.includes(String(next.v)) && !options.includes(label(next))) return 'Choose a value from the list in ' + a + '.'
   }
   for (const a in after.cells) {
@@ -73,6 +85,11 @@ export function editProblem(before: Sheet, after: Sheet): string | undefined {
 }
 
 export function reorder(sheet: Sheet, g: Range, col: number, action: 'asc' | 'desc' | 'unique', headers: boolean) {
+  for (const a in sheet.cells) {
+    if (!sheet.cells[a].spill) continue
+    const p = parseAddr(a)!
+    if (inRange(g, p.r, p.c)) throw new Error('Select the source data to sort or remove duplicates. This range contains array results.')
+  }
   if (sheet.merges?.some(x => {
     const m = parseRange(x)
     return m && m.r1 <= g.r2 && m.r2 >= g.r1 && m.c1 <= g.c2 && m.c2 >= g.c1

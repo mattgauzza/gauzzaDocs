@@ -1,5 +1,5 @@
 import type { Cell, Sheet, Workbook } from '../types'
-import { addr, colIndex, colName, parseAddr, parseRange, usedSize } from './address'
+import { addr, inRange, colIndex, colName, parseAddr, parseRange, usedSize } from './address'
 import { formatNumber, serialToDate, ymdSerial } from './format'
 
 /**
@@ -393,7 +393,12 @@ function filterArray([source, ...conditions]: Arg[]): RangeV {
     if (column.length !== input.length || column[0].length !== 1) throw ERR.na
     return column.map(([v]) => toBool(v))
   })
-  return arrayResult(input.filter((_, i) => flags.every(f => f[i])), byColumn)
+  const selected = input.filter((_, i) => flags.every(f => f[i]))
+  // Trailing blanks in an open-ended range can be created by this very spill.
+  if (!byColumn && isRange(source) && source.wholeColumns) {
+    while (selected.length > 1 && selected[selected.length - 1].every(v => v == null || v === '')) selected.pop()
+  }
+  return arrayResult(selected, byColumn)
 }
 function uniqueArray(args: Arg[]): RangeV {
   if (!args.length || args.length > 3) throw ERR.value
@@ -774,9 +779,12 @@ function placeArray(sheet: Sheet, anchor: string, rows: V[][], previous: Set<str
   if (bottom >= 1_048_576 || right >= 16_384 || rows.length * rows[0].length > 100_000) return ERR.spill
   const overlaps = (g: Changed['range']) => g.r1 <= bottom && g.r2 >= r && g.c1 <= right && g.c2 >= c
   if (sheet.merges?.some(m => { const g = parseRange(m); return g && overlaps(g) })) return ERR.spill
+  const locked = sheet.protection?.ranges?.map(x => parseRange(x)).filter(g => !!g)
   for (let i = r; i <= bottom; i++) for (let j = c; j <= right; j++) {
     if (i === r && j === c) continue
     const cell = sheet.cells[addr(i, j)]
+    if (cell?.spill !== anchor && ((sheet.protection?.sheet && cell?.s?.locked !== false) ||
+      locked?.some(g => inRange(g, i, j)))) return ERR.spill
     if (cell && (cell.f || cell.checkbox || (cell.spill !== anchor && (cell.spill || cell.v != null)))) return ERR.spill
   }
   if (refsOf(sheet.cells[anchor].f!).some(ref =>

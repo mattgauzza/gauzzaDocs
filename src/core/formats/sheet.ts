@@ -72,7 +72,13 @@ async function readXlsx(file: string): Promise<Workbook> {
   await wb.xlsx.readFile(file)
   const sheets: Sheet[] = []
   let charts: Record<string, SheetChart[]> = {}
-  type Extras = Pick<Sheet, 'filters' | 'pivot'> & { ranges?: string[]; checkboxes?: string[]; manualHiddenRows?: number[] }
+  type Extras = Pick<Sheet, 'filters' | 'pivot' | 'tables' | 'filterViews'> & {
+    chips?: Record<string, NonNullable<Cell['chips']>>
+    spills?: Record<string, string>
+    ranges?: string[]
+    checkboxes?: string[]
+    manualHiddenRows?: number[]
+  }
   let extras: Record<string, Extras> = {}
   wb.eachSheet(ws => {
     if (isMetadataSheet(ws)) {
@@ -93,12 +99,14 @@ async function readXlsx(file: string): Promise<Workbook> {
       for (const model of row?.model?.cells ?? []) {
         const cell = ws.getCell(String(model.address))
         const out: Cell = {}
+        if (cell.note) out.note = cell.note
         const raw = cell.type === ExcelJS.ValueType.Merge ? undefined : cell.value as unknown
         let v: Cell['v']
         let isDate = false
         if (raw instanceof Date) { v = dateToSerial(raw); isDate = true }
         else if (raw && typeof raw === 'object') {
           const o = raw as { formula?: string; sharedFormula?: string; result?: unknown; richText?: { text: string }[]; text?: string; error?: string; hyperlink?: string }
+          if (o.hyperlink) out.hyperlink = o.hyperlink
           if (o.formula || o.sharedFormula) {
             out.f = (cell.formula || o.formula || '').replace(/^=/, '')
             const r = o.result as unknown
@@ -136,7 +144,7 @@ async function readXlsx(file: string): Promise<Workbook> {
         if (nf && nf !== 'General') s.fmt = FMT_IN[nf] ?? nf
         else if (isDate) s.fmt = 'date'
         if (Object.keys(s).length) out.s = s
-        if (out.v !== undefined || out.f || out.s) cells[cell.address] = out
+        if (out.v !== undefined || out.f || out.s || out.note || out.hyperlink) cells[cell.address] = out
       }
     }
     const validations = (ws as unknown as { dataValidations: { model: Record<string, DataValidation> } }).dataValidations.model
@@ -146,6 +154,8 @@ async function readXlsx(file: string): Promise<Workbook> {
     const colWidths: Record<number, number> = {}
     ws.columns?.forEach((col, i) => { if (col?.width) colWidths[i] = Math.round(col.width * 7 + 5) })
     const sheet: Sheet = { name: ws.name, cells }
+    if (ws.state === 'hidden' || ws.state === 'veryHidden') sheet.state = ws.state
+    if (ws.pageSetup.printArea) sheet.printArea = ws.pageSetup.printArea
     ws.columns?.forEach((col, i) => { if (col?.hidden) (sheet.hiddenCols ??= []).push(i) })
     if (typeof ws.autoFilter === 'string') sheet.autoFilter = ws.autoFilter
     const protection = (ws as unknown as { sheetProtection?: Record<string, unknown> }).sheetProtection
@@ -165,10 +175,23 @@ async function readXlsx(file: string): Promise<Workbook> {
     if (rules.length) sheet.conditional = rules
     sheets.push(sheet)
   })
+  for (const { name, ranges } of wb.definedNames.model) for (const ref of ranges) {
+    const split = ref.lastIndexOf('!')
+    if (split < 0) continue
+    const tab = ref.slice(0, split).replace(/^'|'$/g, '').replace(/''/g, "'")
+    const target = sheets.find(s => s.name === tab)
+    if (target) (target.namedRanges ??= []).push({ name, range: ref.slice(split + 1) })
+  }
   for (const sh of sheets) {
     const extra = extras?.[sh.name]
     if (!sh.autoFilter && extra?.filters) sh.filters = extra.filters
     if (extra?.pivot) sh.pivot = extra.pivot
+    if (Array.isArray(extra?.tables)) sh.tables = extra.tables.filter(t => t && rng(t.range) && Array.isArray(t.types))
+    if (Array.isArray(extra?.filterViews)) sh.filterViews = extra.filterViews.filter(v => v && rng(v.range))
+    for (const [a, chips] of Object.entries(extra?.chips ?? {})) if (sh.cells[a]?.validation) sh.cells[a].chips = chips
+    for (const [a, parent] of Object.entries(extra?.spills ?? {})) {
+      if (sh.cells[parent]?.f && sh.cells[a] && !sh.cells[a].f) sh.cells[a].spill = parent
+    }
     if (extra?.ranges) (sh.protection ??= {}).ranges = extra.ranges
     for (const a of extra?.checkboxes ?? []) (sh.cells[a] ??= {}).checkbox = true
     const list = charts?.[sh.name]
@@ -192,8 +215,13 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
   for (const sheet of workbook.sheets) {
     const fr = sheet.frozen
     const ws = wb.addWorksheet(sheet.name, {
+      state: sheet.state ?? 'visible',
       views: fr && (fr.rows || fr.cols) ? [{ state: 'frozen', xSplit: fr.cols, ySplit: fr.rows }] : []
     })
+    if (sheet.printArea) ws.pageSetup.printArea = sheet.printArea
+    for (const { name, range } of sheet.namedRanges ?? []) {
+      wb.definedNames.add("'" + sheet.name.replace(/'/g, "''") + "'!" + range, name)
+    }
     for (const [i, h] of Object.entries(sheet.rowHeights || {})) ws.getRow(Number(i) + 1).height = h * 3 / 4
     for (const [i, w] of Object.entries(sheet.colWidths || {})) ws.getColumn(Number(i) + 1).width = Math.max(1, (w - 5) / 7)
     for (const i of hiddenRows(sheet)) {
@@ -210,7 +238,12 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
       const cell = ws.getCell(a)
       const isErr = typeof c.v === 'string' && /^#[A-Z/0!?]+[!?A]?$/.test(c.v) && !!c.f
       if (c.f) cell.value = { formula: c.f, result: isErr ? undefined : (c.v as never) } as never
+      else if (c.hyperlink) cell.value = { text: String(c.v ?? c.hyperlink), hyperlink: c.hyperlink }
       else if (c.v !== undefined && c.v !== null) cell.value = c.v as never
+      if (c.note) {
+        if (cell.value == null) cell.value = ''
+        cell.note = c.note
+      }
       if (c.validation) cell.dataValidation = c.validation as DataValidation
       const s = c.s
       if (!s) continue
@@ -235,9 +268,16 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
   }
   const charts = Object.fromEntries(workbook.sheets.filter(s => s.charts?.length).map(s => [s.name, s.charts]))
   const extras = Object.fromEntries(workbook.sheets.flatMap(s => {
-    const checkboxes = Object.keys(s.cells).filter(a => s.cells[a].checkbox)
-    return s.filters || s.pivot || s.protection?.ranges || checkboxes.length
-      ? [[s.name, { filters: s.filters, manualHiddenRows: s.filters ? s.hiddenRows : undefined, pivot: s.pivot, ranges: s.protection?.ranges, checkboxes }]] : []
+    const checkboxes: string[] = []
+    const chips: Record<string, Cell['chips']> = {}, spills: Record<string, string> = {}
+    for (const a in s.cells) {
+      const cell = s.cells[a]
+      if (cell.checkbox) checkboxes.push(a)
+      if (cell.chips) chips[a] = cell.chips
+      if (cell.spill) spills[a] = cell.spill
+    }
+    return s.filters || s.pivot || s.protection?.ranges || checkboxes.length || s.tables || s.filterViews || Object.keys(chips).length || Object.keys(spills).length
+      ? [[s.name, { tables: s.tables, filterViews: s.filterViews, chips, spills, filters: s.filters, manualHiddenRows: s.filters ? s.hiddenRows : undefined, pivot: s.pivot, ranges: s.protection?.ranges, checkboxes }]] : []
   }))
   if (Object.keys(charts).length || Object.keys(extras).length) {
     const used = new Set(workbook.sheets.map(s => s.name.toLowerCase()))

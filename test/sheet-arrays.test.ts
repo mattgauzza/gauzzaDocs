@@ -85,3 +85,18 @@ test('whole-column SORT below row one stays bounded, circular spills and missing
   recalc(w)
   assert.deepEqual(values(w, 'B2', 'B3', 'B4', 'D1', 'D2', 'F1'), [1, 2, undefined, '#CIRC!', undefined, '#REF!'])
 })
+
+test('whole-column blank filters cannot grow by feeding on their own output', () => {
+  const w = sheet({ A1: 1, A2: 2, B5: '=FILTER(A:A,A:A="")' })
+  const count = Object.keys(w.sheets[0].cells).length
+  for (let i = 0; i < 10; i++) recalc(w)
+  assert.equal(Object.keys(w.sheets[0].cells).length, count)
+})
+
+test('array results do not overwrite a protected range', () => {
+  const w = sheet({ A1: 2, A2: 3 })
+  w.sheets[0].protection = { ranges: ['B2'] }
+  const after = set(w, { B1: '=UNIQUE(A1:A2)' })
+  assert.equal(after.sheets[0].cells.B1.v, '#SPILL!')
+  assert.equal(after.sheets[0].cells.B2, undefined)
+})

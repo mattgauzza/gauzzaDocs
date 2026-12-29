@@ -147,3 +147,6 @@
 .sg-cell-action option { font-size: 13px; color: var(--text); background: var(--surface); }
 .sg-cell .sg-checkcell { margin: auto; width: 15px; height: 15px; cursor: pointer; accent-color: var(--accent); z-index: 2; }
 .sg-root .sg-menu { max-height: calc(100vh - 10px); }
+.sg-chip { display: inline-block; padding: 0 7px; border-radius: 12px; background: #d7e4ff; color: #19252b; font-weight: 500; white-space: nowrap; }
+.sg-cell .sg-chiplist { display: flex; align-items: center; gap: 3px; padding-bottom: 1px; align-self: center; }
+.sg-chiplist .sg-chip { flex-shrink: 0; }

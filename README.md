@@ -32,7 +32,12 @@ There's a short tour with screenshots at [mattgauzza.github.io/gauzzaDocs](https
   or filter records, remove duplicates, add dropdowns and checkboxes, validate numbers, or protect cells against
   accidental edits. **Data → Pivot table** creates a summary sheet. Choose **Refresh pivot table** on that sheet
   to rebuild it from its source range. Excel sees the summary as ordinary cells. Pivot settings, checkboxes and
-  protected ranges reopen in gauzzaDocs through workbook metadata. Use XLSX to keep formatting and sheet settings.
+  protected ranges reopen in gauzzaDocs through workbook metadata.
+- Use **Data → Convert to table** to give each column a type. Use **Save filter view** to name a set of column filters
+  and **Filter views** to apply it later. Dropdowns can show colored chips and allow multiple selections.
+  Tables, saved views and chip settings are stored in gauzzaDocs metadata.
+- Formulas include `SUMIFS`, `COUNTIFS`, `FILTER`, `SORT` and `UNIQUE`. For example, `=SORT(UNIQUE(A2:A50))`
+  lists distinct values in order. Leave the result area empty so the formula can expand. Use XLSX to keep formatting and sheet settings.
   They open and save as Excel, CSV or TSV.
 - PDFs let you change the text that's already there, fill in forms and sign them. You can also add text, highlights,
   drawing or whiteout. Pages can be rotated, reordered or deleted.
