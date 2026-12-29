@@ -25,6 +25,15 @@ export function typeError(type: TableColumn, v: Cell['v']) {
   return typeof v !== 'number' || (type === 'Date' && (v < 0 || v > 2958465))
 }
 
+export function removeTable(sheet: Sheet, range: string) {
+  sheet.tables = sheet.tables?.filter(t => t.range !== range)
+  if (sheet.autoFilter === range) {
+    delete sheet.autoFilter
+    delete sheet.filters
+    delete sheet.nativeFilters
+  }
+}
+
 export function setTable(s: Sheet, table: SheetTable, previous?: SheetTable) {
   const g = parseRange(table.range)!
   const others = (s.tables ?? []).filter(t => t !== previous)

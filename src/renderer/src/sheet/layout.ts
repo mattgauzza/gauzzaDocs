@@ -1,4 +1,4 @@
-import { usedSize } from '../../../shared/sheet/address'
+import { parseRange, usedSize } from '../../../shared/sheet/address'
 import type { Cell, Sheet, Workbook } from '../../../shared/types'
 
 export const DEF_W = 100
@@ -32,6 +32,23 @@ export function makeAxis(n: number, def: number, sizes?: Record<number, number>,
       return Math.max(0, lo)
     }
   }
+}
+
+export const TABLE_BAR = 28
+
+/** Title space belongs to the table, never to the saved row height or a cell's address. */
+export function makeSheetRows(n: number, heights: Sheet['rowHeights'], hidden: Set<number>, tables: Sheet['tables']) {
+  const headers = new Set<number>()
+  const sizes = { ...heights }
+  for (const table of tables ?? []) {
+    const g = parseRange(table.range)
+    if (!g || hidden.has(g.r1) || headers.has(g.r1)) continue
+    headers.add(g.r1)
+    sizes[g.r1] = TABLE_BAR + (heights?.[g.r1] ?? 28)
+  }
+  const axis = makeAxis(n, DEF_H, sizes, hidden)
+  const gap = (i: number) => headers.has(i) ? TABLE_BAR : 0
+  return { ...axis, gap, start: (i: number) => axis.pos[i] + gap(i), size: (i: number) => axis.size(i) - gap(i) }
 }
 
 const usedCache = new WeakMap<Record<string, Cell>, { rows: number; cols: number }>()

@@ -6,7 +6,8 @@ import path from 'node:path'
 import ExcelJS from 'exceljs'
 import { loadSheet, sheetBytes } from '../src/core/formats/sheet'
 import { applySheetOp } from '../src/shared/ops/sheet'
-import { setTable, tableAt } from '../src/shared/sheet/tables'
+import { DEF_H, makeSheetRows, TABLE_BAR } from '../src/renderer/src/sheet/layout'
+import { removeTable, setTable, tableAt } from '../src/shared/sheet/tables'
 import type { Sheet } from '../src/shared/types'
 
 test('XLSX keeps hidden tabs, links, cell notes, named ranges and print areas', async t => {
@@ -67,4 +68,34 @@ test('typed tables grow, validate, move and round trip with views, chips and dyn
   const shifted = applySheetOp(workbook, { op: 'insertCols', at: 1, count: 1 }).workbook!.sheets[0]
   assert.equal(shifted.tables![0].range, 'B1:C3')
   assert.deepEqual(shifted.filterViews![0].filters, { 1: ['Ready'] })
+})
+
+test('title strips share space across adjacent tables and preserve row heights and hit testing', () => {
+  const tables = ['B2:C4', 'F2:G4', 'A7:B9'].map(range => ({ name: range, range, types: [] }))
+  const heights = { 1: 36 }
+  const rows = makeSheetRows(12, heights, new Set(), tables)
+  assert.equal(rows.start(1), DEF_H + TABLE_BAR)
+  assert.equal(rows.size(1), 36)
+  assert.equal(rows.start(2), DEF_H + TABLE_BAR + 36)
+  assert.equal(rows.at(rows.start(2) - 1), 1)
+  assert.equal(rows.at(rows.start(2)), 2)
+  assert.equal(rows.size(6), 28)
+  assert.equal(rows.start(6), rows.pos[6] + TABLE_BAR)
+  assert.deepEqual(heights, { 1: 36 })
+  const hidden = makeSheetRows(12, heights, new Set([1]), tables)
+  assert.equal(hidden.start(2), DEF_H)
+  assert.equal(hidden.size(1), 0)
+  assert.equal(hidden.gap(1), 0)
+})
+
+test('convert to plain range clears only the attached filter and keeps values', () => {
+  const s: Sheet = { name: 'Sales', cells: { A1: { v: 'Region' }, A2: { v: 'West' } }, autoFilter: 'A1:A3', filters: { 0: ['West'] } }
+  setTable(s, { name: 'Orders', range: 'A1:A3', types: ['Text'] })
+  setTable(s, { name: 'Returns', range: 'D1:D3', types: ['Auto'] })
+  removeTable(s, 'D1:D3')
+  assert.equal(s.autoFilter, 'A1:A3')
+  removeTable(s, 'A1:A3')
+  assert.equal(s.filters, undefined)
+  assert.equal(s.autoFilter, undefined)
+  assert.equal(s.cells.A2.v, 'West')
 })

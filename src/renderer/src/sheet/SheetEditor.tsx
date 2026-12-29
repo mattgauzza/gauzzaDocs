@@ -4,15 +4,16 @@ import { type Range, addr, colName, inRange, norm, parseAddr, parseRange, rangeS
 import { parseCsv, writeCsv } from '../../../shared/sheet/csv'
 import { formatValue } from '../../../shared/sheet/format'
 import { FUNCTION_NAMES, formulaRefs, recalc, shiftFormula } from '../../../shared/sheet/formula'
-import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../../../shared/types'
+import type { FilterView, AgentOp, Cell, CellStyle, Sheet, Workbook } from '../../../shared/types'
 import { type MergeMode, type SheetChart, chartColumns, chartData, chartSvg, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
 import type { EditorHandle, EditorProps, MenuItem } from '../editor'
 import { api as appApi } from '../lib'
 import type { CommentAnchor } from '../../../shared/types'
 import { CfPanel, ChartBox, ChartPanel } from './Panels'
-import { CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
-import { editProblem, hiddenRows, listValues, makePivot } from '../../../shared/sheet/data'
-import { extendTables, tableAt, typedCell, inputForColumn } from '../../../shared/sheet/tables'
+import { makeSheetRows, TABLE_BAR, CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
+import { reorder, editProblem, hiddenRows, listValues, makePivot } from '../../../shared/sheet/data'
+import { TableBar, TableIcon, Chevron } from './TableBar'
+import { removeTable, extendTables, tableAt, typedCell, inputForColumn } from '../../../shared/sheet/tables'
 import { SheetDialog, type SheetTool } from './SheetDialog'
 import './sheet.css'
 import { SHEET_ZOOMS, stepZoom } from '../shell/zoom'
@@ -110,6 +111,7 @@ export default function SheetEditor(props: EditorProps) {
   const [edit, setEdit] = useState<EditState | null>(null)
   const [scroll, setScroll] = useState({ x: 0, y: 0 })
   const [view, setView] = useState({ w: 900, h: 600 })
+  const [dismissedRange, setDismissedRange] = useState('')
   const [tool, setTool] = useState<SheetTool | null>(null)
   const [zoom, setZoom] = useState(100) // Ctrl+scroll
   const [flash, setFlash] = useState<{ sheet: number; range: Range; key: number } | null>(null)
@@ -177,7 +179,7 @@ export default function SheetEditor(props: EditorProps) {
   const filter = sheet.autoFilter ? parseRange(sheet.autoFilter) : null
   const cols = useMemo(() => makeAxis(d.cols, DEF_W, colWidths, hiddenC), [d.cols, colWidths, hiddenC])
   const rowHeights = resize?.row ? { ...sheet.rowHeights, [resize.i]: resize.size } : sheet.rowHeights
-  const rows = useMemo(() => makeAxis(d.rows, DEF_H, rowHeights, hiddenR), [d.rows, rowHeights, hiddenR])
+  const rows = useMemo(() => makeSheetRows(d.rows, rowHeights, hiddenR, sheet.tables), [d.rows, rowHeights, hiddenR, sheet.tables])
   const fr = Math.min(sheet.frozen?.rows || 0, d.rows - 1)
   const fc = Math.min(sheet.frozen?.cols || 0, d.cols - 1)
   const FH = rows.pos[fr]
@@ -242,7 +244,7 @@ export default function SheetEditor(props: EditorProps) {
     if (!el) return
     const vw = el.clientWidth, vh = el.clientHeight
     if (p.r >= fr) {
-      const top = rows.pos[p.r], bot = top + rows.size(p.r)
+      const top = rows.pos[p.r], bot = rows.pos[p.r + 1]
       if (top < el.scrollTop + FH) el.scrollTop = top - FH
       else if (bot > el.scrollTop + vh - CH) el.scrollTop = bot - (vh - CH)
     }
@@ -948,7 +950,9 @@ export default function SheetEditor(props: EditorProps) {
   }
 
   function showTool(kind: SheetTool['kind'], col = anchor.c, range?: Range) {
-    const g = range ?? (kind === 'table' && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2) && !fullColumn && !fullRow ? sel : kind === 'filter' && filter ? filter : ['sort', 'unique', 'pivot', 'bands', 'table'].includes(kind) ? dataRange() : sel)
+    const explicitTable = kind === 'table' && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2) && !fullColumn && !fullRow
+    const infer = !explicitTable && ['sort', 'unique', 'pivot', 'bands', 'table'].includes(kind)
+    const g = range ?? (kind === 'filter' && filter ? filter : infer ? dataRange() : sel)
     if (['sort', 'unique', 'pivot', 'filter', 'table'].includes(kind) && g.r2 <= g.r1) {
       alert('Select at least two rows of data.')
       return
@@ -1008,26 +1012,76 @@ export default function SheetEditor(props: EditorProps) {
     }
   }
 
+  function selectTable(g: Range) {
+    select({ r: g.r1, c: g.c1 })
+    setFocus({ r: g.r2, c: g.c2 })
+  }
+
+  function tableMenu(g: Range): MenuItem[] {
+    const pinned = fr === g.r1 + 1
+    return [
+      { label: 'Table settings…', run: () => showTool('table', g.c1, g) },
+      { label: 'Change table range…', run: () => showTool('resizeTable', g.c1, g) },
+      { label: 'Select table', run: () => selectTable(g) },
+      { label: pinned ? 'Unfreeze rows' : 'Freeze through header', run: () => setFrozen(pinned ? 0 : g.r1 + 1, fc) },
+      { label: 'AutoFit table columns', run: () => autofit(false, undefined, [g.c1, g.c2]) },
+      { label: '', sep: true },
+      { label: 'Convert to plain range', run: () => editSheet(s => removeTable(s, rangeStr(g)), 'none') }
+    ]
+  }
+
+  function tableViews(g: Range): MenuItem[] {
+    const range = rangeStr(g)
+    const active = sheet.autoFilter === range
+    const saved = sheet.filterViews?.filter(v => v.range === range) ?? []
+    return [
+      { label: 'Show all rows', disabled: !active || (!sheet.filters && !sheet.nativeFilters), run: () =>
+        editSheet(s => { delete s.filters; delete s.nativeFilters }, 'none') },
+      { label: 'Save filter view…', disabled: !active, run: () => showTool('saveView', g.c1, g) },
+      ...(saved.length ? [{ label: '', sep: true }] : []),
+      ...saved.map(v => ({ label: v.name, checked: active && v.filters === sheet.filters, run: () => applyView(v) }))
+    ]
+  }
+
+  function applyView(view: FilterView) {
+    if (editSheet(s => { s.autoFilter = view.range; s.filters = view.filters; delete s.nativeFilters }, 'none')) {
+      const g = parseRange(view.range)!
+      select({ r: g.r1, c: g.c1 })
+    }
+  }
+
+  function tableColumnMenu(g: Range, c: number): MenuItem[] {
+    const sort = (direction: 'asc' | 'desc') => {
+      try { editSheet(s => reorder(s, g, c, direction, true)) }
+      catch (err) { alert((err as Error).message) }
+    }
+    const active = sheet.autoFilter === rangeStr(g)
+    return [
+      { label: 'Sort A → Z', run: () => sort('asc') },
+      { label: 'Sort Z → A', run: () => sort('desc') },
+      { label: '', sep: true },
+      { label: 'Filter by value…', run: () => showTool('filter', c, g) },
+      ...(active && sheet.filters?.[c] ? [{ label: 'Clear column filter', run: () => editSheet(s => {
+        s.filters = { ...s.filters }
+        delete s.filters[c]
+      }, 'none') }] : []),
+      { label: 'Edit column type…', run: () => setTool({ kind: 'table', range: g, col: c, focusColumn: true }) },
+      { label: 'AutoFit column', run: () => autofit(false, undefined, [c, c]) },
+      { label: 'Select column data', run: () => selectTable({ ...g, c1: c, c2: c, r1: Math.min(g.r2, g.r1 + 1) }) }
+    ]
+  }
+
   function dataItems(): MenuItem[] {
     const current = tableAt(sheet, anchor.r, anchor.c)
     const views = sheet.filterViews ?? []
     return [
       { label: current ? 'Edit table…' : 'Convert to table…', shortcut: 'Ctrl+Alt+T', run: () => showTool('table', anchor.c, current?.g) },
       ...(sheet.tables?.length ? [{ label: 'Tables', submenu: sheet.tables.map(t => ({
-        label: t.name, run: () => {
-          const g = parseRange(t.range)!
-          select({ r: g.r1, c: g.c1 })
-          setFocus({ r: g.r2, c: g.c2 })
-        }
+        label: t.name, run: () => selectTable(parseRange(t.range)!)
       })) }] : []),
       ...(filter ? [{ label: 'Save filter view…', run: () => showTool('saveView', anchor.c, filter) }] : []),
       ...(views.length ? [
-        { label: 'Filter views', submenu: views.map(v => ({ label: v.name, run: () => {
-          if (editSheet(s => { s.autoFilter = v.range; s.filters = v.filters; delete s.nativeFilters }, 'none')) {
-            const g = parseRange(v.range)!
-            select({ r: g.r1, c: g.c1 })
-          }
-        } })) },
+        { label: 'Filter views', submenu: views.map(v => ({ label: v.name, run: () => applyView(v) })) },
         { label: 'Delete filter view', submenu: views.map(v => ({ label: v.name, run: () =>
           editSheet(s => { s.filterViews = views.filter(x => x !== v) }, 'none') })) }
       ] : []),
@@ -1108,8 +1162,8 @@ export default function SheetEditor(props: EditorProps) {
     probe.remove()
     return height
   }
-  function autofit(row: boolean, index?: number) {
-    const [first, last] = sizeRange(row, index)
+  function autofit(row: boolean, index?: number, bounds?: number[]) {
+    const [first, last] = bounds ?? sizeRange(row, index)
     const sizes: Record<number, number> = {}
     const canvas = document.createElement('canvas').getContext('2d')!
     for (const a in cells) {
@@ -1118,14 +1172,15 @@ export default function SheetEditor(props: EditorProps) {
       const { r, c } = pos
       const i = row ? r : c
       if (i < first || i > last) continue
-      const cell = cells[a]
-      if (row) sizes[i] = Math.max(sizes[i] ?? DEF_H, fitHeight(cell, r, c))
+      const table = tableAt(sheet, r, c)
+      const cell = table && !table.header ? typedCell(cells[a], table.type)! : cells[a]
+      if (row) sizes[i] = Math.max(sizes[i] ?? DEF_H, table?.header ? 28 : 0, fitHeight(cell, r, c))
       else {
         const merge = mergeAt(sheet, r, c)
         if (merge && merge.c1 !== merge.c2) continue
-        canvas.font = cellFont(cell.s)
+        canvas.font = cellFont(table?.header ? { ...cell.s, b: true } : cell.s)
         for (const line of display(cell).split('\n')) {
-          sizes[i] = Math.max(sizes[i] ?? 40, Math.ceil(canvas.measureText(line).width) + 14)
+          sizes[i] = Math.max(sizes[i] ?? 40, Math.ceil(canvas.measureText(line).width) + (table?.header ? 36 : cell.chips ? 54 : 16))
         }
       }
     }
@@ -1375,6 +1430,13 @@ ${n.text}` : n.text)
   const editRefs = editingFormula ? formulaRefs(edit!.text.slice(1)) : []
   const selIsMulti = sel.r2 > sel.r1 || sel.c2 > sel.c1
 
+  const candidate = si + '!' + rangeStr(sel)
+  const canConvert = !edit && !find && !fullColumn && !fullRow && !tool && !menu && candidate !== dismissedRange &&
+    sel.r2 > sel.r1 && sel.c2 > sel.c1 && !!cells[addr(sel.r1, sel.c1)] && !!cells[addr(sel.r1, sel.c1 + 1)] &&
+    !(sheet.tables || []).some(t => {
+      const g = parseRange(t.range)!
+      return g.c1 <= sel.c2 && g.c2 >= sel.c1 && g.r1 <= sel.r2 && g.r2 >= sel.r1
+    })
   const hasMerges = !!sheet.merges?.length
   const hasRules = !!sheet.conditional?.length
   function renderCell(r: number, c: number, x: number, y: number, m?: Range | null): ReactNode {
@@ -1382,7 +1444,9 @@ ${n.text}` : n.text)
     const table = tableAt(sheet, r, c)
     const cell = table && !table.header ? typedCell(cells[a], table.type) : cells[a]
     const s = hasRules ? mergedStyle(cell?.s, conditionalStyle(wb, si, r, c)) : cell?.s
-    const w = m ? spanW(m.c1, m.c2) : cols.size(c), h = m ? spanH(m.r1, m.r2) : rows.size(r)
+    const w = m ? spanW(m.c1, m.c2) : cols.size(c)
+    const h = m ? spanH(m.r1, m.r2) - rows.gap(r) : rows.size(r)
+    y += rows.gap(r)
     const text = display(cell)
     const isNum = typeof cell?.v === 'number'
     const align = s?.align ?? (isNum ? 'right' : typeof cell?.v === 'boolean' || isErr(cell) ? 'center' : 'left')
@@ -1390,9 +1454,9 @@ ${n.text}` : n.text)
     let ovf = false
     const isFilter = filter && r === filter.r1 && c >= filter.c1 && c <= filter.c2
     const options = listValues(cell, sheet)
-    if (text && !m && !cell?.checkbox && !s?.border && !options && !isFilter && !s?.wrap && align === 'left' && !isNum) {
+    if (text && !table && !m && !cell?.checkbox && !s?.border && !options && !isFilter && !s?.wrap && align === 'left' && !isNum) {
       // text spills into empty neighbors, like Sheets (never into a merged block)
-      for (let k = c + 1; k <= Math.min(c + 10, d.cols - 1) && isEmpty(r, k) && !cells[addr(r, k)]?.s?.bg && !cells[addr(r, k)]?.validation && !cells[addr(r, k)]?.s?.border && !(hasMerges && mergeAt(sheet, r, k)); k++) width += cols.size(k)
+      for (let k = c + 1; k <= Math.min(c + 10, d.cols - 1) && !tableAt(sheet, r, k) && isEmpty(r, k) && !cells[addr(r, k)]?.s?.bg && !cells[addr(r, k)]?.validation && !cells[addr(r, k)]?.s?.border && !(hasMerges && mergeAt(sheet, r, k)); k++) width += cols.size(k)
       ovf = width > w
     }
     const isCur = m ? inRange(m, anchor.r, anchor.c) : r === anchor.r && c === anchor.c
@@ -1417,11 +1481,22 @@ ${n.text}` : n.text)
       if (s.size) style.fontSize = Math.round((s.size * 4) / 3)
       if (s.wrap) style.whiteSpace = 'pre-wrap'
     }
-    if (table?.header) {
-      style.background = '#205949'
-      style.color = '#ffffff'
-      style.fontWeight = 700
-    } else if (table && !s?.bg && (r - table.g.r1) % 2 === 0) style.background = 'rgba(87, 165, 140, .12)'
+    if (table) {
+      const { g, header } = table
+      const right = cols.pos[Math.min(cols.n, g.c2 + 1)]
+      const bottom = rows.pos[Math.min(rows.n, g.r2 + 1)]
+      const edges = []
+      if (cols.pos[c] === cols.pos[g.c1]) edges.push('inset 1px 0 var(--table-edge)')
+      if (cols.pos[c + 1] === right) edges.push('inset -1px 0 var(--table-edge)')
+      if (rows.pos[r + 1] === bottom) edges.push('inset 0 -1px var(--table-edge)')
+      if (hiddenR.has(g.r1) && rows.pos[r] === rows.pos[g.r1]) edges.push('inset 0 1px var(--table-edge)')
+      if (edges.length) style.boxShadow = edges.join(', ')
+      if (header) {
+        style.background = 'var(--table-cap)'
+        style.color = '#fff'
+        style.fontWeight = 600
+      } else if (!s?.bg && (r - g.r1) % 2 === 0) style.background = 'var(--table-alt)'
+    }
     if (cell?.hyperlink) {
       style.textDecoration = 'underline'
       style.color = s?.color || 'var(--accent)'
@@ -1431,7 +1506,7 @@ ${n.text}` : n.text)
     const isBR = (m ? inRange(m, sel.r2, sel.c2) : r === sel.r2 && c === sel.c2) && !edit
     const excelNote = typeof cell?.note === 'string' ? cell.note : cell?.note?.texts?.map(t => t.text).join('')
     const note = noteAt.get(`${r},${c}`)
-    const cls = 'sg-cell' + (m ? ' merged' : '') + (inSel ? ' sel' : '') + (isCur ? ' cur' : '') + (ovf ? ' ovf' : '') + (isErr(cell) ? ' err' : '') +
+    const cls = 'sg-cell' + (table ? ' sg-in-table' : '') + (table?.header ? ' sg-table-head' : '') + (m ? ' merged' : '') + (inSel ? ' sel' : '') + (isCur ? ' cur' : '') + (ovf ? ' ovf' : '') + (isErr(cell) ? ' err' : '') +
       (flashOn && inRange(flashOn, r, c) ? ' flash' : '') + (fillTo && inRange(fillTo, r, c) && !inRange(sel, r, c) ? ' fillpre' : '') +
       (isEditing ? ' editing' : '')
     return (
@@ -1442,7 +1517,7 @@ ${n.text}` : n.text)
         {!isEditing && (cell?.checkbox ?
           <input type="checkbox" aria-label={'Checkbox ' + a} className="sg-checkcell" checked={cell.v === true}
             onMouseDown={e => e.stopPropagation()} onChange={() => updateValue(r, c, !cell.v)} /> :
-          <span className={'sg-text' + (cell?.chips ? ' sg-chiplist' : '')} style={{ width: (ovf ? width : w) - (options || isFilter ? 26 : 6) }}>
+          <span className={'sg-text' + (cell?.chips ? ' sg-chiplist' : '')} style={{ width: table ? '100%' : (ovf ? width : w) - (options || isFilter ? 26 : 6) }}>
             {cell?.chips && text ? text.split(',').map((v, i) => {
               const color = cell.chips!.colors[v.trim()] || '#d7e4ff'
               return <span key={i} className="sg-chip" style={{ backgroundColor: color, color: lightBg(color) ? '#19252b' : '#fff' }}>{v.trim()}</span>
@@ -1450,7 +1525,11 @@ ${n.text}` : n.text)
           </span>)}
         {!isEditing && !isFilter && options && cell?.chips?.multiple && <button className="sg-cell-action" aria-label={'Choose values ' + a}
           onMouseDown={e => e.stopPropagation()} onClick={() => showTool('chips', c, { r1: r, r2: r, c1: c, c2: c })}>▾</button>}
-        {!isEditing && isFilter && <button className={'sg-cell-action' + (sheet.filters?.[c] || sheet.nativeFilters?.[c] ? ' active' : '')}
+        {!isEditing && table?.header && <button className={'sg-col-options' + (isFilter && (sheet.filters?.[c] || sheet.nativeFilters?.[c]) ? ' active' : '')}
+          title={'Column options for ' + (text || colName(c))} aria-haspopup="menu"
+          onMouseDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
+          onClick={e => openMenuAt(e, tableColumnMenu(table.g, c))}><Chevron /></button>}
+        {!isEditing && !table?.header && isFilter && <button className={'sg-cell-action' + (sheet.filters?.[c] || sheet.nativeFilters?.[c] ? ' active' : '')}
           title={'Filter column ' + colName(c)} onMouseDown={e => e.stopPropagation()} onClick={() => showTool('filter', c)}>▼</button>}
         {!isEditing && !isFilter && options && !cell?.chips?.multiple && <select className="sg-cell-action" aria-label={'Dropdown ' + a}
           value="" onMouseDown={e => e.stopPropagation()} onChange={e => updateValue(r, c, e.target.value)}>
@@ -1498,7 +1577,7 @@ ${n.text}` : n.text)
     const on = r >= sel.r1 && r <= sel.r2
     const full = fullRow
     return (
-      <div key={'rh' + r} className={'sg-rowh' + (on ? (full ? ' full' : ' on') : '')} style={{ top: y, height: rows.size(r) }} data-row={r}>
+      <div key={'rh' + r} className={'sg-rowh' + (on ? (full ? ' full' : ' on') : '')} style={{ top: y + rows.gap(r), height: rows.size(r) }} data-row={r}>
         {r + 1}
         <div className="sg-resize" data-resize={r} title="Drag to resize row or double-click to fit" onDoubleClick={() => autofit(true, r)} />
       </div>
@@ -1535,12 +1614,27 @@ ${n.text}` : n.text)
   // the editor's cell must exist even when scrolled away, so typing never loses its input
   if (edit && !(edit.r >= visR0 && edit.r <= visR1 && edit.c >= visC0 && edit.c <= visC1) && edit.r >= fr && edit.c >= fc)
     bodyCells.push(renderCell(edit.r, edit.c, RH + cols.pos[edit.c], rows.pos[edit.r] - FH, hasMerges ? mergeAt(sheet, edit.r, edit.c) : null))
+  // One title strip per shared header row, anchored in the same frozen pane as its table.
+  for (const t of sheet.tables ?? []) {
+    const g = parseRange(t.range)
+    if (!g || g.r1 >= rows.n || g.c1 >= cols.n || hiddenR.has(g.r1)) continue
+    const frozen = g.r1 < fr
+    if (!frozen && (g.r1 < visR0 || g.r1 > visR1)) continue
+    const left = cols.pos[g.c1], right = cols.pos[Math.min(cols.n, g.c2 + 1)]
+    if (right <= left) continue
+    const fixed = left < FW
+    const pane = frozen ? (fixed ? cornerCells : topCells) : (fixed ? leftCells : bodyCells)
+    const top = rows.pos[g.r1] + (frozen ? CH : -FH)
+    pane.push(<TableBar key={'bar-' + t.range} name={t.name} range={t.range} top={top + TABLE_BAR - 25}
+      left={RH + left} width={right - left}
+      menu={e => openMenuAt(e, tableMenu(g))} views={e => openMenuAt(e, tableViews(g))} />)
+  }
   // a box around the selection
   const selBox = (() => {
     if (sel.r2 < fr || sel.c2 < fc) return null
     const r1 = Math.max(sel.r1, fr), c1 = Math.max(sel.c1, fc)
     const r2 = Math.min(sel.r2, d.rows - 1), c2 = Math.min(sel.c2, d.cols - 1)
-    return <div className="sg-selbox" style={{ left: RH + cols.pos[c1], top: rows.pos[r1] - FH, width: cols.pos[c2 + 1] - cols.pos[c1], height: rows.pos[r2 + 1] - rows.pos[r1] }} />
+    return <div className="sg-selbox" style={{ left: RH + cols.pos[c1], top: rows.start(r1) - FH, width: cols.pos[c2 + 1] - cols.pos[c1], height: rows.pos[r2 + 1] - rows.start(r1) }} />
   })()
   const refBoxes = editRefs
     .filter(x => !x.sheet || x.sheet.toLowerCase() === sheet.name.toLowerCase())
@@ -1549,14 +1643,14 @@ ${n.text}` : n.text)
       const c1 = Math.max(fc, Math.min(x.c1, x.c2)), c2 = Math.min(d.cols - 1, Math.max(x.c1, x.c2))
       if (r2 < r1 || c2 < c1) return null
       const color = REF_COLORS[i % REF_COLORS.length]
-      return <div key={'ref' + i} className="sg-refbox" style={{ left: RH + cols.pos[c1], top: rows.pos[r1] - FH, width: cols.pos[c2 + 1] - cols.pos[c1], height: rows.pos[r2 + 1] - rows.pos[r1], borderColor: color, background: color + '18' }} />
+      return <div key={'ref' + i} className="sg-refbox" style={{ left: RH + cols.pos[c1], top: rows.start(r1) - FH, width: cols.pos[c2 + 1] - cols.pos[c1], height: rows.pos[r2 + 1] - rows.start(r1), borderColor: color, background: color + '18' }} />
     })
 
   // charts float over the body, anchored to a cell (+ pixel offset) so they move with rows and columns
   const chartBoxes = (sheet.charts || []).map(ch => {
     const p = parseAddr(ch.at) || { r: 0, c: 0 }
     const left = RH + (p.c < cols.n ? cols.pos[p.c] : cols.pos[cols.n] + (p.c - cols.n) * DEF_W) + (ch.dx || 0)
-    const top = (p.r < rows.n ? rows.pos[p.r] : rows.pos[rows.n] + (p.r - rows.n) * DEF_H) - FH + (ch.dy || 0)
+    const top = (p.r < rows.n ? rows.start(p.r) : rows.pos[rows.n] + (p.r - rows.n) * DEF_H) - FH + (ch.dy || 0)
     return (
       <ChartBox
         key={ch.id}
@@ -1570,7 +1664,7 @@ ${n.text}` : n.text)
         onDelete={() => deleteChart(ch.id)}
         onMoved={(x, y) => {
           const c = cols.at(Math.max(0, x - RH)), r = rows.at(Math.max(0, y + FH))
-          updateChart(ch.id, { at: addr(r, c), dx: Math.round(x - RH - cols.pos[c]), dy: Math.round(y + FH - rows.pos[r]) })
+          updateChart(ch.id, { at: addr(r, c), dx: Math.round(x - RH - cols.pos[c]), dy: Math.round(y + FH - rows.start(r)) })
         }}
         onResized={(w, h) => updateChart(ch.id, { w, h })}
       />
@@ -1753,8 +1847,12 @@ ${n.text}` : n.text)
             {chartBoxes}
           </div>
         </div>
-        {fr > 0 && <div className="sg-freezeline h" style={{ top: CH + FH - 1 }} />}
-        {fc > 0 && <div className="sg-freezeline v" style={{ left: RH + FW - 1 }} />}
+        {canConvert && <div className="sg-convert">
+          <button onClick={() => showTool('table', sel.c1, sel)}><TableIcon />Convert to table</button>
+          <button aria-label="Dismiss table suggestion" onClick={() => setDismissedRange(candidate)}>×</button>
+        </div>}
+        {fr > 0 && <div className="sg-freezeline h" style={{ top: (CH + FH - 1) * zoom / 100 }} />}
+        {fc > 0 && <div className="sg-freezeline v" style={{ left: (RH + FW - 1) * zoom / 100 }} />}
 
         {find && (
           <div className="sg-find" onKeyDown={e => e.key === 'Escape' && (setFind(null), focusGrid())}>

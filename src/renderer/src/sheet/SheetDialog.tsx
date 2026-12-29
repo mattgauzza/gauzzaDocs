@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Cell, Sheet, SheetPivot, TableColumn } from '../../../shared/types'
-import { addr, colName, rangeStr, type Range } from '../../../shared/sheet/address'
+import { addr, colName, parseRange, rangeStr, type Range } from '../../../shared/sheet/address'
 import { label, listValues, reorder } from '../../../shared/sheet/data'
-import { columnTypes, setTable, typeError } from '../../../shared/sheet/tables'
+import { columnTypes, removeTable, setTable, typeError } from '../../../shared/sheet/tables'
 import { DEF_H, DEF_W } from './layout'
 import './SheetDialog.css'
 
 export type SheetTool = {
-  kind: 'table' | 'saveView' | 'chips' | 'sort' | 'unique' | 'filter' | 'pivot' | 'validation' | 'borders' | 'bands' | 'sizeRow' | 'sizeCol' | 'protection'
+  kind: 'resizeTable' | 'table' | 'saveView' | 'chips' | 'sort' | 'unique' | 'filter' | 'pivot' | 'validation' | 'borders' | 'bands' | 'sizeRow' | 'sizeCol' | 'protection'
   range: Range
   col: number
+  focusColumn?: boolean
 }
 interface Props {
   tool: SheetTool
@@ -20,7 +21,7 @@ interface Props {
 }
 const chipColors = ['#c6e7d2', '#cfe2ff', '#ffe5ae', '#f8cdd4', '#e3d5fe', '#bcebec']
 const titles = {
-  table: 'Table settings', saveView: 'Save filter view', chips: 'Choose values',
+  resizeTable: 'Change table range', table: 'Table settings', saveView: 'Save filter view', chips: 'Choose values',
   sort: 'Sort range', unique: 'Remove duplicate rows', filter: 'Filter by value', pivot: 'Create pivot table',
   validation: 'Data validation', borders: 'Cell borders', bands: 'Alternating colors', sizeRow: 'Row height',
   sizeCol: 'Column width', protection: 'Sheet protection'
@@ -34,6 +35,7 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
   useEffect(() => {
     const node = dialog.current!
     node.showModal()
+    if (tool.focusColumn) node.querySelectorAll<HTMLSelectElement>('select[name=column]')[col - g.c1]?.focus()
     return () => node.close()
   }, [])
   const [header, setHeader] = useState(true)
@@ -53,7 +55,7 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
     if (kind === 'filter') for (let r = g.r1 + 1; r <= g.r2; r++) values.add(label(sheet.cells[addr(r, col)]))
     return [...values].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   }, [kind, g, col, sheet])
-  const [selected, setSelected] = useState(() => new Set(sheet.filters?.[col] ?? options))
+  const [selected, setSelected] = useState(() => new Set((sheet.autoFilter === range ? sheet.filters?.[col] : undefined) ?? options))
   const visible = options.filter(v => v.toLowerCase().includes(search.toLowerCase()))
   const duplicates = useMemo(() => {
     if (kind !== 'unique') return 0
@@ -109,9 +111,30 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
               s.cells[a] = { ...s.cells[a], v: picks.length ? picks.join(', ') : undefined, f: undefined }
               return
             }
+            case 'resizeTable': {
+              const ref = get('ref').trim()
+              const next = parseRange(ref)
+              if (!table || !/^[a-z]{1,3}[1-9]\d*:[a-z]{1,3}[1-9]\d*$/i.test(ref) || !next || next.r1 === next.r2 ||
+                next.c2 > 16383 || next.r2 > 1048575) throw new Error('Enter a range with a header and at least one data row, such as A1:F30.')
+              if ((next.r2 - next.r1 + 1) * (next.c2 - next.c1 + 1) > 2000000) throw new Error('Select up to two million cells.')
+              const types = Array.from({ length: next.c2 - next.c1 + 1 }, (_, i) => table.types[next.c1 + i - g.c1] ?? 'Auto')
+              for (let r = next.r1 + 1; r <= next.r2; r++) for (let c = next.c1; c <= next.c2; c++) {
+                if (typeError(types[c - next.c1], s.cells[addr(r, c)]?.v)) throw new Error(addr(r, c) + ' does not match the column type.')
+              }
+              const refText = rangeStr(next)
+              setTable(s, { ...table, range: refText, types }, table)
+              const within = <T,>(rules?: Record<number, T>) => rules && Object.fromEntries(Object.entries(rules).filter(([c]) => +c >= next.c1 && +c <= next.c2))
+              if (s.autoFilter === range) {
+                s.autoFilter = refText
+                s.filters = within(s.filters)
+                s.nativeFilters = within(s.nativeFilters)
+              }
+              s.filterViews = s.filterViews?.map(v => v.range === range ? { ...v, range: refText, filters: within(v.filters)! } : v)
+              return
+            }
             case 'table': {
               if (remove) {
-                s.tables = s.tables?.filter(t => t !== table)
+                removeTable(s, range)
                 return
               }
               const types = form.getAll('column').map(String) as TableColumn[]
@@ -124,6 +147,10 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
               return
             }
             case 'filter': {
+              if (s.autoFilter !== range) {
+                delete s.filters
+                delete s.nativeFilters
+              }
               if (s.nativeFilters?.[col]) {
                 s.nativeFilters = { ...s.nativeFilters }
                 delete s.nativeFilters[col]
@@ -196,7 +223,7 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
             s.cells[key] = cell
           }
         }
-        if (!apply(change, kind === 'unique' || kind === 'sort' || kind === 'chips' || kind === 'table')) {
+        if (!apply(change, kind === 'unique' || kind === 'sort' || kind === 'chips' || kind === 'table' || kind === 'resizeTable')) {
           setError('The sheet rejected this change. Check the selection and its protection or validation rules.')
           return
         }
@@ -218,11 +245,15 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
     <form onSubmit={submit}>
       <header><h2 id="sg-dialog-title">{titles[kind]}</h2><span>{sheet.name} · {range}</span></header>
       <section>
+        {kind === 'resizeTable' && <>
+          <label>Range for {table?.name}<input name="ref" defaultValue={range} required onFocus={e => e.target.select()} /></label>
+          <p>Include the header row. Cells outside the new range keep their values.</p>
+        </>}
         {kind === 'table' && <>
           <label>Table name<input name="name" required disabled={remove} defaultValue={table?.name ?? 'Table ' + ((sheet.tables?.length ?? 0) + 1)} /></label>
           <p>The first row contains headers. New rows added directly below the table inherit its column types.</p>
           {Array.from({ length: g.c2 - g.c1 + 1 }, (_, i) => <label key={i}>{colName(g.c1 + i)} · {label(sheet.cells[addr(g.r1, g.c1 + i)]) || 'Column ' + (i + 1)}
-            <select name="column" disabled={remove} defaultValue={table?.types[i] ?? 'Auto'}>{columnTypes.map(t => <option key={t}>{t}</option>)}</select>
+            <select name="column" aria-label={colName(g.c1 + i) + " column type"} disabled={remove} defaultValue={table?.types[i] ?? 'Auto'}>{columnTypes.map(t => <option key={t}>{t}</option>)}</select>
           </label>)}
           {table && <label className="sd-check"><input type="checkbox" checked={remove} onChange={e => setRemove(e.target.checked)} />Convert to plain range</label>}
         </>}
