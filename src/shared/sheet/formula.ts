@@ -1,5 +1,5 @@
-import type { Cell, Workbook } from '../types'
-import { colIndex, colName, usedSize } from './address'
+import type { Cell, Sheet, Workbook } from '../types'
+import { addr, colIndex, colName, parseAddr, parseRange, usedSize } from './address'
 import { formatNumber, serialToDate, ymdSerial } from './format'
 
 /**
@@ -12,11 +12,12 @@ export class FErr {
   toString() { return this.code }
 }
 export const ERR = {
+  spill: new FErr('#SPILL!'),
   div0: new FErr('#DIV/0!'), ref: new FErr('#REF!'), name: new FErr('#NAME?'), value: new FErr('#VALUE!'),
   circ: new FErr('#CIRC!'), na: new FErr('#N/A'), num: new FErr('#NUM!'), err: new FErr('#ERROR!')
 }
 export type V = number | string | boolean | null | FErr
-interface RangeV { rows: V[][] }
+interface RangeV { rows: V[][]; dynamic?: boolean; wholeColumns?: boolean }
 type Arg = V | RangeV
 const isRange = (a: unknown): a is RangeV => !!a && typeof a === 'object' && 'rows' in (a as object)
 
@@ -42,7 +43,7 @@ const CELLP = `(\\$?)([A-Za-z]{1,3})(\\$?)(\\d{1,7})`
 const RE_CELLRANGE = new RegExp(`^(?:${SHEET})?${CELLP}(?::${CELLP})?(?![\\w(])`)
 const RE_COLRANGE = new RegExp(`^(?:${SHEET})?(\\$?)([A-Za-z]{1,3}):(\\$?)([A-Za-z]{1,3})(?![\\w(])`)
 const RE_ROWRANGE = new RegExp(`^(?:${SHEET})?(\\$?)(\\d{1,7}):(\\$?)(\\d{1,7})(?![\\w(])`)
-const ERRORS = ['#DIV/0!', '#REF!', '#NAME?', '#VALUE!', '#CIRC!', '#N/A', '#NUM!', '#NULL!', '#ERROR!']
+const ERRORS = ['#DIV/0!', '#REF!', '#NAME?', '#VALUE!', '#CIRC!', '#N/A', '#NUM!', '#NULL!', '#ERROR!', '#SPILL!']
 
 export function tokenize(src: string): Tok[] {
   const out: Tok[] = []
@@ -210,12 +211,14 @@ function rangeOf(ref: RefTok, ctx: EvalCtx): RangeV | V {
   // keep the declared shape for small ranges (lookups care), clip only beyond the used area
   const rr = hi[0] - lo[0] < 5000 ? hi[0] : rEnd
   const cc = hi[1] - lo[1] < 500 ? hi[1] : cEnd
+  // A sparse workbook can span the whole grid. Never allocate that as a dense matrix.
+  if ((rr - lo[0] + 1) * (cc - lo[1] + 1) > 3_000_000) throw ERR.num
   for (let r = lo[0]; r <= rr; r++) {
     const row: V[] = []
     for (let c = lo[1]; c <= cc; c++) row.push(ctx.cell(si, r, c))
     rows.push(row)
   }
-  return { rows }
+  return { rows, wholeColumns: b.r === undefined }
 }
 
 const toNum = (v: V): number => {
@@ -351,8 +354,103 @@ function textFormat(n: number, fmt: string): string {
   return formatNumber(n, fmt)
 }
 
-type Fn = (args: Arg[], ctx: EvalCtx) => V
+function aggregateIfs(args: Arg[], sum: boolean): number {
+  const offset = Number(sum)
+  if (args.length < offset + 2 || (args.length - offset) % 2) throw ERR.value
+  for (const arg of args) if (arg instanceof FErr) throw arg
+  const values = rows2(args[0])
+  const tests: ((i: number, j: number) => boolean)[] = []
+  for (let k = offset; k < args.length; k += 2) {
+    const range = rows2(args[k]), criterion = scalar(args[k + 1])
+    if (criterion instanceof FErr) throw criterion
+    if (range.length !== values.length || range[0].length !== values[0].length) throw ERR.value
+    const test = criteria(criterion)
+    tests.push((i, j) => test(range[i][j]))
+  }
+  let total = 0
+  values.forEach((row, i) => row.forEach((v, j) => {
+    if (!tests.every(test => test(i, j))) return
+    if (!sum) total++
+    else if (v instanceof FErr) throw v
+    else if (typeof v === 'number') total += v
+  }))
+  return total
+}
+
+const transpose = (rows: V[][]) => rows[0].map((_, j) => rows.map(row => row[j]))
+function arrayResult(rows: V[][], byColumn = false): RangeV {
+  if (!rows.length) throw ERR.na
+  return { rows: byColumn ? transpose(rows) : rows, dynamic: true }
+}
+function filterArray([source, ...conditions]: Arg[]): RangeV {
+  if (!conditions.length) throw ERR.value
+  if (source instanceof FErr) throw source
+  const rows = rows2(source), masks = conditions.map(rows2)
+  const byColumn = masks[0][0].length > 1
+  const input = byColumn ? transpose(rows) : rows
+  const flags = masks.map(mask => {
+    const column = byColumn ? transpose(mask) : mask
+    if (column.length !== input.length || column[0].length !== 1) throw ERR.na
+    return column.map(([v]) => toBool(v))
+  })
+  return arrayResult(input.filter((_, i) => flags.every(f => f[i])), byColumn)
+}
+function uniqueArray(args: Arg[]): RangeV {
+  if (!args.length || args.length > 3) throw ERR.value
+  if (args[0] instanceof FErr) throw args[0]
+  const rows = rows2(args[0]), byColumn = toBool(scalar(args[1])), once = toBool(scalar(args[2]))
+  const input = byColumn ? transpose(rows) : rows
+  const seen = new Map<string, V[] | null>()
+  for (const row of input) {
+    const key = JSON.stringify(row)
+    if (!seen.has(key)) seen.set(key, row)
+    else if (once) seen.set(key, null)
+  }
+  return arrayResult([...seen.values()].filter(row => row !== null), byColumn)
+}
+function sortArray([source, ...options]: Arg[]): RangeV {
+  if (source === undefined || (options.length > 1 && options.length % 2)) throw ERR.value
+  if (source instanceof FErr) throw source
+  const rows = rows2(source)
+  const keys: { values: V[]; direction: number }[] = []
+  if (!options.length) options.push(1)
+  for (let k = 0; k < options.length; k += 2) {
+    const key = options[k], order = options[k + 1]
+    const direction = order === undefined || (scalar(order) !== -1 && toBool(scalar(order))) ? 1 : -1
+    if (isRange(key)) {
+      if (key.rows.length !== rows.length || key.rows[0].length !== 1) throw ERR.value
+      keys.push({ values: key.rows.map(r => r[0]), direction })
+    } else {
+      const j = toNum(key) - 1
+      if (!Number.isInteger(j) || j < 0 || j >= rows[0].length) throw ERR.value
+      keys.push({ values: rows.map(row => row[j]), direction })
+    }
+  }
+  const order = rows.map((_, i) => i).sort((a, b) => {
+    for (const { values, direction } of keys) {
+      const x = values[a], y = values[b]
+      if ((x == null) !== (y == null)) return x == null ? 1 : -1
+      const diff = compare(x, y)
+      if (diff) return direction * diff
+    }
+    return 0
+  })
+  const sorted = order.map(i => rows[i])
+  // SORT(A:A) below row one must not extend the used area by another row on each recalc.
+  // Keep explicitly requested blanks in bounded ranges.
+  if (isRange(source) && source.wholeColumns) {
+    while (sorted.length > 1 && sorted[sorted.length - 1].every(v => v == null)) sorted.pop()
+  }
+  return arrayResult(sorted)
+}
+
+type Fn = (args: Arg[], ctx: EvalCtx) => Arg
 const FNS: Record<string, Fn> = {
+  COUNTIFS: args => aggregateIfs(args, false),
+  SUMIFS: args => aggregateIfs(args, true),
+  FILTER: filterArray,
+  SORT: sortArray,
+  UNIQUE: uniqueArray,
   SUM: a => nums(a).reduce((x, y) => x + y, 0),
   PRODUCT: a => nums(a).reduce((x, y) => x * y, 1),
   AVERAGE: a => { const n = nums(a); if (!n.length) throw ERR.div0; return n.reduce((x, y) => x + y, 0) / n.length },
@@ -470,7 +568,27 @@ const FNS: Record<string, Fn> = {
 }
 export const FUNCTION_NAMES = [...Object.keys(FNS), 'IF', 'IFERROR', 'IFNA', 'IFS'].sort()
 
-function evalNode(n: Node, ctx: EvalCtx): Arg {
+function binary(op: string, a: V, b: V): V {
+  if (a instanceof FErr) return a
+  if (b instanceof FErr) return b
+  switch (op) {
+    case '+': return toNum(a) + toNum(b)
+    case '-': return toNum(a) - toNum(b)
+    case '*': return toNum(a) * toNum(b)
+    case '/': { const d = toNum(b); return d === 0 ? ERR.div0 : toNum(a) / d }
+    case '^': return Math.pow(toNum(a), toNum(b))
+    case '&': return toStr(a) + toStr(b)
+    case '=': return compare(a, b) === 0
+    case '<>': return compare(a, b) !== 0
+    case '<': return compare(a, b) < 0
+    case '>': return compare(a, b) > 0
+    case '<=': return compare(a, b) <= 0
+    case '>=': return compare(a, b) >= 0
+  }
+  return ERR.value
+}
+
+function evalNode(n: Node, ctx: EvalCtx, array = false): Arg {
   switch (n.t) {
     case 'num': return n.v
     case 'str': return n.v
@@ -488,24 +606,12 @@ function evalNode(n: Node, ctx: EvalCtx): Arg {
       return n.op === '-' ? -toNum(v) : toNum(v)
     }
     case 'bin': {
-      const a = scalar(evalNode(n.a, ctx)), b = scalar(evalNode(n.b, ctx))
-      if (a instanceof FErr) return a
-      if (b instanceof FErr) return b
-      switch (n.op) {
-        case '+': return toNum(a) + toNum(b)
-        case '-': return toNum(a) - toNum(b)
-        case '*': return toNum(a) * toNum(b)
-        case '/': { const d = toNum(b); if (d === 0) return ERR.div0; return toNum(a) / d }
-        case '^': return Math.pow(toNum(a), toNum(b))
-        case '&': return toStr(a) + toStr(b)
-        case '=': return compare(a, b) === 0
-        case '<>': return compare(a, b) !== 0
-        case '<': return compare(a, b) < 0
-        case '>': return compare(a, b) > 0
-        case '<=': return compare(a, b) <= 0
-        case '>=': return compare(a, b) >= 0
-      }
-      return ERR.value
+      const a = evalNode(n.a, ctx, array), b = evalNode(n.b, ctx, array)
+      const shape = isRange(a) ? a : isRange(b) ? b : undefined
+      if (!array || !shape) return binary(n.op, scalar(a), scalar(b))
+      if (isRange(a) && isRange(b) && (a.rows.length !== b.rows.length || a.rows[0].length !== b.rows[0].length)) throw ERR.na
+      return { rows: shape.rows.map((row, i) => row.map((_, j) =>
+        binary(n.op, isRange(a) ? a.rows[i][j] : a, isRange(b) ? b.rows[i][j] : b))) }
     }
     case 'call': {
       const fn = n.fn
@@ -532,7 +638,7 @@ function evalNode(n: Node, ctx: EvalCtx): Arg {
       }
       const f = FNS[fn]
       if (!f) return ERR.name
-      const args = n.args.map(a => evalNode(a, ctx))
+      const args = n.args.map((a, i) => evalNode(a, ctx, fn === 'FILTER' && i > 0))
       return f(args, ctx)
     }
   }
@@ -550,10 +656,14 @@ export function parseCached(f: string): Node | Error {
 }
 
 export function evaluate(f: string, ctx: EvalCtx): V {
+  return scalar(evaluateResult(f, ctx))
+}
+
+function evaluateResult(f: string, ctx: EvalCtx): Arg {
   const ast = parseCached(f)
   if (ast instanceof Error) return ERR.err
   try {
-    const r = scalar(evalNode(ast, ctx))
+    const r = evalNode(ast, ctx)
     if (typeof r === 'number' && !Number.isFinite(r)) return ERR.num
     return r
   } catch (e) {
@@ -576,7 +686,7 @@ export function hasUnknownFunction(f: string): boolean {
 const cellValue = (c: Cell | undefined): V => {
   const v = c?.v
   if (v === undefined) return null
-  if (typeof v === 'string' && c?.f && v.startsWith('#') && /^#[A-Z/0!?]+[!?A]?$/.test(v)) return new FErr(v)
+  if (typeof v === 'string' && (c?.f || c?.spill) && v.startsWith('#') && /^#[A-Z/0!?]+[!?A]?$/.test(v)) return new FErr(v)
   return v
 }
 
@@ -651,6 +761,37 @@ function downstream(wb: Workbook, changed: Changed[]): Set<string> | null {
   return dirty
 }
 
+const stored = (v: V) => v instanceof FErr ? v.code : v
+const point = (sheet: number, a: string): Changed => {
+  const { r, c } = parseAddr(a)!
+  return { sheet, range: { r1: r, c1: c, r2: r, c2: c } }
+}
+
+/** Check the entire output before writing any cells. Only this formula's old children are reusable. */
+function placeArray(sheet: Sheet, anchor: string, rows: V[][], previous: Set<string>, changed: (a: string) => void): V {
+  const { r, c } = parseAddr(anchor)!
+  const bottom = r + rows.length - 1, right = c + rows[0].length - 1
+  if (bottom >= 1_048_576 || right >= 16_384 || rows.length * rows[0].length > 100_000) return ERR.spill
+  const overlaps = (g: Changed['range']) => g.r1 <= bottom && g.r2 >= r && g.c1 <= right && g.c2 >= c
+  if (sheet.merges?.some(m => { const g = parseRange(m); return g && overlaps(g) })) return ERR.spill
+  for (let i = r; i <= bottom; i++) for (let j = c; j <= right; j++) {
+    if (i === r && j === c) continue
+    const cell = sheet.cells[addr(i, j)]
+    if (cell && (cell.f || cell.checkbox || (cell.spill !== anchor && (cell.spill || cell.v != null)))) return ERR.spill
+  }
+  if (refsOf(sheet.cells[anchor].f!).some(ref =>
+    (!ref.sheet || ref.sheet.toLowerCase() === sheet.name.toLowerCase()) && overlaps(ref))) return ERR.circ
+  rows.forEach((row, i) => row.forEach((value, j) => {
+    if (!i && !j) return
+    const a = addr(r + i, c + j), cell = sheet.cells[a], v = stored(value)
+    previous.delete(a)
+    if (cell?.spill === anchor && cell.v === v) return
+    sheet.cells[a] = { ...cell, v, spill: anchor }
+    changed(a)
+  }))
+  return rows[0][0]
+}
+
 /**
  * Recomputes formula cells. With `changed`, only formulas downstream of those ranges are re-evaluated (the rest
  * keep their stored results); without it, every formula is. Mutates `wb.sheets[i].cells` by REPLACING changed
@@ -658,8 +799,72 @@ function downstream(wb: Workbook, changed: Changed[]): Set<string> | null {
  * Evaluation is demand-driven with memoization, so dependencies are always computed first; cycles yield #CIRC!.
  */
 export function recalc(wb: Workbook, changed?: Changed[]): void {
+  if (changed?.length === 0) return
+  // A spill's footprint isn't known until its parent runs. Propagate actual changes in its
+  // children through the same dependency index, including readers evaluated before the parent.
+  let inputs = changed
+  let limit = 1
+  for (let pass = 0; pass <= limit; pass++) {
+    const children = new Map<string, Set<string>>()
+    const retry = new Set<string>()
+    const touched = new Map<number, { bottom: number; right: number }>()
+    for (const { sheet, range } of inputs ?? []) {
+      const prev = touched.get(sheet)
+      touched.set(sheet, { bottom: Math.max(prev?.bottom ?? 0, range.r2), right: Math.max(prev?.right ?? 0, range.c2) })
+    }
+    wb.sheets.forEach((sheet, si) => {
+      for (const a in sheet.cells) {
+        const { f, spill, v } = sheet.cells[a]
+        if (spill && !f) {
+          const key = si + '!' + spill
+          if (!children.has(key)) children.set(key, new Set())
+          children.get(key)!.add(a)
+        }
+        if (!f || !/\b(?:FILTER|UNIQUE|SORT)\s*\(/i.test(f)) continue
+        if (!pass) limit++
+        // An edit can obstruct an existing spill or remove an obstruction outside the input ranges.
+        const bounds = touched.get(si)
+        if (bounds && (!pass || v === '#SPILL!')) {
+          const { r, c } = parseAddr(a)!
+          if (bounds.bottom >= r && bounds.right >= c) retry.add(si + '!' + a)
+        }
+      }
+    })
+    inputs = recalcPass(wb, inputs, children, retry)
+    if (!inputs.length) return
+  }
+}
+
+function recalcPass(wb: Workbook, changed: Changed[] | undefined, children: Map<string, Set<string>>, retry: Set<string>): Changed[] {
+  const outputs: Changed[] = []
+  function clear(si: number, stale: Set<string>) {
+    const cells = wb.sheets[si].cells
+    for (const a of stale) {
+      const { spill, v, ...rest } = cells[a]
+      if (Object.keys(rest).length) cells[a] = rest
+      else delete cells[a]
+      outputs.push(point(si, a))
+    }
+  }
+  const copied = new Set<number>()
+  for (const [key, stale] of children) {
+    const [index, a] = key.split('!')
+    const si = Number(index), sheet = wb.sheets[si]
+    if (sheet.cells[a]?.f) continue
+    // A sheet with no formulas may still be shared with the preceding undo snapshot.
+    if (!copied.has(si)) {
+      wb.sheets[si] = { ...sheet, cells: { ...sheet.cells } }
+      copied.add(si)
+    }
+    clear(si, stale)
+  }
   const dirty = changed ? downstream(wb, changed) : null
-  if (dirty && dirty.size === 0) return
+  // Rechecking a potential obstruction shouldn't invalidate unrelated volatile readers.
+  if (dirty) for (const key of retry) {
+    if (dirty.has(key)) retry.delete(key)
+    else dirty.add(key)
+  }
+  if (dirty && dirty.size === 0) return outputs
   const memo = new Map<string, V>()
   const visiting = new Set<string>()
   const sizes: ({ rows: number; cols: number } | undefined)[] = []
@@ -686,7 +891,12 @@ export function recalc(wb: Workbook, changed?: Changed[]): void {
     visiting.add(key)
     let v: V
     try {
-      v = evaluate(cell.f, ctxs[si])
+      const result = evaluateResult(cell.f, ctxs[si])
+      const previous = children.get(key)
+      v = isRange(result) && result.dynamic
+        ? placeArray(sheet, a, result.rows, previous ?? new Set(), child => outputs.push(point(si, child)))
+        : scalar(result)
+      if (previous) clear(si, previous)
     } catch (e) {
       v = e instanceof FErr ? e : ERR.value
     }
@@ -703,14 +913,18 @@ export function recalc(wb: Workbook, changed?: Changed[]): void {
     const v = get(si, Number(m[2]) - 1, colIndex(m[1]))
     // A function we do not implement keeps the result the file was saved with (e.g. from Excel).
     if (v instanceof FErr && v.code === '#NAME?' && cell.v !== undefined && cell.v !== '#NAME?' && hasUnknownFunction(cell.f)) return
-    const out = v instanceof FErr ? v.code : v
-    if (out !== cell.v) s.cells[a] = { ...cell, v: out }
+    const out = stored(v)
+    if (out !== cell.v) {
+      s.cells[a] = { ...cell, v: out }
+      if (dirty && retry.has(si + '!' + a)) outputs.push(point(si, a))
+    }
   }
   if (dirty) for (const key of dirty) {
     const i = key.indexOf('!')
     update(Number(key.slice(0, i)), key.slice(i + 1))
   }
   else wb.sheets.forEach((s, si) => { for (const a in s.cells) if (s.cells[a].f) update(si, a) })
+  return outputs
 }
 
 // ---------------- formula rewriting (fill, paste, insert/delete rows and columns) ----------------
