@@ -4,7 +4,7 @@ import { hiddenRows } from '../../../shared/sheet/data'
 import { chartData, chartSvg, conditionalStyle, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
 import { tableAt, typedCell } from '../../../shared/sheet/tables'
 import type { CellStyle, Sheet, Workbook } from '../../../shared/types'
-import { DEF_W, spillEnd } from './layout'
+import { DEF_W, spillEnd, textWidth } from './layout'
 
 export function borderLine(edge: { style: string; color?: string }) {
   const width = edge.style === 'thick' || edge.style === 'double' ? 3 : edge.style.startsWith('medium') ? 2 : 1
@@ -42,7 +42,7 @@ export function printHtml(wb: Workbook, si: number): string {
   const g = area && used ? { ...area, r2: Math.min(area.r2, used.r2), c2: Math.min(area.c2, used.c2) } : used
   const esc = (s: string) => s.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!)
   if (!g && !sheet.charts?.length) return `<p>${esc(sheet.name)} is empty.</p>`
-  // The sheet has the page to itself up to the printer's margins, and its columns keep the widths they have on screen:
+  // The sheet has the page to itself up to the printer's margins, and its columns keep the widths they have on screen (but for numbers, below):
   // columns that grew with their text made the page shrink to fit, which undid a bigger font size.
   let html = `<style>body{max-width:none;margin:0;padding:0}table{table-layout:fixed;border-collapse:collapse;font:10pt/1.2 Arial,sans-serif}td{border:1px solid #ccc;padding:2px 3px;white-space:pre;overflow:hidden}.charts{margin-top:16px;color:#202124}.charts svg{display:block;margin:0 0 16px}</style>`
   if (g) {
@@ -52,7 +52,31 @@ export function printHtml(wb: Workbook, si: number): string {
       const s = sheet.cells[addr(r, c)]?.s
       return sheet.conditional?.length ? mergedStyle(s, conditionalStyle(wb, si, r, c)) : s
     }
-    const size = (c: number) => hiddenC.has(c) ? 0 : sheet.colWidths?.[c] ?? DEF_W
+    const cellAt = (r: number, c: number) => {
+      const cell = sheet.cells[addr(r, c)]
+      const table = tableAt(sheet, r, c)
+      return table && !table.header ? typedCell(cell, table.type) : cell
+    }
+    const wider = new Map<number, number>()
+    const size = (c: number) => hiddenC.has(c) ? 0 : wider.get(c) ?? sheet.colWidths?.[c] ?? DEF_W
+    // A number with its last digits cut off reads as another number, so a column grows to fit its numbers (only those:
+    // long text is cut off as on screen).
+    for (const a in sheet.cells) {
+      const p = parseAddr(a)
+      if (!p || p.r < g.r1 || p.r > g.r2 || p.c < g.c1 || p.c > g.c2 || hiddenR.has(p.r) || hiddenC.has(p.c)) continue
+      const cell = cellAt(p.r, p.c)
+      if (typeof cell?.v !== 'number' || cell.checkbox) continue
+      const s = styleAt(p.r, p.c)
+      if (s?.wrap) continue // it breaks onto more lines instead
+      const m = sheet.merges?.length ? mergeAt(sheet, p.r, p.c) : null
+      if (m && (m.r1 !== p.r || m.c1 !== p.c)) continue
+      let width = 0
+      for (let c = p.c; c <= (m ? Math.min(m.c2, g.c2) : p.c); c++) width += size(c)
+      // the grid's font is in whole pixels, the page's isn't
+      const px = (s?.size || 10) * 4 / 3
+      const need = Math.ceil(textWidth(display(cell), s) * px / Math.round(px)) + (s?.border ? 10 : 7) // padding and lines
+      if (need > width) wider.set(p.c, size(p.c) + need - width)
+    }
     // Text that runs over the empty cells beside it does so on paper too, past the last used column if it has to.
     const spills = new Map<string, number>()
     const n = area ? g.c2 + 1 : Infinity
@@ -77,7 +101,7 @@ export function printHtml(wb: Workbook, si: number): string {
         const a = addr(r, c)
         if (hiddenC.has(c) || hidden.has(a)) continue
         const table = tableAt(sheet, r, c)
-        const cell = table && !table.header ? typedCell(sheet.cells[a], table.type) : sheet.cells[a]
+        const cell = cellAt(r, c)
         const m = sheet.merges?.length ? mergeAt(sheet, r, c) : null
         let span = ''
         if (m) {

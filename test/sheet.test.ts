@@ -211,6 +211,20 @@ test('a printed sheet keeps its column widths and leaves out blank cells that on
   assert.equal(filled.match(/<tr/g)!.length, 3)
 })
 
+test('a printed column grows to fit its numbers, never cutting off digits', () => {
+  const cols = (cells: Sheet['cells'], extra: Partial<Sheet> = {}) =>
+    [...printHtml({ sheets: [{ name: 'S', cells, ...extra }] }, 0).matchAll(/<col style="width:(\d+)px"/g)].map(m => Number(m[1]))
+  const big = { v: 1234567.89, s: { size: 20 } } // about 132px without a canvas, and 7 for padding and lines
+  const [a, b, c] = cols({ A1: { v: 'Total' }, B1: big, C1: { v: 'next' } })
+  assert.ok(b >= 139, 'wide enough for the number')
+  assert.deepEqual([a, c], [100, 100], 'the other columns keep their width')
+  assert.deepEqual(cols({ A1: { v: 5 }, B1: { v: 'x'.repeat(40) }, C1: { v: 'next' } }), [100, 100, 100], 'text does not widen')
+  assert.deepEqual(cols({ A1: { ...big, s: { size: 20, wrap: true } } }), [100], 'a wrapped number breaks instead')
+  assert.deepEqual(cols({ A1: big, B2: { v: 1 } }, { merges: ['A1:B1'] }), [100, 100], 'a merged block has room already')
+  assert.ok(cols({ A1: big }, { colWidths: { 0: 40 } })[0] >= 139)
+  assert.deepEqual(cols({ A1: big, B2: { v: 1 } }, { hiddenRows: [0] }), [100, 100], 'a hidden row does not count')
+})
+
 test('printed text runs over the empty cells beside it, as in the grid', () => {
   const html = printHtml({ sheets: [{ name: 'S', cells: { A1: { v: 'x'.repeat(25) }, A2: { v: 'short' } } }] }, 0)
   assert.equal(html.match(/<col /g)!.length, 2, 'the page has the column the text reaches')
