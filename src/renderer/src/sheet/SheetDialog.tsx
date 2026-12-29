@@ -82,7 +82,7 @@ export function SheetDialog({ tool, sheet, apply, onPivot, onClose }: Props) {
       })}
     </select></label>
   }
-  const headerControl = <label className="sd-check"><input type="checkbox" checked={header} onChange={e => setHeader(e.target.checked)} />First row is a header</label>
+  const headerControl = <label className="sd-check"><input type="checkbox" disabled={!!table && (kind === 'sort' || kind === 'unique')} checked={header} onChange={e => setHeader(e.target.checked)} />First row is a header</label>
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)

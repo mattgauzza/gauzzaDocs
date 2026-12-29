@@ -606,7 +606,7 @@ export default function SheetEditor(props: EditorProps) {
     editSheet(s => {
       grid.forEach((row, i) => row.forEach((v, j) => {
         const a = addr(destRows[i], destCols[j])
-        const text = valuesOnly && v.startsWith('=') ? "'" + v : inputForColumn(s, destRows[i], destCols[j], v)
+        const text = valuesOnly && v.startsWith('=') ? "'" + v : inputForColumn(s, destRows[i], destCols[j], v, destRows[0])
         const cell = toCell(text, s.cells[a])
         if (cell) s.cells[a] = cell
         else delete s.cells[a]
@@ -952,7 +952,10 @@ export default function SheetEditor(props: EditorProps) {
   function showTool(kind: SheetTool['kind'], col = anchor.c, range?: Range) {
     const explicitTable = kind === 'table' && (sel.r1 !== sel.r2 || sel.c1 !== sel.c2) && !fullColumn && !fullRow
     const infer = !explicitTable && ['sort', 'unique', 'pivot', 'bands', 'table'].includes(kind)
-    const g = range ?? (kind === 'filter' && filter ? filter : infer ? dataRange() : sel)
+    const table = (kind === 'sort' || kind === 'unique') && tableAt(sheet, anchor.r, anchor.c)
+    const partialColumns = table && (sel.c1 > table.g.c1 || sel.c2 < table.g.c2 || sel.r1 === sel.r2)
+    const contained = partialColumns && inRange(table.g, sel.r1, sel.c1) && inRange(table.g, sel.r2, sel.c2)
+    const g = range ?? (contained ? table.g : kind === 'filter' && filter ? filter : infer ? dataRange() : sel)
     if (['sort', 'unique', 'pivot', 'filter', 'table'].includes(kind) && g.r2 <= g.r1) {
       alert('Select at least two rows of data.')
       return

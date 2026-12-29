@@ -85,6 +85,13 @@ export function editProblem(before: Sheet, after: Sheet): string | undefined {
 }
 
 export function reorder(sheet: Sheet, g: Range, col: number, action: 'asc' | 'desc' | 'unique', headers: boolean) {
+  const first = g.r1 + Number(headers)
+  for (const table of sheet.tables ?? []) {
+    const t = parseRange(table.range)!
+    if (g.c2 < t.c1 || g.c1 > t.c2 || g.r2 < t.r1 || first > t.r2) continue
+    if (g.c1 > t.c1 || g.c2 < t.c2 || first <= t.r1 || g.r2 > t.r2)
+      throw new Error('Select complete rows within the table and keep the header in place.')
+  }
   for (const a in sheet.cells) {
     if (!sheet.cells[a].spill) continue
     const p = parseAddr(a)!
@@ -94,7 +101,6 @@ export function reorder(sheet: Sheet, g: Range, col: number, action: 'asc' | 'de
     const m = parseRange(x)
     return m && m.r1 <= g.r2 && m.r2 >= g.r1 && m.c1 <= g.c2 && m.c2 >= g.c1
   })) throw new Error('Unmerge cells in this range first.')
-  const first = g.r1 + Number(headers)
   const rows = Array.from({ length: g.r2 - first + 1 }, (_, i) => first + i)
   const cells = sheet.cells
   let order: number[]

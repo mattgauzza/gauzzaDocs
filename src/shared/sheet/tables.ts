@@ -11,11 +11,15 @@ export function tableAt(sheet: Sheet, r: number, c: number) {
   }
 }
 
-export function inputForColumn(sheet: Sheet, r: number, c: number, text: string) {
+export function inputForColumn(sheet: Sheet, r: number, c: number, text: string, firstRow = r) {
   if (!text || text.startsWith('=') || text.startsWith("'")) return text
   const t = tableAt(sheet, r, c)
-  const type = t?.header ? undefined : t?.type ?? tableAt(sheet, r - 1, c)?.type
-  return type === 'Text' ? "'" + text : text
+  if (t) return !t.header && t.type === 'Text' ? "'" + text : text
+  for (const table of sheet.tables ?? []) {
+    const g = parseRange(table.range)!
+    if (c >= g.c1 && c <= g.c2 && g.r2 >= firstRow - 1 && g.r2 < r && table.types[c - g.c1] === 'Text') return "'" + text
+  }
+  return text
 }
 
 export function typeError(type: TableColumn, v: Cell['v']) {
@@ -34,7 +38,14 @@ export function removeTable(sheet: Sheet, range: string) {
   }
 }
 
+export function validTable(table: SheetTable) {
+  const g = typeof table?.range === 'string' && /^\$?[A-Z]{1,3}\$?\d+(:\$?[A-Z]{1,3}\$?\d+)?$/i.test(table.range) && parseRange(table.range)
+  return !!g && g.r1 >= 0 && g.r2 <= 1048575 && g.c2 <= 16383 && typeof table.name === 'string' && !!table.name.trim() &&
+    Array.isArray(table.types) && table.types.length === g.c2 - g.c1 + 1 && table.types.every(type => columnTypes.includes(type))
+}
+
 export function setTable(s: Sheet, table: SheetTable, previous?: SheetTable) {
+  if (!validTable(table)) throw new Error('Choose a valid range and a type for each table column.')
   const g = parseRange(table.range)!
   const others = (s.tables ?? []).filter(t => t !== previous)
   if (!table.name.trim() || others.some(t => t.name.toLowerCase() === table.name.toLowerCase())) throw new Error('Choose a unique table name.')
@@ -67,17 +78,17 @@ export function extendTables(before: Sheet, after: Sheet) {
   for (const table of after.tables) {
     const g = parseRange(table.range)!
     let end = g.r2
-    for (;;) {
+    const barriers = [...after.tables.map(t => t.range), ...(after.merges ?? [])].map(x => parseRange(x)!)
+      .filter(m => m.r2 > end && m.c2 >= g.c1 && m.c1 <= g.c2)
+    grow: for (;;) {
       const r = end + 1
       let added = false
       for (let c = g.c1; c <= g.c2; c++) {
         const a = addr(r, c)
-        if (before.cells[a] !== after.cells[a] && (after.cells[a]?.v != null || after.cells[a]?.f)) added = true
+        if (before.cells[a]?.v != null || before.cells[a]?.f) break grow
+        if (after.cells[a]?.v != null || after.cells[a]?.f) added = true
       }
-      if (!added || after.tables.some(t => {
-        const m = parseRange(t.range)!
-        return m.r1 === r && m.c2 >= g.c1 && m.c1 <= g.c2
-      })) break
+      if (!added || barriers.some(m => m.r1 <= r)) break
       end++
     }
     if (end === g.r2) continue

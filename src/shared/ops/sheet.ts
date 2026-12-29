@@ -5,7 +5,7 @@ import { type MergeMode, applyMerge, checkChart, checkRule, chartData, describeR
 import { type RefTok, mapRefs, recalc } from '../sheet/formula'
 import type { AgentOp, Cell, CellStyle, Sheet, Workbook } from '../types'
 import { OpError, type OpHandler, need, num, str } from './types'
-import { extendTables, shiftTableMetadata } from '../sheet/tables'
+import { extendTables, shiftTableMetadata, inputForColumn } from '../sheet/tables'
 import { editProblem } from '../sheet/data'
 import { drawLinked } from '../sheet/docChart'
 
@@ -101,6 +101,7 @@ export function setGrid(sheet: Sheet, rows: unknown[][], start = { r: 0, c: 0 },
   rows.forEach((row, i) =>
     row.forEach((v, j) => {
       const a = addr(start.r + i, start.c + j)
+      if (parse && typeof v === 'string') v = inputForColumn(sheet, start.r + i, start.c + j, v, start.r)
       const cell = parse ? toCell(v, sheet.cells[a]) : v === '' || v == null ? undefined : { v: v as Cell['v'] }
       if (cell) sheet.cells[a] = cell
       else delete sheet.cells[a]
@@ -130,6 +131,10 @@ type Axis = 'r' | 'c'
 function shiftStructure(wb: Workbook, si: number, axis: Axis, at: number, count: number) {
   // count > 0 inserts `count` before index `at`; count < 0 deletes -count starting at `at`
   const sheet = wb.sheets[si]
+  if (axis === 'r' && count < 0 && sheet.tables?.some(table => {
+    const g = parseRange(table.range)!
+    return at <= g.r1 && g.r1 < at - count && g.r2 >= at - count
+  })) throw new OpError('Convert the table to a range before deleting its header.')
   const moved: Record<string, Cell> = {}
   for (const a in sheet.cells) {
     const p = parseAddr(a)!
@@ -296,9 +301,11 @@ export function applySheetOp(wb: Workbook, op: AgentOp, active = 0): SheetOpResu
         return p
       })
       return edit((_n, s) => {
+        const firstRow = ps.reduce((min, p) => Math.min(min, p.r), Infinity)
         keys.forEach((k, i) => {
           const a = addr(ps[i].r, ps[i].c)
-          const c = toCell(map[k], s.cells[a])
+          const v = map[k]
+          const c = toCell(typeof v === 'string' ? inputForColumn(s, ps[i].r, ps[i].c, v, firstRow) : v, s.cells[a])
           if (c) s.cells[a] = c
           else delete s.cells[a]
         })

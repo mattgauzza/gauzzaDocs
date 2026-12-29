@@ -5,6 +5,8 @@ import { extOf } from '../../shared/kinds'
 import { csvToCells, sheetToCsv } from '../../shared/ops/sheet'
 import { addr } from '../../shared/sheet/address'
 import { type CfType, type ConditionalRule, type SheetChart, rng } from '../../shared/sheet/extras'
+import { recalc } from '../../shared/sheet/formula'
+import { validTable } from '../../shared/sheet/tables'
 import { hiddenRows } from '../../shared/sheet/data'
 import { dateToSerial } from '../../shared/sheet/format'
 import type { Cell, CellStyle, Sheet, Workbook } from '../../shared/types'
@@ -74,7 +76,7 @@ async function readXlsx(file: string): Promise<Workbook> {
   let charts: Record<string, SheetChart[]> = {}
   type Extras = Pick<Sheet, 'filters' | 'pivot' | 'tables' | 'filterViews'> & {
     chips?: Record<string, NonNullable<Cell['chips']>>
-    spills?: Record<string, string>
+    spills?: Record<string, string | { parent: string; value: Cell['v'] }>
     ranges?: string[]
     checkboxes?: string[]
     manualHiddenRows?: number[]
@@ -182,15 +184,25 @@ async function readXlsx(file: string): Promise<Workbook> {
     const target = sheets.find(s => s.name === tab)
     if (target) (target.namedRanges ??= []).push({ name, range: ref.slice(split + 1) })
   }
-  for (const sh of sheets) {
+  const legacy: { sheet: number; address: string; parent: string }[] = []
+  for (const [sheet, sh] of sheets.entries()) {
     const extra = extras?.[sh.name]
     if (!sh.autoFilter && extra?.filters) sh.filters = extra.filters
     if (extra?.pivot) sh.pivot = extra.pivot
-    if (Array.isArray(extra?.tables)) sh.tables = extra.tables.filter(t => t && rng(t.range) && Array.isArray(t.types))
-    if (Array.isArray(extra?.filterViews)) sh.filterViews = extra.filterViews.filter(v => v && rng(v.range))
-    for (const [a, chips] of Object.entries(extra?.chips ?? {})) if (sh.cells[a]?.validation) sh.cells[a].chips = chips
-    for (const [a, parent] of Object.entries(extra?.spills ?? {})) {
-      if (sh.cells[parent]?.f && sh.cells[a] && !sh.cells[a].f) sh.cells[a].spill = parent
+    if (Array.isArray(extra?.tables)) sh.tables = extra.tables.filter(validTable)
+    if (Array.isArray(extra?.filterViews)) sh.filterViews = extra.filterViews.filter(v => v && typeof v.name === 'string' && typeof v.range === 'string' &&
+      rng(v.range) && v.filters && Object.values(v.filters).every(values => Array.isArray(values) && values.every(x => typeof x === 'string')))
+    for (const [a, chips] of Object.entries(extra?.chips ?? {})) {
+      if (sh.cells[a]?.validation && chips?.colors && typeof chips.colors === 'object' &&
+          Object.values(chips.colors).every(color => typeof color === 'string')) sh.cells[a].chips = chips
+    }
+    // An external editor may have replaced a generated result. Only reclaim unchanged values.
+    for (const [a, saved] of Object.entries(extra?.spills ?? {})) {
+      const child = sh.cells[a]
+      if (!child || child.f || !saved) continue
+      if (typeof saved === 'string') {
+        if (sh.cells[saved]?.f) legacy.push({ sheet, address: a, parent: saved })
+      } else if (sh.cells[saved.parent]?.f && child.v === saved.value) child.spill = saved.parent
     }
     if (extra?.ranges) (sh.protection ??= {}).ranges = extra.ranges
     for (const a of extra?.checkboxes ?? []) (sh.cells[a] ??= {}).checkbox = true
@@ -198,6 +210,20 @@ async function readXlsx(file: string): Promise<Workbook> {
     if (Array.isArray(list) && list.length) sh.charts = list.filter(c => c && rng(c.range))
   }
   if (sheets.some(needsXmlRead)) await readWorksheetXml(file, sheets)
+  // Preview files stored only the parent. Verify the generated values on a copy first.
+  if (legacy.length) {
+    const probe = sheets.map(sh => ({ ...sh, cells: { ...sh.cells } }))
+    for (const { sheet, address, parent } of legacy) {
+      const cells = probe[sheet].cells
+      cells[address] = { ...cells[address], spill: parent }
+    }
+    recalc({ sheets: probe })
+    for (const { sheet, address, parent } of legacy) {
+      const result = probe[sheet].cells[address]
+      const original = sheets[sheet].cells[address]
+      if (result?.spill === parent && result.v === original.v) original.spill = parent
+    }
+  }
   for (const sh of sheets) {
     if (!sh.filters || !sh.hiddenRows) continue
     const excluded = hiddenRows({ ...sh, hiddenRows: [] })
@@ -269,12 +295,12 @@ async function xlsxBytes(workbook: Workbook): Promise<Uint8Array> {
   const charts = Object.fromEntries(workbook.sheets.filter(s => s.charts?.length).map(s => [s.name, s.charts]))
   const extras = Object.fromEntries(workbook.sheets.flatMap(s => {
     const checkboxes: string[] = []
-    const chips: Record<string, Cell['chips']> = {}, spills: Record<string, string> = {}
+    const chips: Record<string, Cell['chips']> = {}, spills: Record<string, { parent: string; value: Cell['v'] }> = {}
     for (const a in s.cells) {
       const cell = s.cells[a]
       if (cell.checkbox) checkboxes.push(a)
       if (cell.chips) chips[a] = cell.chips
-      if (cell.spill) spills[a] = cell.spill
+      if (cell.spill) spills[a] = { parent: cell.spill, value: cell.v }
     }
     return s.filters || s.pivot || s.protection?.ranges || checkboxes.length || s.tables || s.filterViews || Object.keys(chips).length || Object.keys(spills).length
       ? [[s.name, { tables: s.tables, filterViews: s.filterViews, chips, spills, filters: s.filters, manualHiddenRows: s.filters ? s.hiddenRows : undefined, pivot: s.pivot, ranges: s.protection?.ranges, checkboxes }]] : []

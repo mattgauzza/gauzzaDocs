@@ -177,6 +177,7 @@ export function mergeBlocks(g: Range, mode: MergeMode = 'all'): Range[] {
  * existing merges it overlaps are replaced; each block keeps only its top-left cell's value, like Sheets.
  */
 export function applyMerge(sheet: Sheet, g: Range, mode: MergeMode = 'all'): Range[] {
+  if (sheet.tables?.some(t => overlaps(g, parseRange(t.range)!))) throw new Error('Convert the table to a range before merging cells.')
   const blocks = mergeBlocks(g, mode)
   const keep = mergeList(sheet).filter(m => !overlaps(m, g))
   for (const b of blocks)
