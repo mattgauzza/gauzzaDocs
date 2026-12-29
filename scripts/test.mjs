@@ -17,6 +17,10 @@ await build({
   format: 'esm',
   target: 'node22',
   packages: 'external',
+  // Parallel test files must not overwrite each other's projects.json or other app data.
+  // Set the worker home before bundled modules capture it during initialization.
+  banner: { js: `import { mkdtempSync as makeTestHome } from 'node:fs'
+process.env.GAUZZADOCS_HOME = makeTestHome(process.env.GAUZZADOCS_HOME + '/worker-');` },
   outdir: out,
   outExtension: { '.js': '.mjs' },
   logLevel: 'warning',
