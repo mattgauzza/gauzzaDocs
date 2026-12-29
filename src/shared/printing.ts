@@ -90,12 +90,21 @@ export function windowsProblem(s: WindowsPrinterState): string | null {
   return null
 }
 
-/** The host and port to try for a network printer's location (http://192.168.0.5:80/WebServices/Device, ipp://...). */
-export function locationHost(location: string | undefined): { host: string; port: number } | null {
-  if (!location) return null
+/** A TCP/IP printer port, as Windows lists it (Win32_TCPIPPrinterPort). */
+export interface TcpPort { Name: string; HostAddress?: string | null; PortNumber?: number | null }
+
+/**
+ * The network address a printer's jobs are sent to, or null when its port isn't one. A printer's location is not used:
+ * it's a note from when the printer was added. Windows finds a WSD printer by its device ID, so the address in the note
+ * goes stale when the printer gets another one, and a printer that works would look switched off.
+ */
+export function portHost(portName: string | undefined, ports: TcpPort[]): { host: string; port: number } | null {
+  if (!portName) return null
+  const tcp = ports.find(p => p.Name === portName)
+  if (tcp) return tcp.HostAddress ? { host: tcp.HostAddress, port: tcp.PortNumber || 9100 } : null
   try {
-    const u = new URL(location)
-    const port = u.port ? +u.port : u.protocol === 'https:' ? 443 : u.protocol === 'ipp:' ? 631 : u.protocol === 'ipps:' ? 443 : u.protocol === 'http:' ? 80 : 0
+    const u = new URL(portName) // an internet printing port is named by its address
+    const port = u.port ? +u.port : u.protocol === 'https:' || u.protocol === 'ipps:' ? 443 : u.protocol === 'ipp:' ? 631 : u.protocol === 'http:' ? 80 : 0
     if (!u.hostname || !port) return null
     return { host: u.hostname.replace(/^\[|\]$/g, ''), port }
   } catch {

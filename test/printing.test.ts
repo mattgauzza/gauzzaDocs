@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { inRanges, locationHost, pagesIn, parsePages, windowsCaps, windowsProblem } from '../src/shared/printing'
+import { inRanges, pagesIn, parsePages, portHost, windowsCaps, windowsProblem } from '../src/shared/printing'
 
 test('page ranges read like a print dialog: all, lists, open ends, merged', () => {
   assert.deepEqual(parsePages('', 4), [{ from: 0, to: 3 }])
@@ -33,11 +33,15 @@ test('a printer Windows reports offline, jammed or out of paper has a reason; a 
   assert.equal(windowsProblem({ ExtendedPrinterStatus: 8 }), 'is paused')
 })
 
-test("a network printer's location gives the address to check", () => {
-  assert.deepEqual(locationHost('http://192.168.0.221:80/WebServices/Device'), { host: '192.168.0.221', port: 80 })
-  assert.deepEqual(locationHost('ipp://printer.local/ipp/print'), { host: 'printer.local', port: 631 })
-  assert.equal(locationHost('Front office'), null)
-  assert.equal(locationHost(undefined), null)
+test('a printer is only looked for at the address its port prints to', () => {
+  const ports = [{ Name: 'IP_192.168.0.5', HostAddress: '192.168.0.5', PortNumber: 9100 }, { Name: 'Office', HostAddress: 'printer.lan', PortNumber: null }]
+  assert.deepEqual(portHost('IP_192.168.0.5', ports), { host: '192.168.0.5', port: 9100 })
+  assert.deepEqual(portHost('Office', ports), { host: 'printer.lan', port: 9100 })
+  assert.deepEqual(portHost('http://192.168.0.7:631/ipp/print', ports), { host: '192.168.0.7', port: 631 })
+  assert.deepEqual(portHost('ipp://printer.local/ipp/print', []), { host: 'printer.local', port: 631 })
+  // Windows finds a WSD printer by its ID, wherever it is on the network now
+  assert.equal(portHost('WSD-c223d47f-06a6-4190-83a9-dcbaffdbafc3', ports), null)
+  for (const local of ['USB001', 'LPT1:', 'PORTPROMPT:', undefined]) assert.equal(portHost(local, ports), null)
 })
 
 test("a printer's color and two-sided printing come from what Windows lists it can do", () => {
