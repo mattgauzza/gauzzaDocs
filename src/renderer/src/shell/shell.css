@@ -45,6 +45,9 @@
 .tab-new:hover { background: var(--hover); color: var(--text); }
 .ctx-scrim { position: fixed; inset: 0; z-index: 90; }
 
+/* the window's own labels aren't text to select, by dragging or by Ctrl+A (text fields in them still are) */
+.tabstrip, .file-head, .toolbar, .menu, .rail { user-select: none; }
+
 /* ---------- file header (Docs-like: icon, title, menu bar) ---------- */
 .file-head { display: flex; align-items: center; gap: 4px; padding: 6px 16px 4px 8px; background: var(--bg); flex: none; }
 .file-kind { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; }

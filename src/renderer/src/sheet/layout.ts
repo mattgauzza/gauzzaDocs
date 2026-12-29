@@ -1,5 +1,8 @@
-import { parseRange, usedSize } from '../../../shared/sheet/address'
-import type { Cell, Sheet, Workbook } from '../../../shared/types'
+import { addr, parseRange, usedSize } from '../../../shared/sheet/address'
+import { listValues } from '../../../shared/sheet/data'
+import { mergeAt } from '../../../shared/sheet/extras'
+import { tableAt } from '../../../shared/sheet/tables'
+import type { Cell, CellStyle, Sheet, Workbook } from '../../../shared/types'
 
 export const DEF_W = 100
 export const DEF_H = 21
@@ -132,6 +135,53 @@ export function applySnap(s: Snap, cur: Workbook): Workbook {
       return { ...x.meta, cells }
     })
   }
+}
+
+export const cellFont = (s?: CellStyle) =>
+  `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${Math.round((s?.size || 10) * 4 / 3)}px/1.2 ${s?.font || 'Arial'}, "Segoe UI", sans-serif`
+
+let pen: CanvasRenderingContext2D | null | undefined
+const widths = new Map<string, number>()
+/** How wide a cell's text is drawn, in pixels (its longest line). */
+export function textWidth(text: string, s?: CellStyle): number {
+  const font = cellFont(s)
+  const key = font + '\n' + text
+  let w = widths.get(key)
+  if (w === undefined) {
+    if (pen === undefined) pen = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+    if (pen) pen.font = font
+    // without a canvas (tests) a letter is taken as half its font's size
+    w = Math.max(...text.split('\n').map(line => pen ? pen.measureText(line).width : line.length * (s?.size || 10) * 2 / 3))
+    if (widths.size > 5000) widths.clear()
+    widths.set(key, w)
+  }
+  return w
+}
+
+/** What a cell loses of its width to padding and its grid line. */
+const CELL_PAD = 7
+/**
+ * Text too long for its cell runs over the empty cells to its right: the last column it reaches, `c` itself
+ * when it fits or something is in the way. It takes only the cells it needs, so the rest keep their grid lines.
+ * `s` is the style the cell is drawn with, conditional formats included.
+ */
+export function spillEnd(sheet: Sheet, r: number, c: number, text: string, s: CellStyle | undefined, cols: { n: number; size(c: number): number }): number {
+  const { cells } = sheet
+  const cell = cells[addr(r, c)]
+  if (!text || !cell || typeof cell.v === 'number' || typeof cell.v === 'boolean' || cell.checkbox || s?.border || s?.wrap || (s?.align ?? 'left') !== 'left') return c
+  if (cell.f && String(cell.v).startsWith('#')) return c // an error, which is centered
+  const need = textWidth(text, s) + CELL_PAD
+  let width = cols.size(c)
+  if (need <= width || tableAt(sheet, r, c) || listValues(cell, sheet) || mergeAt(sheet, r, c)) return c
+  let end = c
+  for (let k = c + 1; width < need && k <= Math.min(c + 10, cols.n - 1); k++) {
+    const x = cells[addr(r, k)]
+    if (x && (x.v != null || x.f || x.s?.bg || x.s?.border || x.validation)) break
+    if (tableAt(sheet, r, k) || mergeAt(sheet, r, k)) break
+    width += cols.size(k)
+    end = k
+  }
+  return end
 }
 
 /**

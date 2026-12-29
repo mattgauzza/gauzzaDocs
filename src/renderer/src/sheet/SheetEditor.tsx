@@ -5,12 +5,13 @@ import { parseCsv, writeCsv } from '../../../shared/sheet/csv'
 import { formatValue } from '../../../shared/sheet/format'
 import { FUNCTION_NAMES, formulaRefs, recalc, shiftFormula } from '../../../shared/sheet/formula'
 import type { FilterView, AgentOp, Cell, CellStyle, Sheet, Workbook } from '../../../shared/types'
-import { type MergeMode, type SheetChart, chartColumns, chartData, chartSvg, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
+import { type MergeMode, type SheetChart, chartColumns, conditionalStyle, expandToMerges, mergeAt, mergedStyle } from '../../../shared/sheet/extras'
 import type { EditorHandle, EditorProps, MenuItem } from '../editor'
 import { api as appApi } from '../lib'
 import type { CommentAnchor } from '../../../shared/types'
 import { CfPanel, ChartBox, ChartPanel } from './Panels'
-import { makeSheetRows, TABLE_BAR, CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellUnder, dims, hasFormulas, makeAxis, makeSnap, used } from './layout'
+import { borderLine, printHtml } from './print'
+import { makeSheetRows, TABLE_BAR, CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellFont, cellUnder, dims, hasFormulas, makeAxis, makeSnap, spillEnd, used } from './layout'
 import { reorder, editProblem, hiddenRows, listValues, makePivot } from '../../../shared/sheet/data'
 import { TableBar, TableIcon, Chevron } from './TableBar'
 import { removeTable, extendTables, tableAt, typedCell, inputForColumn } from '../../../shared/sheet/tables'
@@ -1146,9 +1147,6 @@ export default function SheetEditor(props: EditorProps) {
       if (size !== initial) setSizes(row, first, last, () => size)
     })
   }
-  function cellFont(s?: CellStyle) {
-    return `${s?.i ? 'italic ' : ''}${s?.b ? 'bold ' : ''}${Math.round((s?.size || 10) * 4 / 3)}px/1.2 ${s?.font || 'Arial'}, "Segoe UI", sans-serif`
-  }
   function fitHeight(cell: Cell, r: number, c: number) {
     const text = display(cell)
     const line = Math.round((cell.s?.size || 10) * 4 / 3) * 1.2
@@ -1321,7 +1319,7 @@ export default function SheetEditor(props: EditorProps) {
       if (id === 'undo') restore(undo.current, redo.current)
       else if (id === 'redo') restore(redo.current, undo.current)
       else if (id === 'find' || id === 'replace') setFind({ q: find?.q || '', rep: '', showRep: id === 'replace', idx: -1 })
-      else if (id === 'selectAll') { setAnchor({ r: 0, c: 0 }); setFocus({ r: d.rows - 1, c: d.cols - 1 }) }
+      else if (id === 'selectAll') { setAnchor({ r: 0, c: 0 }); setFocus({ r: d.rows - 1, c: d.cols - 1 }); focusGrid() }
       else if (id === 'copy' || id === 'cut') { focusGrid(); setTimeout(() => document.execCommand(id), 0) }
       else if (id === 'paste') navigator.clipboard.readText().then(t => pasteRef.current(t)).catch(() => {})
     },
@@ -1442,6 +1440,26 @@ ${n.text}` : n.text)
     })
   const hasMerges = !!sheet.merges?.length
   const hasRules = !!sheet.conditional?.length
+  const spills = new Map<string, number>()
+  /** The last column the text of (r, c) runs to; see spillEnd. */
+  function spillOf(r: number, c: number): number {
+    const a = addr(r, c)
+    let end = spills.get(a)
+    if (end === undefined) {
+      const cell = cells[a]
+      const s = hasRules ? mergedStyle(cell?.s, conditionalStyle(wb, si, r, c)) : cell?.s
+      end = !cell || (filter && r === filter.r1 && c >= filter.c1 && c <= filter.c2) ? c : spillEnd(sheet, r, c, display(cell), s, cols)
+      spills.set(a, end)
+    }
+    return end
+  }
+  /** Does text run over the line between (r, c) and the next cell? Only text that is drawn: its cell must be in view. */
+  function lineCovered(r: number, c: number): boolean {
+    for (let k = c; k >= Math.max(0, c - 10); k--) {
+      if (!isEmpty(r, k)) return (k < fc || k >= visC0) && spillOf(r, k) > c
+    }
+    return false
+  }
   function renderCell(r: number, c: number, x: number, y: number, m?: Range | null): ReactNode {
     const a = addr(r, c)
     const table = tableAt(sheet, r, c)
@@ -1453,18 +1471,17 @@ ${n.text}` : n.text)
     const text = display(cell)
     const isNum = typeof cell?.v === 'number'
     const align = s?.align ?? (isNum ? 'right' : typeof cell?.v === 'boolean' || isErr(cell) ? 'center' : 'left')
-    let width = w
-    let ovf = false
     const isFilter = filter && r === filter.r1 && c >= filter.c1 && c <= filter.c2
     const options = listValues(cell, sheet)
-    if (text && !table && !m && !cell?.checkbox && !s?.border && !options && !isFilter && !s?.wrap && align === 'left' && !isNum) {
-      // text spills into empty neighbors, like Sheets (never into a merged block)
-      for (let k = c + 1; k <= Math.min(c + 10, d.cols - 1) && !tableAt(sheet, r, k) && isEmpty(r, k) && !cells[addr(r, k)]?.s?.bg && !cells[addr(r, k)]?.validation && !cells[addr(r, k)]?.s?.border && !(hasMerges && mergeAt(sheet, r, k)); k++) width += cols.size(k)
-      ovf = width > w
-    }
+    // Only the text runs over the empty cells beside it. The cell keeps its own size, so its fill, outline and
+    // selection stay on it, and the cells under the text drop the grid lines the text crosses.
+    const end = m ? c : spillOf(r, c)
+    const ovf = end > c
+    const width = ovf ? cols.pos[end + 1] - cols.pos[c] : w
     const isCur = m ? inRange(m, anchor.r, anchor.c) : r === anchor.r && c === anchor.c
     const inSel = selIsMulti && inRange(sel, r, c)
-    const style: CSSProperties = { left: x, top: y, width: ovf ? width : w, height: h }
+    const style: CSSProperties = { left: x, top: y, width: w, height: h }
+    const crossed = !m && lineCovered(r, c)
     if (s) {
       if (s.font) style.fontFamily = s.font
       if (s.vertical) style.alignItems = s.vertical === 'middle' ? 'center' : s.vertical === 'top' ? 'flex-start' : 'flex-end'
@@ -1509,7 +1526,7 @@ ${n.text}` : n.text)
     const isBR = (m ? inRange(m, sel.r2, sel.c2) : r === sel.r2 && c === sel.c2) && !edit
     const excelNote = typeof cell?.note === 'string' ? cell.note : cell?.note?.texts?.map(t => t.text).join('')
     const note = noteAt.get(`${r},${c}`)
-    const cls = 'sg-cell' + (table ? ' sg-in-table' : '') + (table?.header ? ' sg-table-head' : '') + (m ? ' merged' : '') + (inSel ? ' sel' : '') + (isCur ? ' cur' : '') + (ovf ? ' ovf' : '') + (isErr(cell) ? ' err' : '') +
+    const cls = 'sg-cell' + (table ? ' sg-in-table' : '') + (table?.header ? ' sg-table-head' : '') + (m ? ' merged' : '') + (inSel ? ' sel' : '') + (isCur ? ' cur' : '') + (ovf ? ' ovf' : '') + (crossed ? ' crossed' : '') + (isErr(cell) ? ' err' : '') +
       (flashOn && inRange(flashOn, r, c) ? ' flash' : '') + (fillTo && inRange(fillTo, r, c) && !inRange(sel, r, c) ? ' fillpre' : '') +
       (isEditing ? ' editing' : '')
     return (
@@ -1520,7 +1537,7 @@ ${n.text}` : n.text)
         {!isEditing && (cell?.checkbox ?
           <input type="checkbox" aria-label={'Checkbox ' + a} className="sg-checkcell" checked={cell.v === true}
             onMouseDown={e => e.stopPropagation()} onChange={() => updateValue(r, c, !cell.v)} /> :
-          <span className={'sg-text' + (cell?.chips ? ' sg-chiplist' : '')} style={{ width: table ? '100%' : (ovf ? width : w) - (options || isFilter ? 26 : 6) }}>
+          <span className={'sg-text' + (cell?.chips ? ' sg-chiplist' : '')} style={{ width: table ? '100%' : width - (options || isFilter ? 26 : 6) }}>
             {cell?.chips && text ? text.split(',').map((v, i) => {
               const color = cell.chips!.colors[v.trim()] || '#d7e4ff'
               return <span key={i} className="sg-chip" style={{ backgroundColor: color, color: lightBg(color) ? '#19252b' : '#fff' }}>{v.trim()}</span>
@@ -2001,69 +2018,4 @@ function Menu({ menu, onClose }: { menu: CtxMenu & { pick?: (c: string | undefin
       )}
     </div>
   )
-}
-
-/** The used range of a sheet as a printable HTML table, with merged cells, conditional formats and charts. */
-function borderLine(edge: { style: string; color?: string }) {
-  const width = edge.style === 'thick' || edge.style === 'double' ? 3 : edge.style.startsWith('medium') ? 2 : 1
-  const line = /dash/i.test(edge.style) ? 'dashed' : edge.style === 'dotted' || edge.style === 'double' ? edge.style : 'solid'
-  return width + 'px ' + line + ' ' + (edge.color || 'currentColor')
-}
-
-function printHtml(wb: Workbook, si: number): string {
-  const sheet = wb.sheets[si]
-  const used = usedRange(sheet)
-  const area = sheet.printArea && parseRange(sheet.printArea.split('&&')[0])
-  const g = area && used ? { ...area, r2: Math.min(area.r2, used.r2), c2: Math.min(area.c2, used.c2) } : used
-  const esc = (s: string) => s.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!)
-  if (!g && !sheet.charts?.length) return `<p>${esc(sheet.name)} is empty.</p>`
-  let html = `<style>table{border-collapse:collapse;font:10pt Arial,sans-serif}td{border:1px solid #ccc;padding:2px 6px;white-space:nowrap}.charts{margin-top:16px;color:#202124}.charts svg{display:block;margin:0 0 16px}</style>`
-  if (g) {
-    const hiddenR = hiddenRows(sheet)
-    const hiddenC = new Set(sheet.hiddenCols)
-    html += '<table><colgroup>'
-    for (let c = g.c1; c <= g.c2; c++) if (!hiddenC.has(c)) html += `<col style="width:${sheet.colWidths?.[c] ?? DEF_W}px">`
-    html += '</colgroup>'
-    const hidden = new Set<string>()
-    for (let r = g.r1; r <= g.r2; r++) {
-      if (hiddenR.has(r)) continue
-      html += sheet.rowHeights?.[r] ? `<tr style="height:${sheet.rowHeights[r]}px">` : '<tr>'
-      for (let c = g.c1; c <= g.c2; c++) {
-        const a = addr(r, c)
-        if (hiddenC.has(c) || hidden.has(a)) continue
-        const table = tableAt(sheet, r, c)
-        const cell = table && !table.header ? typedCell(sheet.cells[a], table.type) : sheet.cells[a]
-        const m = sheet.merges?.length ? mergeAt(sheet, r, c) : null
-        let span = ''
-        if (m) {
-          const r2 = Math.min(m.r2, g.r2), c2 = Math.min(m.c2, g.c2)
-          for (let rr = r; rr <= r2; rr++) for (let cc = c; cc <= c2; cc++) if (rr !== r || cc !== c) hidden.add(addr(rr, cc))
-          if (r2 > r) span += ` rowspan="${r2 - r + 1}"`
-          if (c2 > c) span += ` colspan="${c2 - c + 1}"`
-        }
-        const s = sheet.conditional?.length ? mergedStyle(cell?.s, conditionalStyle(wb, si, r, c)) : cell?.s
-        const css: string[] = []
-        if (table?.header) css.push('font-weight:bold', 'background:#205949', 'color:white')
-        if (s?.font && /^[\w -]+$/.test(s.font)) css.push(`font-family:'${s.font}'`)
-        if (s?.vertical) css.push('vertical-align:' + s.vertical)
-        if (s?.border) for (const [side, edge] of Object.entries(s.border)) {
-          if (edge) css.push('border-' + side + ':' + borderLine(edge))
-        }
-        if (s?.b) css.push('font-weight:bold')
-        if (s?.i) css.push('font-style:italic')
-        if (s?.u) css.push('text-decoration:underline')
-        if (s?.s) css.push('text-decoration:line-through')
-        if (s?.color) css.push(`color:${s.color}`)
-        if (s?.bg) css.push(`background:${s.bg}`)
-        if (s?.size) css.push(`font-size:${s.size}pt`)
-        if (s?.wrap) css.push('white-space:normal')
-        css.push(`text-align:${s?.align ?? (typeof cell?.v === 'number' ? 'right' : 'left')}`)
-        html += `<td${span} style="${esc(css.join(';'))}">${cell?.checkbox ? (cell.v ? '☑' : '☐') : esc(display(cell))}</td>`
-      }
-      html += '</tr>'
-    }
-    html += '</table>'
-  }
-  if (sheet.charts?.length) html += `<div class="charts">${sheet.charts.map(ch => chartSvg(ch, chartData(sheet, ch))).join('')}</div>`
-  return html
 }

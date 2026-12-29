@@ -63,6 +63,8 @@ interface Tab {
 }
 
 const HOME = -1
+/** Read-only text a person can select: Ctrl+A in one of these takes all of it. */
+const READABLE = '.md-reader, .pdf-pages, .preview-body, .large-view, .hv-diff, .cm-text'
 /** Save only on Ctrl+S? Word files say so per file (only when they hold things the editor would drop); PDFs always. */
 const isLossy = (t: { path: string; payload: FilePayload | null }) =>
   (t.payload?.kind === 'doc' || t.payload?.kind === 'slides') && t.payload.lossy !== undefined ? t.payload.lossy : lossy(t.path)
@@ -1127,6 +1129,29 @@ export default function App() {
     }
     window.addEventListener('keydown', search, true)
     return () => window.removeEventListener('keydown', search, true)
+  }, [])
+  // Ctrl+A that no editor or text field took: select what's in the open file, or the read-only text last clicked in, never
+  // the window's own menus and labels. Escape drops a selection of such text. (Editors stop the keys they handle.)
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (e.defaultPrevented || e.isComposing || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return
+      const picked = getSelection()
+      if (e.key === 'Escape') return picked?.removeAllRanges()
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'a') return
+      e.preventDefault()
+      const at = picked?.anchorNode
+      const dialog = Array.from(document.querySelectorAll('.dialog-body')).pop()
+      const page = Array.from(document.querySelectorAll('.md-reader, .pdf-pages')).find(x => x.getClientRects().length)
+      const text = dialog ?? (at instanceof Element ? at : at?.parentElement)?.closest(READABLE) ?? page
+      if (text) return picked?.selectAllChildren(text)
+      const h = handles.current.get(activeRef.current)
+      if (!h?.command) return
+      h.command('selectAll')
+      h.focus?.()
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
   }, [])
   // Ctrl+Alt+Shift+H, as in Google Docs. Caught before the editors see it (the sheet's Ctrl+H would open its find bar).
   useEffect(() => {
