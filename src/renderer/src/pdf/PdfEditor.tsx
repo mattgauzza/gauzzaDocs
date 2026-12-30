@@ -526,6 +526,37 @@ export default function PdfEditor(props: EditorProps) {
     setTimeout(() => searchRef.current?.select(), 0)
   }
 
+  // ---------- copying the whole PDF ----------
+  // Only pages near the screen have their text in the window, so with every page selected, copy takes the text of the
+  // file instead. It's read as soon as they're all selected, to be there by the time of the copy.
+  useEffect(() => {
+    if (!props.active || !count) return
+    const allSelected = () => {
+      const s = getSelection()
+      const first = pageEls.current.get(1), last = pageEls.current.get(count)
+      if (!s?.rangeCount || s.isCollapsed || !first || !last) return false
+      // by its ends: Chromium's containsNode says no to pages whose text isn't in the window
+      const range = s.getRangeAt(0), all = document.createRange()
+      all.setStartBefore(first)
+      all.setEndAfter(last)
+      return range.compareBoundaryPoints(Range.START_TO_START, all) <= 0 && range.compareBoundaryPoints(Range.END_TO_END, all) >= 0
+    }
+    const onSelect = () => { if (allSelected()) void live.current.ensureText().catch(() => {}) }
+    const onCopy = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || !e.clipboardData || editableTarget(e.target) || !allSelected()) return
+      e.preventDefault()
+      const join = (pages: string[]) => pages.join('\n\n')
+      if (textNow.current.length === count) return e.clipboardData.setData('text/plain', join(textNow.current))
+      live.current.ensureText().then(t => navigator.clipboard.writeText(join(t.map(x => x.text)))).catch(() => alert('Could not copy the text of this PDF'))
+    }
+    document.addEventListener('selectionchange', onSelect)
+    document.addEventListener('copy', onCopy)
+    return () => {
+      document.removeEventListener('selectionchange', onSelect)
+      document.removeEventListener('copy', onCopy)
+    }
+  }, [props.active, count])
+
   // ---------- keyboard (only while this tab is active) ----------
   useEffect(() => {
     if (!props.active) return
@@ -602,6 +633,10 @@ export default function PdfEditor(props: EditorProps) {
         if (id === 'undo') live.current.undo()
         else if (id === 'redo') live.current.redo()
         else if (id === 'find' || id === 'replace') live.current.openSearch()
+        else if (id === 'selectAll') {
+          const pages = pageEls.current.get(1)?.parentElement
+          if (pages) getSelection()?.selectAllChildren(pages)
+        }
       },
       focus: () => scrollRef.current?.focus(),
       menus: () => {
