@@ -8,8 +8,9 @@ import { applySheetOp } from '../src/shared/ops/sheet'
 import { parseCsv, writeCsv } from '../src/shared/sheet/csv'
 import { formatNumber, parseInput } from '../src/shared/sheet/format'
 import { recalc, shiftFormula } from '../src/shared/sheet/formula'
-import type { Workbook } from '../src/shared/types'
-import { cellUnder } from '../src/renderer/src/sheet/layout'
+import type { Sheet, Workbook } from '../src/shared/types'
+import { cellUnder, spillEnd } from '../src/renderer/src/sheet/layout'
+import { printHtml } from '../src/renderer/src/sheet/print'
 
 const wb = (cells: Record<string, unknown>, extra: Workbook['sheets'] = []): Workbook => {
   const r = applySheetOp({ sheets: [{ name: 'Sheet1', cells: {} }, ...extra] }, { op: 'set', cells: { Z99: null, ...cells } })
@@ -177,6 +178,58 @@ test('undo steps store diffs and restore exactly', async () => {
   const back = applySnap(snap, b)
   assert.deepEqual(back.sheets[0].cells, a.sheets[0].cells)
   assert.deepEqual(back.sheets[1].cells, a.sheets[1].cells)
+})
+
+test('text takes only the empty cells it needs, so the cells past it keep their grid lines', () => {
+  const cols = { n: 26, size: () => 100 }
+  const long = 'x'.repeat(25) // about 167px without a canvas: one cell more than its own
+  const end = (cells: Sheet['cells'], r = 0, extra: Partial<Sheet> = {}) =>
+    spillEnd({ name: 'S', cells, ...extra }, r, 0, String(cells['A' + (r + 1)].v), cells['A' + (r + 1)].s, cols)
+  assert.equal(end({ A1: { v: 'Fishing' } }), 0, 'text that fits stays in its cell')
+  assert.equal(end({ A1: { v: long } }), 1)
+  assert.equal(end({ A1: { v: long, s: { size: 20 } } }), 3, 'bigger text needs more')
+  assert.equal(end({ A1: { v: long }, B1: { v: 'next' } }), 0, 'never over content')
+  assert.equal(end({ A1: { v: long }, B1: { s: { bg: '#ff0000' } } }), 0, 'nor over a fill')
+  assert.equal(end({ A1: { v: long } }, 0, { merges: ['B1:C1'] }), 0, 'nor into a merged block')
+  assert.equal(end({ A1: { v: long, s: { wrap: true } } }), 0)
+  assert.equal(end({ A1: { v: long, s: { align: 'right' } } }), 0)
+})
+
+test('a printed sheet keeps its column widths and leaves out blank cells that only have a font size', () => {
+  const cells: Sheet['cells'] = {}
+  for (let r = 1; r <= 40; r++) for (const c of 'ABCDEFGH') cells[c + r] = { s: { size: 30 } } // Ctrl+A, then a size
+  cells.A1 = { v: 'Axe', s: { size: 30 } }
+  cells.B2 = { v: 'Bow', s: { size: 30 } }
+  const html = printHtml({ sheets: [{ name: 'S', cells, colWidths: { 1: 150 } }] }, 0)
+  assert.equal(html.match(/<tr/g)!.length, 2)
+  assert.deepEqual(html.match(/<col style="[^"]*"/g), ['<col style="width:100px"', '<col style="width:150px"'])
+  assert.match(html, /table-layout:fixed/)
+  assert.match(html, /<table style="width:250px">/)
+  assert.match(html, /font-size:30pt[^>]*>Axe</)
+  // a fill or a border is something to see
+  const filled = printHtml({ sheets: [{ name: 'S', cells: { A1: { v: 1 }, C3: { s: { bg: '#ff0000' } } } }] }, 0)
+  assert.equal(filled.match(/<tr/g)!.length, 3)
+})
+
+test('a printed column grows to fit its numbers, never cutting off digits', () => {
+  const cols = (cells: Sheet['cells'], extra: Partial<Sheet> = {}) =>
+    [...printHtml({ sheets: [{ name: 'S', cells, ...extra }] }, 0).matchAll(/<col style="width:(\d+)px"/g)].map(m => Number(m[1]))
+  const big = { v: 1234567.89, s: { size: 20 } } // about 132px without a canvas, and 7 for padding and lines
+  const [a, b, c] = cols({ A1: { v: 'Total' }, B1: big, C1: { v: 'next' } })
+  assert.ok(b >= 139, 'wide enough for the number')
+  assert.deepEqual([a, c], [100, 100], 'the other columns keep their width')
+  assert.deepEqual(cols({ A1: { v: 5 }, B1: { v: 'x'.repeat(40) }, C1: { v: 'next' } }), [100, 100, 100], 'text does not widen')
+  assert.deepEqual(cols({ A1: { ...big, s: { size: 20, wrap: true } } }), [100], 'a wrapped number breaks instead')
+  assert.deepEqual(cols({ A1: big, B2: { v: 1 } }, { merges: ['A1:B1'] }), [100, 100], 'a merged block has room already')
+  assert.ok(cols({ A1: big }, { colWidths: { 0: 40 } })[0] >= 139)
+  assert.deepEqual(cols({ A1: big, B2: { v: 1 } }, { hiddenRows: [0] }), [100, 100], 'a hidden row does not count')
+})
+
+test('printed text runs over the empty cells beside it, as in the grid', () => {
+  const html = printHtml({ sheets: [{ name: 'S', cells: { A1: { v: 'x'.repeat(25) }, A2: { v: 'short' } } }] }, 0)
+  assert.equal(html.match(/<col /g)!.length, 2, 'the page has the column the text reaches')
+  assert.match(html, /overflow:visible;border-right-style:hidden[^>]*><div style="width:193px;overflow:hidden">x{25}</)
+  assert.equal(html.match(/border-right-style:hidden/g)!.length, 1)
 })
 
 test('a click past a text cell that spills over its empty neighbours lands on the neighbour under the pointer', () => {
