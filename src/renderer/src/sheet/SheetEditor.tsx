@@ -11,7 +11,7 @@ import { api as appApi } from '../lib'
 import type { CommentAnchor } from '../../../shared/types'
 import { CfPanel, ChartBox, ChartPanel } from './Panels'
 import { borderLine, printHtml } from './print'
-import { makeSheetRows, TABLE_BAR, CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellFont, cellUnder, dims, hasFormulas, makeAxis, makeSnap, spillEnd, used } from './layout'
+import { makeSheetRows, TABLE_BAR, CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, applySnap, bumpDecimals, cellFont, cellUnder, dims, fitNumber, hasFormulas, makeAxis, makeSnap, spillEnd, used } from './layout'
 import { reorder, editProblem, hiddenRows, listValues, makePivot } from '../../../shared/sheet/data'
 import { TableBar, TableIcon, Chevron } from './TableBar'
 import { removeTable, extendTables, tableAt, typedCell, inputForColumn } from '../../../shared/sheet/tables'
@@ -1482,6 +1482,9 @@ ${n.text}` : n.text)
     const end = m ? c : spillOf(r, c)
     const ovf = end > c
     const width = ovf ? cols.pos[end + 1] - cols.pos[c] : w
+    const action = !!options || isFilter
+    const room = w - (table ? (action ? 32 : 14) : action ? 27 : 7) - (s?.border ? 3 : 0)
+    const shown = isNum && !table?.header && !cell?.chips && !cell?.checkbox ? fitNumber(text, s, room) : text
     const isCur = m ? inRange(m, anchor.r, anchor.c) : r === anchor.r && c === anchor.c
     const inSel = selIsMulti && inRange(sel, r, c)
     const style: CSSProperties = { left: x, top: y, width: w, height: h }
@@ -1534,7 +1537,7 @@ ${n.text}` : n.text)
       (flashOn && inRange(flashOn, r, c) ? ' flash' : '') + (fillTo && inRange(fillTo, r, c) && !inRange(sel, r, c) ? ' fillpre' : '') +
       (isEditing ? ' editing' : '')
     return (
-      <div key={a} className={cls} style={style} data-r={r} data-c={c} title={isErr(cell) ? `${cell!.v}` : excelNote || cell?.hyperlink || (table ? table.table.name + ' · ' + table.type : undefined)}
+      <div key={a} className={cls} style={style} data-r={r} data-c={c} title={isErr(cell) ? `${cell!.v}` : shown !== text ? text : excelNote || cell?.hyperlink || (table ? table.table.name + ' · ' + table.type : undefined)}
         onClick={e => {
           if ((e.ctrlKey || e.metaKey) && cell?.hyperlink && /^(https?:|mailto:)/i.test(cell.hyperlink)) void appApi.openUrl(cell.hyperlink)
         }}>
@@ -1545,7 +1548,7 @@ ${n.text}` : n.text)
             {cell?.chips && text ? text.split(',').map((v, i) => {
               const color = cell.chips!.colors[v.trim()] || '#d7e4ff'
               return <span key={i} className="sg-chip" style={{ backgroundColor: color, color: lightBg(color) ? '#19252b' : '#fff' }}>{v.trim()}</span>
-            }) : text}
+            }) : shown}
           </span>)}
         {!isEditing && !isFilter && options && cell?.chips?.multiple && <button className="sg-cell-action" aria-label={'Choose values ' + a}
           onMouseDown={e => e.stopPropagation()} onClick={() => showTool('chips', c, { r1: r, r2: r, c1: c, c2: c })}>▾</button>}

@@ -9,7 +9,7 @@ import { parseCsv, writeCsv } from '../src/shared/sheet/csv'
 import { formatNumber, parseInput } from '../src/shared/sheet/format'
 import { recalc, shiftFormula } from '../src/shared/sheet/formula'
 import type { Sheet, Workbook } from '../src/shared/types'
-import { cellUnder, spillEnd } from '../src/renderer/src/sheet/layout'
+import { cellUnder, fitNumber, spillEnd } from '../src/renderer/src/sheet/layout'
 import { printHtml } from '../src/renderer/src/sheet/print'
 
 const wb = (cells: Record<string, unknown>, extra: Workbook['sheets'] = []): Workbook => {
@@ -193,6 +193,13 @@ test('text takes only the empty cells it needs, so the cells past it keep their 
   assert.equal(end({ A1: { v: long } }, 0, { merges: ['B1:C1'] }), 0, 'nor into a merged block')
   assert.equal(end({ A1: { v: long, s: { wrap: true } } }), 0)
   assert.equal(end({ A1: { v: long, s: { align: 'right' } } }), 0)
+})
+
+test('a number too wide for its cell shows as #, never with digits cut off', () => {
+  assert.equal(fitNumber('1234.5', undefined, 93), '1234.5')
+  assert.match(fitNumber('1234567.89', { size: 20 }, 93), /^#+$/)
+  assert.equal(fitNumber('1234567.89', { size: 20 }, 140), '1234567.89')
+  assert.equal(fitNumber('12', undefined, 3), '#', 'a sliver of a column still shows something')
 })
 
 test('a printed sheet keeps its column widths and leaves out blank cells that only have a font size', () => {
