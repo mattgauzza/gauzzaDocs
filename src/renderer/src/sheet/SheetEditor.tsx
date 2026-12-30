@@ -15,6 +15,7 @@ import { makeSheetRows, TABLE_BAR, CH, DEF_H, DEF_W, REF_COLORS, RH, type Snap, 
 import { reorder, editProblem, hiddenRows, listValues, makePivot } from '../../../shared/sheet/data'
 import { TableBar, TableIcon, Chevron } from './TableBar'
 import { removeTable, extendTables, tableAt, typedCell, inputForColumn } from '../../../shared/sheet/tables'
+import { CopyOutline, paneParts, sourceStands } from './CopyOutline'
 import { SheetDialog, type SheetTool } from './SheetDialog'
 import './sheet.css'
 import { SHEET_ZOOMS, stepZoom } from '../shell/zoom'
@@ -24,7 +25,7 @@ import { gatherColors } from '../../../shared/colors'
 type Pos = { r: number; c: number }
 interface EditState { r: number; c: number; text: string; mode: 'type' | 'edit'; bar?: boolean; orig: string }
 interface CtxMenu { x: number; y: number; items: MenuItem[] }
-interface Clip { sourceRows: number[]; sourceCols: number[]; text: string; sheet: number; range: Range; cells: (Cell | undefined)[][]; cut: boolean }
+interface Clip { sourceRows: number[]; sourceCols: number[]; text: string; sheet: number; range: Range; outline: Range; cells: (Cell | undefined)[][]; cut: boolean }
 
 const P: Record<string, string> = {
   undo: 'M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z',
@@ -553,7 +554,8 @@ export default function SheetEditor(props: EditorProps) {
     e.clipboardData?.setData('text/plain', text)
     e.clipboardData?.setData('text/html', html)
     e.preventDefault()
-    clip.current = { text, sourceRows, sourceCols, sheet: activeRef.current, range, cells: out, cut }
+    clip.current = { text, sourceRows, sourceCols, sheet: activeRef.current, range, outline: sel, cells: out, cut }
+    bump()
   }
   function copyResult(cell: Cell | undefined, includeParent = false) {
     if (!cell?.spill) return cell
@@ -573,8 +575,10 @@ export default function SheetEditor(props: EditorProps) {
       const H = destRows.length, W = destCols.length
       if (!H || !W) return
       const sourceRows = new Set(c.sourceRows), sourceCols = new Set(c.sourceCols)
+      // A cut whose cells were edited or moved since is pasted as a copy: what's in those places now isn't what was cut.
+      const cut = c.cut && sourceStands(wbRef.current.sheets[c.sheet]?.cells ?? {}, c)
       editSheet(s => {
-        if (!valuesOnly && c.cut && c.sheet === activeRef.current)
+        if (!valuesOnly && cut && c.sheet === activeRef.current)
           for (let r = 0; r < h; r++) for (let k = 0; k < w; k++) delete s.cells[addr(c.sourceRows[r], c.sourceCols[k])]
         for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
           let src = c.cells[r % h]?.[k % w]
@@ -592,9 +596,9 @@ export default function SheetEditor(props: EditorProps) {
           }
           if (!src) { delete s.cells[a]; continue }
           const dr = destRows[r] - c.sourceRows[r % h], dc = destCols[k] - c.sourceCols[k % w]
-          s.cells[a] = src.f && !c.cut ? { ...src, f: shiftFormula(src.f, dr, dc) } : { ...src }
+          s.cells[a] = src.f && !cut ? { ...src, f: shiftFormula(src.f, dr, dc) } : { ...src }
         }
-      }, [{ r1: target.r, c1: target.c, r2: destRows[H - 1], c2: destCols[W - 1] }, ...(c.cut && c.sheet === activeRef.current ? [c.range] : [])])
+      }, [{ r1: target.r, c1: target.c, r2: destRows[H - 1], c2: destCols[W - 1] }, ...(cut && c.sheet === activeRef.current ? [c.range] : [])])
       if (c.cut) clip.current = null
       setFocus({ r: destRows[H - 1], c: destCols[W - 1] })
       return
@@ -1656,6 +1660,19 @@ ${n.text}` : n.text)
     const r2 = Math.min(sel.r2, d.rows - 1), c2 = Math.min(sel.c2, d.cols - 1)
     return <div className="sg-selbox" style={{ left: RH + cols.pos[c1], top: rows.start(r1) - FH, width: cols.pos[c2 + 1] - cols.pos[c1], height: rows.pos[r2 + 1] - rows.start(r1) }} />
   })()
+  // moving dashes around the cells that were cut or copied
+  const copied = clip.current
+  const copyStands = useMemo(() => !!copied && copied.sheet === si && sourceStands(cells, copied), [copied, cells, si])
+  if (copied && copyStands) {
+    const g = { ...copied.outline, r2: Math.min(copied.outline.r2, d.rows - 1), c2: Math.min(copied.outline.c2, d.cols - 1) }
+    const panes = { corner: cornerCells, top: topCells, left: leftCells, body: bodyCells }
+    for (const { pane, g: p, open } of paneParts(g, fr, fc)) {
+      const left = cols.pos[p.c1], top = rows.start(p.r1)
+      const width = cols.pos[p.c2 + 1] - left, height = rows.pos[p.r2 + 1] - top
+      if (width > 0 && height > 0) panes[pane].push(<CopyOutline key="copied" left={RH + left}
+        top={top + (pane === 'corner' || pane === 'top' ? CH : -FH)} width={width} height={height} open={open} />)
+    }
+  }
   const refBoxes = editRefs
     .filter(x => !x.sheet || x.sheet.toLowerCase() === sheet.name.toLowerCase())
     .map((x, i) => {
