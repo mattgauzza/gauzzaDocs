@@ -574,8 +574,10 @@ export default function SheetEditor(props: EditorProps) {
       const H = destRows.length, W = destCols.length
       if (!H || !W) return
       const sourceRows = new Set(c.sourceRows), sourceCols = new Set(c.sourceCols)
+      // A cut whose cells were edited or moved since is pasted as a copy: what's in those places now isn't what was cut.
+      const cut = c.cut && sourceStands(wbRef.current.sheets[c.sheet]?.cells ?? {}, c)
       editSheet(s => {
-        if (!valuesOnly && c.cut && c.sheet === activeRef.current)
+        if (!valuesOnly && cut && c.sheet === activeRef.current)
           for (let r = 0; r < h; r++) for (let k = 0; k < w; k++) delete s.cells[addr(c.sourceRows[r], c.sourceCols[k])]
         for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
           let src = c.cells[r % h]?.[k % w]
@@ -593,9 +595,9 @@ export default function SheetEditor(props: EditorProps) {
           }
           if (!src) { delete s.cells[a]; continue }
           const dr = destRows[r] - c.sourceRows[r % h], dc = destCols[k] - c.sourceCols[k % w]
-          s.cells[a] = src.f && !c.cut ? { ...src, f: shiftFormula(src.f, dr, dc) } : { ...src }
+          s.cells[a] = src.f && !cut ? { ...src, f: shiftFormula(src.f, dr, dc) } : { ...src }
         }
-      }, [{ r1: target.r, c1: target.c, r2: destRows[H - 1], c2: destCols[W - 1] }, ...(c.cut && c.sheet === activeRef.current ? [c.range] : [])])
+      }, [{ r1: target.r, c1: target.c, r2: destRows[H - 1], c2: destCols[W - 1] }, ...(cut && c.sheet === activeRef.current ? [c.range] : [])])
       if (c.cut) clip.current = null
       setFocus({ r: destRows[H - 1], c: destCols[W - 1] })
       return
