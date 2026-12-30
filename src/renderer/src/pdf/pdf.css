@@ -15,7 +15,7 @@
 .pdf-page { position: relative; flex: none; background: #fff; box-shadow: var(--page-shadow); border-radius: 2px; }
 .pdf-page canvas { display: block; }
 .pdf-page.agent-flash { animation: none; box-shadow: 0 0 0 3px var(--agent), var(--page-shadow); transition: box-shadow 1.4s ease-out; }
-.pdf-page-num { position: absolute; left: 50%; bottom: -15px; transform: translateX(-50%); font-size: 11px; color: var(--muted); pointer-events: none; }
+.pdf-page-num { position: absolute; left: 50%; bottom: -15px; transform: translateX(-50%); font-size: 11px; color: var(--muted); pointer-events: none; user-select: none; }
 
 /* pdf.js text layer (subset of pdf_viewer.css) */
 .textLayer { position: absolute; inset: 0; overflow: clip; opacity: 1; line-height: 1; text-align: initial; letter-spacing: normal; word-spacing: normal;

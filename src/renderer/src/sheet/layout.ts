@@ -158,6 +158,14 @@ export function textWidth(text: string, s?: CellStyle): number {
   return w
 }
 
+/**
+ * What a number shows as in `room` pixels: itself, or a row of # when it doesn't fit, as in Excel. With its last
+ * digits cut off it would read as another number.
+ */
+export function fitNumber(text: string, s: CellStyle | undefined, room: number): string {
+  return textWidth(text, s) <= room + 0.5 ? text : '#'.repeat(Math.max(1, Math.floor(room / textWidth('#', s))))
+}
+
 /** What a cell loses of its width to padding and its grid line. */
 const CELL_PAD = 7
 /**
